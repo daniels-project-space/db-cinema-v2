@@ -66,8 +66,7 @@ export function GoogleSignIn({
               return;
             }
             try {
-              await signInWithGoogle(resp.credential, flow.termsAcceptance ?? undefined);
-              flow.onDone?.();
+              if (await signInWithGoogle(resp.credential, flow.termsAcceptance ?? undefined)) flow.onDone?.();
             } catch (e: any) {
               flow.onError?.(accountAuthErrorMessage(e, "Google sign-in failed. Please try again."), typeof e?.data?.code === "string" ? e.data.code : undefined);
             }

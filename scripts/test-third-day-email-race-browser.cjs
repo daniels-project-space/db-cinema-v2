@@ -4,15 +4,16 @@ const Module = require('node:module');
 
 const fixture = path.join(__dirname, 'test-checkout-third-day-browser.cjs');
 let source = fs.readFileSync(fixture, 'utf8');
-const anchor = 'const marker = "  assert.equal(await browser.evaluate(`document.querySelectorAll';
+source = source.replace('if(options?.isCurrent&&!options.isCurrent())throw Error("Your pricing options changed. Check the dates again.");', 'window.__dateMutationCurrent=options?.isCurrent?.();if(options?.isCurrent&&!options.isCurrent())throw Error("Your pricing options changed. Check the dates again.");');
+const anchor = 'const marker = "  if(process.env.DBC_TEST_PHOTO_FLAG';
 const index = source.indexOf(anchor);
 if (index < 0) throw Error('Third-day test fixture changed');
 source = source.slice(0, index) + `
 replaceOnce("import React from 'react';import{createRoot}", "import React,{useState} from 'react';import{CartThirdDayOffer}from './src/components/cart/CartThirdDayOffer';import{useCart}from '@/components/cart/CartProvider';import{createRoot}");
-replaceOnce("createRoot(document.getElementById('root')).render(", "function RaceHarness(){const [email,setEmail]=useState('first@example.invalid');window.__raceSetEmail=setEmail;const cart=useCart();return <CartThirdDayOffer item={cart.items[0]} currentTotal={cart.items[0].total} customerEmail={email}/>};window.__mountRace=()=>{const element=document.createElement('div');element.id='race-fixture';document.body.append(element);createRoot(element).render(<RaceHarness/>)};createRoot(document.getElementById('root')).render(");
+replaceOnce("createRoot(document.getElementById('root')).render(", "function RaceHarness(){const [email,setEmail]=useState('first@example.invalid');const [enabled,setEnabled]=useState(true);const [applied,setApplied]=useState(null);window.__raceSetEmail=setEmail;window.__raceSetEnabled=setEnabled;const cart=useCart();return <CartThirdDayOffer item={cart.items[0]} applied={applied} onApplied={setApplied} currentTotal={cart.items[0].total} customerEmail={email} quoteEnabled={enabled} currentQuoteReady={true}/>};window.__mountRace=()=>{const element=document.createElement('div');element.id='race-fixture';document.body.append(element);createRoot(element).render(<RaceHarness/>)};createRoot(document.getElementById('root')).render(");
 ` + source.slice(index);
 const start = source.indexOf('  await until(\\`document.querySelector(\'[data-testid="cart-duration-preview"]\')');
-const end = source.indexOf('  console.log(\'PASS real checkout three-day offer:', start);
+const end = source.indexOf('  console.log(\'PASS cart, drawer and checkout duration offers:', start);
 if (start < 0 || end < 0) throw Error('Third-day assertions changed');
 const assertions = `
   await browser.evaluate(\`(()=>{const previous=window.__action;window.__raceCalls=[];window.__action=ref=>ref==='checkout.priceQuote'?async args=>{const result=await previous(ref)(args);if(args.customerEmail==='first@example.invalid'){window.__raceCalls.push('first');await new Promise(resolve=>window.__releaseFirst=resolve);return {...result,items:result.items.map(line=>({...line,total:111}))}}if(args.customerEmail==='second@example.invalid'){window.__raceCalls.push('second');return {...result,items:result.items.map(line=>({...line,total:222}))}}return result}:previous(ref);window.__mountRace()})()\`);
@@ -24,14 +25,24 @@ const assertions = `
   await until(\`document.querySelector('#race-fixture [data-testid="cart-duration-preview"]')?.innerText.includes('£222.00')\`,'A fresh offer uses the second email after the first completes');
   assert.equal(await browser.evaluate(\`document.querySelector('#race-fixture').innerText.includes('£111.00')\`),false,'The stale first-email price never replaces the fresh offer');
   assert.deepEqual(await browser.evaluate(\`window.__raceCalls\`),['first','second'],'Each quote uses its corresponding guest email');
-  await browser.evaluate(\`window.__delayDateMutation=true;document.querySelector('#race-fixture [data-testid="cart-duration-preview"] button:last-child').click()\`);
+  await browser.evaluate(\`window.__delayDateMutation=true;document.querySelector('#race-fixture [data-testid="cart-duration-apply"]').click()\`);
   await until(\`!!window.__releaseDateMutation\`,'The confirmed duration update is queued');
   await browser.evaluate(\`window.__raceSetEmail('third@example.invalid')\`);
   await wait(100);
   await browser.evaluate(\`window.__releaseDateMutation()\`);
-  await until(\`document.querySelector('#race-fixture [role="alert"]')?.textContent.includes('pricing options changed')\`,'The queued update rejects its stale customer');
+  await wait(100);
+  assert.equal(await browser.evaluate(\`window.__dateMutationCurrent\`),false,'The queued mutation sees that the quote belongs to an older customer email');
   assert.equal(await browser.evaluate(\`window.__cartLines[0].end\`),'2030-11-07','An old guest quote cannot change the basket after the email changes');
-  console.log('PASS real third-day component rejects an in-flight quote for a previous guest email');
+  await until(\`!!document.querySelector('#race-fixture [data-testid="cart-duration-apply"]')\`, 'Fresh pricing returns after the email change');
+  await browser.evaluate(\`window.__releaseDateMutation=undefined;document.querySelector('#race-fixture [data-testid="cart-duration-apply"]').click()\`);
+  await until(\`!!window.__releaseDateMutation\`,'The next duration update waits on the basket queue');
+  await browser.evaluate(\`window.__raceSetEnabled(false)\`);
+  await until(\`!document.querySelector('#race-fixture [data-testid="cart-duration-preview"]')\`, 'Checkout pause hides the active duration quote');
+  await browser.evaluate(\`window.__releaseDateMutation()\`);
+  await wait(100);
+  assert.equal(await browser.evaluate(\`window.__dateMutationCurrent\`),false,'The queued mutation checks that checkout is still enabled');
+  assert.equal(await browser.evaluate(\`window.__cartLines[0].end\`),'2030-11-07','A queued duration change cannot edit the basket after checkout pauses');
+  console.log('PASS real third-day component rejects stale email quotes and queued changes during a checkout pause');
   return;
 `;
 source = source.slice(0, start) + assertions.replaceAll('`', '\\`') + source.slice(end);

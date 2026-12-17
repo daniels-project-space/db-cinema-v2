@@ -210,11 +210,11 @@ setMock("convex/browser", { ConvexHttpClient: class {
         if (minimumStockMode === "failure") throw Error("Minimum-period stock outage");
         if (minimumStockMode === "unavailable") return { available: 0 };
       }
-      if (["availability.forCart", "availability.forCheckoutTimeSlots"].includes(name) && finalReadFailures > 0) {
+      if (["availability.forCart", "availability.forCartLines", "availability.forCheckoutTimeSlots"].includes(name) && finalReadFailures > 0) {
         finalReadFailures--;
         throw Error("Transient final stock outage");
       }
-      if (["availability.forCart", "availability.forCheckoutTimeSlots"].includes(name) && finalRace) rode.quantityOwned = 0;
+      if (["availability.forCart", "availability.forCartLines", "availability.forCheckoutTimeSlots"].includes(name) && finalRace) rode.quantityOwned = 0;
       const result = await availability[name.slice("availability.".length)].handler(ctx, args);
       if (minimumCombinedConflict && name === "availability.forCart" && args.items.some(item => item.listingId === b._id && item.end > item.start)) {
         const other = args.items.find(item => item.listingId !== b._id) ?? args.items[0];
@@ -473,7 +473,33 @@ assert.match(timeWindowIntro, /across your requested time windows/);
 assert.match(timeWindowIntro, /maximum gear hire cost across those time windows/);
 const timeWindowEmail = formatGafferEmailReply("", [], timeWindowQuote);
 assert.match(timeWindowEmail, /pickup between 10:00 and 12:00/);
-assert.match(timeWindowEmail, /maximum hire cost/);
+assert.match(timeWindowEmail, /maximum hire cost/i);
+const partialTimeWindowQuote = {
+  ...timeWindowQuote,
+  complete: false,
+  requests: [{ ...timeWindowQuote.requests[0], quantity: 3 }],
+};
+const partialTimeWindowEmail = formatGafferEmailReply("", [], partialTimeWindowQuote);
+assert.match(partialTimeWindowEmail, /1 of the 3 requested Sony FX3 camera bod/i);
+assert.doesNotMatch(partialTimeWindowEmail, /I have 3 × .* available/i);
+assert.match(partialTimeWindowEmail, /Maximum hire for the listed gear: £100\.00/i);
+assert.doesNotMatch(gafferEmailQuoteIntro(partialTimeWindowQuote), /maximum gear hire cost across those time windows/i,
+  "Shared quote copy bounds the time-window maximum to the listed equipment");
+const substituteTimeWindowQuote = {
+  ...timeWindowQuote,
+  requests: [{ ...timeWindowQuote.requests[0], lines: [{ ...timeWindowQuote.requests[0].lines[0], title: "Sony FX6 camera body", slug: "sony-fx6", alternative: true }] }],
+};
+const substituteTimeWindowEmail = formatGafferEmailReply("", [], substituteTimeWindowQuote);
+assert.match(substituteTimeWindowEmail, /available alternative/i);
+assert.doesNotMatch(substituteTimeWindowEmail, /I have 1 × Sony FX3 camera body available/i);
+const unavailableTimeWindowQuote = {
+  ...partialTimeWindowQuote,
+  total: null,
+  requests: [{ ...partialTimeWindowQuote.requests[0], fulfilled: 0, lines: [] }],
+};
+const unavailableTimeWindowEmail = formatGafferEmailReply("", [], unavailableTimeWindowQuote);
+assert.match(unavailableTimeWindowEmail, /couldn't find .* available/i);
+assert.doesNotMatch(unavailableTimeWindowEmail, /maximum hire|I've priced/i);
 const configurationConflictEmail = formatGafferEmailReply("", [], {
   start: "2026-11-03", end: "2026-11-03", days: 1, estimated: false, timed: false,
   stockVerified: true, requirementsComplete: true, complete: false, total: null,
@@ -502,6 +528,18 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
   return { ...result, sharedRefreshes, email: formatGafferEmailReply(result.reply, result.cards, result.enquiry, undefined, result.additionalAnswer, undefined, customerText) };
 }
 (async () => {
+  const partialWindowRequest = "Please quote three Sony FX3 camera bodies. Collection 14 November 2026 at 10-12 noon and return 18 November 2026 at 10-12 noon.";
+  const partialWindow = await run(3, {
+    subject: "Sony FX3 camera body",
+    itemTypes: ["camera"],
+    requests: [{ subject: "Sony FX3 camera body", itemType: "camera", quantity: 3, allowAlternatives: false }],
+  }, partialWindowRequest);
+  assert.equal(partialWindow.enquiry.timeWindowPricingConservative, true, "the email checks the actual written pickup and return windows");
+  assert.equal(partialWindow.enquiry.requests[0].fulfilled, 2, "the real availability handler checks both owned FX3 bodies");
+  assert.equal(partialWindow.enquiry.complete, false, "two available bodies cannot fulfil an enquiry for three");
+  assert.match(partialWindow.email, /2 of the 3 requested Sony FX3 camera bod/i);
+  assert.doesNotMatch(partialWindow.email, /I have 3 × .* available/i);
+  assert.match(partialWindow.email, /Maximum hire for the listed gear:/i);
   for (const channel of ["chat", "email"]) {
     intent = { intent: "availability", subject: "Sony FX3", itemTypes: ["camera-body"], cameraModel: "", pricePref: "any", start: "2030-11-25", end: "2030-11-25", requests: [{ subject: "Sony FX3", itemType: "camera-body", quantity: 1 }] };
     facts = "";
@@ -670,7 +708,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
       { role: "assistant", content: "I'll check those dates." },
       { role: "user", content: "Actually those dates don't work anymore. Is the FX3 available?" },
     ] });
-    assert(!stockQueries.some(query => query.name === "availability.forCart" || query.name === "availability.forListing"), `${channel} must not check a rejected window`);
+    assert(!stockQueries.some(query => ["availability.forCart", "availability.forCartLines", "availability.forListing"].includes(query.name)), `${channel} must not check a rejected window`);
     assert(!rejectedDates.enquiry?.complete, `${channel} must not offer a complete quote for rejected dates`);
     for (const rejection of ["Those dates aren't possible anymore.", "I am no longer available on those dates.", "Please cancel those dates."]) {
       stockQueries.length = 0;
@@ -679,7 +717,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
         { role: "assistant", content: "I'll check those dates." },
         { role: "user", content: rejection },
       ] });
-      assert(!stockQueries.some(query => query.name === "availability.forCart" || query.name === "availability.forListing"), `${channel} must not check dates the renter rejected: ${rejection}`);
+      assert(!stockQueries.some(query => ["availability.forCart", "availability.forCartLines", "availability.forListing"].includes(query.name)), `${channel} must not check dates the renter rejected: ${rejection}`);
       assert(!naturalRejection.enquiry?.complete, `${channel} must not offer a complete quote for rejected dates: ${rejection}`);
     }
     stockQueries.length = 0;
@@ -688,7 +726,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
       { role: "assistant", content: "I'll check those dates." },
       { role: "user", content: "I can't pick it up on the 3rd anymore." },
     ] });
-    assert(!stockQueries.some(query => query.name === "availability.forCart" || query.name === "availability.forListing"), `${channel} must not check a rejected pickup`);
+    assert(!stockQueries.some(query => ["availability.forCart", "availability.forCartLines", "availability.forListing"].includes(query.name)), `${channel} must not check a rejected pickup`);
     assert(!rejectedPickup.enquiry?.complete, `${channel} must not offer a quote for a rejected pickup`);
     for (const rejected of ["I can't bring it back on the 5th anymore.", "I can't drop it off on the 5th anymore.", "I won't be able to collect it on the 3rd.", "I am unable to pick it up on the 3rd.", "The return on the 5th won't be possible."]) {
       stockQueries.length = 0;
@@ -697,7 +735,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
         { role: "assistant", content: "I'll check those dates." },
         { role: "user", content: rejected },
       ] });
-      assert(!stockQueries.some(query => query.name === "availability.forCart" || query.name === "availability.forListing"), `${channel} must not check a rejected handover: ${rejected}`);
+      assert(!stockQueries.some(query => ["availability.forCart", "availability.forCartLines", "availability.forListing"].includes(query.name)), `${channel} must not check a rejected handover: ${rejected}`);
       assert(!rejectedWindow.enquiry?.complete, `${channel} must not offer a quote for a rejected handover: ${rejected}`);
     }
     stockQueries.length = 0;
@@ -708,7 +746,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     ] });
     assert.equal(correctedDates.enquiry?.start, "2030-11-06", `${channel} uses the explicitly corrected pickup date`);
     assert.equal(correctedDates.enquiry?.end, "2030-11-08", `${channel} uses the explicitly corrected return date`);
-    assert(stockQueries.some(query => query.name === "availability.forCart" && query.args.items.some(item => item.start === Date.UTC(2030, 10, 6) && item.end === Date.UTC(2030, 10, 8))), `${channel} checks the new dates, not the rejected dates`);
+    assert(stockQueries.some(query => ["availability.forCart", "availability.forCartLines"].includes(query.name) && query.args.items.some(item => item.start === Date.UTC(2030, 10, 6) && item.end === Date.UTC(2030, 10, 8))), `${channel} checks the new dates, not the rejected dates`);
     const unresolvedClock = await handleChat({ channel, messages: [{ role: "user", content: originalClocks }, { role: "user", content: "Actually, 11am please." }] });
     assert.equal(unresolvedClock.enquiry.complete, false, `${channel} cannot offer a bookable quote for an unlabeled time change`);
     assert.equal(unresolvedClock.enquiry.estimated, true);
@@ -716,13 +754,13 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
       stockQueries.length=0;
       const tentative=await handleChat({channel,messages:[{role:'user',content:originalClocks},{role:'user',content:change}]});
       assert(!tentative.enquiry?.complete,`${channel} must not quote an uncertain rental window: ${change}`);
-      assert(!stockQueries.some(query=>query.name==='availability.forCart'||query.name==='availability.forListing'),`${channel} must not check an uncertain date as confirmed: ${change}`);
+      assert(!stockQueries.some(query=>['availability.forCart','availability.forCartLines','availability.forListing'].includes(query.name)),`${channel} must not check an uncertain date as confirmed: ${change}`);
     }
     for (const change of ["Make pickup the day before.", "We need an extra day.", "Actually one less day please.", "We need two additional days.", "Could we use the following day for pickup?", "Pickup on the previous day please.", "I need to postpone it.", "Can I collect a day earlier?", "Can we shift the whole booking by one day?", "Push everything back 24 hours."]) {
       stockQueries.length=0;
       const relativeDate=await handleChat({channel,messages:[{role:'user',content:originalClocks},{role:'user',content:change}]});
       assert(!relativeDate.enquiry?.complete,`${channel} must not quote an unresolved relative date change: ${change}`);
-      assert(!stockQueries.some(query=>query.name==='availability.forCart'||query.name==='availability.forListing'),`${channel} must not check an invented or stale date: ${change}`);
+      assert(!stockQueries.some(query=>['availability.forCart','availability.forCartLines','availability.forListing'].includes(query.name)),`${channel} must not check an invented or stale date: ${change}`);
     }
     for (const change of ["Pickup half an hour later.", "Can I move pickup an hour later?", "Actually pickup two hours earlier.", "I need pickup to be later.", "Return earlier please.", "Can we change the times?", "Can I move pickup back by an hour?", "Change pickup to around lunchtime.", "Pickup after lunch please.", "Return in the morning instead.", "Can I return that in the evening?", "Make it later please.", "Those times no longer work."]) {
       stockQueries.length = 0;
@@ -734,7 +772,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     const resolvedClock = await handleChat({ channel, messages: [{ role: "user", content: originalClocks }, { role: "user", content: "No, 11am not 10am." }] });
     assert.equal(resolvedClock.enquiry.pickupTime, "11:00", `${channel} checks the corrected pickup`);
     assert.equal(resolvedClock.enquiry.returnTime, "18:00", `${channel} retains the agreed return, not the rejected pickup`);
-    assert(stockQueries.some(query => query.name === "availability.forCart" && query.args.items.some(item => item.pickupTime === "11:00" && item.returnTime === "18:00")), `${channel} must check stock for the corrected window`);
+    assert(stockQueries.some(query => ["availability.forCart", "availability.forCartLines"].includes(query.name) && query.args.items.some(item => item.pickupTime === "11:00" && item.returnTime === "18:00")), `${channel} must check stock for the corrected window`);
     const pendingClockThread = [{ role: "user", content: equalClockOriginal }, { role: "user", content: "No, 11am not 10am." }, { role: "user", content: "Return at 6pm." }];
     const unresolvedEndpoint = await handleChat({ channel, messages: pendingClockThread });
     assert.equal(unresolvedEndpoint.enquiry.complete, false, `${channel} cannot book after only the other endpoint was clarified`);
@@ -746,7 +784,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     const resolvedEndpoint = await handleChat({ channel, messages: [...pendingClockThread, { role: "user", content: "Pickup at 11am." }] });
     assert.equal(resolvedEndpoint.enquiry.pickupTime, "11:00");
     assert.equal(resolvedEndpoint.enquiry.returnTime, "18:00");
-    assert(stockQueries.some(query => query.name === "availability.forCart" && query.args.items.some(item => item.pickupTime === "11:00" && item.returnTime === "18:00")), `${channel} stock check uses both clarified endpoints`);
+    assert(stockQueries.some(query => ["availability.forCart", "availability.forCartLines"].includes(query.name) && query.args.items.some(item => item.pickupTime === "11:00" && item.returnTime === "18:00")), `${channel} stock check uses both clarified endpoints`);
     const rejectedModel = await handleChat({ channel, messages: [
       { role: "user", content: "Please quote an FX3 for 3 November 2026." },
       { role: "assistant", content: "What times would you like?" },
@@ -857,9 +895,15 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     }
     for (const question of ["Am I verified?", "Did I pass?", "Am I approved?", "Is everything approved?", "When will I be verified?", "Why am I being asked to verify again?", "Why is this not confirmed yet?", "Can I collect before verifying?", "Can I pick up before verification?", "Can I collect without completing verification?"]) {
       facts = '';
-      await handleChat({channel, token:channel === 'chat' ? 'synthetic-renter' : undefined, messages:[rentalPriceThread[0], {role:'assistant',content:'Your rental is awaiting verification.'}, {role:'user',content:question}]}, trustedReview);
-      assert.match(facts, /Signed-in renter's rental record 1:.*Sony FX3 camera/, `${channel} uses the selected rental for the verification follow-up: ${question}`);
-      assert.match(facts, /Photo ID: passed.*Proof of address: under review/i, `${channel} receives the recorded check states and must not invent approval`);
+      const response = await handleChat({channel, token:channel === 'chat' ? 'synthetic-renter' : undefined, messages:[rentalPriceThread[0], {role:'assistant',content:'Your rental is awaiting verification.'}, {role:'user',content:question}]}, trustedReview);
+      if (channel === "email" && question === "Am I verified?") {
+        assert.equal(facts, "", `${channel} answers this direct status question from the rental record`);
+        assert.match(response.reply, /verification is recorded as needing review/i);
+        assert.match(response.reply, /Photo ID: passed.*Proof of address: under review/i);
+      } else {
+        assert.match(facts, /Signed-in renter's rental record 1:.*Sony FX3 camera/, `${channel} uses the selected rental for the verification follow-up: ${question}`);
+        assert.match(facts, /Photo ID: passed.*Proof of address: under review/i, `${channel} receives the recorded check states and must not invent approval`);
+      }
     }
     for (const question of ["What do I owe?", "How much is left to pay?", "Have I been charged?", "How much was I charged?"]) {
       facts = '';
@@ -952,6 +996,21 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
   const { verificationRecovery } = load("shared/gafferVerificationGuidance.ts");
   assert.equal(emailReview.reply, verificationRecovery(verificationMessage, { status: "manual_review", source: "didit", checks: trustedReview.booking.verificationChecks, expired: false }),
     "trusted rental email and rental chat share the same provider-safe review guidance");
+  const rejectedVerification = { ...trustedReview, booking: { ...trustedReview.booking, idVerifyStatus:"rejected",
+    verificationRetryAvailable:false, verificationFailureReason:"Didit cannot offer another attempt for this decision. Message our team in your rental conversation for help." } };
+  const rejectedEmail = await handleChat({ channel:"email",messages:[{role:"user",content:"Why did Didit decline my verification?"}] }, rejectedVerification);
+  assert.match(rejectedEmail.reply,/cannot offer another attempt.*message the team/i);
+  assert.doesNotMatch(rejectedEmail.reply,/open verification|see the current options|try again/i);
+  assert(rejectedEmail.reply.includes(`[Message the team about this rental](https://dbcinemarentals.com/account?rental=${rejectedVerification.booking._id}#chat)`));
+  const retriableVerification = { ...rejectedVerification, booking:{...rejectedVerification.booking,verificationRetryAvailable:true,verificationFailureReason:"Use a current photo ID."} };
+  const retriableEmail = await handleChat({ channel:"email",messages:[{role:"user",content:"Why did Didit decline my verification?"}] }, retriableVerification);
+  assert(retriableEmail.reply.includes(`[Open this rental's verification page](https://dbcinemarentals.com/account/verification/${retriableVerification.booking._id})`));
+  const expiredCutoffEmail = await handleChat({ channel:"email", messages:[{role:"user",content:"My Didit link expired, can I restart?"}] }, {
+    ...trustedReview, booking:{...trustedReview.booking, idVerifyStatus:"required", verificationWindowClosed:true}
+  });
+  assert.match(expiredCutoffEmail.reply, /online verification.*closed.*message the team/i);
+  assert.doesNotMatch(expiredCutoffEmail.reply, /restart|verify again|\/account\/verification\//i);
+  assert(expiredCutoffEmail.reply.includes(`[Message the team about this rental](https://dbcinemarentals.com/account?rental=${trustedReview.booking._id}#chat)`));
   const followUpReview = await handleChat({ channel: "email", messages: [{ role: "user", content: verificationMessage }, { role: "assistant", content: "Please open verification and uploads." }, { role: "user", content: "The button is still missing." }] }, trustedReview);
   assert.match(followUpReview.reply, /recorded as needing review/i, "a follow-up to the verified email's own rental keeps provider-safe guidance");
   const incidentalTeamMessage = "The team asked me to retry, but my Didit upload is stuck";
@@ -976,6 +1035,13 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
   trustedReview.booking.verificationPickupIssue = "expires";
   const emailPickupExpiry = await handleChat({ channel: "email", messages: [{ role: "user", content: verificationMessage }] }, trustedReview);
   assert.match(emailPickupExpiry.reply, /expires before pickup.*verify again/i, "email must explain renewal needed before pickup");
+  assert.match(emailPickupExpiry.reply, /Open this rental's verification page/, "a scoped expiry reply provides the authenticated recovery link");
+  trustedReview.booking.idVerifyStatus = "required";
+  trustedReview.booking.verificationPickupIssue = null;
+  const invalidLinkEmail = await handleChat({ channel:"email", messages:[{role:"user",content:"My Didit link says it is invalid"}] },trustedReview);
+  assert.match(invalidLinkEmail.reply,/restart there if prompted/i);
+  assert.match(invalidLinkEmail.reply,/Open this rental's verification page/);
+  trustedReview.booking.idVerifyStatus = "verified";
   trustedReview.booking.verificationPickupIssue = "unknown";
   const emailPickupUnknown = await handleChat({ channel: "email", messages: [{ role: "user", content: verificationMessage }] }, trustedReview);
   assert.match(emailPickupUnknown.reply, /can't confirm the pickup time/i, "email must not assume an unknown pickup is covered");
@@ -1012,16 +1078,14 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
   assert(result.email.startsWith("Hi there,\n\n"), "email replies should start like a concise personal note");
   assert(!result.email.endsWith("DB Cinema Rentals Team"), "the quote formatter leaves the shared sign-off to the mail sender");
   const sameDayEmail = await run(1, {
-    start: "2026-11-01", end: "2026-11-01", pickupTime: "10:00", returnTime: "18:00",
+    start: "2026-11-01", end: "2026-11-01", pickupTime: "14:00", returnTime: "18:00",
     requests: [{ subject: "Rode Mic Pro", itemType: "wireless-mic", quantity: 1 }],
-  }, "Please quote one Rode Mic Pro kit for 1 November 2026, pickup at 10am and return at 6pm.");
+  }, "Please quote one Rode Mic Pro kit for 1 November 2026, pickup at 2pm and return at 6pm.");
   assert.equal(sameDayEmail.enquiry.sameDayFee, 2.4, "the email planner applies the exact 10% same-day fee");
   assert.match(sameDayEmail.email, /£24\.00 equipment \+ £2\.40 same-day fee = £26\.40/, "the customer email itemizes the exact fee and total");
   const deliveredHtml = brandedEmailHtml(`<html><body>${result.email}</body></html>`);
-  assert(deliveredHtml.includes('data-dbc-email-footer="true"'));
-  assert(deliveredHtml.includes("The DB Cinema Rentals Team"));
-  assert(deliveredHtml.includes('href="https://dbcinemarentals.com"'));
-  assert.equal((deliveredHtml.match(/data-dbc-email-footer/g) || []).length, 1, "shared branding should appear exactly once");
+  assert.equal(deliveredHtml, `<html><body>${result.email}</body></html>`, "business email branding preserves the prepared body without appending a duplicate footer");
+  assert.doesNotMatch(deliveredHtml, /data-dbc-email-footer|The DB Cinema Rentals Team/i, "the application does not append another signature/footer");
   assert(!result.email.includes("deposit"), "the rental quote must stay focused on gear hire");
   assert(result.email.includes("[Rode Mic Pro Kit](https://dbcinemarentals.com/gear/"), "equipment links should have readable labels");
   assert(facts.includes("RENTAL ENQUIRY EVIDENCE:"));
@@ -2439,6 +2503,18 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
   assert(!result.email.includes("Multi-day rates per unit"));
   assert(!result.email.endsWith("DB Cinema Rentals Team"), "the common mail sender adds the team sign-off after formatting");
   const bodyQuantity = camera.quantityOwned, alternateBodyQuantity = a7BodyPool.quantityOwned;
+  camera.quantityOwned = 1;
+  for (const channel of ["chat", "email"]) {
+    result = await run(2, {
+      subject: "FX3", itemTypes: ["camera"], start: "2026-11-03", end: "2026-11-03",
+      requests: [{ subject: "FX3 camera body", itemType: "camera", quantity: 2 }],
+    }, "Please quote two Sony FX3 camera bodies only, no accessories, for 3 November 2026. Pickup at 10:00 and return at 18:00.", channel);
+    assert.equal(result.enquiry.requests[0].fulfilled, 1, `${channel} must retain the exact body already found when it examines a different package for the second`);
+    assert.equal(result.enquiry.requests[0].lines[0].listingId, cameraListing._id);
+    assert.equal(result.enquiry.requests[0].configurationConflict?.slug, liveBodyQuote.slug, `${channel} identifies the distinct package for the remaining body`);
+    assert.match(channel === "chat" ? result.reply : result.email, /1 of (?:the )?2 requested/i, `${channel} must explain the partial supply before asking about the different package`);
+    assert.equal(result.enquiry.complete, false);
+  }
   camera.quantityOwned = 0; a7BodyPool.quantityOwned = 0;
   result = await run(1, {
     subject: "FX3", itemTypes: ["camera"], start: "2026-11-03", end: "2026-11-03",
@@ -2681,12 +2757,16 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     const longerUnrestricted = await handleChat({ messages: [
       { role: "user", content: "Please quote one FX3 body for 3 November 2026, 10am to 6pm. Alternatives are welcome." },
     ], channel });
+    stockQueries = [];
     const longerAlternative = await handleChat({ messages: [
       { role: "user", content: "Please quote one FX3 body for 3 November 2026, 10am to 6pm. Alternatives are welcome under £40 for the whole rental." },
     ], channel });
     assert.equal(longerAlternative.enquiry?.requests[0].minimumRentalOffer?.listingId, affordableAlternative._id, `${channel} checks the longer alternative against full-period pricing and stock: ${JSON.stringify({ longerAlternative, longerUnrestricted })}`);
     assert.equal(longerAlternative.enquiry.requests[0].minimumRentalOffer.availability, "available");
     assert.equal(longerAlternative.enquiry.requests[0].minimumRentalOffer.total, 36);
+    assert(stockQueries.some(({name,args}) => name === "availability.forCart" && args.items.some(item =>
+      item.listingId === affordableAlternative._id && item.end > item.start
+    )), `${channel} checks the extended alternative against combined stock before offering it`);
     assert.match(longerAlternative.reply, /2-day minimum/);
     const minimumBudgetText = "Please quote one FX3 body for 3 November 2026, 10am to 6pm. Alternatives are welcome under £40 for the whole rental.";
     const minimumEmail = formatGafferEmailReply(longerAlternative.reply, longerAlternative.cards, longerAlternative.enquiry, undefined, undefined, undefined, minimumBudgetText, true, [{ role: "user", content: minimumBudgetText }]);
@@ -2981,13 +3061,19 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
   assert.equal(finalReadFailures, 0, "one transient failure in the authoritative shared-window check is retried");
   assert.equal(result.enquiry.complete, true, "a successful retry confirms the exact mixed-brand quantity");
   assert.equal(result.enquiry.requests[0].fulfilled, 4);
+  intent = {intent:"availability",subject:"Rode Mic Pro",itemTypes:["wireless-mic"],cameraModel:"",pricePref:"any",start:"2030-11-20",end:"2030-11-23",pickupTime:"10:00",returnTime:"10:00",requests:[{subject:"Rode Mic Pro",itemType:"wireless-mic",quantity:1}]};
+  const oldSameListing = {listingId:a._id,title:a.title,start:"2030-11-17",end:"2030-11-18",pickupTime:"10:00",returnTime:"18:00",qty:3};
+  const distinctPeriod = await handleChat({channel:"chat",cart:[oldSameListing],messages:[{role:"user",content:"Quote one Rode Mic Pro, 20 November 2030 at 10am to 23 November 2030 at 10am."}]});
+  assert.equal(distinctPeriod.enquiry?.requests[0].fulfilled,1,"A different unavailable period of the same listing cannot erase a checked proposal");
+  assert(distinctPeriod.enquiry?.requests[0].lines.some(line=>line.listingId===a._id));
   finalRace = true;
   result = await run();
   assert.equal(result.enquiry.stockVerified, false, "the final combined snapshot catches a booking arriving during planning");
   assert.equal(result.enquiry.total, null);
   assert.equal(result.enquiry.requests[0].fulfilled, 2, "the final check keeps the two alternative kits that still pass");
   assert(result.enquiry.requests[0].lines.every(x => x.listingId !== a._id), "the raced-out Rode set is removed from the confirmed proposal");
-  assert(result.cards.some(x => x.item.listingId === a._id && x.item.available === null));
+  assert(result.cards.some(x => x.item.listingId === a._id && x.item.available === false && x.item.availableUnits === 0),
+    "An explicit conflict in the final stock snapshot is different from an unavailable stock service");
   assert(result.email.includes("final stock check"));
   assert(result.email.includes("2 of the 4 requested Rode Mic Pro"), "the final check's exact surviving quantity must be stated");
   assert(!result.email.includes("Full requested quantity covered"));
@@ -3017,6 +3103,21 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
   assert(mixedReply.includes("I can supply 1 × FX3."), "email must preserve the verified camera quantity");
   assert(mixedReply.includes("couldn't verify stock for 1 × Rode Wireless Mic Pro"), "email must name the item whose stock check failed");
   assert(mixedReply.includes("Confirmed gear hire: £47"), "partial verified quotes must price only confirmed gear");
+  assert.match(mixedReply, /recheck the same rental times/i, "a stock lookup failure must preserve the customer's requested dates and times");
+  assert.match(mixedReply, /20 November 2030, with pickup at 10:00 and return at 18:00/i, "the email repeats the existing window so the renter can confirm it without re-entering it");
+  assert.doesNotMatch(mixedReply, /try a different time/i, "a stock lookup failure does not establish a timing conflict");
+  stockFailure = false;
+  const retrySameTimes = await handleChat({ channel: "email", messages: [
+    { role: "user", content: "Can I rent a Rode Mic Pro from 20 to 23 November 2030, pickup 10am and return 10am?" },
+    { role: "assistant", content: "I couldn't verify stock for the Rode Mic Pro. Reply if you'd like me to recheck the same rental times." },
+    { role: "user", content: "Yes, please recheck the same rental times." },
+  ] });
+  assert(retrySameTimes.enquiry?.stockVerified, "a reply asking to recheck must invoke the restored live-stock path");
+  assert.deepEqual(
+    [retrySameTimes.enquiry.start, retrySameTimes.enquiry.end, retrySameTimes.enquiry.pickupTime, retrySameTimes.enquiry.returnTime],
+    ["2030-11-20", "2030-11-23", "10:00", "10:00"],
+    "a stock retry preserves the earlier dates and times",
+  );
   const reviewNote = formatGafferEmailReply("", [], {
     start: "2030-11-20", end: "2030-11-20", pickupTime: "10:00", returnTime: "18:00", estimated: false, timed: true,
     days: 1, stockVerified: true, requirementsComplete: true, complete: true, total: 22,

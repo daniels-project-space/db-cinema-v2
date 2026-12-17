@@ -5,7 +5,6 @@ import { cartReplacementSnapshot } from "./cartReplacementSet";
 export const CHECKOUT_ACCESSORY_OFFER = "checkout-accessory-v1";
 export const CHECKOUT_ACCESSORY_OFFER_LIMIT = 3;
 export const CHECKOUT_ACCESSORY_MINIMUM_BASKET = 150;
-export const CHECKOUT_ACCESSORY_MAXIMUM_BASKET = 400;
 
 const OFFERABLE_TYPES = new Set(["accessory", "gimbal", "tripod", "slider", "nd-filter"]);
 
@@ -20,9 +19,8 @@ export type CheckoutAccessoryListing = RecommendationItem & {
 };
 
 export function checkoutAccessoryPercent(basketValue: number): number | null {
-  if (!Number.isFinite(basketValue) || basketValue < CHECKOUT_ACCESSORY_MINIMUM_BASKET ||
-      !Number.isSafeInteger(Math.round(basketValue * 100))) return null;
   const basketPence = Math.round(basketValue * 100);
+  if (!Number.isSafeInteger(basketPence) || basketPence < CHECKOUT_ACCESSORY_MINIMUM_BASKET * 100) return null;
   if (basketPence >= 35_000) return 50;
   if (basketPence >= 25_000) return 40;
   return 30;
@@ -99,10 +97,11 @@ export function checkoutAccessoryAlreadySupplied(
 
 export function checkoutAccessoryTotals(originalTotal: number, percent: number) {
   if (!Number.isSafeInteger(Math.round(originalTotal * 100)) || originalTotal < 0 ||
-      !Number.isSafeInteger(percent) || percent < 30 || percent > 50)
+      ![30, 40, 50].includes(percent))
     throw new Error("Invalid checkout accessory offer.");
   const originalPence = Math.round(originalTotal * 100);
-  const savingPence = Math.min(originalPence, Math.round(originalPence * percent / 100));
+  const wholeHundreds = Math.floor(originalPence / 100);
+  const savingPence = wholeHundreds * percent + Math.round((originalPence % 100) * percent / 100);
   return { originalTotal: originalPence / 100, saving: savingPence / 100, total: (originalPence - savingPence) / 100 };
 }
 

@@ -1,3 +1,4 @@
+import { projectItemHandover } from "./lib/projectItemHandover";
 /**
  * Read-only feed of the storefront's OWN bookings for the upstream Rental
  * Manager (RMv2) to ingest as a "DB Cinema Web" profile (2026-06-25).
@@ -26,9 +27,10 @@ import { bookingStockLines } from "../shared/rentalWindow";
 import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { bookingRentalCashLedger, bookingRentalRevenueBreakdown } from "./lib/rentalRevenue";
 import { rentalCashTiming } from "./lib/rentalCashTiming";
-import { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./lib/pickupLocation";
 import { listingRentalImages } from "./lib/catalogImages";
 import { bookingVerificationProvenance, checkoutLocalStockNeedsReview, isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid, renterRentalActionReady } from "../shared/renterRentalActionGate";
+import { bookingClaimItems } from "./lib/bookingStockClaim";
 import { assertRentalAllocation } from "./lib/rentalAllocation";
 import { readAgreementSnapshot } from "../shared/rentalAgreement";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
@@ -60,8 +62,14 @@ export function mapBookingForSync(
   damageCases?: Doc<"rental_damage_cases">[],
   verificationReadiness?: {archiveReady: boolean; sourceReady?: boolean; requiresDroneLicence: boolean; droneLicenceStatus?: string; accountId: string | null; sessionId: string | null},
 ) {
+  // The Rental Manager calendar shows each line as a separate rental row.
+  // A listing can have multiple rows when its dates were split or extended;
+  // keep each row's artwork with it so every rental row retains its listing
+  // context.
   const lineItems = (b.lineItems ?? []).map((li) => {
     const listing = listingById.get(String(li.listingId));
+    const listingId = String(li.listingId);
+    const listingImage = listingRentalImages(listing)[0];
     const unitsOut: Array<{ hyggloProductId: number; qty: number }> = [];
     {
       for (const comp of li.physicalAllocation?.components ?? listing?.components ?? []) {
@@ -94,10 +102,7 @@ export function mapBookingForSync(
       listingId: String(li.listingId),
       title: substitutionLabel ? `${li.title} · ${substitutionLabel}` : li.title,
       qty: li.qty ?? 1,
-      imageUrl: (() => {
-        const image = listingRentalImages(listing)[0];
-        return image ? new URL(image, "https://dbcinemarentals.com").href : null;
-      })(),
+      imageUrl: listingImage ? new URL(listingImage, "https://dbcinemarentals.com").href : null,
       start: li.start,
       end: li.end,
       pickupTime:li.pickupTime===undefined?b.pickupTime??null:li.pickupTime,
@@ -121,10 +126,25 @@ export function mapBookingForSync(
     verificationReadiness.archiveReady === true &&
     (!verificationReadiness.requiresDroneLicence || verificationReadiness.droneLicenceStatus === "approved");
 
+  const returnAt = b.actualReturnedAt;
+  const returnEstimate = b.returnDecision?.returnTimeEstimate;
+  const returnReceipt = b.status === "returned" && typeof returnAt === "number" &&
+    Number.isSafeInteger(returnAt) && returnAt > 0 && returnAt <= Date.now() + 60_000 &&
+    b.returnDecision?.actualReturnedAt === returnAt &&
+    (b.pickedUpAt === undefined || b.pickedUpAt <= returnAt) &&
+    (!returnEstimate || returnEstimate.source === "scheduled_return" && returnEstimate.scheduledAt === returnAt)
+    ? { version: 1 as const, at: returnAt, source: returnEstimate ? "scheduled_estimate" as const : "actual" as const }
+    : undefined;
+
   return {
     id: String(b._id),
     revision: b.rmv2Revision ?? 0,
     status: b.status,
+    ...(returnReceipt ? { returnReceipt } : {}),
+    ...(b.status === "no_handover_closed" && b.noHandoverClosureFence?.releasedAt && b.noHandoverClosureFence.evidence
+      ? { noHandoverReceipt: { closureId: b.noHandoverClosureFence.decisionId, mirrorId: b.noHandoverClosureFence.evidence.managerMirrorId,
+        allocationFingerprint: b.noHandoverClosureFence.evidence.allocationFingerprint } }
+      : {}),
     // This timestamp is written only after the server verifies Stripe's
     // completed Checkout Session; Manager uses it with the Didit status to
     // distinguish a paid verification hold from an unpaid basket marker.
@@ -154,9 +174,12 @@ export function mapBookingForSync(
       requiresDroneLicence: verificationReadiness?.requiresDroneLicence ?? true,
       droneLicenceStatus: verificationReadiness?.droneLicenceStatus ?? b.droneLicenceStatus ?? "required",
       documentsApproved,
-      approved: documentsApproved && renterRentalActionReady(b) && securityReady(b) &&
+      // This projection supplies the evidence Manager needs to convert the
+      // claim. Customer handover stays gated until the returned receipt.
+      approved: documentsApproved && renterRentalActionReady({ ...b, checkoutSubstitutionStockPending: undefined }) && securityReady(b) &&
         (!(b.depositHoldAmount ?? 0) || (b.depositHoldExpiresAt ?? 0) > Date.now()),
     },
+    ...(b.checkoutSubstitutionStockPending ? { checkoutSubstitutionStockPending: true } : {}),
     customerName: cust?.name ?? b.guestName ?? null,
     customerEmail: cust?.email ?? b.guestEmail ?? null,
     fulfilment: b.fulfilment,
@@ -232,7 +255,7 @@ export const forRmv2Sync = query({
     }
 
     const rows = await ctx.db.query("bookings").order("desc").take(1000);
-    const paid = rows.filter((b) => !b.activeDateStockTransferId && (PAID_STATUSES.has(b.status) || isPaidPendingVerificationBooking(b)));
+    const paid = rows.filter((b) => !b.activeDateStockTransferId && (PAID_STATUSES.has(b.status) || isPaidPendingVerificationBooking(b) || b.status === "no_handover_closed"));
 
     const bookings = await Promise.all(paid.map(b => loadBookingProjection(ctx, b)));
 
@@ -252,10 +275,15 @@ export const forRmv2Sync = query({
  * so a push costs a handful of reads instead of a full-catalogue scan.
  */
 export const forRmv2SyncOne = internalQuery({
-  args: { bookingId: v.id("bookings") },
-  handler: async (ctx, { bookingId }) => {
+  args: { bookingId: v.id("bookings"), deliveryLease: v.optional(v.object({ revision: v.number(), generation: v.number() })) },
+  handler: async (ctx, { bookingId, deliveryLease }) => {
     const b = await ctx.db.get(bookingId);
     if (!b || b.activeDateStockTransferId || checkoutLocalStockNeedsReview(b)) return null;
+    if (deliveryLease && (
+      b.rmv2Revision !== deliveryLease.revision || b.rmv2SyncLeaseGeneration !== deliveryLease.generation ||
+      b.rmv2SyncStatus !== "pending" || b.rmv2DeliveredRevision === deliveryLease.revision ||
+      (b.rmv2SyncLeaseUntil ?? 0) <= Date.now()
+    )) return null;
     const projection = await loadBookingProjection(ctx, b);
     return paidPendingVerificationTimestampInvalid(b) ? {...projection, paidPendingTimestampInvalid:true} : projection;
   },
@@ -274,7 +302,7 @@ export async function buildDateStockTransferBookingProjection(ctx: any, booking:
   return loadBookingProjection(ctx, { ...booking, lineItems, rmv2Revision: revision }, rows as any);
 }
 
-async function loadBookingProjection(ctx: any, b: Doc<"bookings">, reservationOverride?: Doc<"reservations">[]) {
+export async function loadBookingProjection(ctx: any, b: Doc<"bookings">, reservationOverride?: Doc<"reservations">[]) {
     const listingById = new Map<string, Doc<"listings">>();
     const unitById = new Map<string, Doc<"inventory_units">>();
     for (const li of b.lineItems ?? []) {
@@ -308,14 +336,38 @@ async function loadBookingProjection(ctx: any, b: Doc<"bookings">, reservationOv
       const unit = await ctx.db.get(record.inventoryUnitId);
       if (unit) unitById.set(String(unit._id), unit);
     }
-    const booking=await withRentalRevenueProjection(ctx,b,mapBookingForSync(b, listingById, unitById, custById, reservations, damageCases, await verificationReadiness(ctx,b)), reservationOverride === undefined);
+    const itemHandover = await projectItemHandover(ctx, b);
+    const booking=await withRentalRevenueProjection(ctx,b,{
+      ...mapBookingForSync(b, listingById, unitById, custById, reservations, damageCases, await verificationReadiness(ctx,b)),
+      ...(itemHandover ? { itemHandover } : {}),
+    }, reservationOverride === undefined);
     const signed = readAgreementSnapshot(b.agreementSnapshot);
     const substituted = [...(b.lineItems ?? []), ...(signed?.particulars?.lineItems ?? [])].some((line: any) => !!line.physicalAllocation?.substitution);
-    if (substituted && (b.status === "confirmed" || b.status === "active" || isPaidPendingVerificationBooking(b))) {
+    const pending = isPaidPendingVerificationBooking(b);
+    if (substituted && (b.status === "confirmed" || b.status === "active" || pending)) {
       const rows = reservations.filter((row: any) => row.source === "site" && !row.extensionRequestId && !row.externalRef &&
         (["confirmed", "active"].includes(row.status) || isPaidPendingVerificationBooking(b) && row.status === "hold"));
+      const currentUnits = new Set(rows.map(row => String(row.inventoryUnitId)));
+      const managerStockUnits = await Promise.all((b.replacementManagerStockUnits ?? [])
+        .filter(original => currentUnits.has(String(original.inventoryUnitId)))
+        .map(async original => {
+          const current = unitById.get(String(original.inventoryUnitId));
+          const evidenceLimit = 64;
+          const matches = await ctx.db.query("inventory_units").withIndex("by_rmv2ItemId", (q: any) => q.eq("rmv2ItemId", original.rmv2ItemId)).take(evidenceLimit + 1);
+          const matchingInventoryUnitIds = matches.slice(0, evidenceLimit).map((match: Doc<"inventory_units">) => String(match._id)).sort();
+          return {
+            ...original,
+            observedManagerItemId: current?.rmv2ItemId ?? null,
+            matchingInventoryUnitIds,
+            matchLimitExceeded: matches.length > evidenceLimit,
+          };
+        }));
       try {
         await assertRentalAllocation(ctx, b, rows.map((row: any) => row.status === "hold" ? { ...row, status: "confirmed" } : row));
+        if (pending && b.replacementManagerStockFingerprint) await bookingClaimItems(ctx, b);
+        if (managerStockUnits.some(unit => unit.observedManagerItemId !== unit.rmv2ItemId ||
+            unit.matchLimitExceeded || unit.matchingInventoryUnitIds.length !== 1 || unit.matchingInventoryUnitIds[0] !== String(unit.inventoryUnitId)))
+          throw Error("A reserved replacement kit's Manager stock mapping changed.");
       } catch {
         const canonical = (value: any): any => Array.isArray(value) ? value.map(canonical) :
           value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
@@ -324,6 +376,7 @@ async function loadBookingProjection(ctx: any, b: Doc<"bookings">, reservationOv
           status: b.status, agreementSnapshot: b.agreementSnapshot ?? null, lineItems: b.lineItems ?? [],
           checkoutPaidAt: b.checkoutPaidAt ?? null, paymentIntentId: b.stripePaymentIntentId ?? null,
           checkoutSessionId: b.stripeCheckoutSessionId ?? null,
+          managerStockUnits,
           reservations: reservations.map((row: any) => JSON.stringify(canonical(row))).sort(),
         }));
         const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(evidence));
@@ -354,9 +407,15 @@ async function loadBookingProjection(ctx: any, b: Doc<"bookings">, reservationOv
       }
     }
     if(!swapAuthorityAvailable() || process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL!=="true")return booking;
-    if(b.status==="pending_verification")return booking;
+    // Terminal revisions retire inventory through releaseBooking. An older
+    // conversion receipt must not make the Manager reject that release.
+    if(b.status==="pending_verification" || b.status === "cancelled" || b.status === "returned")return booking;
     const initial=await ctx.db.query("booking_stock_claims").withIndex("by_booking",(q:any)=>q.eq("bookingId",b._id)).unique();
     if(initial?.state==="applied"&&!initial.acknowledgedAt){
+      // Manager displays the booking as pending review until its archived
+      // documents are approved. Keep the claim held until that revision can
+      // actually convert it. Archive approval queues a new sync revision.
+      if (booking.status === "confirmed" && !booking.verification.documentsApproved) return booking;
       if(!initial.windows?.length||!initial.bookingRevision||!initial.appliedAt||!initial.managerRequestId||!initial.fingerprint)throw Error("The booking stock application receipt needs reconciliation.");
       const physical=booking.physicalReservations??[];
       const saved=initial.windows.map((window:any)=>JSON.stringify([String(window.reservationId),String(window.inventoryUnitId),window.managerItemId,window.start,window.end,window.quantity,window.endExclusive,window.turnaroundBufferMinutes])).sort();
@@ -380,7 +439,8 @@ async function loadBookingProjection(ctx: any, b: Doc<"bookings">, reservationOv
 
 async function withRentalRevenueProjection(ctx: any, booking: Doc<"bookings">, projection: any, includeCashTiming: boolean) {
   const hasSettledCheckout = booking.checkoutPaymentStatus === "paid" || booking.checkoutPaymentStatus === "no_payment_required";
-  if (!PAID_STATUSES.has(booking.status) && !isPaidPendingVerificationBooking(booking) && !hasSettledCheckout) return projection;
+  if (!PAID_STATUSES.has(booking.status) && !isPaidPendingVerificationBooking(booking) &&
+      booking.status !== "no_handover_closed" && !hasSettledCheckout) return projection;
   const ledger = includeCashTiming ? await bookingRentalCashLedger(ctx, booking).catch(() => null) : null;
   const breakdown = ledger?.complete ? ledger :
     await bookingRentalRevenueBreakdown(ctx, booking).catch(() => ({ complete: false as const }));

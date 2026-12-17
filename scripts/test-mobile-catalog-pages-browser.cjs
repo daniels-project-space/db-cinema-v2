@@ -23,13 +23,15 @@ const aliases = new Map([
   ["@/components/booking/RentalContentsList", `export function RentalContentsList(){return null}`],
   ["@/components/Recommendations", `export function Recommendations(){return null}`],
   ["@/components/booking/Calendar", `export function addDaysIso(value){const date=new Date(value+"T00:00:00Z");date.setUTCDate(date.getUTCDate()+1);return date.toISOString().slice(0,10)} export function daysInclusive(start,end){return start&&end?Math.floor((Date.parse(end)-Date.parse(start))/86400000)+1:0} export function Calendar(){return null}`],
-  ["@/lib/dateSelection", `export function pickRentalDates(start,end,iso){return !start||end?{start:iso,end:null}:{start,end:iso}}`],
+  ["@/lib/dateSelection", `export { pickRentalDates, withinRentalDateSpan } from "./src/lib/dateSelection.ts";`],
   ["@/lib/session", `export function getSessionId(){return "synthetic-catalog-visual-audit"}`],
   ["@/lib/pricing", `export { quote } from "./shared/rentalPricing.ts"; export function money(value){return Number(value).toFixed(2)}export function formatRate(value){const rounded=Math.round(value*100)/100;return new Intl.NumberFormat('en-GB',{minimumFractionDigits:0,maximumFractionDigits:2}).format(rounded)} export function formatGbp(value){return new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'}).format(value)}`],
   ["@/lib/pageMetadata", `export function publicPageMetadata(){return {}}`],
   ["@/lib/currentLegalVersion", `export async function currentLegalVersion(){return "2026-11-v31"}`],
+  ["@/components/GafferCall", `export function GafferCall({label}){return <button type="button" className="btn-primary min-h-11">{label}</button>}`],
   ["@/lib/site", `export const HOURS_WINDOWS=[{opens:"10:00",closes:"13:00"},{opens:"16:00",closes:"20:00"}]`],
-  ["convex/react", `export function useQuery(reference){const key=String(reference);return key==="catalog.getListingBySlug"?window.__listing:key==="reviews.stats"?{average:"4.9",count:128}:undefined} export function useMutation(){return async()=>null} export function useConvex(){return {query:async()=>[]}}`],
+  ["convex/react", `export function useQuery(reference){const key=String(reference);return key==="catalog.getListingBySlug"?window.__listing:key==="reviews.stats"?{average:"4.9",count:128}:undefined} export function useQueries(requests){return Object.fromEntries(Object.entries(requests).map(([key,{query}])=>[key,useQuery(query)]))} export function useMutation(){return async()=>null} export function useConvex(){return {query:async()=>[]}}`],
+  ["convex/server", `export const getFunctionName=reference=>String(reference);`],
   ["@cvx/_generated/api", `export const api=new Proxy({}, {get:(_,namespace)=>new Proxy({}, {get:(_,name)=>String(namespace)+"."+String(name)})})`],
 ]);
 
@@ -67,7 +69,7 @@ async function main() {
     response.setHeader("content-type", "text/html");
     response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:#eee}</style></head><body><div id="root"></div><script>window.__listing=${JSON.stringify({
       _id: "synthetic-arri-alexa-mini-lf", slug: "arri-alexa-mini-lf", title: "ARRI Alexa Mini LF cinema camera with production accessories", category: "Cameras", itemType: "camera", isPackage: false, heroImage: "/arri-deconstruct-poster.jpg", imageSources: ["/images/home/maintained-cinema-gear-20261028.webp"], gallery: ["/arri-deconstruct-poster.jpg", "/images/home/maintained-cinema-gear-20261028.webp"], description: "Professional cinema camera for hire in London.", pricing: { daily: 240, day3: 210, day7: 180 }, depositAmount: 100, minimumRentalDays: 1, quietDeal: null, displayOnly: false, bookable: true, unavailableDates: [], demandScore: 65, knowledge: { features: ["Large-format 4.5K sensor", "Production-ready camera body"], bestFor: ["narrative", "commercial"], tips: ["Bring compatible media and power."], limits: [] },
-    })};if(new URLSearchParams(location.search).has('marketing'))Object.assign(window.__listing,{marketingOnly:true,bookable:false});</script><script src="/bundle.js"></script></body></html>`);
+    })};const listingParams=new URLSearchParams(location.search);if(listingParams.has('marketing'))Object.assign(window.__listing,{marketingOnly:true,bookable:false});if(listingParams.has('unknown-bookable'))delete window.__listing.bookable;</script><script src="/bundle.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-mobile-catalog-pages-chrome-"));
@@ -81,15 +83,68 @@ async function main() {
     browser = await connect("about:blank"); await browser.cmd("Page.enable"); await browser.cmd("Runtime.enable");
     browser.on(event => { if (event.method === "Runtime.exceptionThrown" || event.method === "Log.entryAdded") console.error("BROWSER", JSON.stringify(event.params).slice(0, 900)); });
     const out = "/tmp/dbc-mobile-catalog-pages"; fs.mkdirSync(out, { recursive: true });
-    for (const pathname of ["/card", "/detail", "/how-it-works"]) {
+    if (process.env.DBC_FAQ_ACCORDION_ONLY === "1") {
+      for (const width of [320, 390, 768, 1440]) {
+        await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 640, deviceScaleFactor: 1, mobile: width < 600 });
+        await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/faq` });
+        for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('main button[aria-expanded]')`); attempt++) await wait(50);
+        const getState = () => browser.evaluate(`(()=>{
+          const buttons=[...document.querySelectorAll('main button[aria-expanded]')];
+          return buttons.slice(0,2).map(button=>{
+            const panel=document.getElementById(button.getAttribute('aria-controls'));
+            return {expanded:button.getAttribute('aria-expanded'),hidden:panel.getAttribute('aria-hidden'),inert:panel.inert,
+              buttonHeight:button.getBoundingClientRect().height,overflow:button.scrollWidth>button.clientWidth+1,id:panel.id};
+          });
+        })()`);
+        await browser.evaluate(`(()=>{const second=document.querySelectorAll('main button[aria-expanded]')[1];second.scrollIntoView({block:'center',behavior:'instant'});second.focus({preventScroll:true})})()`);
+        await browser.cmd("Input.dispatchKeyEvent", { type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r",unmodifiedText:"\r" });
+        await browser.cmd("Input.dispatchKeyEvent", { type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13 });
+        await wait(500);
+        fs.writeFileSync(path.join(out,`faq-accordion-${process.env.DBC_FAQ_CAPTURE||'after'}-${width}.png`),Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+        const state = await getState();
+        assert.deepEqual(state.map(item=>[item.expanded,item.hidden,item.inert]),[["false","true",true],["true","false",false]],"Collapsed answers are hidden from assistive technology and the new answer is exposed");
+        assert(state.every(item=>item.buttonHeight>=44&&!item.overflow)&&state[0].id!==state[1].id);
+        const support = await browser.evaluate(`(()=>{
+          const link=document.querySelector('main a[href="/account"]');
+          const bounds=link.getBoundingClientRect();
+          return {height:bounds.height,withinViewport:bounds.left>=0&&bounds.right<=innerWidth};
+        })()`);
+        assert(support.height>=44&&support.withinViewport,"Account support stays easy to tap after the FAQ");
+      }
+      console.log("PASS FAQ keyboard disclosure and accessible visibility at 320, 390, 768 and 1440 px.");
+      return;
+    }
+    if (process.env.DBC_RENTAL_GUIDE_TOUCH_ONLY === "1") {
+      for (const [width, height] of [[320, 520], [390, 740], [768, 900], [1440, 900]]) {
+        await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+        await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/how-it-works` });
+        for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('main a[href="/membership"]')`); attempt++) await wait(50);
+        const link = 'main a[href="/membership"]';
+        await browser.evaluate(`(()=>{const link=document.querySelector(${JSON.stringify(link)});link.scrollIntoView({block:'center',behavior:'instant'});link.focus({preventScroll:true})})()`);
+        await wait(700);
+        const target = await browser.evaluate(`(()=>{
+          const link=document.querySelector(${JSON.stringify(link)}),rect=link.getBoundingClientRect(),copy=link.previousElementSibling.getBoundingClientRect();
+          return {height:rect.height,width:rect.width,hit:document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)?.closest('a')===link,
+            inViewport:rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight,
+            overlaps:rect.left<copy.right&&rect.right>copy.left&&rect.top<copy.bottom&&rect.bottom>copy.top};
+        })()`);
+        fs.writeFileSync(path.join(out,`rental-guide-membership-${process.env.DBC_GUIDE_CAPTURE||'after'}-${width}.png`),Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+        assert(target.height>=44&&target.width>=44&&target.hit&&target.inViewport&&!target.overlaps,JSON.stringify(target));
+      }
+      console.log("PASS rental guide membership action remains clear and touch-sized at 320, 390, 768 and 1440 px.");
+      return;
+    }
+    for (const pathname of ["/card", "/detail", "/detail?marketing", "/how-it-works"]) {
       for (const width of [320, 390, 430, 768, 1440]) {
         const mobile = width < 768;
+        const isDetail = pathname.startsWith("/detail");
+        const isMarketingDetail = pathname.includes("marketing");
         await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: mobile ? 3 : 1, mobile });
         await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}${pathname}` });
         for (let attempt = 0; attempt < 80 && !await browser.evaluate(`document.querySelector("main")?.children.length>0`); attempt++) await wait(50);
         for (let attempt = 0; attempt < 30 && !await browser.evaluate(`(() => [...document.querySelectorAll("img")].length>0 && [...document.querySelectorAll("img")].every(image=>image.complete&&image.naturalWidth>0))()`); attempt++) await wait(50);
-        if (pathname === "/detail") await wait(900);
-        const metrics = await browser.evaluate(`(()=>{const main=document.querySelector("main"),images=[...document.querySelectorAll("img")],textNodes=[...document.querySelectorAll("h1,h2,h3,p,button")],card=document.querySelector(".gear-card"),link=card?.querySelector("a"),booking=document.querySelector("[data-testid='fixture-booking-panel']"),picture=images.find(img=>img.alt.includes("ARRI Alexa")),flowImage=images.find(img=>img.alt.includes("camera team prepares")),title=document.querySelector("h1"),steps=[...document.querySelectorAll("h2,h3")].filter(h=>/^Browse|^Pick your dates|^Book & pay securely|^Pickup or delivery/.test(h.textContent)),stepCards=[...document.querySelectorAll("[data-testid='how-it-works-step']")],stepBackgrounds=stepCards.map(item=>getComputedStyle(item.firstElementChild.firstElementChild).backgroundImage),stepPositions=stepCards.map(item=>getComputedStyle(item.firstElementChild.firstElementChild).backgroundPosition);const r=e=>{const x=e?.getBoundingClientRect();return x&&{left:x.left,right:x.right,top:x.top,bottom:x.bottom,width:x.width,height:x.height}};const pageText=main?.innerText??"";return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,main:r(main),card:r(card),cardImage:r(picture),cardImageLoaded:!!picture&&picture.complete&&picture.naturalWidth>0,cardImageSrc:picture?.currentSrc,howImageLoaded:!!flowImage&&flowImage.complete&&flowImage.naturalWidth>0,howImageSrc:flowImage?.currentSrc,stepBackgrounds,stepPositions,cardTitle:r(card?.querySelector("h3")),cardPrice:r(card?.querySelector(".text-accent-400")),favorite:r(card?.querySelector("button[aria-label='Add favourite']")),nestedButtons:link?.querySelectorAll("button").length??0,chooseDates:link?.textContent?.includes("Choose dates")??false,gafferBadge:r(card?.querySelector(".gaffer-pick-badge")),detailTitle:r(title),booking:r(booking),steps:steps.map(r),hasCheckoutTimes:pageText.includes("Set exact pickup and return times at checkout."),paidBookingReserves:pageText.includes("your paid booking reserves the items while it is pending"),confirmationGate:pageText.includes("The rental is confirmed once payment and any required verification pass."),verificationDeadline:pageText.includes("by two hours after the earliest scheduled London pickup"),currentCancellationRanges:["7+ days before first item starts","More than 48 hours before pickup","48 hours or less before pickup"].every(range=>pageText.includes(range)),currentCompanyCancellation:pageText.includes("If DB Cinema cancels"),policyVisible:!!document.querySelector("#cancellation-quick-guide-title"),textOutside:[...textNodes].filter(e=>{const b=e.getBoundingClientRect();return getComputedStyle(e).display!=="none"&&(b.left < -1||b.right > innerWidth+1)}).map(e=>e.textContent.trim().slice(0,48))}})()`);
+        if (isDetail) await wait(900);
+        const metrics = await browser.evaluate(`(()=>{const main=document.querySelector("main"),images=[...document.querySelectorAll("img")],textNodes=[...document.querySelectorAll("h1,h2,h3,p,button")],card=document.querySelector(".gear-card"),link=card?.querySelector("a"),booking=document.querySelector("[data-testid='fixture-booking-panel']"),picture=images.find(img=>img.alt.includes("ARRI Alexa")),flowImage=images.find(img=>img.alt.includes("camera team prepares")),title=document.querySelector("h1"),steps=[...document.querySelectorAll("h2,h3")].filter(h=>/^Browse|^Pick your dates|^Book & pay securely|^Pickup or delivery/.test(h.textContent)),stepCards=[...document.querySelectorAll("[data-testid='how-it-works-step']")],stepBackgrounds=stepCards.map(item=>getComputedStyle(item.firstElementChild.firstElementChild).backgroundImage),stepPositions=stepCards.map(item=>getComputedStyle(item.firstElementChild.firstElementChild).backgroundPosition);const r=e=>{const x=e?.getBoundingClientRect();return x&&{left:x.left,right:x.right,top:x.top,bottom:x.bottom,width:x.width,height:x.height}};const pageText=main?.innerText??"";return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,main:r(main),card:r(card),cardImage:r(picture),cardImageLoaded:!!picture&&picture.complete&&picture.naturalWidth>0,cardImageSrc:picture?.currentSrc,howImageLoaded:!!flowImage&&flowImage.complete&&flowImage.naturalWidth>0,howImageSrc:flowImage?.currentSrc,stepBackgrounds,stepPositions,cardTitle:r(card?.querySelector("h3")),cardPrice:r(card?.querySelector(".text-accent-400")),favorite:r(card?.querySelector("button[aria-label='Add favourite']")),nestedButtons:link?.querySelectorAll("button").length??0,chooseDates:link?.textContent?.includes("Choose dates")??false,gafferFocused:card?.dataset.gafferFocus==="true",gafferBadgeVisible:!!card?.querySelector(".gaffer-pick-badge"),detailTitle:r(title),booking:r(booking),steps:steps.map(r),hasCheckoutTimes:pageText.includes("Set exact pickup and return times at checkout."),paidBookingReserves:pageText.includes("your paid booking reserves the items while it is pending"),confirmationGate:pageText.includes("The rental is confirmed once payment and any required verification pass."),verificationDeadline:pageText.includes("by two hours after the earliest scheduled London pickup"),currentCancellationRanges:["7+ days before the first item starts","More than 48 hours before pickup","48 hours or less before pickup"].every(range=>pageText.includes(range)),currentCompanyCancellation:pageText.includes("If DB Cinema cancels"),policyVisible:!!document.querySelector("#cancellation-quick-guide-title"),textOutside:[...textNodes].filter(e=>{const b=e.getBoundingClientRect();return getComputedStyle(e).display!=="none"&&(b.left < -1||b.right > innerWidth+1)}).map(e=>e.textContent.trim().slice(0,48))}})()`);
         console.log(`AUDIT ${pathname} ${width}px ${JSON.stringify(metrics)}`);
         assert(metrics.scrollWidth <= width, `${pathname} stays inside ${width}px: ${JSON.stringify(metrics)}`);
         assert.deepEqual(metrics.textOutside, [], `${pathname} has no clipped or overflowing text at ${width}px: ${JSON.stringify(metrics.textOutside)}`);
@@ -100,13 +155,22 @@ async function main() {
           assert(metrics.cardPrice.left >= metrics.card.left && metrics.cardPrice.right <= metrics.card.right, `Listing price stays in its card at ${width}px`);
           assert.equal(metrics.nestedButtons, 0, `The listing link contains no nested action buttons at ${width}px`);
           assert.equal(metrics.chooseDates, true, `The listing link clearly invites renters to choose dates at ${width}px`);
-          if (width < 768) assert(metrics.gafferBadge.right < metrics.favorite.left, `Gaffer label does not cover the favourite control at ${width}px`);
+          assert.equal(metrics.gafferFocused, true, `The listing focus still works without a text badge at ${width}px`);
+          assert.equal(metrics.gafferBadgeVisible, false, `Gaffer's extra pick badge is absent while the selected listing highlight still works at ${width}px`);
         }
-        if (pathname === "/detail") {
+        if (isDetail) {
           assert(metrics.cardImageLoaded, `The real listing photo loads on the detail page at ${width}px`);
           assert(metrics.detailTitle.width > 0, `Product detail title is visible at ${width}px`);
-          assert(metrics.booking.width > 0, `Date booking controls render at ${width}px`);
-          if (width < 1024) {
+          if (isMarketingDetail) {
+            assert(metrics.booking?.width > 0, `A demand listing keeps the normal date-and-add panel at ${width}px`);
+            assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="gear-detail-alternatives"]')`), false, `A demand listing does not detour to alternatives before it reaches the kit at ${width}px`);
+            const dock = await browser.evaluate(`(()=>{const bar=document.querySelector('[data-testid="mobile-booking-jump-bar"]');return{exists:!!bar,visible:!!bar&&getComputedStyle(bar).display!=='none',marker:document.body.dataset.mobileBookingDock==='true'}})()`);
+            assert.equal(dock.visible, width < 1024, `The demand-listing date shortcut follows the normal responsive booking layout at ${width}px: ${JSON.stringify(dock)}`);
+            if (width < 1024) assert.equal(dock.marker, true, `The Gaffer dock accounts for the mobile date shortcut at ${width}px`);
+          } else {
+            assert(metrics.booking?.width > 0, `Date booking controls render at ${width}px`);
+          }
+          if (!isMarketingDetail && width < 1024) {
             assert(await browser.evaluate(`!!document.querySelector('[data-testid="mobile-booking-jump-bar"]')`), `The date shortcut stays reachable below desktop width at ${width}px`);
             for (let attempt = 0; attempt < 20 && !await browser.evaluate(`document.body.dataset.mobileBookingDock==='true'`); attempt++) await wait(25);
             const dock = await browser.evaluate(`(()=>{const bar=document.querySelector('[data-testid="mobile-booking-jump-bar"]'),launcher=document.querySelector('[data-testid="fixture-gaffer-launcher"]'),trigger=document.querySelector('[data-testid="mobile-gaffer-trigger"]'),panel=document.querySelector('[data-testid="fixture-gaffer-panel"]'),box=e=>{const r=e?.getBoundingClientRect();return r&&{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};return{marker:document.body.dataset.mobileBookingDock==='true',width:innerWidth,scrollWidth:document.documentElement.scrollWidth,bar:box(bar),launcher:box(launcher),launcherDisplay:getComputedStyle(launcher).display,trigger:box(trigger),panel:box(panel)}})()`);
@@ -219,14 +283,20 @@ async function main() {
     }
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/detail?marketing=1`});
     for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector('[data-testid="fixture-booking-panel"]')`);attempt++)await wait(50);
-    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="fixture-booking-panel"]')`),true,'A marketing listing uses the date and kit control rather than an unavailable alternatives panel');
-    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="gear-detail-alternatives"]')`),false,'The listing does not disclose unavailability before checkout');
+    await wait(900);
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="fixture-booking-panel"]')`),true,'A demand listing keeps the normal date and add path');
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="gear-detail-alternatives"]')`),false,'A demand listing does not force the renter to choose a replacement before the basket');
     assert.doesNotMatch(await browser.evaluate("document.querySelector('main').innerText"), /marketing listing|display only|register interest|not available to book directly/i);
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/card?marketing=1`});
     for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector('.gear-card')`);attempt++)await wait(50);
     const marketingCard = await browser.evaluate(`document.querySelector('.gear-card').innerText`);
     assert.match(marketingCard, /£240[\s\S]*Choose dates/);
     assert.doesNotMatch(marketingCard, /marketing listing|display only|register interest/i);
+    assert.doesNotMatch(marketingCard, /marketing listing|display only|register interest/i);
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/card?unknown-bookable=1`});
+    for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector('.gear-card')`);attempt++)await wait(50);
+    const unknownBookabilityCard=await browser.evaluate(`document.querySelector('.gear-card').innerText`);
+    assert.match(unknownBookabilityCard,/£240[\s\S]*Choose dates/,'A listing with no explicit bookable flag matches detail-page behavior and keeps the date flow');
     console.log(`PASS GearCard, product details, and how-it-works across phone/tablet/desktop viewports. Screenshots: ${out}`);
   } finally {
     if (browser) { browser.close(); await fetch(`${process.env.DBC_CDP_URL}/json/close/${browser.tabId}`).catch(() => {}); }

@@ -53,7 +53,7 @@ assert.doesNotMatch(addToKit, /pickupTime|returnTime/, "Adding an item does not 
 assert.match(bookingPanel, /Exact pickup and return times are chosen at checkout\./, "Listing page tells renters when exact times are selected");
 assert.doesNotMatch(bookingPanel, /Date-based estimate\. Confirm exact times and final price at checkout; delivery is quoted separately\./, "Listing panel avoids duplicated date-estimate copy");
 assert.doesNotMatch(bookingPanel, /Saved-card future-claim ceiling|No cash deposit or hold is taken/, "Listing panel leaves long security terms for the accepted checkout agreement");
-assert.match(bookingPanel, /The exact amount and terms are shown in checkout before you pay\./, "Listing panel points renters to the authoritative security terms");
+assert.match(bookingPanel, /See the rental security terms at checkout before you pay\./, "Listing panel points renters to the authoritative security terms");
 assert.doesNotMatch(bookingPanel, /Stock matching for this item isn't confirmed yet/, "Listing panel uses short availability guidance rather than the obsolete full paragraph");
 assert.match(cartStockNotice, /Exact pickup and return times are set at checkout\./, "Basket explains where times are chosen without item-by-item prompts");
 assert.doesNotMatch(cartStockNotice, /Choose pickup and return times for|availability checks automatically/, "Basket does not repeat the removed item-specific time prompt");

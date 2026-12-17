@@ -1,6 +1,8 @@
 const assert=require('node:assert/strict');
 const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
 setMock('../../shared/verificationSourceRollout',{SOURCE_LEVEL_FENCE_READY:true});
+setMock('./lib/rentalSwapAuthority',{swapAuthorityAvailable:()=>true});
+process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL='true';
 const {seedVerificationFiles}=require('./lib/verificationFiles.cjs');
 const feed=load('convex/rmv2_sync.ts');
 const account=put('accounts',{email:'approval@example.invalid'});
@@ -10,6 +12,27 @@ const archive=put('verification_archives',{bookingId:booking._id,accountId:accou
 const files=seedVerificationFiles(put,archive);
 const projection=()=>feed.forRmv2SyncOne.handler({db},{bookingId:booking._id});
 (async()=>{
+ const unit=put('inventory_units',{rmv2ItemId:'fixture-master-body'});
+ const window={reservationId:null,inventoryUnitId:unit._id,managerItemId:unit.rmv2ItemId,start:booking.lineItems[0].start,end:booking.lineItems[0].end,quantity:1};
+ const reservation=put('reservations',{bookingId:booking._id,inventoryUnitId:unit._id,listingId:listing._id,start:window.start,end:window.end,qty:1,source:'site',status:'confirmed'});
+ window.reservationId=reservation._id;
+ const claim=put('booking_stock_claims',{bookingId:booking._id,state:'applied',bookingRevision:1,appliedAt:Date.now(),managerRequestId:`booking_${booking._id}`,fingerprint:'fixture-stock-fingerprint',windows:[window]});
+ booking.idVerifyStatus='processing';
+ const waiting=await projection();
+ assert.equal(waiting.stockApplicationReceipt,undefined,'An unarchived confirmation can mirror while its existing Manager claim stays held');
+ assert.equal(claim.acknowledgedAt,undefined);
+ booking.idVerifyStatus='verified';
+ assert.equal((await projection()).stockApplicationReceipt?.fingerprint,claim.fingerprint,'Approved archive attaches the exact claim receipt on the next projection');
+ for (const [status, rowStatus] of [['cancelled','cancelled'],['returned','returned']]) {
+   await db.patch(booking._id,{status});
+   await db.patch(reservation._id,{status:rowStatus});
+   const terminal = await projection();
+   assert.equal(terminal.status,status);
+   assert.equal(terminal.stockApplicationReceipt,undefined,'An older conversion receipt must not block a terminal stock release');
+ }
+ await db.patch(booking._id,{status:'confirmed'});
+ await db.patch(reservation._id,{status:'confirmed'});
+ claim.acknowledgedAt=Date.now();
  let row=await projection();assert.equal(row.verification.documentsApproved,true);assert.equal(row.verification.securityReady,false);assert.equal(row.verification.approved,false,'Scheduled hold never pretends collection is ready');
  for(const [label,fields] of [['future decision',{idVerifiedAt:Date.now()+86400000}],['untrusted source',{idVerificationSource:'manual'}],['incomplete checks',{verificationChecks:{identity:'approved',selfie:'approved',address:'review'}}]]){
   const snapshot={idVerifiedAt:booking.idVerifiedAt,idVerificationSource:booking.idVerificationSource,verificationChecks:booking.verificationChecks};

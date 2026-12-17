@@ -99,9 +99,23 @@ function uniqueLines(lines) {
   });
 }
 
+const legacyDisplayTitles = new Map([
+  ["sony venice 6k digital cinema camera | dzo vespid 6x prime set video", "Sony VENICE 6K with 6 DZO Vespid Primes"],
+  ["red gemini 5k digital cinema camera | xlr2 / v-lock / smallhd 703 sony video", "RED GEMINI 5K with XLR2, V-Lock & SmallHD 703"],
+  ["sony 24-70mm f2.8 gm zoom lens | e mount mirrorless lens aputure nanlite camera", "Sony 24–70mm f/2.8 GM Zoom Lens"],
+  ["sony lens set | 16-35mm 24-70mm gm 70-200mm g zoom lenses mirrorless lens camera", "Sony Zoom Lens Set · 16–35mm, 24–70mm & 70–200mm"],
+  ["jbl eon208p eon 208p pa speakers | powered mixer / stands aputure nanlite", "JBL EON208P PA System with Mixer & Stands"],
+]);
+
 function displayListingTitle(value) {
   if (typeof value !== "string") return value;
   const title = value.replace(/[\t ]{2,}/g, " ").trim();
+  const curated = legacyDisplayTitles.get(title.toLowerCase());
+  if (curated) return curated;
+  // This legacy title repeats FX3 and uses A7S III as a search alias.
+  if (/^2x Sony FX3 FX 3 4K Camera Kit Full Frame A7S III Video FX III Camera Package$/i.test(title)) {
+    return "2× Sony FX3 4K Camera Kit";
+  }
   const marker = /\s+(?:\||;|—|–)\s*(?:search\s+)?(?:tags|keywords|search terms)\s*:/i.exec(title);
   if (!marker) return title;
   const name = title.slice(0, marker.index).trim();

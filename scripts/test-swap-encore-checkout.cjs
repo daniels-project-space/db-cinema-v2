@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const { load, db, put } = require("./lib/rentalTestHarness.cjs");
 const bookings = load("convex/bookings.ts");
 const { loyaltyProgress } = load("convex/lib/loyalty.ts");
+const { IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION } = load("shared/rentalSecurity.ts");
+const { agreementsForSecurityPolicy } = load("src/lib/legal.ts");
 const ctx = { db, scheduler: { runAfter: async () => {} } };
 const account = put("accounts", { email: "encore-fixture@example.invalid", adminEncoreLevel: 3, emailVerifiedAt: Date.now() - 1000, avatarStorageId: "fixture-owned-photo", avatarOwnedStorageId: "fixture-owned-photo" });
 const systemGet = db.system.get;
@@ -24,7 +26,10 @@ for (let index = 0; index < 3; index++) {
 }
 const start = Date.UTC(2030, 1, 1);
 const args = {
-  pricingVersion: "single-benefit-v1", benefitKind: "loyalty", customerEmail: account.email, phone: "+447700900123", accountId: account._id, accountAccessRequired: false, creditAccountId: account._id,
+  pricingVersion: "single-benefit-v1", benefitKind: "loyalty", customerEmail: account.email, customerName: "Synthetic Membership Renter", billingAddress: "1 Synthetic Street, London SW1A 1AA", phone: "+447700900123", accountId: account._id, accountAccessRequired: false, creditAccountId: account._id,
+  pickupTime: "10:00", returnTime: "18:00",
+  securityPolicyVersion: IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, savedCardLimit: 50, securityHoldConsent: true, laterChargeConsent: true,
+  agreementName: "Synthetic Membership Renter", agreementRequestId: "encore-checkout-acceptance-0001", agreementDocs: agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION),
   fulfilment: "pickup", deliveryFee: 0, lineItems: [{ listingId: listing._id, title: listing.title, start, end: start, qty: 1, lineTotal: 100 }],
   subtotal: 100, discount: 10, loyaltySaving: 10, total: 90, expectedTotalDue: 90, depositAmount: 0, currency: "GBP",
 };
@@ -37,6 +42,6 @@ const args = {
   assert.equal(booking.checkoutLineFunding[0].discount, 10);
   account.adminEncoreLevel = 1;
   assert.deepEqual(booking.swapBenefitRule, { version: "encore-percent-v1", percent: 10 }, "Later tier changes do not rewrite the checkout rule");
-  await assert.rejects(bookings.createPending.handler(ctx, { ...args, customerEmail: account.email, loyaltySaving: 9, discount: 9, total: 91, expectedTotalDue: 91 }), /Encore rental saving changed/);
+  await assert.rejects(bookings.createPending.handler(ctx, { ...args, agreementRequestId: "encore-checkout-acceptance-0002", customerEmail: account.email, loyaltySaving: 9, discount: 9, total: 91, expectedTotalDue: 91 }), /Encore rental saving changed/);
   console.log("PASS swap Encore checkout: validated percentage frozen on the booking and unaffected by later tier changes");
 })().catch(error => { console.error(error); process.exitCode = 1; });

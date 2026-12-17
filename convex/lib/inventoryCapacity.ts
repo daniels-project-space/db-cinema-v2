@@ -4,3 +4,8 @@ export function inventoryCapacity(unit: { active?: boolean; quantityOwned?: numb
   if (!unit || unit.active === false || typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity < 0) return null;
   return quantity;
 }
+
+export function retiredWithKnownCapacity(unit: { active?: boolean; quantityOwned?: number } | null | undefined): boolean {
+  const quantity = unit?.quantityOwned;
+  return unit?.active === false && typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity >= 0;
+}

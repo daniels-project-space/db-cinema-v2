@@ -1,3 +1,5 @@
+import { withActionDeadline } from "./withActionDeadline";
+
 export function clearCompletedChatAttempt<T>(ref: { current: T | null }, completed: T) {
   if (ref.current === completed) ref.current = null;
 }
@@ -15,10 +17,13 @@ export async function recoveredDraftMatches(text: string, expectedDigest: string
 }
 
 export async function sendDirectChat(text: string, begin: (digest: string) => Promise<{ requestId: string; state: "pending" | "sent" } | null>, send: (requestId: string) => Promise<unknown>, isCurrent: () => boolean) {
-  const attempt = await begin(await chatMessageDigest(text));
+  if (!isCurrent()) return { state: "scope_changed" as const };
+  const digest = await chatMessageDigest(text);
+  if (!isCurrent()) return { state: "scope_changed" as const };
+  const attempt = await withActionDeadline(begin(digest), "Message reservation timed out");
+  if (!isCurrent()) return { state: "scope_changed" as const };
   if (!attempt) throw Error("Message recovery could not be confirmed.");
-  if (!isCurrent()) return { state: "scope_changed" as const, requestId: attempt.requestId };
   if (attempt.state === "sent") return { state: "already_sent" as const, requestId: attempt.requestId };
-  await send(attempt.requestId);
+  await withActionDeadline(send(attempt.requestId), "Message acknowledgement timed out");
   return { state: "sent" as const, requestId: attempt.requestId };
 }

@@ -4,6 +4,7 @@ const chargeReceipts=new Map();
 class StripeFixture { webhooks=realWebhooks; charges={retrieve:async id=>{const charge=chargeReceipts.get(id);if(!charge)throw Error('Synthetic charge unavailable');return charge;}}; }
 h.setMock('stripe',{default:StripeFixture});
 const checkout=h.load('convex/checkout.ts'),disputes=h.load('convex/stripeDisputes.ts'),securityState=h.load('convex/securityChargeState.ts'),presentation=h.load('shared/adminNotificationPresentation.ts');
+const admin=h.load('convex/adminNotifications.ts'),ownerTelegram=h.load('convex/ownerTelegram.ts');
 process.env.STRIPE_SECRET_KEY='sk_test_fixture';process.env.STRIPE_WEBHOOK_SECRET='whsec_synthetic';
 delete process.env.RMV2_WEBHOOK_URL;delete process.env.RMV2_WEBHOOK_SECRET;
 const scheduled=[],ctx={db:h.db,scheduler:{runAfter:async(delay,ref,args)=>scheduled.push({delay,ref,args})},runMutation:async(ref,args)=>{
@@ -30,11 +31,17 @@ function event(id,type,intent,{disputeId='dp_fixture',chargeId,status='needs_res
  const closed=event('evt_synthetic_closed','charge.dispute.closed','pi_unique');
  assert.equal(await checkout.stripeWebhook.handler(ctx,closed),true);assert.equal(rows[2].bookingId,undefined,'ambiguous payment ownership is not guessed');
  const ambiguousCase=(h.tables.get('stripe_dispute_cases')??[]).find(row=>row.disputeId==='dp_fixture');assert.equal(ambiguousCase.linkStatus,'unresolved');assert.equal(ambiguousCase.bookingId,undefined);
+ assert.ok(await admin.currentAdminNotification(ctx,rows[2]),'A newly ambiguous payment still alerts even if its status event lost ordering');
+ assert.equal(await admin.currentAdminNotification(ctx,rows[1]),null,'An earlier presumed link is suppressed after payment attribution becomes ambiguous');
  const assessmentBooking=h.put('bookings',{accountId:account._id,status:'returned',stripePaymentIntentId:'pi_assessment_booking',depositAmount:0,total:25});
  const assessment=h.put('rental_security_charges',{bookingId:assessmentBooking._id,accountId:account._id,requestId:'assessment-fixture',kind:'damage',amountPence:2500,reason:'Synthetic inspection assessment',customerId:'cus_fixture',paymentMethodId:'pm_fixture',consentSnapshot:'fixture',state:'paid',createdAt:1,updatedAt:1,intentId:'pi_security_unique',paidPence:2500});
  const securityCreated=event('evt_synthetic_security_created','charge.dispute.created','pi_security_unique',{disputeId:'dp_security',status:'needs_response',reason:'product_not_received',created:2000});
  assert.equal(await checkout.stripeWebhook.handler(ctx,securityCreated),true);
  assert.equal(assessment.stripeDisputeId,'dp_security');assert.equal(assessment.stripeDisputeStatus,'needs_response');assert.equal(assessment.disputedAt,2_000_000);
+ const openedAlert=rows.find(row=>row.eventKey==='stripe-dispute:evt_synthetic_security_created');
+ assert.ok(await admin.currentAdminNotification(ctx,openedAlert),'The first alert is current while the case needs a response');
+ await h.db.patch(openedAlert._id,{telegramStatus:'queued',telegramAttempts:0,telegramDueAt:0});
+ const disputeClaim=await ownerTelegram.claim.handler(ctx,{notificationId:openedAlert._id});assert.ok(disputeClaim);
  let securityContext=await securityState.context.handler(ctx,{id:assessment._id});assert.equal(securityContext.collectionPaused,true,'a Stripe dispute on a saved-card assessment pauses further collections for the rental');
  const securityUpdated=event('evt_synthetic_security_updated','charge.dispute.updated','pi_security_unique',{disputeId:'dp_security',status:'under_review',reason:'product_not_received',created:2002});
  assert.equal(await checkout.stripeWebhook.handler(ctx,securityUpdated),true);assert.equal(assessment.stripeDisputeStatus,'under_review');
@@ -45,6 +52,12 @@ function event(id,type,intent,{disputeId='dp_fixture',chargeId,status='needs_res
  assert.equal((h.tables.get('stripe_dispute_cases')??[]).find(row=>row.disputeId==='dp_security').eventId,'evt_synthetic_security_updated','stale same-second delivery cannot replace the latest applied event');
  const securityClosed=event('evt_synthetic_security_closed','charge.dispute.closed','pi_security_unique',{disputeId:'dp_security',status:'won',reason:'product_not_received',created:2003});
  assert.equal(await checkout.stripeWebhook.handler(ctx,securityClosed),true);assert.equal(assessment.stripeDisputeStatus,'won');
+ const closureAlert=rows.find(row=>row.eventKey==='stripe-dispute:evt_synthetic_security_closed');
+ assert.ok(await admin.currentAdminNotification(ctx,closureAlert),'The exact closure still goes to the operator');
+ assert.equal(await ownerTelegram.beforeDelivery.handler(ctx,{notificationId:openedAlert._id,generation:disputeClaim.generation}),null,'A closure suppresses an older claimed needs-response alert');
+ const staleAlerts=rows.filter(row=>row.bookingId===assessmentBooking._id&&row._id!==closureAlert._id);
+ for(const stale of staleAlerts) assert.equal(await admin.currentAdminNotification(ctx,stale),null,'Only the provisionally current dispute status is actionable');
+ assert.equal((await h.db.get(openedAlert._id)).read,false,'Earlier lifecycle notices remain in the audit');
  securityContext=await securityState.context.handler(ctx,{id:assessment._id});assert.equal(securityContext.collectionPaused,true,'closing a Stripe case does not silently resume saved-card collection');
  assert.equal((h.tables.get('admin_notifications')??[]).filter(row=>row.bookingId===assessmentBooking._id).length,5,'assessment dispute lifecycle alerts remain attached to the rental');
  const recoveredAccount=h.put('accounts',{email:'recovered-dispute@example.invalid'}),recoveredBooking=h.put('bookings',{accountId:recoveredAccount._id,status:'confirmed',stripePaymentIntentId:'pi_recovered',depositAmount:0,total:50});

@@ -18,7 +18,7 @@ assert.match(retentionText, /retain its existing verification archive indefinite
 assert.match(retentionText, /restricted to administrators/);
 assert.match(retentionText, /never blocks a new renter automatically/);
 assert.match(accountDocumentsSource, /Permanent admin archive/);
-assert.equal(CURRENT_PRIVACY_NOTICE_VERSION, "2026-11-12-v5", "Changed retention copy requires a fresh notice acknowledgement version");
+assert.equal(CURRENT_PRIVACY_NOTICE_VERSION, "2026-12-13", "The current privacy notice version must match the published notice copy");
 
 const now = Date.now();
 const account = put("accounts", { email: "restricted-retention@example.invalid", renterPersonKey: "a".repeat(64) });

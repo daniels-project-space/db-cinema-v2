@@ -1,6 +1,12 @@
 /** Reserved session namespace used by all browser event callers. No user data. */
 export const EXCLUDED_ANALYTICS_PREFIX = "excluded:";
 export const CHECKOUT_ATTEMPT_PREFIX = "checkout-attempt:";
+export const COMPLETE_SEARCH_HIT = "search_with_results";
+export const COMPLETE_SEARCH_MISS = "search_without_results";
+
+export function isAnalyticsTextSearch(type: string) {
+  return type === "search" || type === "search_no_results" || type === COMPLETE_SEARCH_HIT || type === COMPLETE_SEARCH_MISS;
+}
 export const checkoutStages = {
   checkout_opened: "Checkout opened",
   checkout_form_ready: "Details & agreements complete",
@@ -21,6 +27,15 @@ export function isCheckoutAttemptId(value: string): boolean {
 
 export function isExcludedAnalyticsEvent(event: { sessionId?: string; path?: string }): boolean {
   return !!event.sessionId?.startsWith(EXCLUDED_ANALYTICS_PREFIX) || /^\/admin(?:\/|$)/.test(event.path ?? "");
+}
+
+/** Search boxes can receive pasted contact details; never persist those as demand terms. */
+export function isSensitiveAnalyticsSearchTerm(value: string): boolean {
+  if (/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(value)) return true;
+  for (const match of value.matchAll(/\+?\d[\d\s().-]{6,}\d/g)) {
+    if ((match[0].match(/\d/g)?.length ?? 0) >= 8) return true;
+  }
+  return false;
 }
 
 /** Positive automation signals only: ordinary browsers remain counted. */

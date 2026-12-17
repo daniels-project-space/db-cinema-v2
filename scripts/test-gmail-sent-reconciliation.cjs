@@ -1,11 +1,15 @@
 const assert = require("node:assert/strict");
 const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
-const { reconcileGmailSent, linkVerifiedHistory, copyVerifiedHistory } = load("convex/emailInbox.ts");
+const { reconcileGmailSent, linkVerifiedHistory, copyVerifiedHistory, reserveOwnerReply, markChatOwnerReplyUncertain, claimAutomaticReply, markAutomaticReplyUncertain } = load("convex/emailInbox.ts");
+const gmailAttempts = load("convex/gmailSendAttempts.ts");
+const { dispatchGmailOnce } = load("convex/lib/gmailDispatch.ts");
+const { gmailReplyContentDigest } = load("shared/gmailReplyContent.ts");
 const { nextStagedSent, sentTriage, retrySentTriage, retrySentReplay, dismissSentTriage, stageSentMessage, finishSync } = load("convex/gmailConnection.ts");
 
 (async () => {
   const mailbox = "info@dbcinemarentals.com";
-  const connection = put("gmail_connections", { email: mailbox, syncGeneration: 7, syncLeaseUntil: Date.now() + 60_000 });
+  put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
+  const connection = put("gmail_connections", { email: mailbox, senderAliasEmail: mailbox, senderAliasVerifiedAt: Date.now(), syncGeneration: 7, syncLeaseUntil: Date.now() + 60_000 });
   const count = put("gmail_sent_staging_counts", { mailbox, count: 1 });
   const staged = put("gmail_sent_staging", { mailbox, messageId: "sent1", stagedAt: Date.now(), dueAt: Date.now() - 1 });
   const thread = put("email_threads", { email: "renter@example.com", subject: "Rental", status: "open", lastAt: 10, lastDirection: "in", lastText: "Hello", createdAt: 10, updatedAt: 10, unreadOwner: 0 });
@@ -16,6 +20,7 @@ const { nextStagedSent, sentTriage, retrySentTriage, retrySentReplay, dismissSen
   put("email_messages", { threadId: thread._id, direction: "in", sender: thread.email, recipient: mailbox, messageId: "<parent@example.com>", state: "received", at: 10 });
   await assert.rejects(() => reconcileGmailSent.handler({ db }, { ...args, generation: 6 }), /lease lost/);
   assert.equal((await reconcileGmailSent.handler({ db }, args)).state, "imported");
+  assert.equal((tables.get("email_messages") ?? []).find(message => message.providerId === "gmail:sent1")?.transport, "gmail", "Sent imports persist the accepting provider");
   assert.equal(count.count, 0);
   count.count=1;put("gmail_sent_staging",{mailbox,messageId:"sent-private-link",stagedAt:Date.now()});
   const privateLinkArgs={...args,gmailId:"sent-private-link",rfcId:"<sent-private-link@example.com>",text:"Here is the link https://dbcinemarentals.com/account/access?next=verification#PRIVATE_SECRET and https://dbcinemarentals.com/gear"};
@@ -49,7 +54,7 @@ const { nextStagedSent, sentTriage, retrySentTriage, retrySentReplay, dismissSen
   assert.equal((tables.get("email_messages") ?? []).length, messageCount, "security-code emails are never mirrored into customer chat");
   assert.equal(await db.get(securityStage._id), null, "security mail is removed from staging without triage");
   const recoveryDigest = "c".repeat(64);
-  const recoveryAttempt = put("gmail_send_attempts", { keyDigest: recoveryDigest, state: "uncertain", privacyClass: "account_security", messageId: `<rental-${recoveryDigest}@dbcinemarentals.com>`, generation: 2, owner: "d".repeat(64) });
+  const recoveryAttempt = put("gmail_send_attempts", { keyDigest: recoveryDigest, state: "uncertain", privacyClass: "account_security", messageId: `<rental-${recoveryDigest}@dbcinemarentals.com>`, credentialConnectionId: connection._id, credentialGeneration: 0, createdAt: Date.now(), generation: 2, owner: "d".repeat(64) });
   const recoveryCode = put("account_codes", { email: thread.email, gmailAttemptKey: recoveryDigest, deliveryTransport: "gmail", deliveryState: "uncertain" });
   const recoveryArgs = { ...args, gmailId: "security-recovery", rfcId: recoveryAttempt.messageId, at: Date.now(), text: "Your one-time code is 135790. https://example.invalid/#fixture-secret" };
   count.count++; put("gmail_sent_staging", { mailbox, messageId: recoveryArgs.gmailId, stagedAt: Date.now() });
@@ -75,14 +80,29 @@ const { nextStagedSent, sentTriage, retrySentTriage, retrySentReplay, dismissSen
   connection.sentReplayGap = "Gmail SENT replay gap: missing";
   const deniedTriage = await sentTriage.handler({ db }, { token: "bad" });
   assert.equal(deniedTriage.authorized, false); assert.equal(deniedTriage.mailbox, undefined, "unauthorized requests must not expose the connected mailbox");
-  await assert.rejects(() => retrySentReplay.handler({ db }, { token: "bad" }), /unauthorized/);
+  await assert.rejects(() => retrySentReplay.handler({ db }, { token: "bad", mailbox: mailbox }), /unauthorized/);
   const adminTriage = await sentTriage.handler({ db }, { token: "admin-secret" });
   assert.equal(adminTriage.replayGap, true); assert.equal(adminTriage.mailbox, mailbox, "the authorized triage link uses the connected mailbox");
-  assert.equal(await retrySentReplay.handler({ db }, { token: "admin-secret" }), true);
+  const replacementMailbox = "dbcinemarentals@gmail.com";
+  const replacementStaged = put("gmail_sent_staging", {
+    mailbox: replacementMailbox, messageId: "sent4", stagedAt: Date.now(), dueAt: Number.MAX_SAFE_INTEGER, triageReason: "No matched parent",
+  });
+  const replacementCount = put("gmail_sent_staging_counts", { mailbox: replacementMailbox, count: 1 });
+  connection.email = replacementMailbox;
+  assert.equal(await retrySentReplay.handler({ db }, { token: "admin-secret", mailbox }), false);
+  assert.equal(connection.sentReplayGap, "Gmail SENT replay gap: missing");
+  assert.equal(await retrySentTriage.handler({ db }, { token: "admin-secret", mailbox, messageId: "sent4" }), false);
+  assert.equal(await dismissSentTriage.handler({ db }, { token: "admin-secret", mailbox, messageId: "sent4" }), false);
+  assert.equal(replacementStaged.triageReason, "No matched parent");
+  assert.equal(replacementCount.count, 1);
+  await db.delete(replacementStaged._id);
+  await db.delete(replacementCount._id);
+  connection.email = mailbox;
+  assert.equal(await retrySentReplay.handler({ db }, { token: "admin-secret", mailbox: mailbox }), true);
   assert.equal(connection.sentDeferredStart, "100", "retry never discards the recovery cursor");
-  await assert.rejects(() => retrySentTriage.handler({ db }, { token: "bad", messageId: "sent4" }), /unauthorized/);
+  await assert.rejects(() => retrySentTriage.handler({ db }, { token: "bad", mailbox: mailbox, messageId: "sent4" }), /unauthorized/);
   assert.ok((await sentTriage.handler({ db }, { token: "admin-secret" })).items.some(item => item.messageId === "sent4"));
-  assert.equal(await retrySentTriage.handler({ db }, { token: "admin-secret", messageId: "sent4" }), true);
+  assert.equal(await retrySentTriage.handler({ db }, { token: "admin-secret", mailbox: mailbox, messageId: "sent4" }), true);
   assert.equal(reserved.triageReason, undefined);
   assert.equal((await reconcileGmailSent.handler({ db }, { ...args, gmailId: "sent4", rfcId: `<rental-${digest}@dbcinemarentals.com>` })).state, "triage", "retry must not bypass uncertainty");
   count.count++;
@@ -90,10 +110,9 @@ const { nextStagedSent, sentTriage, retrySentTriage, retrySentReplay, dismissSen
   assert.equal((await reconcileGmailSent.handler({ db }, { ...args, gmailId: "sent-rfc-collision" })).state, "triage", "different Gmail messages sharing an RFC ID must not be dropped");
   count.count++;
   const aged = put("gmail_sent_staging", { mailbox, messageId: "sent-aged", stagedAt: Date.now() - 8 * 86_400_000, dueAt: Number.MAX_SAFE_INTEGER, triageReason: "Reply has no matched parent" });
-  assert.equal(await retrySentTriage.handler({ db }, { token: "admin-secret", messageId: "sent-aged" }), true);
+  assert.equal(await retrySentTriage.handler({ db }, { token: "admin-secret", mailbox: mailbox, messageId: "sent-aged" }), true);
   assert.equal((await reconcileGmailSent.handler({ db }, { ...args, gmailId: "sent-aged", rfcId: "<aged@example.com>", references: ["<not-yet@example.com>"] })).state, "retry", "manual retry gets a fresh dependency window");
   assert.ok(aged.stagedAt < aged.retryStartedAt, "preserve original staged timestamp for audit");
-  put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
   const account = put("accounts", { email: "other-renter@example.com", normalizedEmail: "other-renter@example.com", emailVerifiedAt: 1 });
   const booking = put("bookings", { accountId: "accounts-other" });
   const privateThread = put("email_threads", { email: account.email, verifiedRenterEmail: account.email, accountId: account._id, bookingId: booking._id, lastAt: 10 });
@@ -174,13 +193,194 @@ const { nextStagedSent, sentTriage, retrySentTriage, retrySentReplay, dismissSen
   assert.equal(quarantined.profileMessageId, undefined, "quarantined messages within a verified thread are never copied");
   assert.equal(foreignMessage.profileMessageId, undefined, "foreign-booking messages never fall back to general chat");
   assert.equal(foreignThreadMessage.profileMessageId, undefined, "foreign-booking thread history is never copied");
+
+  const outboundRecipient = put("accounts", {
+    email: "website-reply@example.com", normalizedEmail: "website-reply@example.com", emailVerifiedAt: 1,
+  });
+  const replyBooking = put("bookings", { accountId: outboundRecipient._id });
+  const replyThread = put("email_threads", {
+    email: outboundRecipient.email, verifiedRenterEmail: outboundRecipient.email,
+    accountId: outboundRecipient._id, bookingId: replyBooking._id, subject: "Pickup arrangements",
+    status: "open", unreadOwner: 1, lastAt: 10, updatedAt: 10,
+  });
+  const parent = put("email_messages", {
+    threadId: replyThread._id, direction: "in", sender: outboundRecipient.email,
+    recipient: mailbox, state: "received", messageId: "<website-parent@example.com>",
+    providerId: "gmail:website-parent", providerThreadId: "website-thread", at: 10,
+  });
+  const draft = { threadId: replyThread._id, replyId: "website-reply-fixture-1", text: "Thanks, I can help with that." };
+  const reservedReply = await reserveOwnerReply.handler(liveContext, draft);
+  assert.equal(reservedReply.state, "claimed");
+  assert.equal(reservedReply.providerThreadId, parent.providerThreadId);
+  const identity = { keyDigest: "e".repeat(64), payloadDigest: "f".repeat(64), owner: "a".repeat(64) };
+  const emailBody = draft.text + "\n\nOpen rental conversation";
+  const ownerReplyContentDigest = await gmailReplyContentDigest(emailBody);
+  let dispatches = 0;
+  const runDelivery = () => dispatchGmailOnce({
+    ...identity,
+    claim: fields => gmailAttempts.claim.handler(liveContext, { ...fields, ownerReplyId: reservedReply.outboundId, ownerReplyKey: reservedReply.deliveryKey, ownerReplyContentDigest }),
+    beginDispatch: fields => gmailAttempts.beginDispatch.handler(liveContext, fields),
+    failBeforeDispatch: fields => gmailAttempts.failBeforeDispatch.handler(liveContext, fields),
+    finish: fields => gmailAttempts.finish.handler(liveContext, fields),
+    prepare: async messageId => messageId,
+    send: async () => { dispatches++; throw new Error("Gmail accepted the message but the response was lost"); },
+  });
+  assert.deepEqual(await runDelivery(), { status: "uncertain" });
+  const inboxBeforeUncertain = { lastAt: replyThread.lastAt, updatedAt: replyThread.updatedAt, unreadOwner: replyThread.unreadOwner };
+  await markChatOwnerReplyUncertain.handler(liveContext, { threadId: replyThread._id, outboundId: reservedReply.outboundId });
+  assert.deepEqual({ lastAt: replyThread.lastAt, updatedAt: replyThread.updatedAt, unreadOwner: replyThread.unreadOwner }, inboxBeforeUncertain,
+    "An uncertain provider receipt does not move the conversation or invalidate its current unread snapshot");
+  await markChatOwnerReplyUncertain.handler(liveContext, { threadId: replyThread._id, outboundId: reservedReply.outboundId });
+  assert.deepEqual({ lastAt: replyThread.lastAt, updatedAt: replyThread.updatedAt, unreadOwner: replyThread.unreadOwner }, inboxBeforeUncertain,
+    "An exact receipt retry does not reorder the inbox");
+  const reply = await db.get(reservedReply.outboundId);
+  const boundAttempt = await db.get(reply.gmailOwnerReplyAttempt);
+  assert.equal(reply.state, "uncertain");
+  assert.equal(boundAttempt.state, "uncertain");
+  assert.equal((await reserveOwnerReply.handler(liveContext, draft)).state, "uncertain");
+  const anotherOutboxRow = put("email_messages", {
+    ...draft, direction: "out", chatSender: "owner", state: "processing", leaseUntil: Date.now() + 60_000,
+    providerId: `out:${reservedReply.deliveryKey}`,
+  });
+  assert.equal((await gmailAttempts.claim.handler(liveContext, { ...identity, ownerReplyId: anotherOutboxRow._id, ownerReplyKey: reservedReply.deliveryKey, ownerReplyContentDigest })).status, "uncertain");
+  assert.equal(anotherOutboxRow.gmailOwnerReplyAttempt, undefined, "another reply cannot adopt this attempt or trigger fallback");
+  await db.delete(anotherOutboxRow._id);
+
+  const websiteReceipt = {
+    ...args, gmailId: "website-sent", rfcId: boundAttempt.messageId, recipients: [outboundRecipient.email],
+    subject: reservedReply.subject, text: emailBody,
+    contentDigest: await gmailReplyContentDigest(emailBody.replaceAll("\n", "\r\n") + "\r\n"),
+    at: Date.now(), references: [parent.messageId], providerThreadId: parent.providerThreadId,
+  };
+  function stageWebsiteReceipt() {
+    count.count++;
+    return put("gmail_sent_staging", { mailbox, messageId: websiteReceipt.gmailId, stagedAt: Date.now(), historical: false });
+  }
+  async function expectWebsiteReceiptHeld(receipt, label) {
+    const stagedReceipt = stageWebsiteReceipt();
+    assert.equal((await reconcileGmailSent.handler(liveContext, receipt)).state, "triage", label);
+    assert.equal(reply.state, "uncertain");
+    assert.equal(boundAttempt.state, "uncertain");
+    assert.equal(reply.profileMessageId, undefined);
+    await db.delete(stagedReceipt._id);
+    count.count--;
+  }
+  await expectWebsiteReceiptHeld({ ...websiteReceipt, recipients: [account.email] }, "a different recipient cannot settle a bound reply");
+  await expectWebsiteReceiptHeld({ ...websiteReceipt, references: [] }, "a missing RFC reply reference cannot settle a bound reply");
+  await expectWebsiteReceiptHeld({ ...websiteReceipt, contentDigest: await gmailReplyContentDigest("Different body") }, "a different body cannot settle a bound reply");
+  await expectWebsiteReceiptHeld({ ...websiteReceipt, providerThreadId: "different-thread" }, "a different Gmail thread cannot settle a bound reply");
+  const collidingOutbound = put("email_messages", {
+    threadId: privateThread._id, direction: "out", state: "sent", gmailMessageId: websiteReceipt.gmailId,
+  });
+  await expectWebsiteReceiptHeld(websiteReceipt, "a conflicting provider ID cannot settle a bound reply");
+  await db.delete(collidingOutbound._id);
+  connection.credentialGeneration = 2;
+  await expectWebsiteReceiptHeld(websiteReceipt, "a different credential generation cannot settle a bound reply");
+  connection.credentialGeneration = boundAttempt.credentialGeneration;
+  connection.disconnectGeneration = 8;
+  const disconnectedReceipt = stageWebsiteReceipt();
+  await assert.rejects(() => reconcileGmailSent.handler(liveContext, websiteReceipt), /lease lost/);
+  await db.delete(disconnectedReceipt._id);
+  count.count--;
+  connection.disconnectGeneration = undefined;
+
+  const laterQuestion = put("email_messages", { threadId: replyThread._id, bookingId: replyBooking._id,
+    direction: "in", sender: outboundRecipient.email, recipient: mailbox, state: "received", text: "Could you confirm another pickup time?",
+    providerId: "gmail:website-new-question", messageId: "<website-new-question@example.com>", providerThreadId: parent.providerThreadId, at: websiteReceipt.at + 1 });
+  await db.patch(replyThread._id, { lastAt: laterQuestion.at, lastText: laterQuestion.text, lastDirection: "in", latestInboundMessageId: laterQuestion._id, unreadOwner: 2, status: "human_requested" });
+  const beforeWebsiteRecovery = (await db.query("renter_notifications").collect()).length;
+  const acceptedReceipt = stageWebsiteReceipt();
+  assert.equal((await reconcileGmailSent.handler(liveContext, websiteReceipt)).state, "duplicate");
+  assert.equal(await db.get(acceptedReceipt._id), null);
+  assert.equal(boundAttempt.state, "accepted");
+  assert.equal(boundAttempt.providerMessageId, websiteReceipt.gmailId);
+  const returnReceipt = { id: boundAttempt._id, generation: boundAttempt.generation, owner: identity.owner, outcome: "accepted", providerMessageId: websiteReceipt.gmailId, providerThreadId: websiteReceipt.providerThreadId };
+  assert.equal(await gmailAttempts.finish.handler(liveContext, returnReceipt), true, "the matching HTTP receipt can still complete after SENT reconciliation");
+  assert.equal(await gmailAttempts.finish.handler(liveContext, { ...returnReceipt, providerMessageId: "different-receipt" }), false);
+  assert.equal(reply.state, "sent");
+  assert.equal(reply.error, undefined);
+  assert.equal(reply.gmailMessageId, websiteReceipt.gmailId);
+  assert.equal(replyThread.lastText, laterQuestion.text, "Resolving the prior send keeps the newer renter question visible in the inbox");
+  assert.equal(replyThread.lastAt, laterQuestion.at);
+  assert.equal(replyThread.lastDirection, "in");
+  assert.equal(replyThread.unreadOwner, 2);
+  assert.equal(replyThread.status, "human_requested");
+  const recoveredChat = await db.get(reply.profileMessageId);
+  assert.equal(recoveredChat.text, draft.text, "the chat uses the stored reply, not the provider body or email footer");
+  assert.equal(recoveredChat.bookingId, replyBooking._id);
+  assert.equal(recoveredChat.accountId, outboundRecipient._id);
+  assert.equal((await reserveOwnerReply.handler(liveContext, draft)).state, "sent", "refreshing the exact request sees the settled reply");
+  stageWebsiteReceipt();
+  assert.equal((await reconcileGmailSent.handler(liveContext, websiteReceipt)).state, "duplicate");
+  assert.equal((await db.query("messages").collect()).filter(message => message.bookingId === replyBooking._id).length, 1);
+  assert.equal((await db.query("renter_notifications").collect()).length, beforeWebsiteRecovery + 1);
+  assert.equal(dispatches, 1, "read-only recovery never sends another email");
+
+  const botRecipient = put("accounts", {
+    email: "gaffer-reply@example.com", normalizedEmail: "gaffer-reply@example.com", emailVerifiedAt: 1,
+  });
+  const botThread = put("email_threads", {
+    email: botRecipient.email, accountId: botRecipient._id, verifiedRenterEmail: botRecipient.email,
+    subject: "Delivery information", status: "open", unreadOwner: 1, lastAt: Date.now(),
+  });
+  const botInbound = put("email_messages", {
+    threadId: botThread._id, direction: "in", sender: botRecipient.email, recipient: mailbox, state: "processing",
+    providerId: "gmail:gaffer-parent", messageId: "<gaffer-parent@example.com>", providerThreadId: "gaffer-thread", at: Date.now(),
+  });
+  botThread.latestInboundMessageId = botInbound._id;
+  const botText = "We can quote delivery using your postcode.";
+  connection.syncPendingMessageIds = ["gaffer-parent"];
+  const botClaim = await claimAutomaticReply.handler(liveContext, {
+    threadId: botThread._id, inboundId: botInbound._id, text: botText, humanRequested: false, resolvedInquiry: true,
+    gmailLease: { generation: 7, historical: false },
+  });
+  assert.equal(botClaim.state, "claimed");
+  const botAttemptIdentity = { keyDigest: "9".repeat(64), payloadDigest: "8".repeat(64), owner: "7".repeat(64) };
+  const botContentDigest = await gmailReplyContentDigest(botText);
+  const sentBotAttempt = await gmailAttempts.claim.handler(liveContext, {
+    ...botAttemptIdentity, ownerReplyId: botClaim.outboundId, ownerReplyKey: botClaim.deliveryKey, ownerReplyContentDigest: botContentDigest,
+  });
+  assert.equal(sentBotAttempt.status, "claimed", "the Gmail attempt should bind to the exact reserved Gaffer reply");
+  assert.equal(await gmailAttempts.beginDispatch.handler(liveContext, { ...sentBotAttempt, owner: botAttemptIdentity.owner }), true);
+  connection.syncPendingMessageIds = [];
+  await gmailAttempts.finish.handler(liveContext, { ...sentBotAttempt, owner: botAttemptIdentity.owner, outcome: "uncertain" });
+  await markAutomaticReplyUncertain.handler(liveContext, {
+    threadId: botThread._id, inboundId: botInbound._id, outboundId: botClaim.outboundId, error: "Synthetic SMTP response lost",
+    claimToken: botClaim.automaticReplyClaimToken,
+  });
+  const botReceipt = {
+    ...args, gmailId: "gaffer-sent", rfcId: sentBotAttempt.messageId, recipients: [botRecipient.email], text: botText,
+    contentDigest: botContentDigest, at: Date.now(), references: [botInbound.messageId], providerThreadId: botInbound.providerThreadId,
+  };
+  const stageBotReceipt = () => {
+    count.count++;
+    return put("gmail_sent_staging", { mailbox, messageId: botReceipt.gmailId, stagedAt: Date.now(), historical: false });
+  };
+  const unsafeBotReceipt = stageBotReceipt();
+  assert.equal((await reconcileGmailSent.handler(liveContext, { ...botReceipt, references: [] })).state, "triage");
+  const botReply = await db.get(botClaim.outboundId);
+  assert.equal(botReply.state, "uncertain");
+  assert.equal(botInbound.state, "uncertain");
+  await db.delete(unsafeBotReceipt._id);
+  count.count--;
+  stageBotReceipt();
+  assert.equal((await reconcileGmailSent.handler(liveContext, botReceipt)).state, "duplicate");
+  assert.equal(botReply.state, "sent");
+  assert.equal(botInbound.state, "replied");
+  assert.equal(botThread.status, "closed");
+  assert.equal((await db.get(botReply.profileMessageId))?.sender, "bot");
+  stageBotReceipt();
+  assert.equal((await reconcileGmailSent.handler(liveContext, botReceipt)).state, "duplicate");
+  assert.equal((await db.query("messages").collect()).filter(message => message.accountId === botRecipient._id).length, 1);
+  assert.equal(jobsForLiveReply.filter(job => String(job[1]).endsWith("emailResolvedSummary") && job[2]?.outboundId === botReply._id).length, 1);
+
   const oldCount = count.count;
-  await assert.rejects(() => dismissSentTriage.handler({ db }, { token: "bad", messageId: "sent5" }), /unauthorized/);
-  assert.equal(await dismissSentTriage.handler({ db }, { token: "admin-secret", messageId: "sent5" }), true);
+  await assert.rejects(() => dismissSentTriage.handler({ db }, { token: "bad", mailbox: mailbox, messageId: "sent5" }), /unauthorized/);
+  assert.equal(await dismissSentTriage.handler({ db }, { token: "admin-secret", mailbox: mailbox, messageId: "sent5" }), true);
   assert.equal(count.count, oldCount - 1);
   const disposition = await db.query("gmail_sent_dispositions").withIndex("by_mailbox_message", q => q.eq("mailbox", mailbox).eq("messageId", "sent5")).unique();
   assert.equal(disposition.reason, "Conflicting outbound message identity");
-  assert.equal(await dismissSentTriage.handler({ db }, { token: "admin-secret", messageId: "sent5" }), false);
+  assert.equal(await dismissSentTriage.handler({ db }, { token: "admin-secret", mailbox: mailbox, messageId: "sent5" }), false);
   connection.syncPendingMessageIds = ["sent5"];
   assert.equal(await stageSentMessage.handler({ db }, { generation: 7, messageId: "sent5", historical: false }), true);
   assert.equal(count.count, oldCount - 1, "replay must honor explicit dismissal without filling the queue again");

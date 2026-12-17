@@ -22,7 +22,7 @@
  */
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { rentalWindow, STOCK_DAY } from "../shared/rentalWindow";
+import { paidPendingStockItems } from "./lib/paidPendingStockItems";
 import { isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid } from "../shared/renterRentalActionGate";
 
 type PaidCheckoutEvidence =
@@ -68,6 +68,9 @@ export const push = internalAction({
     if (!stockNeedsReview && ((booking as typeof booking & {paidPendingTimestampInvalid?:boolean}).paidPendingTimestampInvalid || paidPendingVerificationTimestampInvalid(booking))) return result(false, "paid_pending_timestamp_invalid");
 
     try {
+      const stock=(booking as typeof booking & {stockApplicationReceipt?:{kind?:string;swapId?:string;managerRequestId:string;fingerprint:string;executionKey:string;bookingRevision:number}}).stockApplicationReceipt;
+      if (booking.status === "confirmed" && booking.checkoutSubstitutionStockPending && !stock && !stockNeedsReview)
+        return result(false, "invalid_stock_acknowledgement");
       if (paidPendingVerification && !stockNeedsReview) {
         // The generated API declaration predates this projection field; keep
         // the runtime payload tied to the explicit sync contract until Convex
@@ -75,12 +78,7 @@ export const push = internalAction({
         const evidence = (booking as typeof booking & { paymentEvidence?: PaidCheckoutEvidence }).paymentEvidence;
         const physical = Array.isArray(booking.physicalReservations) ? booking.physicalReservations : [];
         if (!evidence || !physical.length) return result(false, "paid_pending_stock_evidence_missing");
-        const items = physical.map((row: any) => {
-          if (row.endExclusive) return { itemId: row.rmv2ItemId, start: row.start, returnAt: row.end - 3600000, quantity: row.qty };
-          if (!Number.isSafeInteger(row.start) || !Number.isSafeInteger(row.end) || row.start % STOCK_DAY || row.end % STOCK_DAY) throw Error("Invalid legacy stock dates");
-          const window = rentalWindow({ start: row.start, end: row.end, pickupTime: row.pickupTime, returnTime: row.returnTime });
-          return { itemId: row.rmv2ItemId, start: window.start, returnAt: window.end, quantity: row.qty };
-        });
+        const items = paidPendingStockItems(physical);
         if (items.some((line: any) => typeof line.itemId !== "string" || !line.itemId ||
           !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.returnAt) || line.returnAt <= line.start ||
           !Number.isSafeInteger(line.quantity) || line.quantity < 1))
@@ -104,6 +102,14 @@ export const push = internalAction({
           outcome: paidClaim.outcome,
           holdsStock: paidClaim.holdsStock === true,
         };
+        // Stock coordination is a separate network round trip. Verification
+        // or cancellation may have advanced the booking while it was pending.
+        const current = await ctx.runQuery(internal.rmv2_sync.forRmv2SyncOne, {
+          bookingId, deliveryLease: { revision, generation },
+        });
+        if (!current || (current.revision ?? 0) !== revision || current.status !== booking.status) {
+          return result(false, "superseded_booking_revision");
+        }
       }
 
       const resp = await fetch(url, {
@@ -124,7 +130,7 @@ export const push = internalAction({
       const receipt = await resp.json();
       const applied = receipt?.appliedRevision === revision && ["applied", "unchanged"].includes(receipt?.outcome);
       const unpaid = booking.status === "pending_payment" && receipt?.outcome === "ignored" && receipt?.reason === "unpaid" && receipt?.appliedRevision === null;
-      const stock=(booking as typeof booking & {stockApplicationReceipt?:{kind?:string;swapId?:string;managerRequestId:string;fingerprint:string;executionKey:string;bookingRevision:number}}).stockApplicationReceipt,ack=receipt.stockAcknowledgement;
+      const ack=receipt.stockAcknowledgement;
       const validRevision = Number.isSafeInteger(revision) && revision >= 0;
       const receiptMatchesPush = validRevision && receipt?.ok === true && receipt.version === 1 && receipt.bookingId === bookingId && receipt.receivedRevision === revision;
       if (receiptMatchesPush && receipt.outcome === "ignored" && receipt.reason === "stock_reconciliation_needs_review" &&
@@ -142,11 +148,21 @@ export const push = internalAction({
       if(stock&&(!applied||!ack||ack.managerRequestId!==stock.managerRequestId||ack.fingerprint!==stock.fingerprint||ack.executionKey!==stock.executionKey||ack.bookingRevision!==stock.bookingRevision))return result(false,"invalid_stock_acknowledgement");
 
       if (releaseReason) {
+        const exact = process.env.RMV2_EXACT_TERMINAL_STOCK_RECEIPT === "true";
+        const eventId = `booking_${booking.id}_${revision}_${releaseReason}`;
+        if (exact) {
+          const current = await ctx.runQuery(internal.rmv2_sync.forRmv2SyncOne, { bookingId, deliveryLease: { revision, generation } });
+          if (!current || (current.revision ?? 0) !== revision || current.status !== booking.status)
+            return result(false, "superseded_booking_revision");
+        }
         const released = await ctx.runAction(internal.sharedStockBridge.send, { request: { operation: "releaseBooking", args: {
-          bookingId: String(booking.id), bookingRevision: revision,
-          eventId: `booking_${booking.id}_${revision}_${releaseReason}`, reason: releaseReason,
+          bookingId: String(booking.id), bookingRevision: revision, eventId, reason: releaseReason,
+          ...(exact ? { receiptVersion: 2 } : {}),
         } } });
-        if (released.status !== "confirmed" || released.result.operation !== "releaseBooking" || released.result.bookingId !== String(booking.id))
+        const acknowledgement = released.status === "confirmed" ? released.result : null;
+        if (!acknowledgement || acknowledgement.operation !== "releaseBooking" || acknowledgement.bookingId !== String(booking.id) ||
+            exact && (acknowledgement.version !== 2 || acknowledgement.bookingRevision !== revision ||
+              acknowledgement.eventId !== eventId || acknowledgement.reason !== releaseReason))
           return result(false, "shared_stock_release_unconfirmed");
       }
       return result(true,undefined,stock?{...ack,...(stock.kind==="booking_confirmation"?{kind:"booking_confirmation"}:{swapId:stock.swapId})}:undefined);

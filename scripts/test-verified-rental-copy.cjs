@@ -51,6 +51,10 @@ assert.equal(displayListingTitle('Sony FX3  Cinema Camera | Search tags: FX 3, a
 assert.equal(displayListingTitle('2x Canon 16–35mm f/2.8 & 24–105mm f/4 | RF mount'), '2x Canon 16–35mm f/2.8 & 24–105mm f/4 | RF mount', 'unlabelled suffixes may describe real equipment and remain visible');
 assert.equal(displayListingTitle('Sony FX3 (FX 3, with 24–70mm GM)'), 'Sony FX3 (FX 3, with 24–70mm GM)', 'ambiguous parentheses are never removed');
 assert.equal(displayListingTitle('A | Tags: unknown'), 'A | Tags: unknown', 'a marker cannot remove the entire meaningful title');
+const legacyFx3KitTitle = '2x Sony FX3 FX 3 4K Camera Kit Full Frame A7S III Video FX III Camera Package';
+const legacyFx3Kit = { title: legacyFx3KitTitle, slug: 'legacy-fx3-kit-1048266' };
+assert.deepEqual(displayListingCopy(legacyFx3Kit), { ...legacyFx3Kit, title: '2× Sony FX3 4K Camera Kit' });
+assert.equal(legacyFx3Kit.title, legacyFx3KitTitle, 'The seller title and its search aliases stay in the catalogue');
 
 const wrongUnit=displayListingCopy(packageListing('different-gimbal-unit'),[owner()]);
 assert.match(wrongUnit.title,/RS 2 Kit/,'an unproven physical match never changes the listing name');
@@ -65,9 +69,16 @@ assert.ok(bundleContentSimilarity(displayed,close)>bundleContentSimilarity(displ
 
 (async()=>{
   const boundary=loadPublicCopyBoundary([owner()]);
-  const [taggedMarketing]=await boundary.decorate([{title:'Sony FX3 Camera | Search tags: Sony FX6',active:true,itemType:'camera-body',components:[]}]);
-  assert.equal(taggedMarketing.title,'Sony FX3 Camera');
-  assert.equal(taggedMarketing.marketingOnly,true,'clean display text cannot erase canonical marketing classification');
+  const [taggedCamera,taggedMarketing,explicitMarketing]=await boundary.decorate([
+    {title:'Sony FX3 Camera | Search tags: Sony FX6',active:true,itemType:'camera-body',components:[]},
+    {title:'Sony FX6 Camera | Search tags: Sony FX3',active:true,itemType:'camera-body',components:[]},
+    {title:'Sony FX3 Camera | Search tags: Sony FX6',active:true,itemType:'camera-body',components:[],marketingOnly:true,marketingOnlySource:'rental_manager'},
+  ]);
+  assert.equal(taggedCamera.title,'Sony FX3 Camera');
+  assert.equal(taggedCamera.marketingOnly,false,'discovery aliases do not change the advertised camera’s class');
+  assert.equal(taggedMarketing.title,'Sony FX6 Camera');
+  assert.equal(taggedMarketing.marketingOnly,true,'the advertised marketing model remains classified');
+  assert.equal(explicitMarketing.marketingOnly,true,'the authoritative Rental Manager classification survives clean display copy');
   const first=await boundary.decorate([packageListing()]);
   assert.match(first[0].title,/RS3 Pro/);
   assert.deepEqual(boundary.readback(),{indexName:'by_active_itemType',takeCount:65,conditions:[['active',true],['itemType','gimbal']]},'owner evidence uses the bounded indexed gimbal lookup');

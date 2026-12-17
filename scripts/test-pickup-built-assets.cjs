@@ -5,6 +5,10 @@ const path = require("node:path");
 const build = path.resolve(process.argv[2] || ".next");
 const roots = [path.join(build, "static"), path.join(build, "server", "app"), path.resolve(process.argv[3] || "public")];
 let checked = 0;
+const addressShard = JSON.parse(fs.readFileSync(path.join(roots[2], "data/checkout-addresses/wc2n.json"), "utf8"));
+assert.equal(addressShard.WC2N5EJ, undefined, "The private handover postcode is not exposed by public address suggestions");
+const addressBuilder = fs.readFileSync(path.resolve("scripts/build-london-checkout-addresses.py"), "utf8");
+assert.match(addressBuilder, /PRIVATE_PICKUP_POSTCODES\s*=\s*\{\s*"WC2N5EJ"\s*\}/, "Regenerating public suggestions keeps the private handover postcode excluded");
 function scan(directory) {
   if (!fs.existsSync(directory)) return;
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {

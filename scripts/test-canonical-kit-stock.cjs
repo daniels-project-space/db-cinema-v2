@@ -14,6 +14,32 @@ const row=(extra={})=>({hyggloProductId:10,slug:'source-kit',title:'Two Sony FX3
  assert.equal((await cart([kit]))[kit._id].ok,true,'The cart also recovers immediately after the live stock release');
  const booking=put('bookings',{status:'pending_payment',lineItems:[{listingId:kit._id,title:kit.title,start,end,qty:1}]});await bookings.placeHolds.handler(ctx,{bookingId:booking._id,ttlMs:60000});const held=(tables.get('reservations')??[]).filter(r=>r.bookingId===booking._id);assert.deepEqual(held.map(r=>r.qty).sort((a,b)=>a-b),[2,2,5],'Checkout allocation markers track exact bodies/lenses/battery units together');assert.equal((await cart([kit]))[kit._id].ok,true,'An unpaid checkout does not consume physical kit stock');assert((await cart([single]))[single._id].ok);
  const choices=await replacements.forCart.handler(ctx,{items:[{key:'kit',listingId:kit._id,start,end}]});assert.deepEqual(choices.results.kit,[],'Available stock produces no replacement prompt');
+ const tripod=component('tripod','SmallRig tripod',2,2,100);
+ await apply([row({hyggloProductId:1048266,slug:'fx3-tripods-kit',title:'2x Sony FX3 Cameras, 24–70mm GM Lenses and Tripods',stockComponents:[body,lens,tripod]})]);
+ const tripodKit=await find('fx3-tripods-kit');
+ const tripodUnit=(await db.query('inventory_units').collect()).find(unit=>unit.rmv2ItemId==='tripod');
+ const tripodUnits=(await db.query('inventory_units').collect()).filter(unit=>unit.rmv2ItemId);
+ const tripodSnapshot=async (windows, sequence)=>sync.applySharedStock.handler(ctx,{snapshot:{version:2,turnaroundBufferMinutes:60,
+   checkedAt:snapshotBase+sequence,units:tripodUnits.map(unit=>({masterItemId:unit.rmv2ItemId,active:true,
+     quantityOwned:unit._id===tripodUnit._id?tripod.quantityOwned:unit.quantityOwned,windows:unit._id===tripodUnit._id?windows:[]}))}});
+ await tripodSnapshot([],3);
+ tripodKit.marketingOnly=true;tripodKit.marketingOnlySource='admin';
+ const tripodRequest={listingId:tripodKit._id,start,end};
+ assert.deepEqual(await availability.forListing.handler(ctx,tripodRequest),{available:0,owned:0},'Product detail must not advertise stock for the explicitly non-bookable listing');
+ assert.equal((await cart([tripodKit]))[tripodKit._id].ok,false,'Basket and product detail consistently respect the explicit owner flag');
+ await apply([row({hyggloProductId:1048266,slug:'fx3-tripods-kit-new-title',title:'2x Sony FX3 FX 3 4K Camera Kit Full Frame A7S III Video FX III Camera Package',
+   stockComponents:[body,lens,tripod],marketingOnly:false,marketingOnlyMode:'automatic',marketingOnlyUpdatedAt:100})]);
+ assert.equal(tripodKit.marketingOnly,false,'A verified Rental Manager false clears the stale website-only flag');
+ assert.equal(tripodKit.marketingOnlySource,'rental_manager');
+ assert.equal(tripodKit.slug,'fx3-tripods-kit','A marketing correction preserves the existing listing URL');
+ assert.deepEqual(await availability.forListing.handler(ctx,tripodRequest),{available:1,owned:1});
+ assert.equal((await cart([tripodKit]))[tripodKit._id].ok,true,'A fully mapped, booking-enabled two-camera, lens and tripod kit is bookable');
+ await tripodSnapshot([{start:start+3600000,end:end+3600000,qty:1}],4);
+ assert.equal((await availability.forListing.handler(ctx,tripodRequest)).available,0,'One occupied tripod blocks the two-tripod kit');
+ assert.equal((await cart([tripodKit]))[tripodKit._id].ok,false);
+ await tripodSnapshot([],5);
+ assert.equal((await availability.forListing.handler(ctx,tripodRequest)).available,1,'A fresh Manager snapshot restores the whole kit when both tripods are free');
+ assert.equal((await cart([tripodKit]))[tripodKit._id].ok,true);
  kit.r2Images=['https://assets.example/accepted-kit.png'];kit.marketingOnly=false;kit.marketingOnlySource='admin';kit.rentalContents={included:['Old configuration'],optional:[],excluded:[],notes:[],status:'documented',sources:[]};
  await apply([row({stockMappingStatus:'incomplete',stockComponents:[body]})]);assert.equal((await cart([kit]))[kit._id].ok,false);assert.equal(kit.rentalContents,undefined,'Changed physical identity cannot inherit a previous packing promise');assert.deepEqual(kit.r2Images,['https://assets.example/accepted-kit.png']);assert.equal(kit.marketingOnly,false,'Mapping uncertainty does not tag marketing or overwrite owner choice');assert((await catalog.listListings.handler(ctx,{})).some(l=>l._id===kit._id),'Unverified cards remain selectable for demand');assert.deepEqual((tables.get('reservations')??[]).filter(r=>r.bookingId===booking._id),held,'Mapping import does not rewrite prior rental allocations');await assert.rejects(bookings.placeHolds.handler(ctx,{bookingId:put('bookings',{status:'pending_payment',lineItems:[{listingId:kit._id,start,end,qty:1}]})._id,ttlMs:60000}),/no longer available/);
  await apply([row({stockMappingStatus:'not_owned',stockComponents:[]})]);assert.equal(kit.components.length,0);assert.equal((await cart([kit]))[kit._id].ok,false);assert.equal(kit.active,true);

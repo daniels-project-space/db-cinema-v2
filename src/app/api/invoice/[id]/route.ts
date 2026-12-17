@@ -5,7 +5,11 @@ import { AssessmentStatementDocument, InvoiceDocument, ReturnStatementDocument }
 import { SwapAdjustmentDocument } from "@/lib/invoice/SwapAdjustmentDocument";
 import { DeliveryAdjustmentDocument } from "@/lib/invoice/DeliveryAdjustmentDocument";
 import { PriceAdjustmentDocument } from "@/lib/invoice/PriceAdjustmentDocument";
+import { AdditionInvoiceDocument } from "@/lib/invoice/AdditionInvoiceDocument";
+import { ExtensionInvoiceDocument } from "@/lib/invoice/ExtensionInvoiceDocument";
 import type { PriceAdjustmentInvoice } from "../../../../../shared/priceAdjustmentInvoice";
+import type { RentalAdditionInvoice } from "../../../../../shared/rentalAdditionInvoice";
+import type { RentalExtensionInvoice } from "../../../../../shared/rentalExtensionInvoice";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,7 +21,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : sp.get("token") ?? undefined;
   const key = req.headers.get("x-invoice-key") ?? undefined;
   const expectedAccountId = sp.get("expectedAccountId");
-  if (expectedAccountId !== null && (!expectedAccountId || !authorization?.startsWith("Bearer ") || key || sp.has("phase"))) {
+  const phase = sp.get("phase");
+  if (expectedAccountId !== null && (!expectedAccountId || !authorization?.startsWith("Bearer ") || key || (phase !== null && phase !== "return" && phase !== "price-adjustment" && phase !== "staff-delivery-receipt"))) {
     return new Response("Not found or unauthorized", { status: 403 });
   }
 
@@ -33,7 +38,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       const response = await fetch(`${convex}/api/query`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ path: "priceAdjustmentInvoice:priceAdjustmentInvoiceData", args: { bookingId: id, adjustmentId, token: bearer, key }, format: "json" }),
+        body: JSON.stringify({ path: "priceAdjustmentInvoice:priceAdjustmentInvoiceData", args: { bookingId: id, adjustmentId, token: bearer, key, expectedAccountId: expectedAccountId ?? undefined }, format: "json" }),
         cache: "no-store",
       });
       const body = await response.json();
@@ -50,12 +55,76 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     } catch { return new Response("PDF rendering failed", { status: 502 }); }
   }
 
-  if (sp.get("phase") === "delivery-adjustment") {
-    const internalKey = req.headers.get("x-invoice-key"), receiptId = sp.get("receiptId");
-    if (!internalKey || !receiptId) return new Response("Not found or unauthorized", { status: 403 });
+  if (sp.get("phase") === "addition") {
+    const additionId = sp.get("additionId");
+    const bearer = authorization?.startsWith("Bearer ") ? token : undefined;
+    if ((!bearer && !key) || !additionId) return new Response("Not found or unauthorized", { status: 403 });
+    let data: (RentalAdditionInvoice & { rentalReference?: string; supplierName?: string }) | null;
+    try {
+      const response = await fetch(`${convex}/api/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: "rentalAdditionState:supplementalInvoiceData", args: { bookingId: id, additionId, token: bearer, key }, format: "json" }),
+        cache: "no-store",
+      });
+      const body = await response.json();
+      data = body?.status === "success" ? body.value : null;
+    } catch { return new Response("upstream error", { status: 502 }); }
+    if (!data) return new Response("Not found or unauthorized", { status: 403 });
+    try {
+      const pdf = await renderToBuffer(createElement(AdditionInvoiceDocument, { data }) as Parameters<typeof renderToBuffer>[0]);
+      return new Response(new Uint8Array(pdf), { headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `attachment; filename="${data.number.replace(/[^a-z0-9_-]/gi, "")}.pdf"`,
+        "Cache-Control": "private, no-store",
+      } });
+    } catch { return new Response("PDF rendering failed", { status: 502 }); }
+  }
+
+  if (sp.get("phase") === "extension") {
+    const extensionId = sp.get("extensionId");
+    const bearer = authorization?.startsWith("Bearer ") ? token : undefined;
+    if ((!bearer && !key) || !extensionId) return new Response("Not found or unauthorized", { status: 403 });
+    let data: (RentalExtensionInvoice & { rentalReference?: string; supplierName?: string }) | null;
+    try {
+      const response = await fetch(`${convex}/api/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: "rentalExtensions:supplementalInvoiceData", args: { bookingId: id, extensionId, token: bearer, key }, format: "json" }),
+        cache: "no-store",
+      });
+      const body = await response.json();
+      data = body?.status === "success" ? body.value : null;
+    } catch { return new Response("upstream error", { status: 502 }); }
+    if (!data) return new Response("Not found or unauthorized", { status: 403 });
+    try {
+      const pdf = await renderToBuffer(createElement(ExtensionInvoiceDocument, { data }) as Parameters<typeof renderToBuffer>[0]);
+      return new Response(new Uint8Array(pdf), { headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `attachment; filename="${data.number.replace(/[^a-z0-9_-]/gi, "")}.pdf"`,
+        "Cache-Control": "private, no-store",
+      } });
+    } catch { return new Response("PDF rendering failed", { status: 502 }); }
+  }
+
+  if (phase === "delivery-adjustment" || phase === "delivery-receipt" || phase === "staff-delivery-receipt") {
+    const receiptId = sp.get("receiptId");
+    const customer = phase === "delivery-receipt";
+    const staff = phase === "staff-delivery-receipt";
+    const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
+    const scopedSession = req.headers.get("x-dbc-admin-session");
+    const scopedIdentity = staff && scopedSession !== null;
+    const validScopedCredentials = /^[a-f0-9]{64}$/.test(scopedSession ?? "") &&
+      !!bearer && bearer.length <= 8192 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(bearer);
+    const credentials = staff ? { token: scopedIdentity ? scopedSession : bearer, expectedAccountId } : customer ? { token: bearer } : { key };
+    const queryPath = staff ? "deliveryInvoice:staffDeliveryInvoiceData" : customer ? "deliveryInvoice:customerReceiptData" : "deliveryInvoice:deliveryInvoiceData";
+    if (!receiptId || (staff && !expectedAccountId) || (scopedSession !== null && (!staff || !validScopedCredentials)) ||
+        (staff || customer ? !bearer || req.headers.has("x-invoice-key") || sp.has("token") : !key)) {
+      return new Response("Not found or unauthorized", { status: 403 });
+    }
     let data: any;
     try {
-      const response = await fetch(`${convex}/api/query`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: "deliveryInvoice:deliveryInvoiceData", args: { receiptId, bookingId: id, key: internalKey }, format: "json" }), cache: "no-store" });
+      const response = await fetch(`${convex}/api/query`, { method: "POST", headers: { "content-type": "application/json", ...(scopedIdentity ? { Authorization: `Bearer ${bearer}` } : {}) }, body: JSON.stringify({ path: queryPath, args: { receiptId, bookingId: id, ...credentials }, format: "json" }), cache: "no-store" });
       const body = await response.json(); data = body?.status === "success" ? body.value : null;
     } catch { return new Response("upstream error", { status: 502 }); }
     if (!data) return new Response("Not found or unauthorized", { status: 403 });
@@ -108,7 +177,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     const r = await fetch(`${convex}/api/query`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: "bookings:invoiceData", args: { bookingId: id, token, key, ...(expectedAccountId ? { expectedAccountId } : {}) }, format: "json" }),
+      body: JSON.stringify({ path: phase === "return" ? "bookings:returnStatementData" : "bookings:invoiceData", args: { bookingId: id, token, key, ...(expectedAccountId ? { expectedAccountId } : {}) }, format: "json" }),
       cache: "no-store",
     });
     const j = await r.json();

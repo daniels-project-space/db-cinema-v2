@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs');
 const {load,db,put,tables,setMock}=require('./lib/rentalTestHarness.cjs');
 let refunded=2000,holdStatus='canceled';
-class Stripe { constructor(){this.refunds={list:()=>({async *[Symbol.asyncIterator](){yield {id:'re_security',amount:refunded,currency:'gbp',status:'succeeded'}}})};this.paymentIntents={retrieve:async id=>({id,status:holdStatus,amount_received:0})};} }
+class Stripe { constructor(){this.refunds={list:({payment_intent})=>({async *[Symbol.asyncIterator](){yield {id:'re_security',payment_intent,amount:refunded,currency:'gbp',status:'succeeded'}}})};this.paymentIntents={retrieve:async id=>({id,status:holdStatus,amount_received:0})};} }
 setMock('stripe',{default:Stripe});
 const reviews=load('convex/reviews.ts'),invitations=load('convex/reviewInvitations.ts'),actions=load('convex/reviewActions.ts');
 const {reviewSettlementFingerprint}=load('convex/lib/reviewEligibility.ts');const {reviewContext}=load('convex/lib/reviewContext.ts');
@@ -63,12 +63,16 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  moderation=await reviews.adminPendingNative.handler(ctx,{token:'review-admin-test'});assert.equal(moderation.authorized,true);assert.equal(moderation.items.length,1);assert.equal(moderation.items[0].text,args.text);
  assert.equal(moderation.items[0].product,'Sony FX3 Camera Kit','Moderation shows a clean title for a saved legacy review');
  let pendingReview=tables.get('reviews').find(row=>row.verifiedBookingId===booking._id);assert.equal(pendingReview.moderationStatus,'pending');assert.equal(pendingReview.published,false);
+ const moderationStatus={token:'review-admin-test',reviewId:pendingReview._id,submissionDate:pendingReview.date,readAttempt:1};
+ assert.deepEqual(await reviews.adminNativeModerationStatus.handler(ctx,{...moderationStatus,token:'invalid'}),{status:'unauthorized'});
+ assert.deepEqual(await reviews.adminNativeModerationStatus.handler(ctx,moderationStatus),{status:'pending'});
  assert.equal((await reviews.listPublished.handler(ctx,{})).length,0,'submitted renter text stays out of every public feed until an admin approves it');
  assert.equal((await reviews.listNativePublished.handler(ctx,{limit:50})).length,0,'the renter carousel excludes unmoderated text');
  assert.equal((await reviews.stats.handler(ctx,{})).count,0,'unmoderated ratings do not affect the public aggregate');
  await assert.rejects(reviews.moderateNative.handler(ctx,{token:'invalid',reviewId:pendingReview._id,decision:'approve'}),/unauthorized/);
  await db.patch(booking._id,{depositKept:1});await assert.rejects(reviews.moderateNative.handler(ctx,{token:'review-admin-test',reviewId:pendingReview._id,decision:'approve'}),/no longer eligible/,'approval rechecks the latest settlement instead of trusting the submission snapshot');
  await db.patch(booking._id,{depositKept:0});await reviews.moderateNative.handler(ctx,{token:'review-admin-test',reviewId:pendingReview._id,decision:'approve'});
+ assert.deepEqual(await reviews.adminNativeModerationStatus.handler(ctx,moderationStatus),{status:'approved'});
  let carousel=await reviews.listPublished.handler(ctx,{});assert.equal(carousel[0].authorImage,null,'A profile photo stays private unless the renter opts in');assert.equal(carousel[0].rating,5);
  assert.equal(carousel[0].product,'Sony FX3 Camera Kit','Mixed carousel omits historical search tags');
  assert.equal((await reviews.listNativePublished.handler(ctx,{}))[0].product,'Sony FX3 Camera Kit','Native carousel uses the same clean title');
@@ -79,14 +83,54 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  const rejectedBooking=put('bookings',{status:'returned',idVerifyStatus:'verified',guestEmail:account.email,total:80,paidConfirmedAt:Date.now()-3*86400000,stripePaymentIntentId:'pi_rejected_review',depositAmount:0,depositRefundAmount:0,depositRefunded:true,depositHoldAmount:0,pickedUpAt:Date.now()-3*86400000,actualReturnedAt:Date.now()-2*86400000,returnDecision:{actualReturnedAt:Date.now()-2*86400000,inspection:[{key:'lens',condition:'good'}]},lineItems:[{title:'Lens',listingId:'gear2',start:0,end:0}]});
  rejectedBooking.reviewEligibilityFingerprint=reviewSettlementFingerprint(await reviewContext(ctx,rejectedBooking));
  const rejectedArgs={...args,bookingId:rejectedBooking._id,text:'This version needs a small wording change before it can be shown.'};
- await reviews.submitNative.handler(ctx,rejectedArgs);const rejectedReview=tables.get('reviews').find(row=>row.verifiedBookingId===rejectedBooking._id);
- await reviews.moderateNative.handler(ctx,{token:'review-admin-test',reviewId:rejectedReview._id,decision:'reject',note:'Please remove personal contact details.'});
+ await db.patch(account._id,{avatarStorageId:'private-avatar',avatarOwnedStorageId:undefined});
+ assert.equal((await invitations.eligibility.handler(ctx,rejectedArgs)).profilePhotoAvailable,false,'A private or unowned portrait is not eligible for review sharing');
+ await reviews.submitNative.handler(ctx,{...rejectedArgs,showProfilePhoto:true});const rejectedReview=tables.get('reviews').find(row=>row.verifiedBookingId===rejectedBooking._id);
+ assert.equal(rejectedReview.authorImagePublic,false,'An opt-in without an eligible uploaded photo cannot leave latent consent on the review');
+ await db.patch(account._id,{avatarStorageId:'avatar',avatarOwnedStorageId:'avatar'});
+ const rejectedModeration={token:'review-admin-test',reviewId:rejectedReview._id,submissionDate:rejectedReview.date};
+ await reviews.moderateNative.handler(ctx,{token:'review-admin-test',reviewId:rejectedReview._id,decision:'reject',note:'Please remove personal contact details.',shareNoteWithRenter:true});
+ assert.deepEqual(await reviews.adminNativeModerationStatus.handler(ctx,{...rejectedModeration,readAttempt:1}),{status:'rejected',noteShared:true});
  const rejectedState=await invitations.eligibility.handler(ctx,{token:'owner',bookingId:rejectedBooking._id});assert.equal(rejectedState.reviewStatus,'rejected');assert.equal(rejectedState.eligible,true);assert.equal(rejectedState.rejectedReview.text,rejectedArgs.text,'Only the authenticated renter can retrieve their rejected copy to revise');
- await reviews.submitNative.handler(ctx,{...rejectedArgs,text:'Here is the revised rental review with no personal contact details.'});
+ assert.equal(rejectedState.rejectedReview.submissionDate,rejectedModeration.submissionDate);
+ assert.equal(rejectedState.rejectedReview.feedback,'Please remove personal contact details.','The author receives the moderator’s explicitly shared revision feedback');
+ await db.patch(rejectedBooking._id,{accountId:foreign._id,guestEmail:foreign.email});
+ const reassigned=await invitations.eligibility.handler(ctx,{token:'foreign',bookingId:rejectedBooking._id});
+ assert.equal(reassigned.rejectedReview,null,'Reassigning the rental cannot reveal the previous renter’s private review draft');
+ assert.equal(reassigned.reviewStatus,null,'The new renter cannot see the previous renter’s private moderation outcome');
+ assert.equal(reassigned.eligible,false,'The rental remains protected against a duplicate review');
+ assert.equal(reassigned.canCheck,false,'The new renter is not prompted to check eligibility for someone else’s review');
+ await db.patch(rejectedBooking._id,{accountId:undefined,guestEmail:account.email});
+ assert.equal((await invitations.eligibility.handler(ctx,rejectedArgs)).profilePhotoAvailable,true,'The renter can opt in once an owned uploaded photo is available');
+ await assert.rejects(reviews.submitNative.handler(ctx,rejectedArgs),/newer review revision/,'An unversioned draft cannot overwrite a rejected submission');
+ await reviews.submitNative.handler(ctx,{...rejectedArgs,revisionOf:rejectedState.rejectedReview.submissionDate,showProfilePhoto:true,profilePhotoId:'avatar',text:'Here is the revised rental review with no personal contact details.'});
+ assert.equal(rejectedReview.authorImagePublic,true,'An explicit opt-in with an eligible uploaded photo is recorded');
+ assert.equal(rejectedReview.authorImageStorageId,'avatar');
  assert.equal(tables.get('reviews').filter(row=>row.verifiedBookingId===rejectedBooking._id).length,1,'a rejected review is revised in place rather than duplicated');assert.equal(rejectedReview.moderationStatus,'pending');assert.equal(rejectedReview.published,false);
  assert.equal((await reviews.adminPendingNative.handler(ctx,{token:'review-admin-test'})).items.length,1,'resubmission returns to the moderation queue exactly once');
- await db.patch(submittedReview._id,{authorImagePublic:true});assert.equal((await reviews.listNativePublished.handler(ctx,{limit:50}))[0].authorImage,'https://storage.test/avatar','An opted-in review follows the current profile photo');
+ assert.deepEqual(await reviews.adminNativeModerationStatus.handler(ctx,{...rejectedModeration,readAttempt:2}),{status:'changed'});
+ await assert.rejects(reviews.moderateNative.handler(ctx,{...rejectedModeration,decision:'approve'}),/no longer waiting/,'a late decision cannot moderate the newer revision');
+ await reviews.moderateNative.handler(ctx,{token:'review-admin-test',reviewId:rejectedReview._id,decision:'reject',note:'Internal moderation note'});
+ assert.equal((await invitations.eligibility.handler(ctx,rejectedArgs)).rejectedReview.feedback,null,'An unshared moderator note stays private, including after a prior shared decision');
+ await db.patch(submittedReview._id,{authorImagePublic:true});
+ assert.equal((await reviews.listNativePublished.handler(ctx,{limit:50}))[0].authorImage,null,'A legacy flag alone does not establish which photo was shared');
+ await db.patch(submittedReview._id,{authorImageStorageId:'avatar'});
+ assert.equal((await reviews.listNativePublished.handler(ctx,{limit:50}))[0].authorImage,'https://storage.test/avatar','The exact opted-in upload is public');
  carousel=await reviews.listPublished.handler(ctx,{});assert.equal(carousel[0].authorImage,'https://storage.test/avatar');
+ await db.patch(account._id,{avatarStorageId:'new-avatar',avatarOwnedStorageId:'new-avatar'});
+ for(const projection of [await reviews.listNativePublished.handler(ctx,{limit:50}),await reviews.listPublished.handler(ctx,{limit:50})]) {
+   const row=projection.find(review=>review._id===submittedReview._id);
+   assert.equal(row.authorImage,null,'A replacement upload cannot inherit review consent');assert(!('authorImageStorageId' in row));
+ }
+ assert.equal((await invitations.eligibility.handler(ctx,rejectedArgs)).rejectedReview.showProfilePhoto,false,'A changed photo is not preselected in a review revision');
+ await assert.rejects(reviews.submitNative.handler(ctx,{...rejectedArgs,revisionOf:rejectedState.rejectedReview.submissionDate}),/newer review revision/,'A stale draft cannot overwrite a more recent rejected submission');
+ assert.equal(rejectedReview.text,'Here is the revised rental review with no personal contact details.');
+ const newestRevision=(await invitations.eligibility.handler(ctx,rejectedArgs)).rejectedReview;
+ await reviews.submitNative.handler(ctx,{...rejectedArgs,revisionOf:newestRevision.submissionDate,showProfilePhoto:true,profilePhotoId:'avatar',text:'The current profile photo changed before I sent this review.'});
+ assert.equal(rejectedReview.authorImagePublic,false,'A stale opt-in cannot publish the new upload');
+ assert.equal(rejectedReview.authorImageStorageId,undefined);
+ await reviews.moderateNative.handler(ctx,{token:'review-admin-test',reviewId:rejectedReview._id,decision:'reject',note:'Internal moderation note'});
+ await db.patch(account._id,{avatarStorageId:'avatar',avatarOwnedStorageId:'avatar'});
  const privateArchive=put('verification_archives',{bookingId:booking._id,accountId:account._id,sessionId:'didit-private-session',email:account.email,source:'didit',status:'complete',attempts:1,dueAt:Date.now(),createdAt:Date.now(),completedAt:Date.now()});
  put('verification_documents',{archiveId:privateArchive._id,bookingId:booking._id,accountId:account._id,sessionId:'didit-private-session',kind:'liveness',storageId:'didit-private-portrait',sha256:'a'.repeat(64),size:128,contentType:'image/jpeg',savedAt:Date.now()});
  await db.patch(account._id,{avatarOwnedStorageId:undefined});
@@ -110,7 +154,7 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  put('reviews',{source:'native',published:true,author:'Second website reviewer',authorAccountId:foreign._id,authorImagePublic:true,rating:2,text:'A verified rental with useful critical feedback.',date:1});
  await db.patch(foreign._id,{googleAvatarUrl:'https://profiles.test/second.jpg'});
  put('reviews',{source:'native',published:false,author:'Unpublished',rating:5,text:'This review must not appear.',date:Date.now()+999999});
- const mixed=await reviews.listPublished.handler(ctx,{limit:18});assert.equal(mixed.length,18);assert.equal(mixed[0].source,'native');assert.equal(mixed[1].source,'hygglo');assert.equal(mixed[2].source,'hygglo');assert.equal(mixed[3].source,'native');assert.equal(mixed[3].rating,2,'critical website feedback uses the same selection');assert.equal(mixed[3].authorImage,'https://profiles.test/second.jpg','An opted-in Google profile photo can appear in a public review');assert(!mixed.some(r=>r.author==='Unpublished'));assert(!('authorAccountId' in mixed[0])&&!('verifiedBookingId' in mixed[0]),'public cards contain no private identifiers');
+ const mixed=await reviews.listPublished.handler(ctx,{limit:18});assert.equal(mixed.length,18);assert.equal(mixed[0].source,'native');assert.equal(mixed[1].source,'hygglo');assert.equal(mixed[2].source,'hygglo');assert.equal(mixed[3].source,'native');assert.equal(mixed[3].rating,2,'critical website feedback uses the same selection');assert.equal(mixed[3].authorImage,null,'A Google profile photo is not substituted for an opted-in renter-uploaded photo');assert(!mixed.some(r=>r.author==='Unpublished'));assert(!('authorAccountId' in mixed[0])&&!('verifiedBookingId' in mixed[0]),'public cards contain no private identifiers');
  const highlights=await reviews.listVerifiedHyggloHighlights.handler(ctx,{limit:100});assert.equal(highlights.length,100);assert(highlights.every(r=>r.rating===5&&r.authorImage.startsWith('https://hygglo.imgix.net/')&&r.text.length>8));assert(!highlights.some(r=>r.author==='Unverified imported review'));
  assert.equal(highlights[0].product,'Cinema Camera','Imported review cards use the same presentation rule');
  assert.equal(mixed[1].product,'Cinema Camera','Imported titles are clean in the homepage mixed feed too');
@@ -118,7 +162,22 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  const aggregate=await reviews.stats.handler(ctx,{});assert.equal(aggregate.count,103,'the aggregate includes linked Encore reviews and verified imports, excluding the unrelated historical incentive');assert.equal(aggregate.average,4.97,'the ordinary score includes an incentivized Encore review because every rating counts equally');
  for(let i=0;i<45;i++)put('reviews',{source:'hygglo',published:true,author:`Short imported ${i}`,rating:5,text:'short',date:Date.now()+60000+i});
  const pagedMixed=await reviews.listPublished.handler(ctx,{limit:18});assert.deepEqual(pagedMixed.map(review=>review._id),mixed.map(review=>review._id),'indexed pagination skips newer ineligible rows without changing the public carousel');assert(!pagedMixed.some(review=>review.author.startsWith('Short imported ')));
- await db.patch(account._id,{avatarStorageId:'updated-avatar',avatarOwnedStorageId:'updated-avatar'});assert.equal((await reviews.listPublished.handler(ctx,{limit:1}))[0].authorImage,'https://storage.test/updated-avatar','Opted-in profile changes flow into live cards');
+ await db.patch(account._id,{avatarStorageId:'updated-avatar',avatarOwnedStorageId:'updated-avatar'});assert.equal((await reviews.listPublished.handler(ctx,{limit:1}))[0].authorImage,null,'A later profile photo does not become public automatically');
+ await assert.rejects(reviews.withdrawNativePhoto.handler(ctx,{token:'foreign',bookingId:booking._id}),/not available/);
+ await assert.rejects(reviews.withdrawNativePhoto.handler(ctx,{token:'expired',bookingId:booking._id}),/Sign in again/);
+ assert.equal((await invitations.eligibility.handler(ctx,{token:'owner',bookingId:booking._id})).photoPublic,false);
+ await db.patch(account._id,{avatarStorageId:'avatar',avatarOwnedStorageId:'avatar'});
+ assert.equal((await invitations.eligibility.handler(ctx,{token:'owner',bookingId:booking._id})).photoPublic,true);
+ const withdrawal={token:'owner',bookingId:booking._id};
+ assert.deepEqual(await reviews.withdrawNativePhoto.handler(ctx,withdrawal),{photoPublic:false});
+ assert.deepEqual(await reviews.withdrawNativePhoto.handler(ctx,withdrawal),{photoPublic:false});
+ assert.equal(account.avatarOwnedStorageId,'avatar','Removing photo consent from one review leaves the profile image alone');
+ assert.equal((await invitations.eligibility.handler(ctx,withdrawal)).photoPublic,false);
+ for (const feed of [reviews.listPublished,reviews.listNativePublished]) {
+   const row=(await feed.handler(ctx,{limit:50})).find(review=>review._id===submittedReview._id);
+   assert.equal(row.authorImage,null);
+   assert.equal(row.text,submittedReview.text,'The published review stays published without its photo');
+ }
  const importItem={hyggloReviewId:123,author:'Film Crew',authorImage:sourceReview.author.profileImage.fullSizeUrl,rating:5,sourceRating:5,sourcePhotoVerified:true,text:'Accurate source review.',product:'Cinema Camera',listingSlug:'camera-kit',date:Date.parse(sourceReview.createdAt)};
  assert.equal((await reviews.insertChunk.handler(ctx,{token:'review-admin-test',items:[importItem]})).upserted,1);
  let stored= tables.get('reviews').filter(r=>r.source==='hygglo'&&r.hyggloReviewId===123);
@@ -140,12 +199,12 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  const reviewsRoute=fs.readFileSync('src/app/reviews/page.tsx','utf8');
  assert(home.indexOf('id="reviews"')>home.indexOf('Every department,'),'Place reviews after the department showcase');
  assert(home.indexOf('Every department,')<home.indexOf('id="reviews"'),'Place reviews after the department showcase');
- const closing=fs.readFileSync('src/components/HomeClosingAperture.tsx','utf8');
- assert(home.indexOf('<FilmFundInvite />')<home.indexOf('aria-labelledby="hygglo-profile-title"')&&home.indexOf('aria-labelledby="hygglo-profile-title"')<home.indexOf('<HomeClosingAperture />')&&closing.includes('id="home-closing-title"'),'Place Film Fund and the Hygglo profile before the closing CTA');
+ const closing=fs.readFileSync('src/components/HomeClosingAperture.tsx','utf8'),profileTile=fs.readFileSync('src/components/HyggloProfileTile.tsx','utf8');
+ assert(home.indexOf('<FilmFundInvite />')<home.indexOf('<HyggloProfileTile ')&&home.indexOf('<HyggloProfileTile ')<home.indexOf('<HomeClosingAperture />')&&profileTile.includes('aria-labelledby="hygglo-profile-title"')&&closing.includes('id="home-closing-title"'),'Place Film Fund and the Hygglo profile before the closing CTA');
  const closingStyles=fs.readFileSync('src/components/HomeClosingAperture.module.css','utf8');
  assert(closingStyles.includes('pointer-events: none')&&closingStyles.includes('prefers-reduced-motion: reduce'),'Keep the closing lights decorative and respect reduced motion');
  assert(home.includes('<HowItWorksSteps />'),'Use the enlarged animated four-step feature cards');
- assert.match(home,/<HyggloReviewRows reviews=\{hyggloReviews\} \/>[\s\S]*<ReviewCarousel \/>[\s\S]*<HomeStats ratingValue=\{rating\.ratingValue\} reviewCount=\{rating\.reviewCount\} itemCount=\{itemCount\} \/>/,'Place the three animated trust figures below both review carousels');
+ assert.match(home,/<HyggloReviewRows reviews=\{hyggloReviews\} \/>[\s\S]*<ReviewCarousel \/>[\s\S]*<HomeStats ratingValue=\{rating\.ratingValue\} reviewCount=\{rating\.reviewCount\} itemCount=\{publicItemCount\} \/>/,'Place the three animated trust figures below both review carousels');
  assert.match(home,/\{hyggloReviews\.length > 0 && <HyggloReviewRows reviews=\{hyggloReviews\} \/>\}/,'Show available imported rows independently of the native carousel');
 
  assert(carouselUi.includes('api.reviews.listNativePublished'),'The live website-review carousel reads its native-only reactive feed');
@@ -171,17 +230,15 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  assert(showcase.includes('Trust that is earned')&&!showcase.includes('5-star'),'Use the requested trust tile wording without a five-star text badge');
  assert(showcase.includes('hygglo-trust-review-panel')&&styles.includes('backdrop-filter: blur(20px) saturate(125%)'),'Give the featured review copy its own blurred glass card');
  assert(showcase.includes('aria-roledescription="review carousel"'),'Expose the review rows as carousels');
- assert.match(styles,/@media \(max-width: 640px\) \{\s*\.hygglo-review-marquee \{\s*overflow: hidden;/,'Keep the mobile review marquee moving inside its viewport');
- assert.match(styles,/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.hygglo-review-track \{[\s\S]*?animation-duration: var\(--review-speed, 64s\) !important;[\s\S]*?animation-iteration-count: infinite !important;[\s\S]*?animation-play-state: running !important;/,'Keep reviews moving continuously at the measured duration when reduced-motion is enabled');
- assert.match(styles,/\.hygglo-review-marquee\s*\{[^}]*overflow: hidden/s,'Keep the animated review track clipped inside its marquee');
- assert(!/\.hygglo-review-track\s*\{[^}]*animation:\s*none/s.test(styles),'Keep review movement available under reduced-motion preferences');
+ assert.match(styles,/\.hygglo-review-marquee\s*\{[^}]*overflow: auto hidden/s,'Enable horizontal browsing while containing the review track');
+ assert.match(styles,/@media \(prefers-reduced-motion: reduce\) \{\s*\.hygglo-review-track \{ animation: none !important;/,'Let people browse the static rail with reduced motion');
 
  assert(!styles.includes('.hygglo-review-marquee:hover .hygglo-review-track'),'Keep the lower review carousel moving while hovered');
  for(let index=0;index<105;index++)put('reviews',{source:'native',published:true,author:`Renter ${index}`,rating:index%5+1,text:'A genuine first-party rental review.',date:Date.now()+index});
  put('reviews',{source:'native',published:false,author:'Private review',rating:5,text:'This review must not be public.',date:Date.now()+1000});
  const expanded=await reviews.listNativePublished.handler(ctx,{limit:1000});assert.equal(expanded.length,100,'The public native feed is bounded to 100 reviews');assert(expanded.every(review=>review.source==='native'&&review.author!=='Private review'));assert.deepEqual([...new Set(expanded.map(review=>review.rating))].sort(),[1,2,3,4,5],'The expanded feed does not suppress lower ratings');assert(carouselUi.includes('limit: 100'),'The carousel requests up to 100 actual website reviews');
  const reviewForm=fs.readFileSync('src/components/account/BookingReview.tsx','utf8'),moderationUi=fs.readFileSync('src/components/admin/NativeReviewModeration.tsx','utf8'),adminPage=fs.readFileSync('src/app/admin/page.tsx','utf8');
- assert(reviewForm.includes('Submit review')&&reviewForm.includes('It will appear after a team review')&&reviewForm.includes('may count toward Encore')&&reviewForm.includes('Every rating counts')&&!reviewForm.includes('do not affect your Encore level')&&!reviewForm.includes('Publish review'),'Renter confirmation distinguishes moderation and accurately discloses possible Encore progress without guaranteeing it');
+ assert((reviewForm.includes('Send review')||reviewForm.includes('Submit review'))&&reviewForm.includes('The team will check it before it appears on the site')&&reviewForm.includes('Ratings may count toward Encore after a qualifying clean rental')&&!reviewForm.includes('Every rating counts')&&!reviewForm.includes('do not affect your Encore level')&&!reviewForm.includes('Publish review'),'Renter copy makes moderation and the qualifying clean-rental rule clear without guaranteeing Encore progress');
  assert(moderationUi.includes('api.reviews.adminPendingNative')&&moderationUi.includes('Approve & publish')&&moderationUi.includes('Keep private'),'Admins have a discoverable moderation queue with explicit publish/reject actions');assert(adminPage.includes('href="/admin/reviews"'),'The authenticated admin workspace links to the moderation queue');
  console.log('PASS reviews: rental eligibility and native review; source rating/photo verification gates; authorized export validation; visible homepage placement/navigation; idempotent source-ID upserts; invalid and unauthorized imports denied.');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{if(old===undefined)delete process.env.STRIPE_SECRET_KEY;else process.env.STRIPE_SECRET_KEY=old;if(oldAdmin===undefined)delete process.env.ADMIN_TOKEN;else process.env.ADMIN_TOKEN=oldAdmin});

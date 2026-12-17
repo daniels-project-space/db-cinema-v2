@@ -7,10 +7,11 @@ const referral=load('convex/referrals.ts'),ledger=load('convex/lib/referrals.ts'
 const bookings=load('convex/bookings.ts'),catalog=load('convex/catalog.ts'),accounts=load('convex/accounts.ts');
 const {calculateRentalPrice}=load('convex/lib/rentalPrice.ts');
 const {CHECKOUT_PROMO_UNAVAILABLE,CHECKOUT_PROMO_UNAVAILABLE_MESSAGE}=load('shared/checkoutQuoteError.ts');
+const legal=load('src/lib/legal.ts');let pendingAttempt=0;
 const isUnavailableCheckoutCode = error => error.data?.code === CHECKOUT_PROMO_UNAVAILABLE && error.data?.message === CHECKOUT_PROMO_UNAVAILABLE_MESSAGE;
 const now=Date.now(),DAY=86400000;
 const jobs=[];const ctx={db,storage:{getUrl:async()=>null},scheduler:{runAfter:async(_delay,ref,args)=>jobs.push({ref,args})}};
-function approveDidit(booking,paymentIntentId){booking.idVerifyStatus='verified';booking.idVerifiedAt=now;booking.diditDecisionAt=now;booking.pickupTime='10:00';booking.idVerificationSource='didit';booking.verificationChecks={identity:'approved',selfie:'approved',address:'approved'};booking.verificationExpiresAt=now+90*DAY;booking.documentExpiresAt=now+90*DAY;booking.stripeCheckoutSessionId??=`cs-${booking._id}`;booking.stripePaymentIntentId=paymentIntentId;booking.checkoutPaidAt=now;booking.checkoutPaymentAmountPence=Math.round((booking.total??0)*100);booking.checkoutPaymentCurrency=booking.currency??'GBP';booking.checkoutPaymentStatus='paid';}
+function approveDidit(booking,paymentIntentId){booking.idVerifyStatus='verified';booking.idVerifiedAt=now;booking.diditDecisionAt=now;booking.pickupTime='10:00';booking.idVerificationSource='didit';booking.verificationChecks={identity:'approved',selfie:'approved',address:'approved'};booking.verificationExpiresAt=now+90*DAY;booking.documentExpiresAt=now+90*DAY;booking.stripeCheckoutSessionId??=`cs-${booking._id}`;booking.stripePaymentIntentId=paymentIntentId;booking.checkoutPaidAt=now;booking.checkoutPaymentAmountPence=Math.round((booking.total??0)*100);booking.checkoutExpectedAmountPence=booking.checkoutPaymentAmountPence;booking.checkoutPaymentCurrency=booking.currency??'GBP';booking.checkoutPaymentStatus='paid';booking.savedCardStatus='saved';booking.savedCardCustomerId=`cus-${booking._id}`;booking.savedCardPaymentMethodId=`pm-${booking._id}`;booking.savedCardSessionId=booking.stripeCheckoutSessionId;}
 assert.equal(new Date(threeMonthsAfter(Date.UTC(2026,10,30,12))).toISOString(),'2027-02-28T12:00:00.000Z');
 assert.equal(new Date(threeMonthsAfter(Date.UTC(2027,0,31))).toISOString(),'2027-04-30T00:00:00.000Z');
 assert.equal(bestBenefit([{kind:'promo',savingPence:1000,label:'coupon'},{kind:'earned_credit',savingPence:900,label:'credit'}]).kind,'promo');
@@ -27,7 +28,7 @@ const pricing={...ctx,runQuery:async(ref,args)=>{
  if(ref==='promo.validate')return {valid:true,code:'SALE',discount:30};
  throw Error('unexpected query '+ref);
 }};
-const pendingArgs=(p,a)=>({protection:p.protection,pricingVersion:p.pricingVersion,benefitKind:p.benefitKind,refundCreditApplied:p.refundCreditApplied,earnedCreditApplied:p.earnedCreditApplied,referralCode:p.referralCode,referralRewardId:p.referralRewardId,customerEmail:a.email,phone:'+447700900123',creditAccountId:a._id,fulfilment:'pickup',deliveryFee:0,quotedDeliveryFee:0,lineItems:p.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:p.subtotal,total:p.totalBeforeCredit,expectedTotalDue:p.totalDue,depositAmount:p.depositAmount,depositHoldAmount:p.depositHoldAmount,discount:p.totalReduction,membershipCreditApplied:p.membershipCreditApplied,loyaltySaving:p.loyaltySaving,currency:'GBP'});
+const pendingArgs=(p,a)=>({protection:p.protection,pricingVersion:p.pricingVersion,securityPolicyVersion:p.securityPolicyVersion,savedCardLimit:p.savedCardLimit,laterChargeConsent:true,securityHoldConsent:true,agreementDocs:legal.agreementsForSecurityPolicy(p.securityPolicyVersion),agreementName:'Referral Test Renter',customerName:'Referral Test Renter',billingAddress:'123 Example Street, London SW1A 1AA',agreementRequestId:`fixture-referral-attempt-${String(++pendingAttempt).padStart(4,'0')}`,benefitKind:p.benefitKind,refundCreditApplied:p.refundCreditApplied,earnedCreditApplied:p.earnedCreditApplied,referralCode:p.referralCode,referralRewardId:p.referralRewardId,customerEmail:a.email,accountId:a._id,phone:'+447700900123',creditAccountId:a._id,fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',deliveryFee:0,quotedDeliveryFee:0,lineItems:p.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:p.subtotal,total:p.totalBeforeCredit,expectedTotalDue:p.totalDue,depositAmount:p.depositAmount,depositHoldAmount:p.depositHoldAmount,discount:p.totalReduction,membershipCreditApplied:p.membershipCreditApplied,loyaltySaving:p.loyaltySaving,currency:'GBP'});
 const createPending=args=>bookings.createPending.handler(ctx,{...args,checkoutPhotoCapabilityHash:stagePhoto(harness,args.customerEmail).capabilityHash});
 (async()=>{
  const owner=await account('owner@example.invalid','owner@example.invalid'),friend=await account('friend@example.invalid','friend@example.invalid');
@@ -40,7 +41,7 @@ const createPending=args=>bookings.createPending.handler(ctx,{...args,checkoutPh
  await assert.rejects(calculateRentalPrice(pricing,{...input(friend),promoCode:'DBC-NOT-A-REFERRAL'}),isUnavailableCheckoutCode);
  camera.depositAmount=150;
  const small=await calculateRentalPrice(pricing,{...input(friend),promoCode:` ${owner.referralCode.toLowerCase()} `});
- assert.equal(small.depositAmount,0);assert.equal(small.depositHoldAmount,0);assert.equal(small.savedCardLimit,15);
+ assert.equal(small.depositAmount,0);assert.equal(small.depositHoldAmount,0);assert.equal(small.savedCardLimit,50);
  const smallArgs=pendingArgs(small,friend);
  await assert.rejects(createPending({...smallArgs,depositAmount:1}),/normal upfront security/);
  const smallBooking=await createPending(smallArgs);
@@ -49,10 +50,11 @@ const createPending=args=>bookings.createPending.handler(ctx,{...args,checkoutPh
  let p=await calculateRentalPrice(pricing,{...input(friend),promoCode:owner.referralCode});assert.equal(p.benefitKind,'referral_friend');assert.equal(p.totalReduction,10);assert.equal(p.depositAmount,0);
  const args=pendingArgs(p,friend),created=await createPending(args),b=await db.get(created.bookingId);
  assert.match(b.lineItems[0].lineInstanceId,/^[0-9a-f-]{36}$/,'checkout assigns a fresh booking-line identity');
- await assert.rejects(createPending(args),isUnavailableCheckoutCode,'a second serializable reservation is rejected without disclosing eligibility history');
+ const exactReplay=await createPending(args);assert.equal(exactReplay.bookingId,b._id);assert.equal(exactReplay.reused,true,'replaying the same agreement attempt reuses its original booking');
+ await assert.rejects(createPending({...args,agreementRequestId:'fixture-referral-competing-0001'}),isUnavailableCheckoutCode,'a distinct serializable reservation is rejected without disclosing eligibility history');
  assert.equal(await referral.qualify.handler(ctx,{bookingId:b._id}),null,'unpaid cannot earn');
  await bookings.expireUnpaidPending.handler(ctx,{bookingId:b._id});assert.equal((await ledger.referralEligibility(ctx,friend,owner.referralCode)).valid,true,'terminal unpaid claim can retry');
- const second=await createPending(args),paid=await db.get(second.bookingId);
+ const second=await createPending({...args,agreementRequestId:'fixture-referral-retry-0001'}),paid=await db.get(second.bookingId);
  approveDidit(paid,'pi_friend');
  paid.diditDecisionAt=undefined;
  await bookings.confirm.handler(ctx,{bookingId:paid._id,paymentIntentId:'pi_friend'});
@@ -69,10 +71,10 @@ const createPending=args=>bookings.createPending.handler(ctx,{...args,checkoutPh
  const another=put('referral_redemptions',{referrerAccountId:owner._id,friendAccountId:friend._id,state:'paid'});assert.equal(await ledger.issueReferralReward(ctx,another),reward._id,'lifetime limit per referrer');
  owner.membershipActive=true;owner.membershipTier='pro';owner.membershipStatus='active';owner.membershipPaidThrough=now+DAY;
  p=await calculateRentalPrice(pricing,input(owner));assert.equal(p.benefitKind,'referral_reward');assert.equal(p.totalReduction,40);assert.equal(p.depositAmount,0);assert.equal(p.securityWaiverReason,undefined);
- const rewardArgs=pendingArgs(p,owner),claim=await createPending(rewardArgs);
- await assert.rejects(createPending(rewardArgs),/no longer available/);
+ const rewardArgs=pendingArgs(p,owner),claim=await createPending(rewardArgs),claimReplay=await createPending(rewardArgs);
+ assert.equal(claimReplay.bookingId,claim.bookingId);assert.equal(claimReplay.reused,true,'a repeated reward acceptance reuses its original booking');
  await bookings.expireUnpaidPending.handler(ctx,{bookingId:claim.bookingId});assert(await ledger.availableReferralReward(ctx,owner));
- const use=await createPending(rewardArgs);approveDidit(await db.get(use.bookingId),'pi_owner');await bookings.confirm.handler(ctx,{bookingId:use.bookingId,paymentIntentId:'pi_owner'});assert.equal(reward.state,'used');assert(owner.referralRewardUsedAt);
+ const use=await createPending({...rewardArgs,agreementRequestId:'fixture-reward-retry-0001'});approveDidit(await db.get(use.bookingId),'pi_owner');await bookings.confirm.handler(ctx,{bookingId:use.bookingId,paymentIntentId:'pi_owner'});assert.equal(reward.state,'used');assert(owner.referralRewardUsedAt);
  await bookings._finalizeCancellation.handler(ctx,{bookingId:use.bookingId,accountId:owner._id,mode:'refund',refundAmount:100,creditAmount:0,currency:'GBP'});assert.equal(await ledger.availableReferralReward(ctx,owner),null,'paid cancellation does not reissue');
  reward.state='expired';assert.equal(await ledger.issueReferralReward(ctx,another),reward._id,'expiry cannot reset lifetime limit');
  const expiring=await account('expired-reward@example.invalid','expired-reward@example.invalid'),open=put('bookings',{guestEmail:expiring.email,status:'pending_payment'}),expiringReward=put('referral_rewards',{accountId:expiring._id,redemptionId:another._id,percent:40,state:'available',createdAt:now-1000,expiresAt:now-10,reservedBookingId:open._id});

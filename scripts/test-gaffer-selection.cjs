@@ -12,12 +12,23 @@ const selection = load("convex/gafferSelection.ts");
   const booking = put("bookings", { accountId: owner._id, guestEmail: owner.email, status: "confirmed" });
   const thread = put("chat_threads", { accountId: owner._id, bookingId: booking._id, escalated: false, updatedAt: Date.now() });
   const listing = put("listings", { title: "Camera" });
-  const item = { listingId: listing._id, start: Date.UTC(2030, 0, 1), end: Date.UTC(2030, 0, 2), pickupTime: "10:00", returnTime: "17:00" };
+  const item = { listingId: listing._id, start: Date.UTC(2030, 0, 1), end: Date.UTC(2030, 0, 2), pickupTime: "10:00", returnTime: "17:00", availability: "available", availableUnits: 3 };
   const message = put("messages", { accountId: owner._id, bookingId: booking._id, sender: "bot", text: "A suggestion", at: Date.now(), meta: { catalogueItems: [item] } });
   const ctx = { db };
   const args = { token: "owner-token", bookingId: booking._id, messageId: message._id, listingId: listing._id, qty: 2, expectedRevision: 0 };
   const missingDates = put("messages", { accountId: owner._id, bookingId: booking._id, sender: "bot", meta: { catalogueItems: [{ listingId: listing._id }] } });
   await assert.rejects(selection.select.handler(ctx, { ...args, messageId: missingDates._id }), error => error.data?.code === "KIT_DATES_REQUIRED", "Missing dates return an actionable structured error");
+  const guardedSuggestion = (extra) => put("messages", { accountId: owner._id, bookingId: booking._id, sender: "bot", meta: { catalogueItems: [{ ...item, ...extra }] } });
+  const oneAvailable = guardedSuggestion({ availability: "available", availableUnits: 1 });
+  await assert.rejects(selection.select.handler(ctx, { ...args, messageId: oneAvailable._id }), error => error.data?.code === "KIT_SUGGESTION_LIMIT", "The selection cannot exceed the stock displayed by a suggestion");
+  for (const availability of ["unavailable", "unchecked", "dates_required", "times_required", "minimum_required", "minimum_check_required", undefined]) {
+    const blockedSuggestion = guardedSuggestion({ availability });
+    await assert.rejects(selection.select.handler(ctx, { ...args, messageId: blockedSuggestion._id, qty: 1 }), error => error.data?.code === "KIT_SUGGESTION_LIMIT", `${availability} cannot enter a new kit`);
+  }
+  for (const availableUnits of [undefined, 0, -1, 1.5, "3"]) {
+    const invalidStock = guardedSuggestion({ availableUnits });
+    await assert.rejects(selection.select.handler(ctx, { ...args, messageId: invalidStock._id, qty: 1 }), error => error.data?.code === "KIT_SUGGESTION_LIMIT", "Missing or invalid checked stock cannot enter a new kit");
+  }
   const saved = await selection.select.handler(ctx, args);
   assert.equal(saved.lines[0].qty, 2);
   assert.equal(saved.lines[0].pickupTime, "10:00");
@@ -51,6 +62,7 @@ const selection = load("convex/gafferSelection.ts");
   const otherBooking = put("bookings", { accountId: owner._id, guestEmail: owner.email, status: "confirmed" });
   const wrongThreadMessage = put("messages", { accountId: owner._id, bookingId: otherBooking._id, sender: "bot", meta: { catalogueItems: [item] } });
   await assert.rejects(selection.select.handler(ctx, { ...args, messageId: wrongThreadMessage._id, expectedRevision: 1 }), /not available/);
+  await assert.rejects(selection.select.handler(ctx, { ...args, messageId: oneAvailable._id, expectedRevision: 1, replaceDates: true }), error => error.data?.code === "KIT_SUGGESTION_LIMIT", "Changing dates cannot exceed the stock displayed for those dates");
   await assert.rejects(selection.createCart.handler(ctx, { ...createArgs, expectedAccountId: other._id, shareKey: "Z".repeat(43) }), /account changed/);
   await assert.rejects(selection.createCart.handler(ctx, { ...createArgs, expectedEmail: other.email, shareKey: "Z".repeat(43) }), /account changed/);
   let expiryChecks = 0;
@@ -100,6 +112,15 @@ const selection = load("convex/gafferSelection.ts");
   const removedStale = await selection.select.handler(ctx, { ...args, qty: 0, expectedRevision: 3 });
   assert.deepEqual(removedStale.lines, [], "a renter can remove their existing selection after the suggestion is deleted");
   assert.equal(removedStale.revision, 4, "removal invalidates any earlier quote revision");
+  const legacySuggestion = guardedSuggestion({ availability: "unchecked", availableUnits: undefined });
+  thread.gafferSelection = { revision: 5, lines: [{ ...saved.lines[0], messageId: legacySuggestion._id }] };
+  const legacyArgs = { ...args, messageId: legacySuggestion._id, expectedRevision: 5 };
+  await assert.rejects(selection.select.handler(ctx, { ...legacyArgs, qty: 3 }), error => error.data?.code === "KIT_SUGGESTION_LIMIT", "An existing unchecked line cannot grow");
+  const reducedLegacy = await selection.select.handler(ctx, { ...legacyArgs, qty: 1 });
+  assert.equal(reducedLegacy.lines[0].qty, 1, "Renters can reduce selections previously made against unchecked suggestions");
+  const removedLegacy = await selection.select.handler(ctx, { ...legacyArgs, qty: 0, expectedRevision: 6 });
+  assert.deepEqual(removedLegacy.lines, [], "Renters can still remove legacy selections");
+
   for (let index = 0; index < 54; index++) await selection.beginQuote.handler(ctx, { token: "owner-token", bookingId: booking._id });
   const beforeLimitedQuote = stockChecks;
   await assert.rejects(selection.quote.handler(actionCtx, quoteArgs), /Too many kit checks/);

@@ -12,7 +12,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
 
 (async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-time-picker-"));
-  const entry = `import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {TimeSlotPicker} from './src/components/checkout/TimeSlotPicker';function Fixture(){const [value,setValue]=useState('22:00');const [slots,setSlots]=useState(['09:00','10:00']);const [limited,setLimited]=useState('09:00');return <main><h1>DB Cinema checkout</h1><TimeSlotPicker id="pickup" label="Pickup" value={value} onChange={setValue}/><TimeSlotPicker id="return" label="Return" value={limited} onChange={setLimited} allowedSlots={slots}/><button id="change-slots" onClick={()=>setSlots(['10:00'])}>Change availability</button></main>}createRoot(document.getElementById('root')).render(<Fixture/>);`;
+  const entry = `import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {TimeSlotPicker} from './src/components/checkout/TimeSlotPicker';function Fixture(){const [value,setValue]=useState('22:00');const [slots,setSlots]=useState(['09:00','09:30','10:00']);const [limited,setLimited]=useState('09:30');return <main><h1>DB Cinema checkout</h1><TimeSlotPicker id="pickup" label="Pickup" value={value} onChange={setValue}/><TimeSlotPicker id="return" label="Return" value={limited} onChange={setLimited} allowedSlots={slots}/><button id="change-slots" onClick={()=>setSlots(['10:00'])}>Change availability</button></main>}createRoot(document.getElementById('root')).render(<Fixture/>);`;
   await esbuild.build({stdin:{contents:entry,resolveDir:root,loader:"tsx"},outfile:path.join(directory,"fixture.js"),bundle:true,platform:"browser",format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"',"process.env":"{}"},alias:{"@":path.join(root,"src")}});
   const server = http.createServer((request,response) => {
     if (request.url === "/fixture.js") { response.setHeader("Content-Type","text/javascript"); response.end(fs.readFileSync(path.join(directory,"fixture.js"))); }
@@ -54,7 +54,9 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       await client.evaluate(`document.querySelector('#pickup').click();document.querySelector('#pickup').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
       assert.equal(await client.evaluate('document.querySelector("#pickup").getAttribute("aria-expanded")'),"false","Escape closes the menu");
       assert.equal(await client.evaluate('document.activeElement.id'),"pickup","Escape preserves trigger focus");
-      await client.evaluate(`document.querySelector('#return').focus();document.querySelector('#return').click();document.querySelector('#change-slots').click()`);
+      await client.evaluate(`document.querySelector('#return').focus();document.querySelector('#return').click()`);
+      assert.equal(await client.evaluate(`(()=>{const button=document.querySelector('#return');const option=document.getElementById(button.getAttribute('aria-activedescendant'));return option && option.textContent==='09:30' && option.getAttribute('aria-selected')==='true' && option.getAttribute('aria-disabled')==='false'})()`),true,"A checked exact-minute return remains a selected option in the checkout menu");
+      await client.evaluate(`document.querySelector('#change-slots').click()`);
       await wait(100);
       assert.equal(await client.evaluate(`(()=>{const button=document.querySelector('#return');const option=document.getElementById(button.getAttribute('aria-activedescendant'));return option && option.textContent==='10:00' && option.getAttribute('aria-disabled')==='false'})()`),true,"The active option moves to an available time when availability changes while open");
       await client.evaluate(`document.querySelector('#return').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);

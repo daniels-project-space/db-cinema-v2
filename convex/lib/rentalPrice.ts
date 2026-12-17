@@ -8,7 +8,7 @@ import type { ActionCtx } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
 import { api, internal } from "../_generated/api";
 import { depositFor, depositChargeFor } from "./pricing";
-import { ASSESSMENT_SECURITY_POLICY_VERSION, assessmentDepositFor, cardHoldFor, cardLimitForPolicy, CARD_HOLD_SECURITY_POLICY_VERSION, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, refundableDepositFor, savedCardChargeLimit, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, currentRentalSecurityPolicy } from "../../shared/rentalSecurity";
+import { ASSESSMENT_SECURITY_POLICY_VERSION, assessmentDepositFor, cardHoldFor, cardLimitForPolicy, REFUNDABLE_DEPOSIT_POLICY_VERSION, refundableDepositFor, savedCardChargeLimit, currentRentalSecurityPolicy, isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy, isScaledImmediateClaimSecurityPolicy } from "../../shared/rentalSecurity";
 import { londonMonth } from "./memberDelivery";
 import { tierByKey } from "./membership";
 import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } from "../../shared/deliveryGroups";
@@ -18,12 +18,13 @@ import { assertCheckoutLineLimit, assertCheckoutLineShape } from "../../shared/c
 import { checkoutLineAllocation, PICKUP_ORDER_DISCOUNT_VERSION } from "../../shared/checkoutLineAllocation";
 import { checkoutAccessoryLineAllocation } from "../../shared/checkoutAccessoryAllocation";
 import { sameDayRentalFeePence } from "../../shared/sameDayRentalFee";
+import { peakRentalValue } from "../../shared/rentalExposure";
 import type { EffectiveComponentAllocation } from "../../shared/componentReplacement";
 import { agreementRequestFingerprint } from "../../shared/rentalAgreement";
 import { replacementCatalogFingerprint } from "../../shared/componentReplacementStockFingerprint";
 import { replacementMembershipFingerprint } from "../../shared/componentReplacementMembership";
 import { InvalidRentalTimeOrderError, normalizeRentalLineTimes, type RentalLineTimes } from "../../shared/rentalLineTimes";
-import { verificationPickupInstants } from "../../shared/rentalWindow";
+import { rentalWindow, verificationPickupInstants } from "../../shared/rentalWindow";
 import { deliveryAddressMatchesPostcode, postcodeFromAddress } from "../../shared/deliveryPostcode";
 import { CHECKOUT_LISTING_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../shared/checkoutQuoteError";
 import { assertNewRentalPickups, PickupTimePassedError, validNewRentalDateRange } from "../../shared/newRentalDates";
@@ -116,6 +117,7 @@ export type RentalPrice = {
   freedCount: number;
   subtotal: number;
   replacementSum: number;
+  concurrentReplacementSum: number;
   savedCardLimit: number;
   protection: "verify" | "deposit";
   depositHoldAmount: number;
@@ -289,15 +291,36 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   const accessoryOfferDiscount=Math.round([...accessoryOffer.savings.values()].reduce((sum,saving)=>sum+saving,0)*100)/100;
 
   const protection = a.protection ?? "verify";
-  const replacementSum = items.reduce((n, i) => n + Math.round(i.deposit*100), 0)/100;
+  const replacementValuePence = items.reduce((sum, item) => {
+    const unitPence = Math.round(item.deposit * 100);
+    const linePence = unitPence * item.qty;
+    const totalPence = sum + linePence;
+    if (!Number.isSafeInteger(unitPence) || unitPence < 0 || !Number.isSafeInteger(linePence) || !Number.isSafeInteger(totalPence))
+      throw Error("Equipment replacement value needs a team check.");
+    return totalPence;
+  }, 0);
+  const replacementSum = replacementValuePence / 100;
+  // Card holds are limited to the highest value physically out at once.
+  // Current saved-card claim consent is calculated separately from the full
+  // equipment value of the rental below.
+  const concurrentReplacementValuePence = peakRentalValue(items.map(item => ({
+    ...rentalWindow(item, true),
+    valuePence: Math.round(item.deposit * 100) * item.qty,
+  })));
+  const concurrentReplacementSum = concurrentReplacementValuePence / 100;
   // Only enable after checkout, immutable terms and both admin surfaces qualify.
-  const setupIntentPolicy=process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED==="true";
-  const cardHoldPolicy=!setupIntentPolicy&&process.env.CARD_HOLD_SECURITY_POLICY_ENABLED==="true";
-  const assessmentPolicy=!setupIntentPolicy&&!cardHoldPolicy&&process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true";
-  const refundablePolicy = !setupIntentPolicy&&!cardHoldPolicy&&(assessmentPolicy || process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED === "true");
   const securityPolicyVersion = currentRentalSecurityPolicy(process.env);
+  const setupIntentPolicy=isSetupIntentSecurityPolicy(securityPolicyVersion);
+  const cardHoldPolicy=isCardHoldSecurityPolicy(securityPolicyVersion);
+  const assessmentPolicy=securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION;
+  const refundablePolicy = assessmentPolicy || securityPolicyVersion===REFUNDABLE_DEPOSIT_POLICY_VERSION;
+  // The new saved-card allowance is based on the rental's full equipment
+  // replacement value, including items used on different dates. Only an
+  // actual card hold is limited to the peak value out at one time.
+  const savedCardValue = isScaledImmediateClaimSecurityPolicy(securityPolicyVersion) ? replacementSum : concurrentReplacementSum;
+  const savedCardLimit = cardLimitForPolicy(securityPolicyVersion,savedCardValue);
   const cashDeposit = setupIntentPolicy||cardHoldPolicy?0:assessmentPolicy?assessmentDepositFor(replacementSum):refundablePolicy ? refundableDepositFor(replacementSum) : depositChargeFor(protection, replacementSum);
-  let depositHoldAmount = setupIntentPolicy?0:cardHoldPolicy?cardHoldFor(replacementSum):refundablePolicy ? 0 : depositFor(protection, replacementSum);
+  let depositHoldAmount = setupIntentPolicy?0:cardHoldPolicy?cardHoldFor(concurrentReplacementSum):refundablePolicy ? 0 : depositFor(protection, replacementSum);
   let repeatSourceBookingId: Id<"bookings"> | undefined;
   let repeatSourceFingerprint: string | undefined;
   let securityWaiverReason: string | undefined;
@@ -443,7 +466,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
       items: items.map(item => ({ listingId: item.listingId, start: item.start, end: item.end, qty: item.qty, pickupTime: item.pickupTime ?? null,
         returnTime: item.returnTime ?? null, total: item.total, deposit: item.deposit, offerType: item.offerType ?? null,
         allocation: item.resolvedComponentAllocation ?? null, physicalDemands: item.resolvedPhysicalDemands ?? null })),
-      amounts: { subtotal, replacementSum, savedCardLimit: cardLimitForPolicy(securityPolicyVersion,replacementSum), depositHoldAmount, depositAmount, totalReduction, quotedDeliveryFee, deliveryFee, sameDayFee,
+      amounts: { subtotal, replacementSum, concurrentReplacementSum, savedCardLimit, depositHoldAmount, depositAmount, totalReduction, quotedDeliveryFee, deliveryFee, sameDayFee,
         deliveryGroups, deliveryBenefitMonth: deliveryBenefitMonth ?? null, refundCreditApplied, earnedCreditApplied, membershipCreditApplied, membershipSignupOfferSaving, membershipFee, totalDue },
       appliedCode: appliedCode ?? null, referralCode: benefitKind === "referral_friend" ? referral.friend.code : null,
       referralRewardId: benefitKind === "referral_reward" ? referral.reward.id : null,
@@ -460,7 +483,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     pricingVersion:CREDIT_FUNDING_VERSION,discountAllocationVersion:PICKUP_ORDER_DISCOUNT_VERSION,benefitKind,refundCreditApplied,earnedCreditApplied,availableAccountCredit,creditUseSelected,
     referralCode:benefitKind==="referral_friend"?referral.friend.code:undefined,
     referralRewardId:benefitKind==="referral_reward"?referral.reward.id:undefined,
-    items,customerEmail,acct,month,freedCount,subtotal,replacementSum,protection,savedCardLimit:cardLimitForPolicy(securityPolicyVersion,replacementSum),
+    items,customerEmail,acct,month,freedCount,subtotal,replacementSum,concurrentReplacementSum,protection,savedCardLimit,
     securityPolicyVersion,depositHoldAmount,depositAmount,appliedCode,totalReduction,accessoryOfferDiscount,reductionLabel:chosen.kind==="none"?undefined:chosen.label,
     quotedDeliveryFee,deliveryFee,sameDayFee,deliveryGroups,deliveryBenefitMonth,deliveryReduction,securityWaiverReason,weekendSaving,
     rentalSaving:totalReduction,loyaltySaving,membershipSignupOfferSaving,repeatSourceBookingId,repeatSourceFingerprint,

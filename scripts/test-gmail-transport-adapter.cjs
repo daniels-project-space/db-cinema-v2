@@ -4,30 +4,38 @@ const ledger = load("convex/gmailSendAttempts.ts");
 const { encryptGmailRefreshToken } = load("shared/gmailOAuth.ts");
 const { send, sendGmail } = load("convex/gmailTransport.ts");
 const { sendBusinessReply } = load("convex/emailMailer.ts");
+const gmailConnection = load("convex/gmailConnection.ts");
 
 const encryptionKey = Buffer.alloc(32, 7).toString("base64");
 process.env.GMAIL_OUTBOUND_ENABLED = "true";
+process.env.GMAIL_TRANSACTIONAL_ENABLED = "true";
 process.env.GOOGLE_OAUTH_CLIENT_ID = "client";
 process.env.GOOGLE_OAUTH_CLIENT_SECRET = "secret";
 process.env.GMAIL_TOKEN_ENCRYPTION_KEY = encryptionKey;
 process.env.GMAIL_DELIVERY_FINGERPRINT_KEY = Buffer.alloc(32, 9).toString("base64");
 process.env.INBOUND_REPLY_ADDRESS = "support@resend-inbox.example.invalid";
-const connection = { email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("refresh", encryptionKey) };
+const connection = { email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("refresh", encryptionKey), senderAliasEmail: "info@dbcinemarentals.com", senderAliasVerifiedAt: Date.now() };
 put("gmail_connections", connection);
 const ctx = {
-  runQuery: async () => connection,
+  runQuery: async (ref, args) => ref === "gmailConnection.canSendTransactional"
+    ? gmailConnection.canSendTransactional.handler({ db }, args)
+    : connection,
   runMutation: async (ref, args) => ledger[ref.split(".")[1]].handler({ db }, args),
   runAction: async (ref, args) => { assert.equal(ref, "gmailTransport.send"); return send.handler(ctx, args); },
 };
 let sends = 0, loseResponse = false;
 global.fetch = async (url, options) => {
   if (url === "https://oauth2.googleapis.com/token") return new Response(JSON.stringify({ access_token: "token", token_type: "Bearer" }), { status: 200 });
+  if (url === "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs") {
+    assert.equal(options.headers.authorization, "Bearer token");
+    return new Response(JSON.stringify({ sendAs: [{ sendAsEmail: "info@dbcinemarentals.com", verificationStatus: "accepted" }] }), { status: 200 });
+  }
   assert.equal(url, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send");
   assert.equal(options.headers.authorization, "Bearer token");
   const request = JSON.parse(options.body);
   const mime=Buffer.from(request.raw,"base64url").toString();
   if(/Subject: PDF fixture/i.test(mime)){
-    const attachment=mime.match(/Content-Disposition: attachment; filename=invoice\.pdf\r?\n\r?\n([A-Za-z0-9+/=\r\n]+)/i);
+    const attachment=mime.match(/Content-Type:\s*application\/pdf[^\r\n]*\r?\nContent-Transfer-Encoding:\s*base64\r?\nContent-Disposition:\s*attachment;\s*filename=invoice\.pdf\r?\n\r?\n([A-Za-z0-9+/=\r\n]+)/i);
     assert(attachment,"Invoice must be a real MIME attachment");
     assert.deepEqual(Buffer.from(attachment[1].replace(/\s/g,""),"base64"),Buffer.from("%PDF-1.7\nfixture bytes\n%%EOF"));
   }
@@ -64,6 +72,7 @@ global.fetch = async (url, options) => {
   const reply = { deliveryKey: "reply:123", to: "renter@example.invalid", subject: "Re: Rental", html: "Reply", replyTo: `gaffer+${"a".repeat(24)}@resend-inbox.example.invalid`, inReplyTo: "<original@example.invalid>", providerThreadId: "gmail-thread-1", references: ["<original@example.invalid>"] };
   const sentReply = await sendBusinessReply.handler(ctx, reply);
   assert.equal(sentReply.sent, true);
+  assert.equal(sentReply.transport, "gmail");
   assert.equal(sentReply.gmailThreadId, "thread", "Gmail's authoritative thread receipt must reach the inbox finalizer");
   assert.match(sentReply.messageId, /^<rental-/);
   assert.equal((await sendBusinessReply.handler(ctx, reply)).messageId, sentReply.messageId);

@@ -1,8 +1,9 @@
 import { checkAdminToken } from "./adminAuth";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
-import { internalMutation, internalQuery, query } from "./_generated/server";
+import { internalMutation, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { deliveryAddressMatchesPostcode } from "../shared/deliveryPostcode";
 import { accountForRental } from "./lib/rentalAccount";
@@ -21,6 +22,7 @@ import { membershipDeliveryBenefit } from "../shared/rentalBenefits";
 import { renterRentalActionReadyWithSource, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { approvedStripeCheckoutUrl } from "../src/lib/chatLinks";
 import { activeDeliveryPaymentUrl } from "./lib/deliveryPaymentMessage";
+import { confirmedDeliverySettlementReceipt } from "./lib/deliverySettlementReceipt";
 import { collectionQuoteStatusEligible } from "../shared/collectionQuoteEligibility";
 
 const deliveryLegs = v.union(v.literal("one_way"), v.literal("round_trip"), v.literal("collection_only"));
@@ -30,10 +32,10 @@ async function assertDeliveryRefundsResolved(ctx: any, bookingId: any) {
   if (refunds.length > 100 || refunds.some(rentalRefundBlocksNewOperation)) throw Error("Resolve the rental refund before changing delivery.");
 }
 
-async function assertQuoteStillCurrent(ctx: any, b: any, quote: any) {
+export async function assertQuoteStillCurrent(ctx: any, b: any, quote: any) {
   const owner = await accountForRental(ctx, b);
   const currentLegMatches = quote.deliveryLegs === "collection_only"
-    ? b.fulfilment === "delivery" && b.deliveryLegs === "one_way" && !!quote.priorDeliveryEvidence && JSON.stringify(await paidOneWayEvidence(ctx, b, owner)) === quote.priorDeliveryEvidence
+    ? b.fulfilment === "delivery" && b.deliveryLegs === "one_way" && !!quote.priorDeliveryEvidence && await paidOneWayEvidence(ctx, b, owner) === quote.priorDeliveryEvidence
     : b.fulfilment === "pickup" && !b.deliveryLegs;
   if (!owner || owner._id !== quote.accountId || !await renterRentalActionReadyWithSource(ctx,b) || (quote.deliveryLegs === "collection_only" ? !collectionQuoteStatusEligible(b) : b.status !== "confirmed") || !currentLegMatches || hasBlockingRentalOperation(b,{ownDeliveryId:quote._id}) || !rentalDeliveryFingerprintMatches(b, quote.bookingFingerprint, quote.deliveryLegs))
     throw Error("This rental changed or is no longer eligible for a delivery quote. Ask the team to prepare a fresh quote.");
@@ -73,12 +75,14 @@ async function existingQuoteForRetry(ctx: any, booking: any, account: any, reque
 }
 
 export const retryQuote = internalQuery({
-  args: { token: v.string(), bookingId: v.id("bookings"), requestId: v.string(), deliveryLegs, deliveryAddress: v.string(), postcode: v.string() },
+  args: { token: v.string(), expectedAccountId: v.optional(v.id("accounts")), bookingId: v.id("bookings"), expectedSourceAddress: v.optional(v.string()), expectedBookingFingerprint: v.optional(v.string()), requestId: v.string(), deliveryLegs, deliveryAddress: v.string(), postcode: v.string() },
   handler: async (ctx, args) => {
     if (!checkAdminToken(args.token)) throw Error("Unauthorized");
     const booking = await ctx.db.get(args.bookingId);
     if (!booking) throw Error("This rental is unavailable.");
     const account = await membershipRentalBenefitAccount(ctx, await accountForRental(ctx, booking));
+    if (!account || args.expectedAccountId && account._id !== args.expectedAccountId || args.expectedSourceAddress !== undefined && (booking.address ?? "") !== args.expectedSourceAddress || args.expectedBookingFingerprint && rentalDeliveryBookingFingerprint(booking) !== args.expectedBookingFingerprint)
+      throw Error("The selected rental changed. Refresh its delivery details and prepare a new quote.");
     return await existingQuoteForRetry(ctx, booking, account, args.requestId, args.deliveryLegs, args.deliveryAddress, args.postcode);
   },
 });
@@ -116,7 +120,9 @@ async function paidOneWayEvidence(ctx: any, booking: any, account: any) {
           deliveryAddress: booking.address, bookingFingerprint: rentalDeliveryBookingFingerprint(booking) };
       }
     }
-    return paidOneWayEvidence;
+    // Convex orders object keys across function calls. Take the snapshot here
+    // so the action and each later check use the same representation.
+    return paidOneWayEvidence ? JSON.stringify(paidOneWayEvidence) : null;
 }
 
 export const bookingContext = internalQuery({
@@ -148,26 +154,143 @@ export const quoteContext = internalQuery({
 });
 
 export const adminQuote = query({
-  args: { token: v.string(), bookingId: v.id("bookings") },
+  args: { token: v.string(), bookingId: v.id("bookings"), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId }) => {
     if (!checkAdminToken(token)) return { authorized: false, quotes: [] };
+    const booking = await ctx.db.get(bookingId);
+    if (!booking) return { authorized: true, quotes: [] };
+    const now = Date.now();
     const rows = await ctx.db.query("rental_delivery_quotes").withIndex("by_booking", q => q.eq("bookingId", bookingId)).order("desc").take(10);
-    return { authorized: true, collectionQuotesEnabled: process.env.RENTAL_COLLECTION_QUOTE_ENABLED === "true", deliveryRequest: await latestDeliveryRequest(ctx, bookingId), quotes: rows.map(q => ({ _id:q._id, deliveryLegs:q.deliveryLegs, amountPence:q.amountPence, baseAmountPence:q.baseAmountPence, discountPence:q.discountPence, membershipTier:q.membershipTier, status:q.status, expiresAt:q.expiresAt, checkoutExpiresAt:q.checkoutExpiresAt, acceptedAt:q.acceptedAt, paidAt:q.paidAt, recoveryNeeded:!!q.checkoutParams && (q.status === "creating_checkout" && !q.checkoutSessionId || q.status === "checkout_open" && !q.paymentUrl) })) };
+    const active = booking.activeDeliveryQuoteId ? await ctx.db.get(booking.activeDeliveryQuoteId) : null;
+    const owner = await accountForRental(ctx, booking);
+    const [openOffers, lastClosed] = await Promise.all([
+      owner && !active ? currentDeliveryOffers(ctx, bookingId, owner._id, now) : [],
+      owner ? lastClosedDeliveryQuote(ctx, bookingId, owner._id, now) : null,
+    ]);
+    for (const quote of [active, ...openOffers].reverse()) {
+      if (quote?.bookingId === bookingId && !rows.some(row => row._id === quote._id)) rows.unshift(quote);
+    }
+    return { authorized: true, serverNow: now, lastClosedStatus: lastClosed?.status === "awaiting_acceptance" ? "expired" as const : lastClosed?.status, collectionQuotesEnabled: process.env.RENTAL_COLLECTION_QUOTE_ENABLED === "true", deliveryRequest: await latestDeliveryRequest(ctx, bookingId), quotes: rows.map(q => ({
+      _id:q._id, deliveryLegs:q.deliveryLegs, amountPence:q.amountPence, baseAmountPence:q.baseAmountPence, discountPence:q.discountPence, membershipTier:q.membershipTier, status:q.status, expiresAt:q.expiresAt, checkoutExpiresAt:q.checkoutExpiresAt, acceptedAt:q.acceptedAt, paidAt:q.paidAt,
+      recoveryNeeded: deliveryPaymentNeedsReview(q) || !!q.checkoutParams && (q.status === "creating_checkout" && !q.checkoutSessionId || q.status === "checkout_open" && !q.paymentUrl),
+      paymentCheckAvailable: !!q.acceptedAt && !!q.checkoutParams && !!q.checkoutExpiresAt,
+    })) };
   },
 });
 
+export function deliveryPaymentNeedsReview(quote: Pick<Doc<"rental_delivery_quotes">, "status" | "paymentReviewRequired" | "checkoutSessionId" | "checkoutParams" | "recoveryAutoCheckedAt">) {
+  if (!["creating_checkout", "checkout_open"].includes(quote.status)) return false;
+  return !!quote.paymentReviewRequired ||
+    (quote.status === "creating_checkout" && !quote.checkoutSessionId && !!quote.checkoutParams && !!quote.recoveryAutoCheckedAt);
+}
+
+export async function gafferDeliveryQuoteStatus(ctx: QueryCtx | MutationCtx, booking: Doc<"bookings"> | null | undefined, accountId: Id<"accounts">) {
+  if (!booking) return { status: "none" as const };
+  const now = Date.now();
+  const active = booking.activeDeliveryQuoteId;
+  const recorded = booking.deliveryQuoteId ? await ctx.db.get(booking.deliveryQuoteId) : null;
+  if (booking.deliveryQuoteId && (!recorded || recorded.bookingId !== booking._id ||
+      recorded.accountId !== accountId || !await confirmedDeliverySettlementReceipt(ctx, recorded))) {
+    return { status: "review" as const };
+  }
+  const offers = active ? [] : await currentDeliveryOffers(ctx, booking._id, accountId, now);
+  if (offers.length > 1) return { status: "quote_conflict" as const };
+  const quote = active ? await ctx.db.get(active) : offers[0];
+  if (!quote) {
+    if (active) return { status: "unknown" as const };
+    const last = await lastClosedDeliveryQuote(ctx, booking._id, accountId, now);
+    if (last && (!recorded || last.createdAt > recorded.createdAt)) {
+      if (last.status === "failed") return { status: "failed" as const };
+      if (last.status === "expired" || last.status === "awaiting_acceptance") return { status: "expired" as const };
+      if (last.status === "declined") return { status: "declined" as const };
+    }
+    return { status: recorded ? "settled" as const : "none" as const };
+  }
+  if (quote.bookingId !== booking._id || quote.accountId !== accountId) return { status: "unknown" as const };
+  if (deliveryPaymentNeedsReview(quote)) return { status: "review" as const };
+  const deadline = quote.status === "checkout_open" ? quote.checkoutExpiresAt ?? quote.expiresAt : quote.expiresAt;
+  if (quote.status === "expired") return { status: "expired" as const };
+  if (!Number.isSafeInteger(deadline)) return { status: "unknown" as const };
+  if (deadline <= now) return { status: quote.status === "awaiting_acceptance" ? "expired" as const : "review" as const };
+  try { await assertQuoteStillCurrent(ctx, booking, quote); } catch { return { status: "unknown" as const }; }
+  if (quote.status === "awaiting_acceptance") return { status: "awaiting_acceptance" as const, quoteId: quote._id };
+  if (quote.status === "creating_checkout") return { status: "preparing_payment" as const };
+  if (quote.status === "checkout_open" && quote.checkoutSessionId && (quote.paymentUrl || quote.checkoutParams)) return { status: "open_payment" as const, quoteId: quote._id };
+  return { status: "unknown" as const };
+}
+
+function currentDeliveryOffers(ctx: QueryCtx | MutationCtx, bookingId: Id<"bookings">, accountId: Id<"accounts">, now: number) {
+  return ctx.db.query("rental_delivery_quotes")
+    .withIndex("by_booking_account_status_expiry", q => q.eq("bookingId", bookingId).eq("accountId", accountId)
+      .eq("status", "awaiting_acceptance").gt("expiresAt", now)).take(2);
+}
+
+async function lastClosedDeliveryQuote(ctx: QueryCtx | MutationCtx, bookingId: Id<"bookings">, accountId: Id<"accounts">, now: number) {
+  const rows = await Promise.all((["failed", "expired", "declined", "awaiting_acceptance"] as const).map(status =>
+    ctx.db.query("rental_delivery_quotes").withIndex("by_booking_account_status_expiry", q => {
+      const byStatus = q.eq("bookingId", bookingId).eq("accountId", accountId).eq("status", status);
+      return status === "awaiting_acceptance" ? byStatus.lte("expiresAt", now) : byStatus;
+    }).order("desc").first(),
+  ));
+  return rows.filter(row => row != null).sort((a, b) => b.createdAt - a.createdAt)[0];
+}
+
+export async function savedDeliveryPaymentStatus(ctx: QueryCtx, booking: Doc<"bookings">, accountId: Id<"accounts">) {
+  const active = booking.activeDeliveryQuoteId;
+  const recorded = booking.deliveryQuoteId;
+  const now = Date.now();
+  const openOffers = active ? [] : await currentDeliveryOffers(ctx, booking._id, accountId, now);
+  if (openOffers.length > 1) return { state: "review" as const };
+  let quote = active ? await ctx.db.get(active) : openOffers[0];
+  if (!active && !quote) {
+    const [last, appliedQuote] = await Promise.all([
+      lastClosedDeliveryQuote(ctx, booking._id, accountId, now),
+      recorded ? ctx.db.get(recorded) : null,
+    ]);
+    if (recorded && (!appliedQuote || appliedQuote.bookingId !== booking._id || appliedQuote.accountId !== accountId))
+      return { state: "review" as const };
+    quote = last && (!appliedQuote || last.createdAt > appliedQuote.createdAt) ? last : appliedQuote;
+  }
+  if (!quote) return active || recorded ? { state: "review" as const } : { state: "none" as const };
+  if (quote.bookingId !== booking._id || quote.accountId !== accountId ||
+      !Number.isSafeInteger(quote.amountPence) || quote.amountPence < 0) return { state: "review" as const };
+  const details = { legs: quote.deliveryLegs, amountPence: quote.amountPence };
+  if (quote.status === "failed" || quote.status === "expired" || quote.status === "declined")
+    return { ...details, state: quote.status };
+  if (deliveryPaymentNeedsReview(quote)) return { ...details, state: "payment_review" as const };
+  if (quote.status === "paid" && recorded === quote._id) {
+    const expectedLegs = quote.deliveryLegs === "collection_only" ? "round_trip" : quote.deliveryLegs;
+    if (!await confirmedDeliverySettlementReceipt(ctx, quote) ||
+        booking.fulfilment !== "delivery" || booking.deliveryLegs !== expectedLegs) return { state: "review" as const };
+    return { ...details, state: "applied" as const };
+  }
+  if (quote.status !== "awaiting_acceptance" && quote.status !== "creating_checkout" && quote.status !== "checkout_open") {
+    return { state: "review" as const };
+  }
+  const deadline = quote.status === "checkout_open" ? quote.checkoutExpiresAt ?? quote.expiresAt : quote.expiresAt;
+  if (!Number.isSafeInteger(deadline)) return { state: "review" as const };
+  if (deadline <= now) return { ...details, state: quote.status === "awaiting_acceptance" ? "expired" as const : "deadline_passed" as const };
+  if (quote.status === "checkout_open" && (!quote.checkoutSessionId || !(quote.paymentUrl || quote.checkoutParams))) {
+    return { state: "review" as const };
+  }
+  try { await assertQuoteStillCurrent(ctx, booking, quote); } catch { return { state: "review" as const }; }
+  return { ...details, state: quote.status };
+}
+
 export const customerQuote = query({
-  args: { token: v.string(), id: v.id("rental_delivery_quotes") },
-  handler: async (ctx, { token, id }) => {
+  args: { token: v.string(), id: v.id("rental_delivery_quotes"), bookingId: v.optional(v.id("bookings")), readAttempt: v.optional(v.number()) },
+  handler: async (ctx, { token, id, bookingId }) => {
     const account = await accountForToken(ctx, token);
     if (!account) return null;
     const quote = await ctx.db.get(id);
-    if (!quote || quote.accountId !== account._id) return null;
+    if (!quote || quote.accountId !== account._id || (bookingId && quote.bookingId !== bookingId)) return null;
     const booking = await ownedBooking(ctx, account, quote.bookingId);
-    if (!await renterRentalActionReadyWithSource(ctx,booking)) {
-      if (quote.status !== "paid") return null;
-      return { id: quote._id, status: "paid" as const, historical: true as const, serverNow: Date.now() };
+    const actionReady = await renterRentalActionReadyWithSource(ctx, booking);
+    const paidReceiptMissing = quote.status === "paid" && !await confirmedDeliverySettlementReceipt(ctx, quote);
+    if (quote.status === "paid" && (!actionReady || booking.fulfilment !== "delivery" || booking.deliveryQuoteId !== quote._id)) {
+      return { id: quote._id, status: "paid" as const, historical: true as const, ...(paidReceiptMissing ? { paymentReviewRequired: true } : {}), serverNow: Date.now() };
     }
+    if (!actionReady) return null;
     let stale = false;
     if (["awaiting_acceptance", "creating_checkout", "checkout_open"].includes(quote.status)) {
       try { await assertQuoteStillCurrent(ctx, booking, quote); } catch { stale = true; }
@@ -184,6 +307,7 @@ export const customerQuote = query({
         imageSources: listingRentalImages(listing).slice(0, 4),
       };
     }));
+    const paymentReviewRequired = paidReceiptMissing || deliveryPaymentNeedsReview(quote);
     return {
       id: quote._id,
       historical: false as const,
@@ -202,8 +326,8 @@ export const customerQuote = query({
       termsText: quote.termsText,
       expiresAt: quote.expiresAt,
       serverNow: Date.now(),
-      hasPaymentSession: !stale && !quote.paymentReviewRequired && !!quote.checkoutSessionId && !!(quote.paymentUrl || quote.checkoutParams),
-      paymentReviewRequired: !!quote.paymentReviewRequired && !["paid", "failed", "expired", "declined"].includes(quote.status),
+      hasPaymentSession: quote.status === "checkout_open" && !stale && !paymentReviewRequired && !!quote.checkoutSessionId && !!(quote.paymentUrl || quote.checkoutParams),
+      paymentReviewRequired,
       checkoutExpiresAt: quote.checkoutExpiresAt,
       availableAccountCreditPence: await availableRentalCreditPence(ctx, account._id),
       useAccountCredit: !!quote.creditOptIn,
@@ -226,7 +350,7 @@ export const markPaymentReview = internalMutation({
 
 export const prepareQuote = internalMutation({
   args: {
-    token: v.string(), bookingId: v.id("bookings"), requestId: v.string(), deliveryLegs,
+    token: v.string(), expectedAccountId: v.optional(v.id("accounts")), bookingId: v.id("bookings"), expectedSourceAddress: v.optional(v.string()), requestId: v.string(), deliveryLegs,
     deliveryAddress: v.string(), postcode: v.string(), baseAmountPence: v.number(), discountPence: v.number(), amountPence: v.number(),
     membershipTier: v.optional(v.string()), benefitMonth: v.optional(v.string()), isStudioBenefit: v.boolean(), termsVersion: v.string(), termsText: v.string(), expectedFingerprint: v.string(),
     expectedDeliveryRequestSnapshot: v.union(v.string(), v.null()), expectedPriorDeliveryEvidence: v.optional(v.string()),
@@ -239,9 +363,10 @@ export const prepareQuote = internalMutation({
       throw Error("The delivery quote is incomplete or invalid.");
     const booking = await ctx.db.get(a.bookingId);
     if (!booking) throw Error("This rental changed while the delivery price was being calculated. Refresh and try again.");
+    if (a.expectedSourceAddress !== undefined && (booking.address ?? "") !== a.expectedSourceAddress) throw Error("The selected rental changed. Refresh its delivery details and prepare a new quote.");
     const bookingFulfilment = booking.fulfilment;
     const account = await membershipRentalBenefitAccount(ctx, await accountForRental(ctx, booking));
-    if (!account || account.blockedAt != null) throw Error("A renter account is required to use the rental conversation for delivery acceptance.");
+    if (!account || a.expectedAccountId && account._id !== a.expectedAccountId || account.blockedAt != null) throw Error("The selected renter no longer owns this rental. Refresh the rental and prepare a new quote.");
     const existing = await existingQuoteForRetry(ctx, booking, account, a.requestId, a.deliveryLegs, a.deliveryAddress, a.postcode);
     if (existing) {
       const sameRequest = existing.accountId === account._id && existing.deliveryLegs === a.deliveryLegs &&
@@ -255,8 +380,10 @@ export const prepareQuote = internalMutation({
     await assertDeliveryRefundsResolved(ctx, booking._id);
     if (!deliveryAddressMatchesPostcode(a.deliveryAddress, a.postcode)) throw Error("The delivery quote is incomplete or invalid.");
     const collectionOnly = a.deliveryLegs === "collection_only";
-    if (collectionOnly && (process.env.RENTAL_COLLECTION_QUOTE_ENABLED !== "true" || !a.expectedPriorDeliveryEvidence || JSON.stringify(await paidOneWayEvidence(ctx, booking, account)) !== a.expectedPriorDeliveryEvidence || a.deliveryAddress.trim() !== booking.address))
+    if (collectionOnly && (process.env.RENTAL_COLLECTION_QUOTE_ENABLED !== "true" || !a.expectedPriorDeliveryEvidence || await paidOneWayEvidence(ctx, booking, account) !== a.expectedPriorDeliveryEvidence || a.deliveryAddress.trim() !== booking.address))
       throw Error("The existing delivery needs checking before collection can be quoted.");
+    if (hasUnconfirmedDeliveryHandover(booking, a.deliveryLegs))
+      throw Error("Confirm the item handover times before preparing a delivery quote.");
     if (!await renterRentalActionReadyWithSource(ctx,booking) || (collectionOnly ? !collectionQuoteStatusEligible(booking) : booking.status !== "confirmed") || (collectionOnly ? bookingFulfilment !== "delivery" || booking.deliveryLegs !== "one_way" : bookingFulfilment !== "pickup" || booking.deliveryLegs) || hasBlockingRentalOperation(booking))
       throw Error("Only a paid, verified, confirmed rental with pickup selected can receive a delivery quote.");
     const latestRequest = await latestDeliveryRequest(ctx, booking._id);
@@ -264,8 +391,6 @@ export const prepareQuote = internalMutation({
       throw Error("The renter's delivery request changed while the price was being calculated. Review it and create a fresh quote.");
     if ((collectionOnly && !latestRequest) || latestRequest && (latestRequest.status !== "approved" || latestRequest.requestedDeliveryLegs !== a.deliveryLegs))
       throw Error("Review the renter’s latest delivery request and quote its approved delivery type before sending a price.");
-    if (hasUnconfirmedDeliveryHandover(booking, a.deliveryLegs))
-      throw Error("Confirm the item handover times before preparing a delivery quote.");
     if (rentalDeliveryBookingFingerprint(booking) !== a.expectedFingerprint) throw Error("This rental changed while the delivery price was being calculated. Refresh and try again.");
     const studioBenefitMonth = londonMonth();
     const studioBenefitAvailable = a.isStudioBenefit && a.benefitMonth === studioBenefitMonth
@@ -275,10 +400,15 @@ export const prepareQuote = internalMutation({
     if (a.membershipTier !== canonicalBenefit.membershipTier || a.discountPence !== canonicalBenefit.discountPence ||
       a.isStudioBenefit !== canonicalBenefit.isStudioBenefit || a.benefitMonth !== (canonicalBenefit.isStudioBenefit ? studioBenefitMonth : undefined))
       throw Error("The renter's delivery benefit changed. Refresh the quote before sending it.");
-    const open = await ctx.db.query("rental_delivery_quotes").withIndex("by_booking", q => q.eq("bookingId", a.bookingId)).order("desc").take(50);
-    if (open.some(q => q.status === "awaiting_acceptance" && q.expiresAt > Date.now() || q.status === "creating_checkout" && q.updatedAt > Date.now() - 5 * 60 * 1000 || q.status === "checkout_open" && (q.checkoutExpiresAt ?? q.expiresAt) > Date.now()))
-      throw Error("There is already an active delivery quote in this rental conversation.");
     const now = Date.now();
+    const [offers, recentQuotes] = await Promise.all([
+      currentDeliveryOffers(ctx, a.bookingId, account._id, now),
+      ctx.db.query("rental_delivery_quotes").withIndex("by_booking", q => q.eq("bookingId", a.bookingId)).order("desc").take(50),
+    ]);
+    if (offers.length || recentQuotes.some(q => q.status === "awaiting_acceptance" && q.expiresAt > now ||
+      q.status === "creating_checkout" && q.updatedAt > now - 5 * 60 * 1000 ||
+      q.status === "checkout_open" && (q.checkoutExpiresAt ?? q.expiresAt) > now))
+      throw Error("There is already an active delivery quote in this rental conversation.");
     const quoteId = await ctx.db.insert("rental_delivery_quotes", {
       bookingId: booking._id, accountId: account._id, requestId: a.requestId, deliveryLegs: a.deliveryLegs,
       deliveryAddress: a.deliveryAddress.trim(), postcode: a.postcode.trim().toUpperCase(), baseAmountPence: a.baseAmountPence,
@@ -337,12 +467,13 @@ export const accept = internalMutation({
     if (quote.acceptedAt && quote.status === "paid") {
       if (!!quote.creditOptIn !== !!(useAccountCredit && quote.amountPence > 0)) throw Error("This delivery quote was accepted with a different account-credit choice.");
       if (booking.fulfilment !== "delivery" || booking.deliveryQuoteId !== quote._id) throw Error("The saved delivery quote no longer matches this rental. Contact the team before making changes.");
-      return quote;
+      return { ...quote, paymentReviewRequired: !await confirmedDeliverySettlementReceipt(ctx, quote) };
     }
     await assertQuoteStillCurrent(ctx, booking, quote);
     if (!supportsDeliveryQuoteTerms(DELIVERY_TERMS_VERSION, DELIVERY_ACCEPTANCE_TEXT, quote.termsVersion, quote.termsText, quote.deliveryLegs)) throw Error("The delivery terms have changed. Ask the team to prepare a fresh quote.");
     if (quote.acceptedAt) {
       if (!!quote.creditOptIn !== !!(useAccountCredit && quote.amountPence > 0)) throw Error("This delivery quote was accepted with a different account-credit choice.");
+      if (deliveryPaymentNeedsReview(quote)) return { ...quote, paymentReviewRequired: true };
       if (quote.status === "checkout_open" && quote.checkoutSessionId && (quote.paymentUrl || quote.checkoutParams)) return quote;
       if (quote.expiresAt <= Date.now() || quote.status !== "creating_checkout") throw Error("This delivery quote has expired. Ask the team for a current quote.");
       return quote;
@@ -445,8 +576,8 @@ async function applyDelivery(ctx: any, quote: any, booking: any, paymentIntentId
 export const bindSession = internalMutation({
   args: { id: v.id("rental_delivery_quotes"), sessionId: v.string(), url: v.string(), sessionParams: v.string() },
   handler: async (ctx, a) => {
-    const paymentUrl = approvedStripeCheckoutUrl(a.url);
-    if (!paymentUrl || new URL(paymentUrl).pathname !== `/c/pay/${a.sessionId}`) throw Error("The delivery payment link does not match its Stripe Checkout session.");
+    const paymentUrl = approvedStripeCheckoutUrl(a.url, a.sessionId);
+    if (!paymentUrl) throw Error("The delivery payment link does not match its Stripe Checkout session.");
     const quote = await ctx.db.get(a.id);
     if (!quote || !quote.acceptedAt || (quote.cardDuePence ?? quote.amountPence) <= 0 || !["creating_checkout", "checkout_open"].includes(quote.status)) throw Error("This delivery payment request is no longer available.");
     if (quote.checkoutSessionId && quote.checkoutSessionId !== a.sessionId) throw Error("A different delivery payment is already attached to this quote.");
@@ -538,10 +669,11 @@ export const markPaid = internalMutation({
   handler: async (ctx, a) => {
     const quote = await ctx.db.get(a.id);
     if (!quote) throw Error("Delivery quote not found.");
-    if (!a.paymentIntentId?.trim()) throw Error("The delivery payment does not match the accepted quote.");
+    if (!/^pi_[A-Za-z0-9_]+$/.test(a.paymentIntentId ?? "")) throw Error("The delivery payment does not match the accepted quote.");
     if (quote.status === "paid") {
       if (quote.checkoutSessionId !== a.sessionId || !quote.acceptedAt || a.amountPence !== (quote.cardPaidPence ?? quote.cardDuePence ?? quote.amountPence) || a.amountPence <= 0 || !a.paymentIntentId || quote.paymentIntentId !== a.paymentIntentId)
         throw Error("The delivery payment does not match the accepted quote.");
+      if (!await confirmedDeliverySettlementReceipt(ctx, quote)) throw Error("The delivery payment has no matching settlement receipt.");
       return { bookingId: quote.bookingId, paid: true, already: true };
     }
     if (quote.checkoutSessionId !== a.sessionId || !quote.acceptedAt || a.amountPence !== (quote.cardDuePence??quote.amountPence) || (quote.cardDuePence??quote.amountPence) <= 0) throw Error("The delivery payment does not match the accepted quote.");
@@ -579,7 +711,7 @@ export const expire = internalMutation({
   args: { id: v.id("rental_delivery_quotes"), sessionId: v.optional(v.string()) },
   handler: async (ctx, { id, sessionId }) => {
     const quote = await ctx.db.get(id);
-    if (!quote || !["awaiting_acceptance", "creating_checkout", "checkout_open"].includes(quote.status) || (quote.checkoutSessionId ?? undefined) !== sessionId) return false;
+    if (!quote || quote.paymentIntentId || !["awaiting_acceptance", "creating_checkout", "checkout_open"].includes(quote.status) || (quote.checkoutSessionId ?? undefined) !== sessionId) return false;
     if (quote.status === "creating_checkout" && quote.checkoutParams && !quote.checkoutSessionId) throw Error("The delivery payment needs provider reconciliation before this quote can be closed.");
     await releaseDeliveryCredit(ctx,quote);
     await ctx.db.patch(id, { status: "expired", updatedAt: Date.now() });

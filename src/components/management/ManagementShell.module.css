@@ -137,17 +137,56 @@
 .menuButton[data-site-nav-trigger="true"]:hover { border-color:#d4a57460; background:#d4a57412; color:#fff1e2; }
 .siteLinksPopover,.profilePopover { position:absolute; z-index:90; overflow:auto; max-height:min(70dvh,520px); border:1px solid #ffffff1b; border-radius:18px; background:rgba(22,24,24,.94); box-shadow:0 24px 70px #000b, inset 0 1px #ffffff08; backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); }
 .siteLinksPopover { top:calc(100% + 10px); left:0; width:min(340px,calc(100vw - 28px)); padding:9px; }
-.siteLinksPopover a,.profilePopover > button,.profileActions button { display:flex; align-items:center; justify-content:space-between; gap:14px; width:100%; min-height:46px; padding:11px 13px; border:1px solid transparent; border-radius:12px; color:#e4e0da; font-size:14px; text-align:left; text-decoration:none; transition:background .16s,border-color .16s,color .16s; }
-.siteLinksPopover a:hover,.profilePopover > button:hover,.profileActions button:hover { border-color:#ffffff12; background:#ffffff0b; color:#fff; }
+.siteMenuSection + .siteMenuSection { margin-top:8px; padding-top:8px; border-top:1px solid #ffffff12; }
+.siteMenuHeading { padding:2px 9px 6px; color:#aa9d92; font-size:10px; font-weight:600; letter-spacing:.14em; text-transform:uppercase; }
+.siteAccountGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
+.siteAccountGrid button,.siteLinksPopover a { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; min-width:0; min-height:42px; padding:9px 10px; border:1px solid transparent; border-radius:12px; color:#e4e0da; font:inherit; font-size:13px; text-align:left; text-decoration:none; transition:background .16s,border-color .16s,color .16s; cursor:pointer; }
+.profilePopover > a,.profilePopover > button,.profileActions button { display:flex; align-items:center; justify-content:space-between; gap:14px; width:100%; min-height:46px; padding:11px 13px; border:1px solid transparent; border-radius:12px; color:#e4e0da; font-size:14px; text-align:left; text-decoration:none; transition:background .16s,border-color .16s,color .16s; cursor:pointer; }
+.siteAccountGrid button { justify-content:flex-start; background:#ffffff03; }
+.siteAccountGrid button[aria-current="page"] { border-color:#d4a57440; background:#d4a5740d; color:#f1d7c0; }
+.siteAccountGrid button svg { width:16px; height:16px; flex:none; color:#d5ae8f; }
+.siteAccountGrid button span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.siteAccountGrid button b { display:grid; place-items:center; flex:none; min-width:17px; height:17px; padding:0 4px; border-radius:999px; background:#936b50; color:#fff4ea; font-size:9px; font-weight:600; }
+.sitePublicLinks { display:flex; flex-direction:column; }
+.siteAccountGrid button:hover,.siteLinksPopover a:hover,.profilePopover > a:hover,.profilePopover > button:not(:disabled):hover,.profileActions button:hover { border-color:#ffffff12; background:#ffffff0b; color:#fff; }
+.profilePopover > button:disabled { cursor:default; opacity:.72; }
 .siteLinksPopover a span,.profilePopover > button span { color:#d5ae8f; }
 .mobileSiteNavigation { margin:12px 14px 18px; padding-top:13px; border-top:1px solid #ffffff14; }
 .mobileSiteNavigation > p { padding:0 10px 6px; color:#aa9d92; font-size:10px; font-weight:600; letter-spacing:.14em; text-transform:uppercase; }
 .mobileSiteNavigation a { display:flex; align-items:center; justify-content:space-between; min-height:46px; padding:10px; border-bottom:1px solid #ffffff0d; color:#e4e0da; font-size:14px; text-decoration:none; }
 .mobileSiteNavigation a:last-child { border-bottom:0; }
-.mobileSiteNavigation a:focus-visible,.siteLinksPopover a:focus-visible,.profilePopover button:focus-visible { outline:2px solid #ddb48e; outline-offset:2px; }
+.mobileSiteNavigation a:focus-visible,.siteLinksPopover a:focus-visible,.siteLinksPopover button:focus-visible,.profilePopover a:focus-visible,.profilePopover button:focus-visible { outline:2px solid #ddb48e; outline-offset:2px; }
 .profileMenuRoot { position:relative; flex:none; }
 .profileMenuTrigger { display:flex; align-items:center; gap:9px; min-height:40px; padding:3px 10px 3px 3px; border:1px solid #ffffff16; border-radius:999px; background:#ffffff05; color:#eeeae4; text-align:left; transition:background .16s,border-color .16s; }
 .profileMenuTrigger:hover,.profileMenuTrigger[aria-expanded="true"] { border-color:#d4a57455; background:#d4a57410; }
+
+/* Messaging is a viewport workspace. Give it one height owner so fixed-height
+   chat panes do not overflow the shell's padded content and leave a scroll tail. */
+.shell[data-management-screen="messages"] {
+  height:calc(100dvh - var(--management-site-header-height));
+  min-height:0;
+}
+.shell[data-management-screen="messages"] > .workspace {
+  display:flex;
+  flex-direction:column;
+  height:100%;
+  min-height:0;
+}
+.shell[data-management-screen="messages"] .content {
+  display:flex;
+  flex:1 1 auto;
+  flex-direction:column;
+  height:100%;
+  min-height:0;
+  width:100%;
+  margin-inline:0;
+  padding:0;
+  overflow:hidden;
+}
+.shell[data-management-screen="messages"] .content > :not(.heading) {
+  flex:1 1 0;
+  min-height:0;
+}
 .profileMenuTrigger .profileAvatar { width:32px; height:32px; }
 .profileTriggerText { max-width:142px; overflow:hidden; color:#eeeae4; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
 .profileTriggerText small { color:#a5a29b; }
@@ -158,6 +197,7 @@
 .profilePopoverIdentity span { overflow:hidden; color:#aaa7a1; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
 .profilePopover > button { margin-top:5px; }
 .profilePopover > button[aria-current="page"] { border-color:#d4a57440; background:#d4a5740d; color:#f1d7c0; }
+.profileUnreadBadge { min-width:19px; height:19px; padding:0 6px; border-radius:999px; background:#936b50; color:#fff4ea; font-size:10px; text-align:center; line-height:19px; }
 .profileActions { margin-top:5px; padding-top:5px; border-top:1px solid #ffffff12; }
 .profileActions button { color:#e4c2a7; }
 @media(min-width:641px) { .mobileSiteNavigation { display:none; } .menuButton[data-site-nav-trigger="true"] { display:grid; } }
@@ -202,8 +242,8 @@
 @media(max-width:640px) {
  .shell[data-management-role=renter][data-management-screen=messages] { height:calc(100dvh - var(--management-site-header-height)); min-height:0; overflow:hidden; }
  .shell[data-management-role=renter][data-management-screen=messages] .workspace { height:100%; min-height:0; overflow:hidden; }
- .shell[data-management-role=renter][data-management-screen=messages] .content { display:flex; flex-direction:column; height:100%; min-height:0; padding:0; overflow:hidden; }
- .shell[data-management-role=renter][data-management-screen=messages] .content > :not(.heading) { display:flex; flex:1; flex-direction:column; min-height:0; margin:0; }
+ .shell[data-management-role=renter][data-management-screen=messages] .content { display:flex; flex-direction:column; width:100%; min-width:0; max-width:100%; box-sizing:border-box; height:100%; min-height:0; padding:0; overflow:hidden; }
+ .shell[data-management-role=renter][data-management-screen=messages] .content > :not(.heading) { display:flex; flex:1; flex-direction:column; width:100%; min-width:0; max-width:100%; min-height:0; margin:0; }
 }
 
 @media(min-width:1000px) { .shell[data-management-role=admin][data-management-screen=overview] .heading h1 { font-family:var(--font-inter,Arial),sans-serif; font-weight:600; } .shell[data-management-role=admin][data-management-screen=overview] .content { padding-top:17px; } }
@@ -236,7 +276,7 @@
 .management .shell[data-management-role=admin] .topbar .actor > .avatar { display:grid; }
 .management .shell[data-management-role=admin] .content { padding:24px; max-width:1720px; }
 .management .shell[data-management-role=admin] .heading { position:static; inset:auto; max-width:none; padding:0; margin-bottom:22px; }
-.shell[data-management-screen=messages] .content { padding:0 0 30px; }
+.management .shell[data-management-screen=messages] .content { padding:0; max-width:none; }
 @media(min-width:1151px) {
   .shell[data-management-role=renter][data-management-screen=messages] { height:calc(100dvh - var(--management-site-header-height)); min-height:0; overflow:hidden; }
   .shell[data-management-role=renter][data-management-screen=messages] .workspace { height:100%; min-height:0; overflow:hidden; }
@@ -246,8 +286,8 @@
 @media(max-width:640px) {
   .shell[data-management-role=renter][data-management-screen=messages]:has(:global(#renter-chat [data-renter-support="true"])) { height:calc(100dvh - var(--management-site-header-height)); min-height:0; overflow:hidden; }
   .shell[data-management-role=renter][data-management-screen=messages]:has(:global(#renter-chat [data-renter-support="true"])) .workspace { height:100%; min-height:0; overflow:hidden; }
-  .shell[data-management-role=renter][data-management-screen=messages]:has(:global(#renter-chat [data-renter-support="true"])) .content { display:flex; flex-direction:column; height:100%; min-height:0; padding:0; overflow:hidden; }
-  .shell[data-management-role=renter][data-management-screen=messages]:has(:global(#renter-chat [data-renter-support="true"])) .content > :global(#renter-chat) { flex:1; min-height:0; margin:0; }
+  .shell[data-management-role=renter][data-management-screen=messages]:has(:global(#renter-chat [data-renter-support="true"])) .content { display:flex; flex-direction:column; width:100%; min-width:0; max-width:100%; box-sizing:border-box; height:100%; min-height:0; padding:0; overflow:hidden; }
+  .shell[data-management-role=renter][data-management-screen=messages]:has(:global(#renter-chat [data-renter-support="true"])) .content > :global(#renter-chat) { flex:1; width:100%; min-width:0; max-width:100%; min-height:0; margin:0; }
 }
 .nav { padding-top:18px; }
 .sidebarBottom { padding-top:24px; }

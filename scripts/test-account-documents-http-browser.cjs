@@ -202,8 +202,9 @@ let siteServer;
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { AccountDocuments } from './src/components/admin/AccountDocuments';
+    const embedded = new URLSearchParams(location.search).has('embedded');
     createRoot(document.getElementById('root')).render(
-      <AccountDocuments token=${JSON.stringify(adminToken)} accountId=${JSON.stringify(accountId)} customer={{name:'Synthetic renter',email:'fixture@example.invalid',verified:true}} verificationExpiresAt={null} />
+      <main style={embedded ? {width:224} : undefined}><AccountDocuments token=${JSON.stringify(adminToken)} accountId=${JSON.stringify(accountId)} customer={{name:'Synthetic renter',email:'fixture@example.invalid',verified:true}} verificationExpiresAt={null} embedded={embedded} /></main>
     );
   `;
   const fixtureMocks = {
@@ -373,7 +374,25 @@ let siteServer;
   booking.status = oldStatus;
   booking.returnedAt = oldReturnedAt;
 
-  console.log("PASS AccountDocuments synthetic browser: actual local Convex HTTP route + actual downloadAccess, image/PDF preview and hash-verified downloads, CORS/auth/integrity/retention negatives, V2 header/readiness guard; no customer data or provider calls.");
+  await client.cmd("Page.navigate", { url: `${appOrigin}/?embedded` });
+  await until(`!!document.querySelector('[aria-label="Document preview"] img[alt="Proof of identity · front"]')`, "embedded document preview");
+  for (const width of [768, 1024, 1280]) {
+    await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    const layout = await client.evaluate(`(() => {
+      const card = document.querySelector('[aria-label="Document preview"]');
+      const right = card.getBoundingClientRect().right;
+      const buttons = [...card.querySelectorAll('button')].filter(button => /Expand preview|Download copy/.test(button.textContent));
+      const timeline = document.querySelector('[aria-label="Document retention timeline"]');
+      const timelineRight = timeline.parentElement.getBoundingClientRect().right;
+      const milestones = [...timeline.querySelectorAll('li')].map(step => step.getBoundingClientRect().toJSON());
+      return { buttonCount: buttons.length, right, buttons: buttons.map(button => button.getBoundingClientRect().toJSON()), timelineRight, milestones };
+    })()`);
+    assert(layout.buttonCount === 2 && layout.buttons.every(button => button.right <= layout.right && button.height >= 44), `Preview actions fit the embedded documents panel at ${width}px: ${JSON.stringify(layout)}`);
+    assert(layout.milestones.length === 5 && layout.milestones.every((step, index) => step.right <= layout.timelineRight && (!index || step.top >= layout.milestones[index - 1].bottom)), `The five retention steps fit and stack in the narrow panel at ${width}px: ${JSON.stringify(layout.milestones)}`);
+  }
+  const railScreen = await client.cmd("Page.captureScreenshot", { format: "png" });
+  fs.writeFileSync("/tmp/dbc-account-documents-embedded-1280.png", Buffer.from(railScreen.data, "base64"));
+  console.log("PASS AccountDocuments synthetic browser: actual local Convex HTTP route + actual downloadAccess, image/PDF preview and hash-verified downloads, CORS/auth/integrity/retention negatives, V2 header/readiness guard, embedded preview layout; no customer data or provider calls.");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

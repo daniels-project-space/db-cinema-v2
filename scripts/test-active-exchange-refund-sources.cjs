@@ -28,7 +28,8 @@ const { bookingRentalRevenueBreakdown } = load("convex/lib/rentalRevenue.ts");
 const ctx = {
   db,
   scheduler: { runAfter: async () => {} },
-  runQuery: async (ref, args) => ops[ref.split(".")[1]].handler(ctx, args),
+  runQuery: async (ref, args) => ref === "accountCredits.rentalItemCreditsForBooking"
+    ? load("convex/accountCredits.ts").rentalItemCreditsForBooking.handler(ctx, args) : ops[ref.split(".")[1]].handler(ctx, args),
   runMutation: async (ref, args) => ops[ref.split(".")[1]].handler(ctx, args),
 };
 

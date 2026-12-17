@@ -25,7 +25,22 @@ const email="guest@example.invalid";
 const mocks=new Map();
 const trackedMessages=[];
 let trackedResult={sent:true,resendEmailId:"test-message"};
-h.setMock("./lib/mailer",{sendMail:async(message)=>{mocks.set(message.deliveryKey,message);return true;},sendBusinessMailTracked:async(message)=>{trackedMessages.push(message);mocks.set(message.deliveryKey,message);return trackedResult;}});
+let beforeTrackedMail;
+const sendBusinessMailTracked=async message=>{
+  if(beforeTrackedMail){const run=beforeTrackedMail;beforeTrackedMail=undefined;await run();}
+  trackedMessages.push(message);mocks.set(message.deliveryKey,message);return trackedResult;
+};
+h.setMock("./lib/mailer",{
+  sendMail:async(message)=>{mocks.set(message.deliveryKey,message);return true;},
+  sendBusinessMailTracked,
+  preferredBusinessMailTransport:async()=>"resend",
+  sendBusinessMailOnTransport:async(_ctx,transport,message)=>{
+    const result=await sendBusinessMailTracked(message);
+    return result.sent
+      ? {sent:true,provider:transport}
+      : {sent:false,failure:{provider:transport,code:"synthetic_mail_failure",ambiguous:result.ambiguous===true}};
+  },
+});
 const mail=h.load("convex/checkoutRecoveryMail.ts");
 const readyCalls=[];
 const worker={
@@ -34,6 +49,7 @@ const worker={
     return recovery[ref.split(".").at(-1)].handler(ctx,args);
   },
   runMutation:(ref,args)=>recovery[ref.split(".").at(-1)].handler(ctx,args),
+  runAction:(ref,args)=>mail[ref.split(".").at(-1)].handler(worker,args),
 };
 const rowById=id=>h.db.get(id);
 const tokenFor=async row=>tokenLib.checkoutRecoveryGuestToken(row._id,row.consentAt,row.guestSessionId,row.guestEmail,tokenLib.checkoutRecoveryLinkSecret());
@@ -42,9 +58,19 @@ const makeProof=async(payload,ip)=>{
   const proofBase={issuedAt:now,nonce:randomBytes(16).toString("hex"),ipDigest:await ingressLib.checkoutRecoveryIpDigest(ip,process.env.CHECKOUT_RECOVERY_INGRESS_SECRET)};
   return {...proofBase,signature:await ingressLib.signCheckoutRecoveryIngress(payload,proofBase,process.env.CHECKOUT_RECOVERY_INGRESS_SECRET)};
 };
+const guestRequest=async payload=>{
+  if(payload.operation)return payload;
+  const state=await recovery.mineGuest.handler(ctx,{sessionId:payload.sessionId});
+  return {...payload,operation:payload.emailFollowupConsent?"enable":"disable",consentVersion:state?.consentVersion??"none"};
+};
 const invokeGuestSync=async(payload,ip=`192.0.2.${ipSequence++}`)=>{
-  const proof=await makeProof(payload,ip);
-  return recovery.syncGuest.handler(ctx,{...payload,proof});
+  const request=await guestRequest(payload);
+  const proof=await makeProof(request,ip);
+  return recovery.syncGuest.handler(ctx,{...request,proof});
+};
+const refreshGuest=async payload=>{
+  const state=await recovery.mineGuest.handler(ctx,{sessionId:payload.sessionId});
+  return syncGuest({...payload,operation:"refresh",consentVersion:state?.consentVersion??"none",basketVersion:state?.basketVersion??"none"});
 };
 const syncGuest=async payload=>{
   await invokeGuestSync(payload);
@@ -54,10 +80,15 @@ const syncGuest=async payload=>{
 
 (async()=>{
   assert.equal(await syncGuest({email,sessionId,emailFollowupConsent:false,lines}),null,"No explicit opt-in creates no guest row");
-  assert.equal((await h.db.query("checkout_recoveries").collect()).length,0);
+  for(const row of await h.db.query("checkout_recoveries").collect()){
+    assert.equal(row.state,"stopped");
+    assert.equal(row.guestEmail,undefined);
+    assert.deepEqual(row.lines,[]);
+    await h.db.delete(row._id);
+  }
   assert.equal(await syncGuest({email:"not-an-email",sessionId,emailFollowupConsent:true,lines}),null,"Malformed addresses receive no special response or reminder");
   await assert.rejects(()=>recovery.syncGuest.handler(ctx,{email,sessionId,emailFollowupConsent:true,lines,proof:{issuedAt:now,nonce:"0".repeat(32),ipDigest:"0".repeat(64),signature:"0".repeat(64)}}),/temporarily unavailable/i,"The public Convex mutation rejects calls without server ingress HMAC");
-  const replayPayload={email:"replay@example.invalid",sessionId:"ffffffff-ffff-4fff-8fff-ffffffffffff",emailFollowupConsent:true,lines};
+  const replayPayload={email:"replay@example.invalid",sessionId:"ffffffff-ffff-4fff-8fff-ffffffffffff",emailFollowupConsent:true,operation:"enable",consentVersion:"none",lines};
   const replayProof=await makeProof(replayPayload,"192.0.2.250"),scheduledBeforeReplay=scheduled.length;
   const replayResponse=await recovery.syncGuest.handler(ctx,{...replayPayload,proof:replayProof});
   assert.deepEqual(await recovery.syncGuest.handler(ctx,{...replayPayload,proof:replayProof}),replayResponse,"Ingress nonce replay returns the same generic response");
@@ -81,6 +112,73 @@ const syncGuest=async payload=>{
   for(let index=0;index<10;index++)for(const row of await h.db.query("checkout_recoveries").withIndex("by_guest_session",q=>q.eq("guestSessionId",`00000000-0000-4000-8000-${String(index).padStart(12,"0")}`)).collect())await h.db.delete(row._id);
   assert.equal(await syncGuest({email:registeredEmail,sessionId:registeredSession,emailFollowupConsent:true,lines}),null,"Existing-account addresses are suppressed behind the same generic accepted result");
   assert.equal((await h.db.query("checkout_recoveries").collect()).length,0,"Rejected account-email requests create no guest recovery row");
+
+  const fencedSession="90123456-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const fencedEmail="fenced-consent@example.invalid";
+  const request={email:fencedEmail,sessionId:fencedSession,emailFollowupConsent:true,lines};
+  const beforeFence=scheduled.length;
+  await invokeGuestSync({...request,operation:"refresh",consentVersion:"none",basketVersion:"none"});
+  assert.equal(scheduled.length,beforeFence,"An automatic refresh cannot create consent or queue an initial confirmation");
+  assert.equal(await recovery.mineGuest.handler(ctx,{sessionId:fencedSession}),null);
+  const choose={...request,operation:"enable",consentVersion:"none"};
+  await invokeGuestSync({...request,operation:"disable",emailFollowupConsent:false,lines:[]});
+  assert.deepEqual(await invokeGuestSync(choose),{accepted:true,retry:true},"The stale explicit choice can tell this same session to retry");
+  const stopped=await recovery.mineGuest.handler(ctx,{sessionId:fencedSession});
+  assert.equal(stopped.state,"stopped","A first opt-out fences an already in-flight explicit opt-in");
+  assert.equal(scheduled.length,beforeFence);
+  const fresh={...choose,consentVersion:stopped.consentVersion};
+  const fencedId=await syncGuest(fresh);
+  assert(fencedId,"A fresh explicit opt-in that observed the stop can queue a new confirmation");
+  await invokeGuestSync(fresh);
+  assert.equal(scheduled.length,beforeFence+1,"Duplicate explicit requests queue exactly one confirmation");
+  const original=await recovery.mineGuest.handler(ctx,{sessionId:fencedSession});
+  assert.equal(original.state,"pending_confirmation");
+  assert.equal(original.guestEmail,undefined,"Pending confirmation does not expose a stored address");
+  const update={...request,operation:"refresh",consentVersion:original.consentVersion,basketVersion:original.basketVersion};
+  const freshLines=[{...lines[0],returnTime:"19:00"}];
+  await invokeGuestSync({...update,lines:freshLines});
+  assert.deepEqual(await invokeGuestSync(update),{accepted:true,retry:true},"The stale basket save asks this session to retry");
+  assert.deepEqual((await rowById(fencedId)).lines,freshLines,"A stale save cannot overwrite a newer basket revision");
+  const fencedToken=await tokenFor(await rowById(fencedId));
+  assert.equal(await recovery.disableGuestFollowups.handler(ctx,{id:fencedId,token:fencedToken}),true);
+  await invokeGuestSync({...update,lines:freshLines});
+  assert.equal(await rowById(fencedId),null,"Opt-out deletes the original address and basket row");
+  assert.equal(scheduled.length,beforeFence+1,"A late refresh after email opt-out cannot queue a new confirmation");
+  assert.equal((await recovery.mineGuest.handler(ctx,{sessionId:fencedSession})).state,"stopped");
+  const legacy={...request};
+  await recovery.syncGuest.handler(ctx,{...legacy,proof:await makeProof(legacy,"192.0.2.251")});
+  assert.equal(scheduled.length,beforeFence+1,"Legacy automatic-positive requests cannot override revocation");
+  const expiringSession="90123456-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const expiring={...request,email:"expired-consent@example.invalid",sessionId:expiringSession};
+  const expiringId=await syncGuest(expiring);
+  const expiredRow=await rowById(expiringId);
+  expiredRow.expiresAt=now-1;
+  const expiredState=await recovery.mineGuest.handler(ctx,{sessionId:expiringSession});
+  assert.equal(expiredState.state,"stopped");
+  const beforeExpiredRefresh=scheduled.length;
+  await refreshGuest({...expiring,lines:freshLines});
+  assert.equal((await rowById(expiringId)).expiresAt,now-1,"An automatic save cannot extend expired consent");
+  assert.equal(scheduled.length,beforeExpiredRefresh);
+  await h.db.delete(expiringId);
+
+  const recoveryPayload={email:"lost-confirmation@example.invalid",sessionId:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",emailFollowupConsent:true,lines};
+  const lostId=await syncGuest(recoveryPayload);
+  assert.equal((await rowById(lostId)).guestConfirmationDueAt,now,"Confirmation intent is durable before the scheduled action runs");
+  await refreshGuest({...recoveryPayload,lines:[{...lines[0],pickupTime:"10:00"}]});
+  assert.equal((await rowById(lostId)).emailFollowupConsentAt,undefined,"Updating a pending guest basket cannot confirm its email");
+  const beforeConfirmation=trackedMessages.length;
+  const interruptedWorker={...worker,runAction:async()=>{throw Error("Synthetic failure before claim");}};
+  await mail.recoverGuestConfirmations.handler(interruptedWorker,{});
+  assert.equal(trackedMessages.length,beforeConfirmation);
+  const nextConfirmation=(await rowById(lostId)).guestConfirmationDueAt;
+  assert(nextConfirmation>now,"Interrupted confirmation rotates for retry");
+  now=nextConfirmation;
+  await mail.recoverGuestConfirmations.handler(worker,{});
+  await mail.recoverGuestConfirmations.handler(worker,{});
+  assert.equal(trackedMessages.length,beforeConfirmation+1,"The missed action is recovered once");
+  assert.equal(trackedMessages.at(-1).to,recoveryPayload.email);
+  assert.equal((await rowById(lostId)).emailFollowupConsentAt,undefined,"Provider acceptance does not opt a mailbox in");
+  await h.db.delete(lostId);
 
   const changeSession="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const changeId=await syncGuest({email:"before-change@example.invalid",sessionId:changeSession,emailFollowupConsent:true,lines});
@@ -125,7 +223,7 @@ const syncGuest=async payload=>{
   assert.equal(row.emailFollowupConsentAt,undefined,"A guest opt-in does not become reminder consent until mailbox confirmation");
   assert.equal(row.dueAt,now+86400000,"The first reminder is staged one day after eventual mailbox confirmation");
   assert.equal(row.purgeAt,row.expiresAt+7*86400000,"Guest details have a bounded expiry-plus-seven-day retention");
-  assert.equal(await recovery.mineGuest.handler(ctx,{sessionId}),null,"Pending mailbox confirmation is not exposed as an active reminder");
+  assert.equal((await recovery.mineGuest.handler(ctx,{sessionId})).state,"pending_confirmation","Pending mailbox confirmation is not exposed as an active reminder");
   const token=await tokenFor(row);
   assert.equal((await recovery.resumeGuest.handler(ctx,{id,token})).confirmationRequired,true,"A valid but unconfirmed capability cannot read the guest basket");
   assert.equal(await recovery.resumeGuest.handler(ctx,{id,token:"0".repeat(64)}),null,"An invalid capability cannot read guest basket details");
@@ -151,13 +249,16 @@ const syncGuest=async payload=>{
   row=await rowById(id);
   assert.equal(row.state,"waiting");
   assert.equal(row.dueAt,now+86400000,"Day-one timing begins from explicit mailbox confirmation");
-  assert.equal((await recovery.mineGuest.handler(ctx,{sessionId})).guestEmail,email,"A confirmed browser can manage its reminder");
+  const active=await recovery.mineGuest.handler(ctx,{sessionId});
+  assert.equal(active.state,"active","A confirmed browser can manage its reminder");
+  assert.equal(active.guestEmail,undefined,"Guest recovery lookup never exposes the mailbox");
+  assert.equal(active.lines,undefined,"Guest recovery lookup never exposes basket contents");
   assert.equal((await recovery.resumeGuest.handler(ctx,{id,token})).lines[0].listingId,listing._id,"A confirmed capability restores only its own guest basket");
 
   assert.equal(await syncGuest({email,sessionId,emailFollowupConsent:true,lines}),id,"Repeated consent sync deduplicates to one row");
   assert.equal((await h.db.query("checkout_recoveries").withIndex("by_guest_session",q=>q.eq("guestSessionId",sessionId)).collect()).length,1,"Repeated sync retains exactly one row for this browser session");
   const edited=[{...lines[0],returnTime:"20:00"}];
-  assert.equal(await syncGuest({email,sessionId,emailFollowupConsent:true,lines:edited}),id,"Basket edits update the same scoped reminder row");
+  assert.equal(await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:edited}),id,"Basket edits update the same scoped reminder row");
   row=await rowById(id);
   assert.equal(row.followupStage,"day_one");
   assert.equal(row.dueAt,now+86400000,"A meaningful basket edit restarts the one-day schedule");
@@ -172,7 +273,7 @@ const syncGuest=async payload=>{
   now=row.dueAt;
   const first=await mail.processDue.handler(worker,{});
   assert.equal(first.sent,1);
-  assert.deepEqual(Object.keys(readyCalls.at(-1)).sort(),["codeAvailable","email","emailFollowupConsentAt","id","leaseUntil","stage","updatedAt"],"The worker passes exactly the release _ready validator fields, never its private guest token");
+  assert.deepEqual(Object.keys(readyCalls.at(-1)).sort(),["codeAvailable","email","emailFollowupConsentAt","id","leaseUntil","stage","transport","updatedAt"],"The worker passes exactly the release _ready validator fields, never its private guest token");
   const firstMessage=[...mocks.values()].at(-1);
   assert(firstMessage.html.includes(`#guest=${claim.guestToken}`),"Guest capability is carried in a fragment rather than server query logs");
   assert(!firstMessage.html.includes("DBC10OFF"),"The first guest email does not include the later-use code");
@@ -181,12 +282,31 @@ const syncGuest=async payload=>{
   assert.equal(row.followupStage,"week_one");
   assert(!firstMessage.html.includes(email),"Guest email address is not copied into the email capability link or message body");
   assert(!firstMessage.html.includes("saved card")&&!firstMessage.html.includes("identity"),"Recovery email contains no payment or identity data");
+  const secondStageEdit=[{...edited[0],returnTime:"21:00"}];
+  await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:secondStageEdit});
+  assert.equal(row.followupStage,"week_one","A basket edit after the first reminder cannot start a second day-one sequence");
+  assert.equal(row.dueAt,now+7*86400000,"The week-one reminder stays tied to the latest basket activity");
   now=row.dueAt;
+  const inFlightGuestEdit=[{...secondStageEdit[0],returnTime:"22:00"}];
+  beforeTrackedMail=async()=>{
+    const leaseUntil=row.leaseUntil;
+    await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:secondStageEdit});
+    assert.equal(row.leaseUntil,leaseUntil,"An unchanged guest basket refresh preserves the in-flight delivery");
+    now+=60_000;
+    await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:inFlightGuestEdit});
+    assert.equal(row.leaseUntil,leaseUntil,"An edited guest basket also preserves the committed delivery identity");
+  };
   const second=await mail.processDue.handler(worker,{});
   assert.equal(second.sent,1);
   const secondMessage=[...mocks.values()].at(-1);
   assert(secondMessage.html.includes("DBC10OFF"),"The code appears only in the second guest reminder");
   assert.equal(row.state,"sent");
+  assert.deepEqual(row.lines,inFlightGuestEdit);
+  assert.equal(row.activityDuringDispatchAt,undefined,"The accepted final reminder clears deferred activity");
+  const completedState=await recovery.mineGuest.handler(ctx,{sessionId});
+  await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:secondStageEdit});
+  assert.equal((await rowById(id)).state,"sent","A completed cycle cannot restart from automatic activity");
+  assert.deepEqual(await recovery.mineGuest.handler(ctx,{sessionId}),completedState);
 
   const disableToken=await tokenFor(row);
   assert.equal(await recovery.disableGuestFollowups.handler(ctx,{id,token:disableToken}),true,"The capability can revoke its own remaining reminders");
@@ -210,6 +330,11 @@ const syncGuest=async payload=>{
   assert.equal(await recovery._claim.handler(ctx,{id:paidId}),null,"A paid guest booking awaiting verification never receives abandonment mail");
   assert.equal((await rowById(paidId)).state,"stopped");
   assert.equal((await rowById(paidId)).guestEmail,undefined,"Paid-booking suppression clears guest email immediately");
+  const paidStop=await recovery.mineGuest.handler(ctx,{sessionId:paidSession});
+  const beforePaidRefresh=scheduled.length;
+  await refreshGuest({email:"paid@example.invalid",sessionId:paidSession,emailFollowupConsent:true,lines});
+  await invokeGuestSync({email:"paid@example.invalid",sessionId:paidSession,emailFollowupConsent:true,operation:"enable",consentVersion:paidStop.consentVersion,lines});
+  assert.equal(scheduled.length,beforePaidRefresh,"Neither automatic activity nor explicit re-opt-in can queue a confirmation for the matching paid basket");
 
   const leaseSession="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
   const leaseId=await syncGuest({email:"lease@example.invalid",sessionId:leaseSession,emailFollowupConsent:true,lines});

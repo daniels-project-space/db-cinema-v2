@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { bump } from "./rateLimit";
 import { cartLine } from "./checkoutCartData";
 import { existingRentalEquipmentTarget } from "../shared/gafferBookingContext";
+import { MAX_VOICE_EMAIL_LENGTH } from "../shared/voiceContact";
 
 /**
  * A lead captured by the Gaffer voice agent (phone or web call): a booking,
@@ -24,7 +25,7 @@ export const lead = mutation({
     if (!process.env.VOICE_WEBHOOK_SECRET || a.secret !== process.env.VOICE_WEBHOOK_SECRET) throw Error("Unauthorized voice lead.");
     if (!/^(web|phone):[a-f0-9]{64}$/.test(a.sourceKey)) throw Error("Invalid voice lead source.");
     const kind=a.kind.trim(),name=a.name.trim(),message=a.message.trim(),phone=a.phone?.trim(),email=a.email?.trim();
-    if(!kind || kind.length>20 || !name || name.length>120 || !message || message.length>4000 || (phone?.length??0)>40 || (email?.length??0)>200)throw Error("Voice lead details are invalid.");
+    if(!kind || kind.length>20 || !name || name.length>120 || !message || message.length>4000 || (phone?.length??0)>40 || (email?.length??0)>MAX_VOICE_EMAIL_LENGTH)throw Error("Voice lead details are invalid.");
     if(!(await bump(ctx,`voice-lead:${a.sourceKey}`,20,60000)).allowed)throw Error("The team is receiving many requests. Please try again shortly.");
     if(!(await bump(ctx,`voice-lead:${a.sourceKey.split(":")[0]}:global`,300,60000)).allowed)throw Error("The team is receiving many requests. Please try again shortly.");
     const body = `[VOICE · ${kind}] ${name}${phone ? ` · ${phone}` : ""}${email ? ` · ${email}` : ""}\n${message}`;

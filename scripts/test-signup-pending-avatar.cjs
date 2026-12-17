@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { load, db, tables, setMock } = require("./lib/rentalTestHarness.cjs");
+const { load, db, tables, put, setMock } = require("./lib/rentalTestHarness.cjs");
+put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
 const routes = [];
 setMock("convex/server", { ...require("convex/server"), httpRouter: () => ({ route: route => routes.push(route) }) });
 load("convex/http.ts");

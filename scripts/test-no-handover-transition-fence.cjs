@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
 const bookings = load("convex/bookings.ts");
 process.env.ADMIN_TOKEN = "fixture-admin";
-const booking = put("bookings", { status: "pending_verification", verificationProvider: "didit", diditSessionId: "fixture-session", noHandoverClosureFence: { decisionId: "decision-1", decidedAt: Date.now() - 1 }, lineItems: [] });
+const booking = put("bookings", { status: "pending_verification", verificationProvider: "didit", diditSessionId: "fixture-session", stripeCheckoutSessionId: "cs_no_handover", checkoutPaidAt: Date.now() - 1000, noHandoverClosureFence: { decisionId: "decision-1", decidedAt: Date.now() - 1 }, lineItems: [] });
 const ctx = { db, scheduler: { runAfter: async () => { throw Error("must not schedule"); } } };
 (async () => {
   const original = structuredClone(booking);
@@ -11,6 +11,17 @@ const ctx = { db, scheduler: { runAfter: async () => { throw Error("must not sch
   assert.equal(await bookings.setDiditSession.handler(ctx, { bookingId: booking._id, sessionId: "new-session" }), false);
   assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx, { bookingId: booking._id, claimId: "fixture-claim" }), { kind: "unavailable" });
   assert.equal(await bookings.reuseVerificationCandidate.handler(ctx, { bookingId: booking._id }), null);
+  const status = await bookings.verificationProgress.handler(ctx, { bookingId: booking._id, checkoutSessionId: booking.stripeCheckoutSessionId });
+  assert.equal(status.noHandoverClosurePending, true);
+  assert.equal(status.verificationAvailable, false);
+  assert.equal(status.verificationSyncAvailable, false);
+  assert.equal(status.verificationWaitingForBookingId, null);
+  assert.equal(status.checkoutPaidAt, booking.checkoutPaidAt);
+  const access = await bookings.verificationAccess.handler(ctx, { bookingId: booking._id });
+  assert.equal(access.noHandoverClosurePending, true);
+  assert.equal(await bookings.claimDiditProgressRefresh.handler(ctx, {bookingId:booking._id,sessionId:booking.diditSessionId}), false);
+  await bookings.flagDiditOpeningFailure.handler(ctx, {bookingId:booking._id,sessionId:booking.diditSessionId});
+  assert.equal((tables.get("admin_notifications") ?? []).length, 0, "intentional closure is not a provider failure");
   const source = put("bookings", { diditSessionId: "source-session", idVerifiedAt: 1 });
   assert.equal(await bookings.applyVerificationReuse.handler(ctx, { bookingId: booking._id, sourceBookingId: source._id, sourceSessionId: "source-session", sourceEventId: null, sourceEventAt: null, sourceManualDecisionAt: null, sourceVerifiedAt: 1 }), false);
   await assert.rejects(bookings.adminSetStatus.handler(ctx, { token: "fixture-admin", bookingId: booking._id, status: "active" }), /closed without handover/);

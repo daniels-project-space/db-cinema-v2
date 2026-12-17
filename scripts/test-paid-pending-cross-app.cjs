@@ -8,6 +8,10 @@ const manager = process.env.SYNTHETIC_MANAGER_REPO;
 if (!manager) throw Error('Set SYNTHETIC_MANAGER_REPO to the Rental Manager checkout under test.');
 const vitest = path.resolve(manager, 'node_modules/.bin/vitest');
 if (!fs.existsSync(vitest)) throw Error('Rental Manager dependencies must be installed.');
+const managerSpec = path.resolve(manager, 'convex/dbcinema_webhook.test.ts');
+if (!fs.existsSync(managerSpec) || !/process\.env\.DBC_PAID_PENDING_PIPELINE\b/.test(fs.readFileSync(managerSpec, 'utf8'))) {
+  throw Error('The selected Rental Manager test does not consume DBC_PAID_PENDING_PIPELINE. Run the paired runtime harness or select a checkout with the pipeline test.');
+}
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-paid-pending-'));
 try {
   const fixture = path.join(temporary, 'pipeline.json');

@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BotAvatarBadge, type BotMood } from "./BotAvatar";
-import { approvedChatLink, resolveRentalChatLink } from "@/lib/chatLinks";
-import { FormattedChatMessage, type FormattedChatLinkResolver } from "./FormattedChatMessage";
+import { approvedChatLink, isChatVerificationUrl, resolveRentalChatLink } from "@/lib/chatLinks";
+import { FormattedChatMessage, withoutReplacedVerificationActions, type FormattedChatLinkResolver } from "./FormattedChatMessage";
 
 /** Contact details become clear actions even when the model accidentally emits a
  * bare URL or address instead of Markdown. Other web links must be Markdown links. */
@@ -39,6 +39,11 @@ const resolveGafferLink: FormattedChatLinkResolver = (rawUrl, suppliedLabel, isM
   };
 };
 
+const resolveGafferLinkWithoutVerification: FormattedChatLinkResolver = (rawUrl, suppliedLabel, isMarkdownLink) => {
+  if (isChatVerificationUrl(rawUrl)) return null;
+  return resolveGafferLink(rawUrl, suppliedLabel, isMarkdownLink);
+};
+
 /** Hold a half-written `[label](url)` back rather than typing raw markdown out one
  * character at a time — it reveals as a finished link the moment the `)` lands. */
 export function trimPartialLink(s: string): string {
@@ -53,7 +58,7 @@ export function trimPartialLink(s: string): string {
 }
 
 /** Typewriter stream with blinking caret. */
-export function Stream({ text, speed = 2, onComplete }: { text: string; speed?: number; onComplete?: () => void }) {
+export function Stream({ text, speed = 2, onComplete, resolveLink = resolveGafferLink, showLinkRecovery = true }: { text: string; speed?: number; onComplete?: () => void; resolveLink?: FormattedChatLinkResolver; showLinkRecovery?: boolean }) {
   const [n, setN] = useState(0);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
@@ -79,8 +84,8 @@ export function Stream({ text, speed = 2, onComplete }: { text: string; speed?: 
   const live = n < text.length;
   return (
     <>
-      <FormattedChatMessage text={live ? trimPartialLink(text.slice(0, n)) : text} resolveLink={resolveGafferLink} tone="gaffer" />
-      {live && <span className="ml-0.5 inline-block h-3.5 w-[7px] animate-pulse rounded-[1px] bg-accent-400/80 align-middle" />}
+      <FormattedChatMessage text={live ? trimPartialLink(text.slice(0, n)) : text} resolveLink={resolveLink} tone="gaffer" suppressInternalRouteDiagnostics showLinkRecovery={showLinkRecovery} />
+      {live && <span aria-hidden="true" data-testid="gaffer-typing-caret" className="ml-0.5 inline-block h-3.5 w-[7px] animate-pulse rounded-[1px] bg-accent-400/80 align-middle" />}
     </>
   );
 }
@@ -94,6 +99,10 @@ export function ChatBubble({
   mood = "idle",
   children,
   onStreamComplete,
+  hideVerificationActions = false,
+  senderName,
+  continuesSender = false,
+  sentAt,
 }: {
   role: "user" | "assistant";
   text?: string;
@@ -101,23 +110,38 @@ export function ChatBubble({
   mood?: BotMood;
   children?: ReactNode;
   onStreamComplete?: () => void;
+  hideVerificationActions?: boolean;
+  senderName?: string;
+  continuesSender?: boolean;
+  sentAt?: { iso: string; label: string };
 }) {
   const mine = role === "user";
+  const timestamp = sentAt && <time dateTime={sentAt.iso} data-testid="gaffer-bubble-time" aria-label={`${sentAt.label} London time`} className="mt-1 block text-right text-[10px] leading-snug text-white/75">{sentAt.label}</time>;
   if (mine)
     return (
       <div className="msg-right flex justify-end">
         <div className="min-w-0 max-w-[85%] break-words [overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-gradient-to-br from-accent-500 to-accent-600 px-4 py-2.5 text-sm leading-relaxed text-white shadow-[0_6px_20px_-8px_color-mix(in_srgb,var(--color-accent-500)_70%,transparent)]">
-          {text != null ? <FormattedChatMessage text={text} tone="gaffer" linkMode="literal" /> : null}
+          {text != null ? <FormattedChatMessage text={text} tone="gaffer" linkMode="literal" suppressInternalRouteDiagnostics={false} /> : null}
+          {timestamp}
         </div>
       </div>
     );
+  const resolveLink = hideVerificationActions ? resolveGafferLinkWithoutVerification : resolveGafferLink;
+  const displayText = hideVerificationActions && text !== undefined ? withoutReplacedVerificationActions(text) : text;
+  if (hideVerificationActions && !displayText && !children) return stream
+    ? <Stream text="" onComplete={onStreamComplete} resolveLink={resolveLink} showLinkRecovery={false} />
+    : null;
   return (
     <div className="msg-left min-w-0">
       <div className="w-full min-w-0 max-w-[34rem] [overflow-wrap:anywhere]">
-        <div className="mb-2.5 flex min-h-8 items-center gap-2.5"><BotAvatarBadge mood={mood} size={30} /><div className="min-w-0 leading-tight"><span className="block text-sm font-semibold text-white">Gaffer</span><span className="block text-[11px] text-white/60">Rental assistant</span></div></div>
+        {continuesSender ? <span className="sr-only">{senderName ?? "Gaffer"}</span> :
+          <div data-testid="gaffer-bubble-sender" className="mb-2.5 flex min-h-8 items-center gap-2.5">{!senderName && <BotAvatarBadge mood={mood} size={30} />}<div className="min-w-0 leading-tight"><span className="block text-sm font-semibold text-white">{senderName ?? "Gaffer"}</span>{!senderName && <span className="block text-[11px] text-white/60">Rental assistant</span>}</div></div>}
         <div className="whitespace-pre-wrap rounded-[22px] rounded-tl-md border border-[#d9c7ab]/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(155,105,55,.16),transparent_50%),linear-gradient(145deg,#2b2d30,#191a1d_55%,#1e1c1b)] px-4 py-4 text-sm leading-relaxed text-white/90 shadow-[inset_0_1px_rgba(255,255,255,.1),0_16px_42px_rgba(0,0,0,.24)] sm:px-5 sm:py-5">
-          {text != null ? (stream ? <Stream text={text} onComplete={onStreamComplete} /> : <FormattedChatMessage text={text} resolveLink={resolveGafferLink} tone="gaffer" />) : null}
+          {displayText != null ? (stream
+            ? <Stream text={displayText} onComplete={onStreamComplete} resolveLink={resolveLink} showLinkRecovery={!hideVerificationActions} />
+            : <FormattedChatMessage text={displayText} resolveLink={resolveLink} tone="gaffer" suppressInternalRouteDiagnostics showLinkRecovery={!hideVerificationActions} />) : null}
           {children}
+          {timestamp}
         </div>
       </div>
     </div>

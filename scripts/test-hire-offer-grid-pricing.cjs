@@ -19,7 +19,7 @@ const output = fs.mkdtempSync(path.join(root, ".tmp-hire-offer-price-"));
     pricing: { daily: 22.22 },
     depositAmount: 50,
     minimumRentalDays: 1,
-    components: [],
+    components: [{ inventoryUnitId: "fixture-tripod-unit", qty: 1 }],
     stockMappingStatus: "complete",
   });
   const offers = await harness.load("convex/catalog.ts").discoveryOffers.handler(

@@ -15,7 +15,8 @@ const importItem=(l,title=l.title)=>({hyggloProductId:l===owned?10:20,stockMappi
  const fx3SeoTitle='Sony FX3 FX 3 4K Camera Full Frame Digital Cinema Camera A7SIII Video FX III';
  assert.equal(marketingRedirect({title:fx3SeoTitle,itemType:'camera-body'}),undefined,'An owned FX3 must not become marketing-only because its SEO title also contains A7SIII');
  assert.equal(automaticMarketingFields({title:fx3SeoTitle,itemType:'camera-body'}).marketingOnly,false,'The FX3/A7SIII title must auto-classify as rentable');
- assert.ok(marketingRedirect({title:'Sony FX3 Camera | Search tags: Sony FX6',itemType:'camera-body'}),'Ignoring the FX3 listing’s A7SIII alias must not erase a separate FX6 marketing tag');
+ assert.equal(marketingRedirect({title:'Sony FX3 Camera | Search tags: Sony FX6',itemType:'camera-body'}),undefined,'An FX6 search alias does not change the advertised FX3');
+ assert.ok(marketingRedirect({title:'Sony FX3 + Sony FX6 Camera Kit | Search tags: A7SIII',itemType:'camera-body'}),'An FX6 explicitly included in the advertised kit still affects classification');
  await sync.applySharedStock.handler(ctx,{snapshot:{version:2,turnaroundBufferMinutes:60,checkedAt:Date.now(),units:[{masterItemId:'fixture-camera',active:true,quantityOwned:10,windows:[]}]}});
  assert.equal(await catalog.publicRevision.handler(ctx,{}),'v2:0');
  assert.deepEqual(await admin.list.handler(ctx,{token:'wrong'}),{authorized:false,items:[]});await assert.rejects(save(owned,true,'wrong'),/unauthorized/);assert.equal(owned.marketingOnly,undefined);
@@ -39,7 +40,7 @@ const importItem=(l,title=l.title)=>({hyggloProductId:l===owned?10:20,stockMappi
  assert.equal(rmListing.marketingOnly,true);assert.equal(rmListing.marketingOnlySource,'rental_manager');assert.equal((await availability.forCart.handler(ctx,lines(rmListing)))[rmListing._id].ok,false);
  const captured=await save(rmListing,false);assert.equal(captured.saved,0);assert.equal(captured.draftSaved,true,'Legacy settings preserve manager-owned choices as a draft without claiming a live save');
  const drafts=await admin.savedDrafts.handler(ctx,{token:process.env.ADMIN_TOKEN});assert.equal(drafts.drafts[0].changes[0].listingId,rmListing._id);assert.equal(rmListing.marketingOnly,true,'Saving a draft never changes stock policy');
- const many=Array.from({length:112},(_,index)=>put('listings',{...rmListing,_id:`listings-draft-${index}`,hyggloProductId:10000+index}));
+ const many=Array.from({length:112},(_,index)=>put('listings',{...rmListing,_id:`listings-draft-${index}`,slug:`listing-draft-${index}`,hyggloProductId:10000+index}));
  const manyResult=await admin.save.handler(ctx,{token:process.env.ADMIN_TOKEN,changes:many.map(item=>({listingId:item._id,marketingOnly:false,expectedUpdatedAt:500}))});
  assert.deepEqual(manyResult,{saved:0,draftSaved:true});assert.equal((await admin.savedDrafts.handler(ctx,{token:process.env.ADMIN_TOKEN})).drafts[0].changes.length,112,'The old page can preserve all 112 choices without publishing any');
  assert(many.every(item=>item.marketingOnly===true),'Preserving the old page must not silently change inventory');
@@ -60,6 +61,17 @@ const importItem=(l,title=l.title)=>({hyggloProductId:l===owned?10:20,stockMappi
  assert.deepEqual(await sync.applyManagerMarketingTags.handler(ctx,{changes:[{productId:31,marketingOnly:false,mode:'manual',updatedAt:501}]}),{protocolVersion:1,acknowledged:1,missing:0,stale:0},'Push retries are idempotent');
  assert.deepEqual(await sync.applyManagerMarketingTags.handler(ctx,{changes:[{productId:31,marketingOnly:true,mode:'manual',updatedAt:500}]}),{protocolVersion:1,acknowledged:0,missing:0,stale:1},'A delayed older push cannot undo a newer tag');
  assert.equal(await catalog.publicRevision.handler(ctx,{}),settledRevision,'Duplicate and stale receipts do not churn cache revisions');
+ await sync.applyCatalog.handler(ctx,{items:[{...rmImport,stockMappingStatus:'not_owned',stockComponents:[]}]});
+ assert.equal(rmListing.marketingOnlyUpdatedAt,501,'An older full catalogue read cannot rewind a confirmed manager tag');
+ assert.equal(rmListing.stockMappingStatus,'complete','Older mapping from the hidden version cannot hide the current kit');
+ assert.equal((await availability.forCart.handler(ctx,lines(rmListing)))[rmListing._id].ok,true);
+ assert.deepEqual(await sync.applyManagerMarketingTags.handler(ctx,{changes:[{productId:31,marketingOnly:true,mode:'manual',updatedAt:501}]}),{protocolVersion:1,acknowledged:0,missing:0,stale:1},'Two different manual tags cannot share one revision');
+ await sync.applyCatalog.handler(ctx,{items:[{...rmImport,marketingOnlyUpdatedAt:501}]});
+ assert.equal(rmListing.marketingOnly,false,'An equal manual revision cannot reverse a confirmed tag');
+ await sync.applyManagerMarketingTags.handler(ctx,{changes:[{productId:31,marketingOnly:true,mode:'manual',updatedAt:502}]});
+ await sync.applyCatalog.handler(ctx,{items:[{...rmImport,marketingOnly:false,marketingOnlyUpdatedAt:501}]});
+ assert.equal((await availability.forCart.handler(ctx,lines(rmListing)))[rmListing._id].ok,false,'An older rentable import cannot reopen a newly hidden listing');
+ await sync.applyManagerMarketingTags.handler(ctx,{changes:[{productId:31,marketingOnly:false,mode:'manual',updatedAt:503}]});
  assert.equal(rmListing.marketingOnly,false);assert.deepEqual(await sync.applyManagerMarketingTags.handler(ctx,{changes:[{productId:999,marketingOnly:true,mode:'manual',updatedAt:501}]}),{protocolVersion:1,acknowledged:0,missing:1,stale:0});
  const bridged=put('listings',{...owned,_id:'listings-manager-bridge',hyggloProductId:321,marketingOnly:false,marketingOnlySource:'rental_manager',marketingOnlyUpdatedAt:10,marketingOnlyMode:'manual'});
  const oldFetch=global.fetch,oldUrl=process.env.RMV2_WEBHOOK_URL,oldSecret=process.env.RMV2_MARKETING_WRITE_SECRET;

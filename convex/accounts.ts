@@ -1,18 +1,25 @@
 import { assertVerificationArchive } from "./verificationArchive";
-import { priceAdjustmentInvoiceSummaries } from "../shared/priceAdjustmentInvoice";
+import { originalRentalInvoiceAvailable } from "./lib/legacyInvoiceEvidence";
+import { issuedRentalReturnStatement } from "./lib/returnStatementDelivery";
+import { rentalReturnRecord } from "../shared/rentalWindow";
+import { projectItemHandover } from "./lib/projectItemHandover";
+import { revokeAccountSession } from "./lib/accountSessionRevocation";
+import { confirmedPriceAdjustmentInvoiceSummaries } from "./priceAdjustmentInvoice";
 import { laterPickupProjection, renterHandoverDetails } from "./lib/laterPickupProjection";
 import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
+import { diditRenterRetryPending } from "../shared/diditRenterRetryPending";
 import { laterPickupBlocked } from "../shared/rentalHandover";
 import { revokeChangedProfileVerification } from "./lib/profileVerification";
-import { renterVerificationNote, verificationPickupIssue, verificationValidUntil } from "../shared/verificationProgress";
+import { renterVerificationNote, verificationPickupIssue, verificationValidUntil, verificationWindowClosed } from "../shared/verificationProgress";
 import { enqueueVerifiedGuestClaims } from "./lib/guestRentalClaimQueue";
 import { renterRentalActionReadyWithSource } from "./lib/renterRentalActionGate";
 import { hasValidPaidCheckoutTimestamp, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { hasSuccessfulPaidCheckoutReceipt } from "./lib/paidCheckoutReceipt";
+import { unpaidCheckoutCancellationAvailable } from "./lib/unpaidCheckoutCancellation";
 import { verificationSourceReady } from "./lib/verificationSourceFence";
 import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
 import { ensureReferralCode } from "./lib/referrals";
-import { belongsToRentalAccount, hasUniqueVerifiedRentalEmail, rentalOwnedByAccount, rentalsForAccount } from "./lib/rentalAccount";
+import { belongsToRentalAccount, hasUniqueVerifiedRentalEmail, hasVerifiedRentalEmail, rentalOwnedByAccount, rentalsForAccount } from "./lib/rentalAccount";
 import { checkoutBenefitAccount, membershipRentalBenefitAccount } from "./lib/rentalBenefitAccount";
 import { requiresDroneLicence, droneLicenceStatusForRental } from "./lib/droneVerification";
 import { availableCreditRows } from "./lib/checkoutCredit";
@@ -38,6 +45,7 @@ import schema from "./schema";
 import { accountAuthError, validAccountEmail } from "../shared/accountAuth";
 import { CURRENT_PRIVACY_NOTICE_VERSION, legalVersionForPolicy } from "../shared/legalVersioning";
 import { gafferBookingLineItemIsValid, gafferBookingLineItemsHaveOrderedDates } from "../shared/gafferBookingContext";
+import { assertNormalizedAccountEmailAvailable, findAccountByNormalizedEmail } from "./lib/normalizedAccountEmail";
 
 // ── crypto helpers (Web Crypto, available in Convex actions) ──────
 const toHex = (b: Uint8Array) =>
@@ -77,11 +85,10 @@ const DUMMY_PASSWORD_SALT_HEX = "00112233445566778899aabbccddeeff";
 // ── internal db helpers ──────────────────────────────────────────
 export const _byEmail = internalQuery({
   args: { email: v.string() },
-  handler: async (ctx, { email }) =>
-    ctx.db
-      .query("accounts")
-      .withIndex("by_email", (q) => q.eq("email", email))
-      .first(),
+  handler: async (ctx, { email }) => {
+    const result = await findAccountByNormalizedEmail(ctx, email);
+    return result.ambiguous ? null : result.account;
+  },
 });
 
 /** Resolve the AUTHENTICATED account from a session token (for checkout member perks —
@@ -122,10 +129,11 @@ export const _create = internalMutation({
     privacyNoticeAcknowledgedAt: v.number(),
   },
   handler: async (ctx, a) => {
-    if(await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",a.email)).first())throw new ConvexError(accountAuthError("ACCOUNT_EXISTS"));
+    const email = a.email.trim().toLowerCase();
+    await assertNormalizedAccountEmailAvailable(ctx, email);
     const accountId = await ctx.db.insert("accounts", {
-      email: a.email,
-      normalizedEmail: a.email.trim().toLowerCase(),
+      email,
+      normalizedEmail: email,
       salt: a.salt,
       hash: a.hash,
       emailVerificationRequired: !!a.pendingEmailVerification,
@@ -137,7 +145,7 @@ export const _create = internalMutation({
       createdAt: Date.now(),
     });
     await ensureReferralCode(ctx,accountId);
-    await _applyPendingCollectiveGrant(ctx, accountId, a.email);
+    await _applyPendingCollectiveGrant(ctx, accountId, email);
     const now = Date.now();
     if(!a.pendingEmailVerification)await ctx.db.insert("sessions", { token: a.token, accountId, createdAt: now, expiresAt: now + SESSION_TTL_MS });
     return accountId;
@@ -189,7 +197,8 @@ export const _reservePasswordSignInAttempt = internalMutation({
   args: { email: v.string() },
   handler: async (ctx, { email }) => {
     if (!validAccountEmail(email) || email !== email.trim().toLowerCase()) return null;
-    const account = await ctx.db.query("accounts").withIndex("by_email", q => q.eq("email", email)).first();
+    const result = await findAccountByNormalizedEmail(ctx, email);
+    const account = result.ambiguous ? null : result.account;
     if (!account || account.blockedAt != null || account.emailVerificationRequired === true ||
         !account.hash || !account.salt) return null;
 
@@ -268,7 +277,7 @@ export const purgeExpiredRentalVerification = internalMutation({
 
 // ── public actions ───────────────────────────────────────────────
 export const signUp = action({
-  args: { email: v.string(), password: v.string(), name: v.optional(v.string()), next: v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))), bookingId: v.optional(v.id("bookings")), termsAndPrivacyAcknowledged: v.boolean(), termsVersion: v.string(), privacyNoticeVersion: v.string() },
+  args: { email: v.string(), password: v.string(), name: v.optional(v.string()), next: v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"),v.literal("invoices"))), bookingId: v.optional(v.id("bookings")), termsAndPrivacyAcknowledged: v.boolean(), termsVersion: v.string(), privacyNoticeVersion: v.string() },
   handler: async (ctx, { email, password, name, next, bookingId, termsAndPrivacyAcknowledged, termsVersion, privacyNoticeVersion }): Promise<{ token: string }> => {
     const e = email.trim().toLowerCase();
     if (!validAccountEmail(e) || password.length < 8 || password.length > 256)
@@ -339,7 +348,7 @@ export const checkoutVerification = query({
 });
 
 export const me = query({
-  args: { token: v.string() },
+  args: { token: v.string(), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token }) => {
     const a: any = await resolve(ctx, token);
     if (!a) return null;
@@ -367,10 +376,12 @@ export const me = query({
       membershipPerksPending: !!a.membershipPerksPendingBookingId,
       _id: a._id,
       email: a.email,
+      emailVerified: hasVerifiedRentalEmail(a),
       name: a.name ?? null,
       phone: a.phone ?? null,
       address: a.address ?? null,
       marketingEmails: a.marketingEmails ?? false,
+      profileWriteRevision: a.profileWriteRevision ?? 0,
       favorites: (a.favorites ?? []) as string[],
       avatarUrl: uploadedAvatarUrl ?? a.googleAvatarUrl ?? null,
       hasUploadedAvatar: !!uploadedAvatarUrl,
@@ -526,12 +537,25 @@ export const updateProfile = mutation({
     phone: v.optional(v.string()),
     address: v.optional(v.string()),
     marketingEmails: v.optional(v.boolean()),
+    expectedRevision: v.optional(v.number()),
+    expected: v.optional(v.object({
+      name: v.string(), phone: v.string(), address: v.string(), marketingEmails: v.boolean(),
+    })),
   },
-  handler: async (ctx, { token, ...patch }) => {
+  handler: async (ctx, { token, expectedRevision, expected, ...patch }) => {
     const a: any = await resolve(ctx, token);
     if (!a) throw new Error("unauthorized");
+    const revision = a.profileWriteRevision ?? 0;
+    const current = {
+      name: a.name ?? "", phone: a.phone ?? "", address: a.address ?? "", marketingEmails: !!a.marketingEmails,
+    };
+    if ((expectedRevision !== undefined && expectedRevision !== revision) ||
+        (expected && !Object.entries(expected).every(([key, value]) => current[key as keyof typeof current] === value))) {
+      if (Object.entries(patch).every(([key, value]) => current[key as keyof typeof current] === value)) return { ok: true };
+      throw new Error("Your saved profile changed. Review your details and try again.");
+    }
     const identityNameChanged = patch.name != null && await revokeChangedProfileVerification(ctx, a, patch.name);
-    await ctx.db.patch(a._id, { ...patch, ...(identityNameChanged ? { rentalVerification: undefined, idVerified: false } : {}) });
+    await ctx.db.patch(a._id, { ...patch, profileWriteRevision: revision + 1, ...(identityNameChanged ? { rentalVerification: undefined, idVerified: false } : {}) });
     return { ok: true };
   },
 });
@@ -553,7 +577,7 @@ export const setAvatar = mutation({
     const a: any = await resolve(ctx, token);
     if (!a) throw new Error("unauthorized");
     if (avatarStorageId) throw new Error("Please upload your photo again.");
-    if (a.avatarStorageId && a.avatarStorageId === a.avatarOwnedStorageId) await ctx.storage.delete(a.avatarStorageId);
+    if (a.avatarStorageId && a.avatarStorageId === a.avatarOwnedStorageId) await deletePrivateFile(ctx, a.avatarStorageId);
     await ctx.db.patch(a._id, { avatarStorageId: undefined, avatarOwnedStorageId: undefined, googleAvatarUrl: undefined, googleAvatarRemoved: true, avatarBoundDigest: undefined, avatarUploadRevision: (a.avatarUploadRevision ?? 0) + 1 });
     return { ok: true };
   },
@@ -625,7 +649,7 @@ export const bindAvatarUpload = internalMutation({
     const upload = await ctx.db.query("avatar_upload_ledger").withIndex("by_storage", q => q.eq("storageId", storageId)).unique();
     if (!upload || upload.accountId !== accountId || upload.revision !== revision || upload.uploadKey !== uploadKey) throw Error("Invalid upload.");
     if (account.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId)
-      await ctx.storage.delete(account.avatarStorageId);
+      await deletePrivateFile(ctx, account.avatarStorageId);
     await ctx.db.patch(accountId, { avatarStorageId: storageId, avatarOwnedStorageId: storageId, avatarBoundRevision: revision, avatarBoundDigest: undefined });
     await ctx.db.delete(upload._id);
     return { ok: true };
@@ -662,11 +686,7 @@ export const signOut = mutation({
       .query("sessions")
       .withIndex("by_token", (q) => q.eq("token", token))
       .first();
-    if (s) {
-      const devices=await ctx.db.query("renter_push_subscriptions").withIndex("by_session",q=>q.eq("sessionId",s._id)).collect();
-      for(const device of devices)await ctx.db.patch(device._id,{enabled:false,updatedAt:Math.max(Date.now(),device.updatedAt+1)});
-      await ctx.db.delete(s._id);
-    }
+    if (s) await revokeAccountSession(ctx, s);
   },
 });
 
@@ -717,6 +737,8 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
         try { await assertVerificationArchive(ctx, b); verificationArchiveReady = true; }
         catch { verificationArchiveReady = false; }
       }
+      const handover = await projectItemHandover(ctx, b, true);
+      const collected = new Map(handover?.map(line => [line.lineInstanceId, line.handedOver]));
       const lines = [];
       for (const li of displayedLines) {
         const l = li.listingId == null ? null : await getListing(li.listingId);
@@ -726,6 +748,7 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
           start: li.start,
           end: li.end,
           qty: li.qty,
+          handedOver: li.lineInstanceId ? collected.get(li.lineInstanceId) : undefined,
           lineTotal: li.lineTotal,
           pickupTime: li.pickupTime === undefined ? b.pickupTime ?? null : li.pickupTime,
           returnTime: li.returnTime === undefined ? b.returnTime ?? null : li.returnTime,
@@ -749,7 +772,17 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
         b.checkoutPaymentCurrency?.toUpperCase() === "GBP" && b.currency?.toUpperCase() === "GBP" &&
         !!b.stripeCheckoutSessionId && !b.stripePaymentIntentId &&
         b.depositAmount === 0 && Number.isFinite(b.creditApplied) && b.creditApplied > 0;
-      const overlapDisplayEligible = handoverReady &&
+      // The renter can see their own paid pending-verification rentals in the
+      // account workspace. Grouping those rows is presentation only: it does
+      // not combine their separate payments or release the contact/location
+      // fields that remain gated on verification. Account ownership and a
+      // successful receipt are sufficient for this pending-state grouping.
+      const paidPendingDiditRental = b.status === "pending_verification" &&
+        b.verificationProvider === "didit" && b.accountId === account._id &&
+        !b.cancellationDecision && !b.returnDecision &&
+        hasValidPaidCheckoutTimestamp(b, cancellationAssessedAt) &&
+        (hasSuccessfulPaidCheckoutReceipt(b) || creditOnlyCheckout);
+      const verifiedRentalOverlapEligible = handoverReady &&
         b.accountId === account._id &&
         /^[a-f0-9]{64}$/.test(account.renterPersonKey ?? "") &&
         b.renterPersonKey === account.renterPersonKey &&
@@ -758,20 +791,21 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
         (hasSuccessfulPaidCheckoutReceipt(b) || creditOnlyCheckout) &&
         (b.idVerificationSource !== "didit" || !!b.diditSessionId) &&
         (SOURCE_LEVEL_FENCE_READY || await verificationSourceReady(ctx, b));
+      const overlapDisplayEligible = paidPendingDiditRental || verifiedRentalOverlapEligible;
       out.push({
         _id: b._id,
         status: b.status,
+        canCancelUnpaidCheckout: await unpaidCheckoutCancellationAvailable(ctx, b),
         overlapDisplayEligible,
         idVerifyStatus: b.idVerifyStatus ?? "required",
         laterPickupStatus,
         idVerifiedAt: b.idVerifiedAt ?? null,
         pickupVerificationIssue: ["pending_verification", "confirmed"].includes(b.status) && b.idVerifyStatus === "verified" ? verificationPickupIssue(b) : null,
-        diditConfirmedUndatedApproval: b.diditConfirmedUndatedApproval === true,
         paidConfirmedAt: b.paidConfirmedAt ?? null,
         checkoutPaidAt: b.checkoutPaidAt ?? null,
         stockReviewPending: paidCheckoutStockReviewPending(b),
+        verificationConfirmationIssue: b.verificationConfirmationIssue ?? null,
         verificationExpiresAt,
-        verificationLateApprovalBlocked: b.verificationLateBlockedProviderStatus === "Approved" && !!b.verificationLateBlockedAt,
         cancellation,
         handoverDetails: renterHandoverDetails(b, handoverReady, laterPickupStatus),
         lineItems: lines,
@@ -791,9 +825,11 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
         depositHoldRenewalStatus: b.depositHoldRenewalStatus ?? null,
         depositHoldReleasePending: (b.depositHoldPreviousIntentIds?.length ?? 0) > 0,
         depositRefunded: b.depositRefunded ?? false,
-        hasReturnStatement: !!b.returnStatement,
+        hasReturnStatement: !!issuedRentalReturnStatement(b),
+        returnRecord: rentalReturnRecord(b),
+        receiptAvailable: await originalRentalInvoiceAvailable(ctx,b,false),
         receiptTotal: typeof b.invoiceSnapshot?.total === "number" ? b.invoiceSnapshot.total : undefined,
-        priceAdjustmentDocuments: priceAdjustmentInvoiceSummaries(b),
+        priceAdjustmentDocuments: await confirmedPriceAdjustmentInvoiceSummaries(ctx,b,account),
         returnStatementIssuedAt:b.returnStatement?.issuedAt,
         hasPayment: !!b.stripePaymentIntentId || ["confirmed", "active", "returned"].includes(b.status),
         lateFeeAmount: b.lateFeeAmount ?? 0,
@@ -804,10 +840,13 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
         pickupTime: b.pickupTime ?? null,
         returnTime: b.returnTime ?? null,
         verificationNote: renterVerificationNote(b.verificationNote, b.idVerifyStatus),
+        verificationWindowClosed: verificationWindowClosed(b, cancellationAssessedAt),
+        noHandoverClosurePending: b.status === "pending_verification" && b.noHandoverClosureFence != null,
         verificationArchiveReady,
         documentExpiresAt: b.documentExpiresAt ?? null,
         verificationChecks: documentProjection.checks,
         diditProviderPendingRevision: documentProjection.pendingRevision,
+        verificationRetryPending: diditRenterRetryPending(b),
         idVerificationSource: b.idVerificationSource ?? null,
         verificationProvider: b.verificationProvider ?? null,
         cancellationPending: !!b.cancellationDecision && b.status !== "cancelled",
@@ -825,7 +864,7 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
     }
     return out;
 }
-export const myBookingsPage=query({args:{token:v.string(),paginationOpts:paginationOptsValidator},handler:async(ctx,{token,paginationOpts})=>{
+export const myBookingsPage=query({args:{token:v.string(),readAttempt:v.optional(v.number()),paginationOpts:paginationOptsValidator},handler:async(ctx,{token,paginationOpts})=>{
  if (!Number.isInteger(paginationOpts.numItems) || paginationOpts.numItems < 1) throw Error("Invalid rental page size");
  const a:any=await resolve(ctx,token);if(!a)return {page:[],isDone:true,continueCursor:""};
  const linked = stream(ctx.db, schema).query("bookings").withIndex("by_account", q => q.eq("accountId", a._id)).order("desc");

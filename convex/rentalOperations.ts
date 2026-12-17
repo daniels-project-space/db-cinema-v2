@@ -2,7 +2,9 @@ import {depositReturnReceipt} from "./lib/depositReturnReceipt";
 import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
 import { laterPickupProjection } from "./lib/laterPickupProjection";
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
+import { rentalItemCreditForLinePence, verifiedRentalItemCardAllocation } from "./lib/rentalItemCredits";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
+import { pickupStockNeedsReview } from "./lib/sharedStockQuarantine";
 import { handoverReceiptTotals } from "../shared/handoverReceipts";
 import { assertSwapStockReconciled } from "./lib/swapStockFence";
 import { assertFutureReschedulePickups } from "./lib/rescheduleValidation";
@@ -13,11 +15,14 @@ import { stockWindow } from "./lib/stockWindows";
 import { schedulePickupHold } from "./pickupSecurity";
 import { bookingStockLines, londonRentalInstant, RENTAL_TIME_SLOTS, rentalWindow } from "../shared/rentalWindow";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
-import { handoverScheduleFingerprint, pickupScheduleFingerprint, queueRentalEmail, refreshQueuedVerificationEmail } from "./lib/rentalEmailQueue";
+import { handoverScheduleFingerprint, pickupScheduleFingerprint, queueRentalEmail, refreshQueuedVerificationEmail, rentalItemDateFingerprint } from "./lib/rentalEmailQueue";
 import { assertRentalAllocation, assertScheduleInventoryResolved } from "./lib/rentalAllocation";
 import { storedBookingComponents } from "./lib/bookingComponentAllocation";
 import { stockAllocationFingerprint } from "../shared/stockAllocationFingerprint";
-import { accountForRental } from "./lib/rentalAccount";
+import { hasStockCheckoutPaymentEvidence } from "./lib/bookingStockClaim";
+import { expectedCheckoutPaymentPence, hasCheckoutPaymentProof } from "./lib/cleanCompletedRental";
+import { paidPendingStockFingerprint, paidPendingStockItems } from "./lib/paidPendingStockItems";
+import { accountForRental, currentUncertainRentalAccessClaim } from "./lib/rentalAccount";
 import { assertAdminGafferRentalScope } from "./adminGafferScope";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { listingImages, listingRentalImages } from "./lib/catalogImages";
@@ -34,7 +39,7 @@ import { rentalPaymentSources } from "./lib/rentalPaymentSources";
 import { confirmedRentalRefundPence } from "./lib/rentalPaymentPlan";
 import { positiveStockOccupancyDelta, type StockOccupancyWindow } from "../shared/stockOccupancyDelta";
 import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
-import { buildDateStockTransferBookingProjection } from "./rmv2_sync";
+import { buildDateStockTransferBookingProjection, loadBookingProjection } from "./rmv2_sync";
 import {
   mutation,
   query,
@@ -69,10 +74,12 @@ import {
   startRequest,
 } from "./lib/rentalRequestExecution";
 import { RENTAL_REQUEST_HISTORY_LIMIT, summarizeRentalRequests } from "./lib/rentalRequestStatus";
+import { issuedRentalReturnStatement } from "./lib/returnStatementDelivery";
 
-type HandoverLine = Pick<Doc<"bookings">["lineItems"][number], "title" | "qty" | "start" | "end" | "pickupTime" | "returnTime">;
+type HandoverLine = Pick<Doc<"bookings">["lineItems"][number], "listingId" | "title" | "qty" | "start" | "end" | "pickupTime" | "returnTime">;
 
-function appliedHandoverMeta(
+async function appliedHandoverMeta(
+  ctx: MutationCtx,
   before: HandoverLine[],
   after: HandoverLine[],
   indexes: number[],
@@ -85,6 +92,7 @@ function appliedHandoverMeta(
     const toTime = line[key];
     if (!toTime || fromTime === toTime) return [];
     return [{
+      listingId: line.listingId,
       title: displayListingTitle(line.title).slice(0, 160),
       qty: line.qty,
       date: new Date(leg === "pickup" ? line.start : line.end).toISOString().slice(0, 10),
@@ -92,12 +100,25 @@ function appliedHandoverMeta(
       toTime,
     }];
   });
-  return { kind: "rental_handover_applied", leg, changes: changes.slice(0, 12), changeCount: changes.length };
+  const visibleChanges = changes.slice(0, 12);
+  const photosByListing = new Map(await Promise.all(
+    [...new Set(visibleChanges.map(change => change.listingId))].map(async id =>
+      [id, listingRentalImages(await ctx.db.get(id)).slice(0, 3)] as const),
+  ));
+  return {
+    kind: "rental_handover_applied", leg, changes: visibleChanges.map(({ listingId, ...change }) => {
+      const imageSources = photosByListing.get(listingId);
+      return imageSources?.length ? { ...change, imageSources } : change;
+    }),
+    schedule: handoverScheduleFingerprint({ lineItems: after }, leg),
+    changeCount: changes.length, unchangedListingCount: before.length - changes.length,
+  };
 }
 
-function refundStatusMeta(amountPence: number, status: "pending" | "succeeded" | "failed", settledAmountPence = 0) {
+function refundStatusMeta(refundId: string, amountPence: number, status: "pending" | "succeeded" | "failed", settledAmountPence = 0) {
   return {
     kind: "rental_refund_status",
+    refundId,
     amountPence,
     status: status === "succeeded" ? "provider_confirmed" : status === "pending" ? "processing" : settledAmountPence > 0 ? "needs_review" : "failed",
     ...(settledAmountPence > 0 && settledAmountPence < amountPence ? { settledAmountPence } : {}),
@@ -145,9 +166,12 @@ async function authorizeScheduleWrite(ctx: MutationCtx, token: string, operation
   await ctx.db.insert("admin_audit_log", { at: Date.now(), success: true, limited: false, fn: operation });
 }
 
-export const authorizeRefundRecovery = internalMutation({ args: { token: v.string() }, handler: async (ctx, { token }) => {
-  await authorizeRefundWrite(ctx, token, "checkout.resumeRentalRefund");
-} });
+export const authorizeRefundRecovery = internalMutation({
+  args: { token: v.string(), operation: v.optional(v.union(v.literal("checkout.resumeDepositRefund"), v.literal("checkout.retryDepositRefund"))) },
+  handler: async (ctx, { token, operation }) => {
+    await authorizeRefundWrite(ctx, token, operation ?? "checkout.resumeRentalRefund");
+  },
+});
 
 function confirmedRefundPence(refund: any) {
   return confirmedRentalRefundPence([refund]);
@@ -166,6 +190,18 @@ export const changeRecipient = internalQuery({
       : (account?.email ?? booking.guestEmail);
     if (expectedRecipientEmail !== undefined && (!email || email.trim().toLowerCase() !== expectedRecipientEmail)) return null;
     return email ? { email, bookingId } : null;
+  },
+});
+
+export const refundEmailStatusCurrent = internalQuery({
+  args: {
+    bookingId: v.id("bookings"), refundId: v.id("rental_refunds"),
+    expectedStatus: v.union(v.literal("pending"), v.literal("succeeded"), v.literal("failed")),
+  },
+  handler: async (ctx, { bookingId, refundId, expectedStatus }) => {
+    const refund = await ctx.db.get(refundId);
+    return !!refund && refund.bookingId === bookingId && refund.status === expectedStatus &&
+      !refund.refundAmbiguity && !refund.refundStatusConflict;
   },
 });
 
@@ -235,25 +271,37 @@ export const details = query({
       .query("rental_refunds")
       .withIndex("by_booking", (q) => q.eq("bookingId", bookingId))
       .collect();
+    const creditIssues = await ctx.db.query("credit_issues").withIndex("by_booking", q => q.eq("bookingId", bookingId)).take(101);
     const dateTransfer = await ctx.db.query("rental_date_stock_transfers")
       .withIndex("by_booking_created", q => q.eq("bookingId", bookingId)).order("desc").take(1);
     const appliedSwap = await ctx.db.query("rental_item_swaps").withIndex("by_booking_status", q => q.eq("bookingId", bookingId).eq("status", "applied")).first();
+    const creditAdditions = await ctx.db.query("rental_additions").withIndex("by_booking", q => q.eq("bookingId", bookingId)).take(101);
+    const hasAppliedAddition = creditAdditions.length > 100 || creditAdditions.some(addition => addition.status === "applied" && !addition.draftReplacement);
+    const itemCreditEligible = b.lineItems.map((_line, index) => !!verifiedRentalItemCardAllocation(b, index, hasAppliedAddition || !!appliedSwap));
     let hasRefundablePayment = !!b.stripePaymentIntentId;
     if(!hasRefundablePayment){try{hasRefundablePayment=(await rentalPaymentSources(ctx,b)).length>0;}catch{}}
     const needsAdditionSources = b.lineItems.some((_line, index) => !b.checkoutLineFunding?.[index]);
     const additions = needsAdditionSources ? await ctx.db.query("rental_additions").withIndex("by_booking", q => q.eq("bookingId", bookingId)).take(101) : [];
     const addedItemCardPence = await Promise.all(b.lineItems.map(async (_line, index) => b.checkoutLineFunding?.[index] ? null : (await addedItemRefundSource(ctx, b, index, additions))?.cardPence ?? null));
+    const expectedCheckoutPence = expectedCheckoutPaymentPence(b);
+    const checkoutPaymentRecorded = Number.isSafeInteger(expectedCheckoutPence) &&
+      expectedCheckoutPence >= 0 && hasCheckoutPaymentProof(b, expectedCheckoutPence);
     return {
       ...b,
+      returnStatement: issuedRentalReturnStatement(b),
+      returnStatementStored: !!b.returnStatement,
+      checkoutPaymentRecorded,
       diditProviderPendingRevision: (await verificationDocumentProjection(ctx, b)).pendingRevision,
       laterPickupStatus: await laterPickupProjection(ctx, b),
       verificationWindowClosed: verificationWindowClosed(b),
       documentAccountId: (await accountForRental(ctx,b))?._id ?? null,
+      rentalAccessEmailUncertain: !!await currentUncertainRentalAccessClaim(ctx, b),
       requiresDroneLicence: await requiresDroneLicence(ctx, b),
       droneLicenceStatus: await droneLicenceStatusForRental(ctx, b),
       verificationArchiveReady,
       handoverHistoryComplete,
       handedOverByLine,
+      pickupStockNeedsReview: ["confirmed", "active"].includes(b.status) && await pickupStockNeedsReview(ctx, b),
       lineItems: await Promise.all(
         bookingStockLines(b).map(async (line) => {
           const listing = await ctx.db.get(line.listingId);
@@ -262,6 +310,11 @@ export const details = query({
         }),
       ),
       rentalRefunds: refunds,
+      rentalItemCredits: creditIssues.filter(issue => !!issue.lineAllocation),
+      rentalAccountCreditPence: creditIssues.reduce((sum,issue)=>sum+issue.amountPence,0),
+      rentalItemCreditHistoryComplete: creditIssues.length <= 100,
+      rentalItemCreditHistoryReady: creditIssues.length <= 100 && creditIssues.every(issue => !!issue.lineAllocation),
+      itemCreditEligible,
       hasRefundablePayment,
       itemRefundSourceUncertain: !!appliedSwap || !!b.exchangeRetiredLineSnapshots?.length,
       addedItemCardPence,
@@ -276,6 +329,65 @@ class RescheduleCheckError extends Error {
   constructor(readonly outcome: "verification_expired" | "verification_unknown" | "stock_stale", message: string) {
     super(message);
   }
+}
+
+function activeReturnReservationChanges(
+  reservations: Doc<"reservations">[],
+  oldLines: Doc<"bookings">["lineItems"],
+  lines: Doc<"bookings">["lineItems"],
+  allocationMode: "legacy" | "precise" | "day",
+) {
+  const windowFor = (line: Doc<"bookings">["lineItems"][number]) =>
+    allocationMode === "legacy" ? { start: line.start, end: line.end } : stockWindow(line, allocationMode === "precise");
+  const windows = oldLines.map((line, index) => ({ line, before: windowFor(line), after: windowFor(lines[index]) }));
+  return reservations.filter(row => row.status === "confirmed" || row.status === "active").map(reservation => {
+    const normalizedEnd = reservation.end + (reservation.endExclusive && reservation.turnaroundBufferMinutes !== 60 ? 3600000 : 0);
+    const matches = windows.filter(({ line, before }) => String(line.listingId) === String(reservation.listingId)
+      && (reservation.lineInstanceId === undefined || line.lineInstanceId === reservation.lineInstanceId)
+      && before.start === reservation.start && before.end === normalizedEnd);
+    const after = matches[0]?.after;
+    if (!after || matches.some(match => match.after.start !== after.start || match.after.end !== after.end)) {
+      throw Error("The affected items share an ambiguous physical allocation. Reconcile it before changing the return time.");
+    }
+    return {
+      id: reservation._id, start: after.start, end: after.end,
+      ...(reservation.endExclusive ? { turnaroundBufferMinutes: 60 } : {}),
+    };
+  });
+}
+
+async function activeReturnCustodySnapshot(ctx: QueryCtx, booking: Doc<"bookings">, lineIndexes: number[]) {
+  const receipts = await ctx.db.query("rental_handover_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).take(501);
+  if (!booking.pickedUpAt || !receipts.length || receipts.length > 500) throw Error("Record the item handover before changing its return time.");
+  const totals = handoverReceiptTotals(booking.lineItems, receipts, booking);
+  for (const index of lineIndexes) {
+    const line = booking.lineItems[index];
+    if (!line?.lineInstanceId || totals[line.lineInstanceId] !== line.qty)
+      throw Error("All units of each selected item must be in the renter’s custody before changing its return time.");
+  }
+  return JSON.stringify([booking.pickedUpAt, receipts.map(receipt => receipt._id)]);
+}
+
+async function activeReturnTransferAllocation(ctx: MutationCtx, booking: Doc<"bookings">, rows: Doc<"reservations">[], lines: Doc<"bookings">["lineItems"]) {
+  const activeRows = rows.filter(row => row.status === "confirmed" || row.status === "active");
+  const updates = activeReturnReservationChanges(activeRows, bookingStockLines(booking), lines, "precise");
+  const updatesById = new Map(updates.map(({ id, ...window }) => [id, window]));
+  const physical = await Promise.all(activeRows.map(async row => {
+    const unit = await ctx.db.get(row.inventoryUnitId);
+    if (!unit?.rmv2ItemId?.trim() || !row.lineInstanceId || !row.endExclusive ||
+        row.turnaroundBufferMinutes !== 60)
+      throw Error("The current return stock windows need reconciliation before changing the time.");
+    return { row, managerItemId: unit.rmv2ItemId.trim() };
+  }));
+  const targetRows = activeRows.map(row => ({ ...row, ...updatesById.get(row._id) }));
+  const windows = (destination: boolean, local: boolean) => normalizeTransferWindows(physical.map(({ row, managerItemId }) => ({
+    itemId: local ? String(row.inventoryUnitId) : managerItemId,
+    start: row.start, end: (destination ? updatesById.get(row._id)?.end : undefined) ?? row.end, quantity: row.qty,
+  })));
+  const existingEnd = new Map(activeRows.map(row => [row._id, row.end]));
+  return { targetRows, updates: updates.filter(({ id, end }) => existingEnd.get(id) !== end),
+    oldAllocation: { local: windows(false, true), manager: windows(false, false) },
+    targetAllocation: { local: windows(true, true), manager: windows(true, false) } };
 }
 
 async function qualifyReschedule(
@@ -299,6 +411,8 @@ async function qualifyReschedule(
     Number.isSafeInteger(b.checkoutPaidAt) && b.checkoutPaidAt! > 0;
   if (!b || b.status !== "confirmed" && !activeReturn && !paidDiditDateCorrection)
     throw Error("Only an upcoming rental or an active rental return can change this time");
+  if (b.checkoutSubstitutionStockPending)
+    throw Error("Wait for Rental Manager to confirm the replacement stock before changing rental dates or times.");
   const changesPickup = !!pickupChange || handoverChange?.kind === "pickup" ||
     (!handoverChange && start !== Math.min(...b.lineItems.map(line => line.start)));
   if (changesPickup && !await rentalVerificationSourceAllowed(ctx, b))
@@ -361,7 +475,8 @@ async function qualifyReschedule(
     throw Error(
       "Confirm that the changed duration keeps the agreed charges; extra days are complimentary.",
     );
-  const lines = bookingStockLines(b).map((li,index) => ({
+  const oldLines = bookingStockLines(b);
+  const lines = oldLines.map((li,index) => ({
     ...li,
     start: li.start + shift,
     end: li.end + shift + endShift,
@@ -387,17 +502,32 @@ async function qualifyReschedule(
   if(handoverChange){
     const {lineIndexes,time,kind}=handoverChange;
     if(!lineIndexes.length||lineIndexes.length>lines.length||new Set(lineIndexes).size!==lineIndexes.length||lineIndexes.some(index=>!Number.isSafeInteger(index)||!lines[index])||!RENTAL_TIME_SLOTS.includes(time))throw Error("Choose valid items and an available time.");
+    if (lineIndexes.every(index => (kind === "pickup" ? oldLines[index].pickupTime : oldLines[index].returnTime) === time)) {
+      throw Error("Choose a different time for at least one selected item.");
+    }
     assertUnambiguousLineSelection(b.lineItems, lineIndexes);
     for(const index of lineIndexes){const line=lines[index];rentalWindow(line);if(londonRentalInstant(kind==="pickup"?line.start:line.end,time)<=Date.now())throw Error("Choose a future handover time.");}
   }
+  if (activeReturn && process.env.DBCINEMA_ACTIVE_RETURN_STOCK_TRANSFER_ENABLED === "true")
+    await activeReturnCustodySnapshot(ctx, b, handoverChange.lineIndexes);
   await assertRenterExposure(ctx, b, lines);
   if (!await hasFreshSharedStock(ctx))
     throw new RescheduleCheckError("stock_stale", "Rental Manager stock needs a fresh check before changing equipment.");
   await assertRentalInventory(ctx, lines, bookingId);
+  const activeUpdates = activeReturn ? activeReturnReservationChanges(reservations, oldLines, lines, allocationMode) : [];
+  if (activeReturn) {
+    const updatesById = new Map(activeUpdates.map(({ id, ...window }) => [id, window]));
+    const projectedReservations = reservations.map(reservation => ({ ...reservation, ...updatesById.get(reservation._id) }));
+    await assertRentalAllocation(ctx, {
+      ...b,
+      lineItems: lines.map(line => ({ ...line, pickupTime: line.pickupTime ?? null, returnTime: line.returnTime ?? null })),
+    }, projectedReservations);
+  }
   return {
     lines,
     reservations,
     allocationMode,
+    activeUpdates,
     paidDiditDateCorrection,
     endShift,
     controlsSnapshot: rentalControlsSnapshot(b, refunds),
@@ -427,6 +557,30 @@ async function notifyDateTransferRetryLimit(ctx: MutationCtx, operation: Doc<"re
 type DateTransferState = "pending_prepare" | "preparing" | "prepared" | "applying" | "commit_pending" | "committing" | "aborting" | "review" | "committed" | "aborted";
 type DateTransferWindow = { itemId: string; start: number; end: number; quantity: number };
 type DateTransferError = "manager_conflict" | "manager_unavailable" | "manager_not_prepared" | "manager_terminal" | "receipt_mismatch" | "source_changed" | "stock_hold_missing" | "verification_expired" | "stale_snapshot" | "transport_error";
+
+async function requireDateTransferReview(
+  ctx: MutationCtx,
+  operation: Doc<"rental_date_stock_transfers">,
+  safeError: DateTransferError,
+  receipt?: Doc<"rental_date_stock_transfers">["receipt"],
+) {
+  await ctx.db.patch(operation._id, {
+    status: "review", safeError, ...(receipt ? { receipt } : {}),
+    leaseToken: undefined, leaseUntil: undefined, updatedAt: Date.now(),
+  });
+  const body = receipt?.state === "committed"
+    ? "Rental Manager confirmed the new dates, but the website could not save them. Open the saved date change to reconcile both schedules."
+    : receipt?.state === "aborted"
+      ? "Rental Manager kept the original dates, but the website could not release the provisional stock. Open the saved date change to reconcile the allocation."
+      : "Rental Manager did not confirm the exact date change. Open the saved date change to review the receipt.";
+  await queueOwnerNotification(ctx, {
+    eventKey: `rental-date-stock-transfer:${operation.operationId}:review`,
+    kind: "checkout_failure",
+    bookingId: operation.bookingId,
+    title: "Rental date change needs review",
+    body,
+  });
+}
 
 export function dateStockTransferRolloutConfigured(): boolean {
   return process.env.DBCINEMA_DATE_STOCK_TRANSFER_ENABLED === "true";
@@ -489,12 +643,47 @@ async function dateTransferDeltaFailure(ctx: any, operation: any) {
     return { itemId: String(row.inventoryUnitId), start: row.start, end: row.end, quantity: row.qty };
   });
   if (actual.some((row: any) => row === null)) return "stock_hold_missing";
-  const serialize = (values: any[]) => JSON.stringify(values.sort((a, b) => a.itemId.localeCompare(b.itemId) || a.start - b.start || a.end - b.end || a.quantity - b.quantity));
+  const serialize = (values: DateTransferWindow[]) => dateTransferFingerprint(values.sort((a, b) => a.itemId.localeCompare(b.itemId) || a.start - b.start || a.end - b.end || a.quantity - b.quantity));
   return serialize(actual) === serialize([...operation.deltaWindows]) ? null : "stock_hold_missing";
 }
 
 function dateTransferVerificationValid(booking: any, targetLines: any[]) {
   return bookingVerificationProvenance(booking) !== "didit" || verificationCoversPickups({ ...booking, lineItems: targetLines });
+}
+
+function paidDiditDateTransferSource(booking: Doc<"bookings">) {
+  return booking.status === "pending_verification" && booking.verificationConfirmationIssue === "rental_window_expired" &&
+    bookingVerificationProvenance(booking) === "didit" && !!booking.stripeCheckoutSessionId &&
+    hasStockCheckoutPaymentEvidence(booking, booking.stripePaymentIntentId);
+}
+
+function dateTransferPaidEvidence(booking: Doc<"bookings">) {
+  return JSON.stringify([booking.stripeCheckoutSessionId, booking.stripePaymentIntentId, booking.checkoutPaidAt,
+    booking.checkoutPaymentAmountPence, booking.checkoutPaymentCurrency, booking.checkoutPaymentStatus,
+    booking.idVerificationSource, booking.idVerifiedAt, booking.diditSessionId, booking.diditDecisionAt,
+    booking.verificationEvidenceRevision]);
+}
+
+function dateTransferSourceAllocation(booking: Doc<"bookings">, rows: Doc<"reservations">[], paidPending: boolean) {
+  if (!paidPending) {
+    assertScheduleInventoryResolved(rows);
+    return rows;
+  }
+  const holds = rows.filter(row => row.status === "hold");
+  if (!holds.length || rows.some(row => row.source !== "site" || !["hold", "cancelled"].includes(row.status)) ||
+      holds.some(row => row.holdExpiresAt !== undefined || row.externalRef !== undefined || row.extensionRequestId !== undefined) ||
+      stockAllocationFingerprint(booking, holds) !== booking.stockHoldFingerprint)
+    throw Error("The paid rental's original stock hold needs review before changing dates.");
+  return holds.map(row => ({ ...row, status: "confirmed" as const }));
+}
+
+async function dateTransferCheckoutClaim(ctx: MutationCtx, booking: Doc<"bookings">) {
+  const claim = await ctx.db.query("booking_stock_claims").withIndex("by_booking", q => q.eq("bookingId", booking._id)).unique();
+  if (claim && (claim.state !== "executed" || claim.managerRequestId !== `booking_${booking._id}` ||
+      claim.sessionId !== booking.stripeCheckoutSessionId || claim.paymentIntentId !== booking.stripePaymentIntentId ||
+      claim.fingerprint !== paidPendingStockFingerprint(claim.items) || (claim.leaseUntil ?? 0) > Date.now()))
+    throw Error("The existing booking stock receipt needs review before moving the paid rental.");
+  return claim;
 }
 
 async function buildDateTransferAllocation(ctx: any, booking: any, lines: any[], allocationMode: "legacy" | "precise" | "day") {
@@ -538,22 +727,46 @@ function publicDateStockTransfer(row: any) {
     phase: row.phase,
     targetStart: row.targetStart,
     targetEnd: row.targetEnd,
+    ...(row.handover ? { handover: { kind: row.handover.kind, time: row.handover.time } } : {}),
     ...(row.changeRequestId ? { changeRequestId: row.changeRequestId } : {}),
     ...(row.safeError ? { lastError: row.safeError } : {}),
+    ...(row.receipt ? { receiptState: row.receipt.state as "prepared" | "committed" | "aborted" } : {}),
     resumable: ["pending_prepare", "prepared", "commit_pending", "aborting"].includes(row.status),
   };
+}
+
+type StagedHandover = NonNullable<Doc<"rental_date_stock_transfers">["handover"]>;
+
+async function handoverTransferInProgress(ctx: MutationCtx, booking: Doc<"bookings">, requestId: string, fingerprint: string) {
+  if (!booking.activeDateStockTransferId) return null;
+  const transfer = await ctx.db.query("rental_date_stock_transfers").withIndex("by_operation_id", q => q.eq("operationId", booking.activeDateStockTransferId!)).unique();
+  if (transfer?.bookingId !== booking._id || transfer.handover?.requestId !== requestId || transfer.handover.fingerprint !== fingerprint)
+    throw Error("Another rental schedule change is still syncing.");
+  return { ok: true, pending: true, status: transfer.status === "review" ? "needs_review" as const : "pending" as const,
+    operationId: transfer.operationId, targetStart: transfer.targetStart, targetEnd: transfer.targetEnd, emailQueued: false,
+    detail: transfer.status === "review" ? "The time change needs review. The current schedule is unchanged." : "We’re checking stock for the proposed time." };
 }
 
 export async function stageDateStockTransfer(ctx: MutationCtx, args: {
   booking: Doc<"bookings">; lines: any[]; reservations: any[]; allocationMode: "legacy" | "precise" | "day";
   start: number; end?: number; keepAgreedPrice?: boolean; reason: string; expectedSnapshot: string;
   changeRequestId?: any; legacyRequestId?: any; paidDiditDateCorrection?: boolean;
+  handover?: StagedHandover;
 }) {
   if (!dateStockTransferRolloutConfigured()) throw Error("Rental Manager date transfer is not configured.");
   if (!dateStockTransferAuthorityReady()) throw Error("Rental Manager date transfer is enabled but its shared stock authority is not ready. The rental has not changed.");
-  if (args.booking.status !== "confirmed") throw Error("Rental Manager can only stage date changes for confirmed rentals. The existing dates and stock are unchanged.");
+  const paidPending = args.paidDiditDateCorrection === true;
+  if (paidPending && process.env.DBCINEMA_PAID_PENDING_DATE_TRANSFER_ENABLED !== "true")
+    throw Error("Rental Manager is not enabled for paid date corrections yet. The existing dates and stock are reserved.");
+  const activeReturn = args.booking.status === "active" && args.handover?.kind === "return";
+  if (activeReturn && (process.env.DBCINEMA_ACTIVE_RETURN_STOCK_TRANSFER_ENABLED !== "true" || args.allocationMode !== "precise"))
+    throw Error("Rental Manager is not ready to change this active return window.");
   const current = await ctx.db.get(args.booking._id);
-  if (!current || current.status !== "confirmed") throw Error("The confirmed rental changed. Refresh and review it again.");
+  if (!current || (paidPending ? !paidDiditDateTransferSource(current) : current.status !== (activeReturn ? "active" : "confirmed")))
+    throw Error("The rental changed. Refresh and review it again.");
+  if (paidPending && current.replacementManagerStockFingerprint)
+    throw Error("The existing booking stock receipt needs review before moving the paid rental.");
+  const checkoutClaim = paidPending ? await dateTransferCheckoutClaim(ctx, current) : null;
   if (JSON.stringify(current.lineItems) !== JSON.stringify(args.booking.lineItems)) throw Error("The signed rental items changed. Refresh and review the booking before moving it.");
   const sourceRevision = current.rmv2Revision ?? 0;
   if (!Number.isSafeInteger(sourceRevision) || sourceRevision < 1 || current.rmv2SyncStatus !== "delivered" || current.rmv2DeliveredRevision !== sourceRevision || (current.rmv2SyncLeaseUntil ?? 0) > Date.now())
@@ -570,17 +783,22 @@ export async function stageDateStockTransfer(ctx: MutationCtx, args: {
   const liveReservations = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", current._id)).take(1001);
   if (liveReservations.length > 1000 || dateTransferReservationSnapshot(liveReservations) !== dateTransferReservationSnapshot(args.reservations))
     throw Error("The rental's physical allocation changed. Refresh and reconcile the stock before moving it.");
-  assertScheduleInventoryResolved(liveReservations);
-  const resolvedMode = await assertRentalAllocation(ctx, current, liveReservations);
+  const resolvedMode = await assertRentalAllocation(ctx, current, dateTransferSourceAllocation(current, liveReservations, paidPending));
   if (resolvedMode !== args.allocationMode) throw Error("The physical allocation mode changed. Refresh the rental before moving it.");
-  assertFutureReschedulePickups(args.lines);
-  if (!await rentalVerificationSourceAllowed(ctx, current) || !dateTransferVerificationValid(current, args.lines))
+  const custodySnapshot = activeReturn ? await activeReturnCustodySnapshot(ctx, current, args.handover!.lineIndexes) : undefined;
+  if (!activeReturn) assertFutureReschedulePickups(args.lines);
+  if (!activeReturn && (!await rentalVerificationSourceAllowed(ctx, current) || !dateTransferVerificationValid(current, args.lines)))
     throw Error("Verification must be valid for the new pickup date. The existing dates and stock are unchanged.");
   await assertRenterExposure(ctx, current, args.lines);
   await assertRentalInventory(ctx, args.lines, current._id);
   await assertFreshSharedStock(ctx);
-  const operationKey = rescheduleRequestKey(args.start, args.end, args.keepAgreedPrice, args.reason);
-  const requestKey = JSON.stringify(["date-stock-transfer-v1", operationKey, args.expectedSnapshot, sourceRevision, args.changeRequestId ?? null, args.legacyRequestId ?? null]);
+  const operationKind = args.handover ? "handover" : "reschedule";
+  const operationKey = args.handover
+    ? handoverRequestKey(args.handover.lineIndexes, args.handover.kind, args.handover.time, args.expectedSnapshot)
+    : rescheduleRequestKey(args.start, args.end, args.keepAgreedPrice, args.reason);
+  const requestKey = JSON.stringify(["date-stock-transfer-v1", operationKey, args.expectedSnapshot, sourceRevision,
+    args.changeRequestId ?? null, args.legacyRequestId ?? null,
+    ...(args.handover ? [args.handover.requestId, args.handover.fingerprint] : [])]);
   const prior = await ctx.db.query("rental_date_stock_transfers").withIndex("by_booking_request_key", q => q.eq("bookingId", current._id).eq("requestKey", requestKey)).unique();
   if (prior) {
     if (prior.status === "committed") return { status: "applied" as const, operationId: prior.operationId, targetStart: prior.targetStart, targetEnd: prior.targetEnd };
@@ -596,15 +814,31 @@ export async function stageDateStockTransfer(ctx: MutationCtx, args: {
   const targetEnd = Math.max(...args.lines.map(line => line.end));
   if (!Number.isSafeInteger(args.start) || !Number.isSafeInteger(targetEnd) || args.lines.length < 1 || args.lines.length > 100)
     throw Error("The proposed rental dates need review.");
-  const oldAllocation = await buildDateTransferAllocation(ctx, current, bookingStockLines(current), args.allocationMode);
-  const targetAllocation = await buildDateTransferAllocation(ctx, current, args.lines, args.allocationMode);
+  const returnAllocation = activeReturn ? await activeReturnTransferAllocation(ctx, current, liveReservations, args.lines) : null;
+  const oldAllocation = returnAllocation?.oldAllocation ?? await buildDateTransferAllocation(ctx, current, bookingStockLines(current), args.allocationMode);
+  const targetAllocation = returnAllocation
+    ? { ...returnAllocation.targetAllocation, targetReservationRows: [] }
+    : await buildDateTransferAllocation(ctx, current, args.lines, args.allocationMode);
+  if (checkoutClaim) {
+    const sourceProjection = await buildDateStockTransferBookingProjection(ctx, current, current.lineItems,
+      liveReservations.filter(row => row.status === "hold"), sourceRevision, operationId);
+    if (!sourceProjection.physicalReservations?.length ||
+        paidPendingStockFingerprint(paidPendingStockItems(sourceProjection.physicalReservations)) !== checkoutClaim.fingerprint)
+      throw Error("The exact checkout stock receipt does not match the original dates.");
+  }
   const deltaWindows = positiveStockOccupancyDelta(oldAllocation.local, targetAllocation.local);
   const oldWindows = oldAllocation.manager, newWindows = targetAllocation.manager;
   const targetRevision = sourceRevision + 1;
   if (!Number.isSafeInteger(targetRevision)) throw Error("The Rental Manager booking revision needs review.");
-  const targetProjection = await buildDateStockTransferBookingProjection(ctx, current, args.lines as any, targetAllocation.targetReservationRows, targetRevision, operationId);
+  const targetBooking = args.handover ? { ...current, pickupTime: args.handover.pickupTime, returnTime: args.handover.returnTime } : current;
+  const targetProjection = returnAllocation
+    ? await loadBookingProjection(ctx, { ...targetBooking, lineItems: args.lines, rmv2Revision: targetRevision }, returnAllocation.targetRows)
+    : await buildDateStockTransferBookingProjection(ctx, targetBooking, args.lines, targetAllocation.targetReservationRows, targetRevision, operationId);
   if (targetProjection?.stockReconciliation === "needs_review" || targetProjection?.stockApplicationReceipt)
     throw Error("The existing Rental Manager stock receipt needs review before this rental can move.");
+  if (paidPending && (!targetProjection.paymentEvidence || !targetProjection.physicalReservations?.length ||
+      targetProjection.physicalReservations.some((row: { rmv2ItemId?: string | null }) => !row.rmv2ItemId)))
+    throw Error("The paid stock evidence needs review before changing dates.");
   const targetBookingJson = JSON.stringify(targetProjection);
   if (targetBookingJson.length > 1_000_000) throw Error("The Rental Manager booking update is too large to stage safely.");
   const transferId = await ctx.db.insert("rental_date_stock_transfers", {
@@ -616,7 +850,10 @@ export async function stageDateStockTransfer(ctx: MutationCtx, args: {
     status: "pending_prepare", phase: "prepare", changeOperationKey: operationKey,
     ...(args.changeRequestId ? { changeRequestId: args.changeRequestId } : {}),
     ...(args.legacyRequestId ? { legacyRequestId: args.legacyRequestId } : {}),
-    ...(args.paidDiditDateCorrection ? { paidDiditDateCorrection: true } : {}),
+    ...(args.handover ? { handover: args.handover } : {}),
+    ...(paidPending ? { paidDiditDateCorrection: true, sourcePaidEvidence: dateTransferPaidEvidence(current) } : {}),
+    ...(checkoutClaim ? { checkoutClaimSnapshot: JSON.stringify(checkoutClaim) } : {}),
+    ...(returnAllocation ? { activeReturn: { custodySnapshot, updates: returnAllocation.updates } } : {}),
     attempts: 0, dueAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now(),
   } as any);
   const externalRef = `date-transfer:${operationId}`;
@@ -625,7 +862,7 @@ export async function stageDateStockTransfer(ctx: MutationCtx, args: {
     start: window.start, end: window.end, endExclusive: true, stockWindowVersion: 2, turnaroundBufferMinutes: 60,
     qty: window.quantity, source: "site", status: "hold", externalRef,
   });
-  if (args.changeRequestId) await startRequest(ctx, current, args.changeRequestId, "reschedule", operationKey);
+  if (args.changeRequestId) await startRequest(ctx, current, args.changeRequestId, operationKind, operationKey);
   await ctx.db.patch(current._id, { activeDateStockTransferId: operationId });
   await ctx.scheduler.runAfter(0, (internal as any).rentalOperations.processDateStockTransfer, { transferId });
   return { status: "pending" as const, operationId, targetStart: args.start, targetEnd };
@@ -638,9 +875,14 @@ function exactDateTransferReceipt(receipt: any, operation: any, phase: DateTrans
   const appliedRevision = phase === "commit" ? operation.targetRevision : operation.sourceRevision;
   return receipt?.ok === true && receipt.version === 1 && receipt.bookingId === String(operation.bookingId) &&
     receipt.receivedRevision === operation.targetRevision && receipt.appliedRevision === appliedRevision && outcome &&
-    ack?.version === 1 && ack.state === state && ack.operationId === operation.operationId &&
+    ack?.version === dateTransferVersion(operation) && ack.state === state && ack.operationId === operation.operationId &&
+    (!operation.paidDiditDateCorrection || ack.paidClaimFingerprint === paidPendingStockFingerprint(paidPendingStockItems(JSON.parse(operation.targetBookingJson).physicalReservations))) &&
     ack.sourceRevision === operation.sourceRevision && ack.bookingRevision === operation.targetRevision &&
     ack.oldFingerprint === dateTransferFingerprint(operation.oldWindows) && ack.newFingerprint === dateTransferFingerprint(operation.newWindows);
+}
+
+function dateTransferVersion(operation: Pick<Doc<"rental_date_stock_transfers">, "paidDiditDateCorrection" | "activeReturn">) {
+  return operation.activeReturn ? 3 : operation.paidDiditDateCorrection ? 2 : 1;
 }
 
 function dateTransferIgnoredReason(receipt: any) {
@@ -653,11 +895,27 @@ async function dateTransferSourceSnapshotFailure(ctx: any, operation: any): Prom
   const reservationRows = await ctx.db.query("reservations").withIndex("by_booking", (q: any) => q.eq("bookingId", operation.bookingId)).take(1001);
   const originalRows = reservationRows.filter((row:any) => row.externalRef !== `date-transfer:${operation.operationId}`);
   const refunds = await ctx.db.query("rental_refunds").withIndex("by_booking", (q: any) => q.eq("bookingId", operation.bookingId)).collect();
-  if (!booking || booking.activeDateStockTransferId !== operation.operationId || booking.status !== "confirmed" ||
+  if (!booking || booking.activeDateStockTransferId !== operation.operationId ||
+      (operation.paidDiditDateCorrection ? booking.status !== "pending_verification" : booking.status !== (operation.activeReturn ? "active" : "confirmed")) ||
       (booking.rmv2Revision ?? 0) !== operation.sourceRevision || JSON.stringify(booking.lineItems) !== operation.sourceLineItemsJson ||
       booking.rmv2SyncStatus !== "delivered" || booking.rmv2DeliveredRevision !== operation.sourceRevision ||
       rentalControlsSnapshot(booking, refunds) !== operation.sourceSnapshot || reservationRows.length > 1000 ||
       dateTransferReservationSnapshot(originalRows) !== operation.sourceReservationsJson || originalRows.some((row:any) => row.source !== "site")) return { failure: "source_changed", booking };
+  if (operation.activeReturn) {
+    try {
+      if (await activeReturnCustodySnapshot(ctx, booking, operation.handover.lineIndexes) !== operation.activeReturn.custodySnapshot)
+        return { failure: "source_changed", booking };
+    } catch { return { failure: "source_changed", booking }; }
+  }
+  if (operation.paidDiditDateCorrection) {
+    try {
+      dateTransferSourceAllocation(booking, originalRows, true);
+      const claim = await dateTransferCheckoutClaim(ctx, booking);
+      if ((claim ? JSON.stringify(claim) : undefined) !== operation.checkoutClaimSnapshot)
+        return { failure: "source_changed", booking };
+    }
+    catch { return { failure: "source_changed", booking }; }
+  }
   return { failure: null, booking };
 }
 
@@ -668,8 +926,14 @@ async function dateTransferSourceFailure(ctx: any, operation: any): Promise<{ fa
   const targetLines = JSON.parse(operation.targetLineItemsJson);
   const missingDelta = await dateTransferDeltaFailure(ctx, operation);
   if (missingDelta) return { failure: missingDelta, booking };
+  // Staging validates the future return slot. Replay must stay possible after
+  // its clock passes, including when a committed Manager response was lost.
+  if (operation.activeReturn) return { failure: null, booking };
   try { assertFutureReschedulePickups(targetLines); } catch { return { failure: "stale_snapshot", booking }; }
-  if (!await rentalVerificationSourceAllowed(ctx, booking) || !dateTransferVerificationValid(booking, targetLines)) return { failure: "verification_expired", booking };
+  if ((operation.paidDiditDateCorrection && (!paidDiditDateTransferSource(booking) ||
+      dateTransferPaidEvidence(booking) !== operation.sourcePaidEvidence)) ||
+      !await rentalVerificationSourceAllowed(ctx, booking) || !dateTransferVerificationValid(booking, targetLines))
+    return { failure: "verification_expired", booking };
   return { failure: null, booking };
 }
 
@@ -698,7 +962,7 @@ export const recordDateStockTransferPrepared = internalMutation({ args: { transf
   const operation = await ctx.db.get(args.transferId);
   if (!operation || operation.status !== "preparing" || operation.leaseToken !== args.leaseToken) return false;
   if (!exactDateTransferReceipt(args.receipt, operation, "prepare")) {
-    await ctx.db.patch(args.transferId, { status: "review", safeError: "receipt_mismatch", leaseToken: undefined, leaseUntil: undefined, updatedAt: Date.now() });
+    await requireDateTransferReview(ctx, operation, "receipt_mismatch");
     return false;
   }
   await ctx.db.patch(args.transferId, { status: "prepared", phase: "prepare", receipt: args.receipt.dateStockTransferAcknowledgement, safeError: undefined, attempts: 0, leaseToken: undefined, leaseUntil: undefined, dueAt: Date.now(), updatedAt: Date.now() });
@@ -742,8 +1006,8 @@ export const validateDateStockTransferBeforeCommit = internalMutation({ args: { 
   return { action: "commit" as const, operation };
 } });
 
-async function dateTransferRetry(ctx: any, operation: any, phase: DateTransferPhase, safeError: string) {
-  await ctx.runMutation((internal as any).rentalOperations.retryDateStockTransfer, { transferId: operation._id, leaseToken: operation.leaseToken, phase, safeError });
+async function dateTransferRetry(ctx: any, operation: any, phase: DateTransferPhase) {
+  await ctx.runMutation((internal as any).rentalOperations.retryDateStockTransfer, { transferId: operation._id, leaseToken: operation.leaseToken, phase });
 }
 
 async function sendDateTransferAbort(ctx: any, operation: any, transferId: any, leaseToken: string) {
@@ -753,7 +1017,7 @@ async function sendDateTransferAbort(ctx: any, operation: any, transferId: any, 
       await ctx.runMutation((internal as any).rentalOperations.finishDateStockTransferAbort, { transferId, leaseToken, receipt });
     else await ctx.runMutation((internal as any).rentalOperations.markDateStockTransferReview, { transferId, leaseToken, safeError: "receipt_mismatch" });
   } catch {
-    await dateTransferRetry(ctx, { ...operation, _id: transferId, leaseToken }, "abort", "transport_error");
+    await dateTransferRetry(ctx, { ...operation, _id: transferId, leaseToken }, "abort");
   }
 }
 
@@ -762,7 +1026,7 @@ async function postDateTransfer(ctx: any, operation: any, phase: DateTransferPha
   if (!config) throw Error("Manager connection is not configured.");
   const booking = JSON.parse(operation.targetBookingJson);
   const body = JSON.stringify({ booking: { ...booking, dateStockTransfer: {
-    version: 1, phase, operationId: operation.operationId, sourceRevision: operation.sourceRevision,
+    version: dateTransferVersion(operation), phase, operationId: operation.operationId, sourceRevision: operation.sourceRevision,
     oldWindows: operation.oldWindows, newWindows: operation.newWindows,
   } } });
   const response = await fetch(config.url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(20_000), headers: { "content-type": "application/json", "x-dbcinema-sync-token": config.secret }, body });
@@ -770,13 +1034,14 @@ async function postDateTransfer(ctx: any, operation: any, phase: DateTransferPha
   return response.json();
 }
 
-export const retryDateStockTransfer = internalMutation({ args: { transferId: v.id("rental_date_stock_transfers"), leaseToken: v.string(), phase: v.union(v.literal("prepare"),v.literal("commit"),v.literal("abort")), safeError: v.string() }, handler: async (ctx, args) => {
+export const retryDateStockTransfer = internalMutation({ args: { transferId: v.id("rental_date_stock_transfers"), leaseToken: v.string(), phase: v.union(v.literal("prepare"),v.literal("commit"),v.literal("abort")) }, handler: async (ctx, args) => {
   const operation = await ctx.db.get(args.transferId);
   if (!operation || operation.leaseToken !== args.leaseToken) return false;
   const attempts = operation.attempts;
   const dueAt = Date.now() + Math.min(15 * 60_000, 30_000 * 2 ** Math.min(5, Math.max(0, attempts - 1)));
   const status = waitingDateTransferStatus(args.phase);
-  await ctx.db.patch(args.transferId, { status, phase: args.phase, safeError: "transport_error", dueAt, leaseToken: undefined, leaseUntil: undefined, updatedAt: Date.now() });
+  const safeError = args.phase === "abort" ? operation.safeError ?? "transport_error" : "transport_error";
+  await ctx.db.patch(args.transferId, { status, phase: args.phase, safeError, dueAt, leaseToken: undefined, leaseUntil: undefined, updatedAt: Date.now() });
   if (attempts >= DATE_TRANSFER_RETRY_LIMIT) await notifyDateTransferRetryLimit(ctx, operation);
   else await ctx.scheduler.runAfter(Math.max(0, dueAt - Date.now()), (internal as any).rentalOperations.processDateStockTransfer, { transferId: args.transferId });
   return true;
@@ -786,34 +1051,81 @@ export const finishDateStockTransferCommit = fencedInternalMutation({ args: { tr
   const operation = await ctx.db.get(args.transferId), now = Date.now();
   if (!operation || operation.status !== "committing" || operation.leaseToken !== args.leaseToken) return false;
   if (!exactDateTransferReceipt(args.receipt, operation, "commit")) {
-    await ctx.db.patch(args.transferId, { status: "review", safeError: "receipt_mismatch", leaseToken: undefined, leaseUntil: undefined, updatedAt: now });
+    await requireDateTransferReview(ctx, operation, "receipt_mismatch");
     return false;
   }
   const validation = await dateTransferSourceFailure(ctx, operation);
   const booking = validation.booking;
   const targetLines = JSON.parse(operation.targetLineItemsJson);
   if (validation.failure) {
-    await ctx.db.patch(args.transferId, { status: "review", safeError: validation.failure, receipt: args.receipt.dateStockTransferAcknowledgement, leaseToken: undefined, leaseUntil: undefined, updatedAt: now });
+    await requireDateTransferReview(ctx, operation, validation.failure, args.receipt.dateStockTransferAcknowledgement);
     return false;
   }
   const reservationRows = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", operation.bookingId)).take(1001);
   if (reservationRows.length > 1000) {
-    await ctx.db.patch(args.transferId, { status: "review", safeError: "source_changed", receipt: args.receipt.dateStockTransferAcknowledgement, leaseToken: undefined, leaseUntil: undefined, updatedAt: now });
+    await requireDateTransferReview(ctx, operation, "source_changed", args.receipt.dateStockTransferAcknowledgement);
     return false;
   }
-  for (const row of reservationRows) if (["confirmed", "active", "hold"].includes(row.status)) await ctx.db.patch(row._id, { status: "cancelled" });
-  for (const row of operation.targetReservationRows) await ctx.db.insert("reservations", { ...row, bookingId: operation.bookingId, source: "site" });
-  const updatedBooking: any = { ...booking, lineItems: targetLines, cancellationPolicyStart: operation.targetStart, rmv2Revision: operation.targetRevision,
-    rmv2DeliveredRevision: operation.targetRevision, rmv2SyncStatus: "delivered", activeDateStockTransferId: undefined };
+  if (operation.activeReturn) {
+    for (const row of reservationRows) if (row.externalRef === `date-transfer:${operation.operationId}` && row.status === "hold")
+      await ctx.db.patch(row._id, { status: "cancelled" });
+    for (const { id, ...window } of operation.activeReturn.updates) await ctx.db.patch(id, window);
+  } else {
+    for (const row of reservationRows) if (["confirmed", "active", "hold"].includes(row.status)) await ctx.db.patch(row._id, { status: "cancelled" });
+    for (const row of operation.targetReservationRows) await ctx.db.insert("reservations", { ...row, bookingId: operation.bookingId, source: "site" });
+  }
+  if (operation.checkoutClaimSnapshot) {
+    const claim = JSON.parse(operation.checkoutClaimSnapshot) as Doc<"booking_stock_claims">;
+    const items = paidPendingStockItems(JSON.parse(operation.targetBookingJson).physicalReservations);
+    await ctx.db.patch(claim._id, { items, fingerprint: args.receipt.dateStockTransferAcknowledgement.paidClaimFingerprint,
+      bookingRevision: operation.targetRevision, updatedAt: now });
+  }
+  const paidCorrection = operation.paidDiditDateCorrection ? {
+    verificationConfirmationIssue: undefined,
+    stockHoldFingerprint: stockAllocationFingerprint({ ...booking, lineItems: targetLines }, operation.targetReservationRows),
+  } : {};
+  const schedule = operation.handover
+    ? { pickupTime: operation.handover.pickupTime, returnTime: operation.handover.returnTime }
+    : { cancellationPolicyStart: operation.targetStart };
+  const updatedBooking: any = { ...booking, lineItems: targetLines, ...schedule, rmv2Revision: operation.targetRevision,
+    rmv2DeliveredRevision: operation.targetRevision, rmv2SyncStatus: "delivered", activeDateStockTransferId: undefined, ...paidCorrection };
   await ctx.db.patch(operation.bookingId, {
-    lineItems: targetLines, cancellationPolicyStart: operation.targetStart, rmv2Revision: operation.targetRevision,
+    lineItems: targetLines, ...schedule, rmv2Revision: operation.targetRevision,
     rmv2DeliveredRevision: operation.targetRevision, rmv2SyncStatus: "delivered", rmv2SyncDeliveredAt: now,
-    rmv2SyncError: undefined, rmv2SyncDueAt: undefined, rmv2SyncLeaseUntil: undefined, activeDateStockTransferId: undefined,
+    rmv2SyncError: undefined, rmv2SyncDueAt: undefined, rmv2SyncLeaseUntil: undefined, activeDateStockTransferId: undefined, ...paidCorrection,
   });
   await ctx.db.patch(args.transferId, { status: "committed", phase: "commit", receipt: args.receipt.dateStockTransferAcknowledgement, safeError: undefined, leaseToken: undefined, leaseUntil: undefined, completedAt: now, updatedAt: now });
+  if (operation.handover) {
+    const change = operation.handover;
+    const account = await accountForRental(ctx, updatedBooking);
+    if (account) await postRentalMessage(ctx, { accountId: account._id, bookingId: operation.bookingId, sender: "system",
+      text: `${change.detail} All times are London local time. Agreed charges and security are unchanged. ${operation.reason}`,
+      meta: {
+        ...await appliedHandoverMeta(ctx, bookingStockLines(booking), targetLines, change.lineIndexes, change.kind),
+        ...(operation.changeRequestId ? {type:"rental_change_applied",changeRequestId:operation.changeRequestId} : {}),
+      } });
+    await queueRentalEmail(ctx, operation.bookingId, "time_change", { changeDetail: change.detail,
+      changeSchedule: change.legacyPickup ? pickupScheduleFingerprint(updatedBooking) : handoverScheduleFingerprint(updatedBooking),
+      ...(change.legacyPickup ? {} : { changeKind: change.kind }) });
+    await ctx.db.insert("rental_time_changes", { bookingId: operation.bookingId, requestId: change.requestId,
+      fingerprint: change.fingerprint, detail: change.detail, createdAt: now });
+    if (operation.changeRequestId && operation.changeOperationKey)
+      await finishRequest(ctx, updatedBooking, operation.changeRequestId, "handover", operation.changeOperationKey, change.detail);
+    if (change.kind === "pickup") {
+      await schedulePickupHold(ctx, updatedBooking);
+      await refreshQueuedVerificationEmail(ctx, updatedBooking._id);
+    }
+    await enqueueRentalReminderPlan(ctx, updatedBooking._id);
+    return true;
+  }
   const detail = `${new Date(operation.targetStart).toISOString().slice(0, 10)} → ${new Date(operation.targetEnd).toISOString().slice(0, 10)}`;
   const account = await accountForRental(ctx, updatedBooking);
-  if (account) await postRentalMessage(ctx, { accountId: account._id, bookingId: updatedBooking._id, sender: "system", text: `Your rental dates are confirmed for ${detail}. The booking and stock are synced. Your agreed charges and security are unchanged.`, ...(operation.changeRequestId ? { meta: { type: "rental_change_applied", changeRequestId: operation.changeRequestId } } : {}) });
+  const rescheduleMessageId = account ? await postRentalMessage(ctx, { accountId: account._id, bookingId: updatedBooking._id, sender: "system", text: operation.paidDiditDateCorrection
+    ? `Your new rental dates are reserved for ${detail}. We’re completing the booking checks. Your agreed charges and security are unchanged.`
+    : `Your rental dates are confirmed for ${detail}. The booking and stock are synced. Your agreed charges and security are unchanged.`, meta: {
+      kind: "rental_dates_updated", dateFingerprint: rentalItemDateFingerprint(updatedBooking),
+      ...(operation.changeRequestId ? { type: "rental_change_applied", changeRequestId: operation.changeRequestId } : {}),
+    } }) : undefined;
   if (operation.changeRequestId && operation.changeOperationKey) await finishRequest(ctx, updatedBooking, operation.changeRequestId, "reschedule", operation.changeOperationKey, `Rental dates updated to ${detail}.`);
   if (operation.legacyRequestId) {
     const request: any = await ctx.db.get(operation.legacyRequestId);
@@ -822,7 +1134,11 @@ export const finishDateStockTransferCommit = fencedInternalMutation({ args: { tr
   await schedulePickupHold(ctx, updatedBooking);
   await refreshQueuedVerificationEmail(ctx, updatedBooking._id);
   await enqueueRentalReminderPlan(ctx, updatedBooking._id);
-  await ctx.scheduler.runAfter(0, internal.notify.changeEmail, { bookingId: updatedBooking._id, kind: "rescheduled", detail });
+  if (operation.paidDiditDateCorrection) await ctx.scheduler.runAfter(0, internal.checkout.confirmAfterVerification, { bookingId: updatedBooking._id, attempt: 0 });
+  else if (account && rescheduleMessageId) await ctx.scheduler.runAfter(0, internal.notify.changeEmail, {
+    bookingId: updatedBooking._id, kind: "rescheduled", detail, expectedAccountId: account._id,
+    rescheduleDates: rentalItemDateFingerprint(updatedBooking), rescheduleMessageId,
+  });
   return true;
 } });
 
@@ -830,26 +1146,34 @@ export const finishDateStockTransferAbort = fencedInternalMutation({ args: { tra
   const operation = await ctx.db.get(args.transferId), now = Date.now();
   if (!operation || operation.status !== "aborting" || operation.leaseToken !== args.leaseToken) return false;
   if (!exactDateTransferReceipt(args.receipt, operation, "abort")) {
-    await ctx.db.patch(args.transferId, { status: "review", safeError: "receipt_mismatch", leaseToken: undefined, leaseUntil: undefined, updatedAt: now });
+    await requireDateTransferReview(ctx, operation, "receipt_mismatch");
     return false;
   }
   const booking = await ctx.db.get(operation.bookingId);
   const source = await dateTransferSourceSnapshotFailure(ctx, operation);
   const missingDelta = await dateTransferDeltaFailure(ctx, operation);
   if (source.failure || !booking || missingDelta) {
-    await ctx.db.patch(args.transferId, { status: "review", safeError: "source_changed", leaseToken: undefined, leaseUntil: undefined, updatedAt: now });
+    await requireDateTransferReview(ctx, operation, "source_changed", args.receipt.dateStockTransferAcknowledgement);
     return false;
   }
   const rows = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", operation.bookingId)).take(1001);
   if (rows.length > 1000) {
-    await ctx.db.patch(args.transferId, { status: "review", safeError: "source_changed", leaseToken: undefined, leaseUntil: undefined, updatedAt: now });
+    await requireDateTransferReview(ctx, operation, "source_changed", args.receipt.dateStockTransferAcknowledgement);
     return false;
   }
   const externalRef = `date-transfer:${operation.operationId}`;
   for (const row of rows) if (row.externalRef === externalRef) await ctx.db.patch(row._id, { status: "cancelled" });
   await ctx.db.patch(booking._id, { activeDateStockTransferId: undefined });
   await ctx.db.patch(args.transferId, { status: "aborted", phase: "abort", safeError: operation.safeError, receipt: args.receipt.dateStockTransferAcknowledgement, leaseToken: undefined, leaseUntil: undefined, completedAt: now, updatedAt: now });
-  const detail = operation.safeError === "verification_expired" ? "The new dates need valid verification before this rental can move. Your original booking dates and stock are unchanged." : "The new dates could not be confirmed with Rental Manager. Your original booking dates and stock are unchanged.";
+  const abortReasons: Partial<Record<DateTransferError, string>> = {
+    verification_expired: "Complete verification before requesting new dates.",
+    stale_snapshot: "The proposed pickup time passed before we could confirm it. Please request new dates.",
+    manager_conflict: "The equipment is unavailable on the proposed dates. Please choose another time.",
+  };
+  const reason = operation.safeError && abortReasons[operation.safeError];
+  const detail = operation.handover
+    ? `Your original ${operation.handover.kind} time is still in place. ${reason || "The team can help you choose a new time."}`
+    : `Your original booking dates are still in place. ${reason || "The team can help you choose new dates."}`;
   if (operation.changeRequestId) {
     const request = await ctx.db.get(operation.changeRequestId);
     if (request && request.status === "approved" && request.execution?.status === "processing") await ctx.db.patch(request._id, { status: "declined", decisionNote: detail, decidedAt: now, execution: undefined });
@@ -863,11 +1187,10 @@ export const finishDateStockTransferAbort = fencedInternalMutation({ args: { tra
   return true;
 } });
 
-export const markDateStockTransferReview = internalMutation({ args: { transferId: v.id("rental_date_stock_transfers"), leaseToken: v.string(), safeError: v.string() }, handler: async (ctx, args) => {
+export const markDateStockTransferReview = internalMutation({ args: { transferId: v.id("rental_date_stock_transfers"), leaseToken: v.string(), safeError: v.union(v.literal("manager_unavailable"), v.literal("manager_terminal"), v.literal("manager_conflict"), v.literal("receipt_mismatch")) }, handler: async (ctx, args) => {
   const operation = await ctx.db.get(args.transferId);
   if (!operation || operation.leaseToken !== args.leaseToken) return false;
-  await ctx.db.patch(args.transferId, { status: "review", safeError: args.safeError as any, leaseToken: undefined, leaseUntil: undefined, updatedAt: Date.now() });
-  await queueOwnerNotification(ctx, { eventKey: `rental-date-stock-transfer:${operation.operationId}:review`, kind: "checkout_failure", bookingId: operation.bookingId, title: "Rental date change needs review", body: "Rental Manager did not confirm the exact date change. The rental is locked and its original stock remains protected." });
+  await requireDateTransferReview(ctx, operation, args.safeError);
   return true;
 } });
 
@@ -909,7 +1232,7 @@ export const processDateStockTransfer = internalAction({ args: { transferId: v.i
     if (phase === "commit") await ctx.runMutation((internal as any).rentalOperations.finishDateStockTransferCommit, { transferId, leaseToken: operation.leaseToken, receipt });
     else await ctx.runMutation((internal as any).rentalOperations.finishDateStockTransferAbort, { transferId, leaseToken: operation.leaseToken, receipt });
   } catch {
-    await dateTransferRetry(ctx, operation, phase, "transport_error");
+    await dateTransferRetry(ctx, operation, phase);
   }
 } });
 
@@ -928,6 +1251,22 @@ export const resumeDateStockTransfer = fencedMutation({ args: { token: v.string(
   await ctx.scheduler.runAfter(0, (internal as any).rentalOperations.processDateStockTransfer, { transferId: operation._id });
   return { status: "pending" as const, operationId: operation.operationId };
 } });
+
+export async function currentRenterDateRequest(
+  ctx: QueryCtx, booking: Doc<"bookings">, request: Doc<"rental_change_requests">,
+): Promise<boolean> {
+  const { requestedStart, requestedEnd, requestedSnapshot } = request;
+  if (booking.status !== "confirmed" || booking.pickedUpAt != null || requestedStart === undefined ||
+      requestedEnd === undefined || !requestedSnapshot || !await renterRentalActionReadyWithSource(ctx, booking)) return false;
+  try {
+    const proposal = await qualifyReschedule(ctx, booking, {
+      start: requestedStart, reason: request.detail, expectedSnapshot: requestedSnapshot,
+    });
+    return Math.max(...proposal.lines.map(line => line.end)) === requestedEnd;
+  } catch {
+    return false;
+  }
+}
 
 export const previewReschedule = query({
   args: {
@@ -971,9 +1310,9 @@ export const previewAdminGafferDate = internalQuery({
     const booking = await assertAdminGafferRentalScope(ctx, { token, accountId, bookingId, includeArchive: true });
     const checkedAt = Date.now();
     try {
-      const { lines } = await qualifyReschedule(ctx, booking, { start, reason: "Check proposed rental dates" });
+      const { lines, controlsSnapshot } = await qualifyReschedule(ctx, booking, { start, reason: "Check proposed rental dates" });
       const verificationCoversPickup = bookingVerificationProvenance(booking) === "didit" && verificationCoversPickups({ ...booking, lineItems: lines });
-      return { outcome: "available" as const, verificationCoversPickup, start, end: Math.max(...lines.map(line => line.end)), checkedAt };
+      return { outcome: "available" as const, verificationCoversPickup, start, end: Math.max(...lines.map(line => line.end)), controlsSnapshot, checkedAt };
     } catch (error) {
       if (error instanceof RescheduleCheckError) return { outcome: error.outcome, checkedAt };
       if (error instanceof RentalCapacityConflictError) return { outcome: "stock_conflict" as const, checkedAt };
@@ -988,6 +1327,7 @@ export const renterReschedulePreview = query({
     bookingId: v.id("bookings"),
     start: v.number(),
     reason: v.string(),
+    readAttempt: v.optional(v.number()),
   },
   handler: async (ctx, { token, bookingId, start, reason }) => {
     const account = await accountForToken(ctx, token, true);
@@ -1006,10 +1346,15 @@ export const renterReschedulePreview = query({
     } catch (error) {
       const needsReverification = error instanceof Error && error.message.startsWith("The new pickup is after verification expires") &&
         proposedVerificationRenewalAllowed(booking, start);
+      const canPrepareVerification = needsReverification && PROPOSED_DATE_REVERIFICATION_READY;
       return {
         ok: false,
-        needsReverification: needsReverification && PROPOSED_DATE_REVERIFICATION_READY,
-        reason: needsReverification ? "These dates need a fresh verification. Contact the team before changing your booking; the new dates have not been checked or reserved." : error instanceof Error ? error.message : "Availability could not be checked.",
+        needsReverification: canPrepareVerification,
+        reason: canPrepareVerification
+          ? "Verify for these dates before requesting the change. The new dates haven’t been checked or reserved."
+          : needsReverification
+            ? "These dates need a fresh verification. Contact the team to arrange it. The new dates haven’t been checked or reserved."
+            : error instanceof Error ? error.message : "Availability could not be checked.",
       };
     }
   },
@@ -1044,6 +1389,7 @@ export const renterHandoverPreview = query({
     kind: v.union(v.literal("pickup"), v.literal("return")),
     time: v.string(),
     reason: v.string(),
+    readAttempt: v.optional(v.number()),
   },
   handler: async (ctx, { token, bookingId, lineIndexes, kind, time, reason }) => {
     const account = await accountForToken(ctx, token, true);
@@ -1068,15 +1414,18 @@ export const renterHandoverPreview = query({
 export const previewHandoverTimes = query({
   args: {
     token: v.string(),
+    expectedAccountId: v.optional(v.id("accounts")),
     bookingId: v.id("bookings"),
     lineIndexes: v.array(v.number()),
     kind: v.union(v.literal("pickup"), v.literal("return")),
     time: v.string(),
     reason: v.string(),
   },
-  handler: async (ctx, { token, bookingId, lineIndexes, kind, time, reason }) => {
+  handler: async (ctx, { token, expectedAccountId, bookingId, lineIndexes, kind, time, reason }) => {
     await authorizeScheduleRead(ctx, token);
-    const booking = await ctx.db.get(bookingId);
+    const booking = expectedAccountId
+      ? await assertAdminGafferRentalScope(ctx, { token, accountId: expectedAccountId, bookingId, includeArchive: false })
+      : await ctx.db.get(bookingId);
     if (!booking) return { ok: false, reason: "Rental not found." };
     const indexes = [...lineIndexes].sort((left, right) => left - right);
     try {
@@ -1101,18 +1450,32 @@ export const changePickupTime = fencedMutation({
     const fingerprint=JSON.stringify([args.lineIndex,args.pickupTime,args.expectedSnapshot,args.reason.trim()]);
     const prior=await ctx.db.query("rental_time_changes").withIndex("by_request",q=>q.eq("bookingId",args.bookingId).eq("requestId",args.requestId)).unique();
     if(prior){if(prior.fingerprint!==fingerprint)throw Error("This request was already used for a different change.");return {ok:true,detail:prior.detail};}
-    await assertNoOpenRentalRequests(ctx,args.bookingId);
     const booking=await ctx.db.get(args.bookingId);
     if(!booking||!booking.lineItems.length)throw Error("Rental not found.");
+    const inProgress = await handoverTransferInProgress(ctx, booking, args.requestId, fingerprint);
+    if (inProgress) return inProgress;
+    await assertNoOpenRentalRequests(ctx,args.bookingId);
     const oldLines=bookingStockLines(booking),oldLine=oldLines[args.lineIndex];
     if(!oldLine)throw Error("Choose an item from this rental.");
     if(oldLine.pickupTime===args.pickupTime)throw Error("Choose a different pickup time.");
     const start=Math.min(...oldLines.map(line=>line.start));
     const {lines,reservations,allocationMode}=await qualifyReschedule(ctx,booking,{start,reason:args.reason,expectedSnapshot:args.expectedSnapshot,pickupChange:{lineIndex:args.lineIndex,time:args.pickupTime}});
     const earliest=lines.reduce((best,line)=>line.start<best.start||line.start===best.start&&(line.pickupTime??"00:00")<(best.pickupTime??"00:00")?line:best);
-    const updated={...booking,lineItems:lines,pickupTime:earliest.pickupTime ?? undefined};
+    // Keep an unknown item pickup from inheriting the new booking-wide summary.
+    const storedLines=lines.map(line=>({...line,pickupTime:line.pickupTime??null}));
+    const updated={...booking,lineItems:storedLines,pickupTime:earliest.pickupTime ?? undefined};
+    const day=(value:number)=>new Date(value).toISOString().slice(0,10);
+    const schedule=lines.map(line=>`${line.qty}× ${displayListingTitle(line.title)}: ${day(line.start)} at ${line.pickupTime ?? "time to be confirmed"}`).join("; ");
+    const detail=`${displayListingTitle(oldLine.title)} pickup on ${day(oldLine.start)} changed from ${oldLine.pickupTime ?? "time to be confirmed"} to ${args.pickupTime}. Current pickup schedule: ${schedule}.`;
+    if (dateStockTransferRolloutConfigured() && booking.status === "confirmed") {
+      const transfer = await stageDateStockTransfer(ctx, { booking, lines: storedLines, reservations, allocationMode, start,
+        reason: args.reason, expectedSnapshot: args.expectedSnapshot,
+        handover: { kind: "pickup", time: args.pickupTime, lineIndexes: [args.lineIndex], requestId: args.requestId, fingerprint, detail,
+          ...(updated.pickupTime ? { pickupTime: updated.pickupTime } : {}), ...(booking.returnTime ? { returnTime: booking.returnTime } : {}), legacyPickup: true } });
+      return { ok: true, pending: true, operationId: transfer.operationId, emailQueued: false, detail: "We’re checking stock for the proposed pickup time." };
+    }
     await schedulePickupHold(ctx,updated);
-    await ctx.db.patch(args.bookingId,{lineItems:lines,pickupTime:updated.pickupTime});
+    await ctx.db.patch(args.bookingId,{lineItems:storedLines,pickupTime:updated.pickupTime});
     await refreshQueuedVerificationEmail(ctx,args.bookingId);
     for(const reservation of reservations)if(["confirmed","hold"].includes(reservation.status))await ctx.db.patch(reservation._id,{status:"cancelled"});
     for(const line of lines){
@@ -1121,11 +1484,8 @@ export const changePickupTime = fencedMutation({
       const components = await storedBookingComponents(ctx,line,args.bookingId) ?? listing!.components;
       for(const component of components)await ctx.db.insert("reservations",{inventoryUnitId:component.inventoryUnitId,listingId:line.listingId,...(line.lineInstanceId?{lineInstanceId:line.lineInstanceId}:{}),bookingId:args.bookingId,...window,qty:component.qty*line.qty,source:"site",status:"confirmed"});
     }
-    const day=(value:number)=>new Date(value).toISOString().slice(0,10);
-    const schedule=lines.map(line=>`${line.qty}× ${displayListingTitle(line.title)}: ${day(line.start)} at ${line.pickupTime ?? "time to be confirmed"}`).join("; ");
-    const detail=`${displayListingTitle(oldLine.title)} pickup on ${day(oldLine.start)} changed from ${oldLine.pickupTime ?? "time to be confirmed"} to ${args.pickupTime}. Current pickup schedule: ${schedule}.`;
     const account=await accountForRental(ctx,booking);
-    if(account)await postRentalMessage(ctx,{accountId:account._id,bookingId:args.bookingId,sender:"system",text:`${detail} All times are London local time. Agreed charges and security are unchanged. ${args.reason.trim()}`,meta:appliedHandoverMeta(oldLines,lines,[args.lineIndex],"pickup")});
+    if(account)await postRentalMessage(ctx,{accountId:account._id,bookingId:args.bookingId,sender:"system",text:`${detail} All times are London local time. Agreed charges and security are unchanged. ${args.reason.trim()}`,meta:await appliedHandoverMeta(ctx,oldLines,lines,[args.lineIndex],"pickup")});
     await queueRentalEmail(ctx,args.bookingId,"time_change",{changeDetail:detail,changeSchedule:pickupScheduleFingerprint(updated)});
     await queueRmv2Sync(ctx,args.bookingId);
     await ctx.db.insert("rental_time_changes",{bookingId:args.bookingId,requestId:args.requestId,fingerprint,detail,createdAt:Date.now()});
@@ -1134,9 +1494,10 @@ export const changePickupTime = fencedMutation({
 });
 
 export const changeHandoverTimes = fencedMutation({
-  args:{token:v.string(),bookingId:v.id("bookings"),requestId:v.string(),changeRequestId:v.optional(v.id("rental_change_requests")),lineIndexes:v.array(v.number()),kind:v.union(v.literal("pickup"),v.literal("return")),time:v.string(),expectedSnapshot:v.string(),reason:v.string()},
+  args:{token:v.string(),expectedAccountId:v.optional(v.id("accounts")),bookingId:v.id("bookings"),requestId:v.string(),changeRequestId:v.optional(v.id("rental_change_requests")),lineIndexes:v.array(v.number()),kind:v.union(v.literal("pickup"),v.literal("return")),time:v.string(),expectedSnapshot:v.string(),reason:v.string()},
   handler:async(ctx,args)=>{
     await authorizeScheduleWrite(ctx,args.token,"rentalOperations.changeHandoverTimes");
+    if(args.expectedAccountId)await assertAdminGafferRentalScope(ctx,{token:args.token,accountId:args.expectedAccountId,bookingId:args.bookingId,includeArchive:false});
     if(!/^[a-zA-Z0-9-]{16,80}$/.test(args.requestId))throw Error("Invalid change request.");
     if(!args.expectedSnapshot.trim())throw Error("The rental changed. Refresh and review the time.");
     const lineIndexes=[...args.lineIndexes].sort((left,right)=>left-right);
@@ -1149,53 +1510,57 @@ export const changeHandoverTimes = fencedMutation({
       if(approved.requestId!==args.requestId)throw Error("Use the approved time-change request for this rental.");
       const proposal=approved.requestedHandover;
       if(!proposal||approved.requestedSnapshot!==args.expectedSnapshot||proposal.kind!==args.kind||proposal.time!==args.time||JSON.stringify([...proposal.lineIndexes].sort((left,right)=>left-right))!==JSON.stringify(lineIndexes))throw Error("Use the exact pickup or return time the renter requested.");
-      if(approved.execution?.status==="applied")return {ok:true,detail:approved.execution.detail};
+      if(approved.execution?.status==="applied")return {ok:true,detail:approved.execution.detail,replayed:true,emailQueued:false};
     }
     const prior=await ctx.db.query("rental_time_changes").withIndex("by_request",q=>q.eq("bookingId",args.bookingId).eq("requestId",args.requestId)).unique();
-    if(prior){if(prior.fingerprint!==fingerprint)throw Error("This request was already used for a different change.");return {ok:true,detail:prior.detail};}
+    if(prior){if(prior.fingerprint!==fingerprint)throw Error("This request was already used for a different change.");return {ok:true,detail:prior.detail,replayed:true,emailQueued:false};}
+    const inProgress = await handoverTransferInProgress(ctx, booking, args.requestId, fingerprint);
+    if (inProgress) return inProgress;
     await assertNoOpenRentalRequests(ctx,args.bookingId,approved?approved._id:undefined);
     const oldLines=bookingStockLines(booking);
-    if(lineIndexes.every(index=>oldLines[index]&&(args.kind==="pickup"?oldLines[index].pickupTime:oldLines[index].returnTime)===args.time))throw Error("Choose a different time for at least one selected item.");
     const start=Math.min(...oldLines.map(line=>line.start));
-    const {lines,reservations,allocationMode}=await qualifyReschedule(ctx,booking,{start,reason:args.reason,expectedSnapshot:args.expectedSnapshot,handoverChange:{lineIndexes,kind:args.kind,time:args.time}});
-    const activeUpdates:Array<{id:typeof reservations[number]["_id"];start:number;end:number;turnaroundBufferMinutes?:number}>=[];
-    if(booking.status==="active")for(const reservation of reservations.filter(row=>["confirmed","active"].includes(row.status))){
-      const matches=oldLines.map((line,index)=>({line,index})).filter(({line})=>{
-        if(String(line.listingId)!==String(reservation.listingId))return false;
-        const window=allocationMode==="legacy"?{start:line.start,end:line.end}:stockWindow(line,allocationMode==="precise");
-        const normalizedEnd=reservation.end+(reservation.endExclusive&&reservation.turnaroundBufferMinutes!==60?3600000:0);
-        return window.start===reservation.start&&window.end===normalizedEnd;
-      });
-      const windows=matches.map(({index})=>allocationMode==="legacy"?{start:lines[index].start,end:lines[index].end}:stockWindow(lines[index],allocationMode==="precise"));
-      if(!windows.length||new Set(windows.map(window=>JSON.stringify([window.start,window.end]))).size!==1)throw Error("The affected items share an ambiguous physical allocation. Reconcile it before changing the return time.");
-      activeUpdates.push({id:reservation._id,start:windows[0].start,end:windows[0].end,...(reservation.endExclusive?{turnaroundBufferMinutes:60}:{})});
-    }
+    const {lines,reservations,allocationMode,activeUpdates}=await qualifyReschedule(ctx,booking,{start,reason:args.reason,expectedSnapshot:args.expectedSnapshot,handoverChange:{lineIndexes,kind:args.kind,time:args.time}});
     const earliest=lines.reduce((best,line)=>line.start<best.start||line.start===best.start&&(line.pickupTime??"00:00")<(best.pickupTime??"00:00")?line:best);
     const latest=lines.reduce((best,line)=>line.end>best.end||line.end===best.end&&(line.returnTime??"23:59")>(best.returnTime??"23:59")?line:best);
-    const updated={...booking,lineItems:lines,pickupTime:earliest.pickupTime??undefined,returnTime:latest.returnTime??undefined};
+    // The booking summary is derived from the item times. Unknown times must
+    // stay unknown when later reads fall back from an absent item time.
+    const storedLines=lines.map(line=>({...line,pickupTime:line.pickupTime??null,returnTime:line.returnTime??null}));
+    const updated={...booking,lineItems:storedLines,pickupTime:booking.status==="active"?booking.pickupTime:earliest.pickupTime??undefined,returnTime:latest.returnTime??undefined};
+    const day=(value:number)=>new Date(value).toISOString().slice(0,10);
+    const detail=lineIndexes.map(index=>{const before=oldLines[index],after=lines[index],previous=args.kind==="pickup"?before.pickupTime:before.returnTime;return `${before.qty}× ${displayListingTitle(before.title)} ${args.kind} on ${day(args.kind==="pickup"?after.start:after.end)} changed from ${previous??"time to be confirmed"} to ${args.time}`;}).join("; ")+".";
+    if ((booking.status === "confirmed" && dateStockTransferRolloutConfigured()) ||
+        (booking.status === "active" && process.env.DBCINEMA_ACTIVE_RETURN_STOCK_TRANSFER_ENABLED === "true")) {
+      const transfer = await stageDateStockTransfer(ctx, { booking, lines: storedLines, reservations, allocationMode, start,
+        reason: args.reason, expectedSnapshot: args.expectedSnapshot, changeRequestId: args.changeRequestId,
+        handover: { kind: args.kind, time: args.time, lineIndexes, requestId: args.requestId, fingerprint, detail,
+          ...(updated.pickupTime ? { pickupTime: updated.pickupTime } : {}), ...(updated.returnTime ? { returnTime: updated.returnTime } : {}) } });
+      return { ...transfer, ok: true, pending: true, emailQueued: false, detail: "We’re checking stock for the proposed handover time." };
+    }
     if(args.kind==="pickup")await schedulePickupHold(ctx,updated);
-    await ctx.db.patch(args.bookingId,{lineItems:lines,pickupTime:updated.pickupTime,returnTime:updated.returnTime});
+    await ctx.db.patch(args.bookingId,{lineItems:storedLines,pickupTime:updated.pickupTime,returnTime:updated.returnTime});
     if(args.kind==="pickup")await refreshQueuedVerificationEmail(ctx,args.bookingId);
     if(booking.status==="active")for(const {id,...window} of activeUpdates)await ctx.db.patch(id,window);
     else {
       for(const reservation of reservations)if(["confirmed","hold"].includes(reservation.status))await ctx.db.patch(reservation._id,{status:"cancelled"});
       for(const line of lines){const listing=await ctx.db.get(line.listingId);const window=allocationMode==="legacy"?{start:line.start,end:line.end}:stockWindow(line,allocationMode==="precise");const components=await storedBookingComponents(ctx,line,args.bookingId)??listing!.components;for(const component of components)await ctx.db.insert("reservations",{inventoryUnitId:component.inventoryUnitId,listingId:line.listingId,...(line.lineInstanceId?{lineInstanceId:line.lineInstanceId}:{}),bookingId:args.bookingId,...window,qty:component.qty*line.qty,source:"site",status:"confirmed"});}
     }
-    const day=(value:number)=>new Date(value).toISOString().slice(0,10);
-    const detail=lineIndexes.map(index=>{const before=oldLines[index],after=lines[index],previous=args.kind==="pickup"?before.pickupTime:before.returnTime;return `${before.qty}× ${displayListingTitle(before.title)} ${args.kind} on ${day(args.kind==="pickup"?after.start:after.end)} changed from ${previous??"time to be confirmed"} to ${args.time}`;}).join("; ")+".";
     const account=await accountForRental(ctx,booking);
-    if(account)await postRentalMessage(ctx,{accountId:account._id,bookingId:args.bookingId,sender:"system",text:`${detail} All times are London local time. Agreed charges and security are unchanged. ${args.reason.trim()}`,meta:appliedHandoverMeta(oldLines,lines,lineIndexes,args.kind)});
+    if(account)await postRentalMessage(ctx,{accountId:account._id,bookingId:args.bookingId,sender:"system",text:`${detail} All times are London local time. Agreed charges and security are unchanged. ${args.reason.trim()}`,meta:{
+      ...await appliedHandoverMeta(ctx,oldLines,lines,lineIndexes,args.kind),
+      ...(approved ? {type:"rental_change_applied",changeRequestId:approved._id} : {}),
+    }});
     await queueRentalEmail(ctx,args.bookingId,"time_change",{changeDetail:detail,changeSchedule:handoverScheduleFingerprint(updated),changeKind:args.kind});
     await queueRmv2Sync(ctx,args.bookingId);
     await ctx.db.insert("rental_time_changes",{bookingId:args.bookingId,requestId:args.requestId,fingerprint,detail,createdAt:Date.now()});
     if(approved)await finishRequest(ctx,booking,args.changeRequestId,"handover",operationKey,detail);
-    return {ok:true,detail};
+    return {ok:true,detail,replayed:false,emailQueued:true};
   },
 });
 
 export const reschedule = fencedMutation({
   args: {
     token: v.string(),
+    expectedAccountId: v.optional(v.id("accounts")),
     bookingId: v.id("bookings"),
     start: v.number(),
     end: v.optional(v.number()),
@@ -1208,6 +1573,7 @@ export const reschedule = fencedMutation({
     ctx,
     {
       token,
+      expectedAccountId,
       bookingId,
       start,
       end,
@@ -1218,6 +1584,7 @@ export const reschedule = fencedMutation({
     },
   ) => {
     await authorizeScheduleWrite(ctx, token, "rentalOperations.reschedule");
+    if(expectedAccountId)await assertAdminGafferRentalScope(ctx,{token,accountId:expectedAccountId,bookingId,includeArchive:false});
     if (!expectedSnapshot?.trim()) throw Error("Review the current rental before changing its dates.");
     const b = await ctx.db.get(bookingId);
     const operationKey = rescheduleRequestKey(
@@ -1311,25 +1678,27 @@ export const reschedule = fencedMutation({
     }
     const a = await accountForRental(ctx, b);
     const detail = `${new Date(start).toISOString().slice(0, 10)} → ${new Date(Math.max(...lines.map((li) => li.end))).toISOString().slice(0, 10)}`;
-    if (a)
-      await postRentalMessage(ctx, {
+    const rescheduleMessageId = a ? await postRentalMessage(ctx, {
         accountId: a._id,
         bookingId,
         sender: "system",
         text: paidDiditDateCorrection
           ? `Your paid rental dates have been updated to ${detail}. We are checking the new dates against current availability before confirming the rental. Your agreed charges and security are unchanged. ${reason.trim()}`
           : `The team rescheduled your rental to ${detail}. Agreed charges and security are unchanged${endShift > 0 ? "; the additional days have no extra rental charge" : ""}. Any eligible refund is recorded separately. ${reason.trim()}`,
-        ...(changeRequestId
-          ? { meta: { type: "rental_change_applied", changeRequestId } }
-          : {}),
-      });
+        meta: {
+          kind: "rental_dates_updated", dateFingerprint: rentalItemDateFingerprint({ lineItems: lines }),
+          ...(changeRequestId ? { type: "rental_change_applied", changeRequestId } : {}),
+        },
+      }) : undefined;
     if (paidDiditDateCorrection) {
       await ctx.scheduler.runAfter(0, internal.checkout.confirmAfterVerification, { bookingId, attempt: 0 });
-    } else {
+    } else if (a && rescheduleMessageId) {
       await ctx.scheduler.runAfter(0, internal.notify.changeEmail, {
         bookingId,
         kind: "rescheduled",
         detail,
+        expectedAccountId: a._id,
+        rescheduleDates: rentalItemDateFingerprint({ lineItems: lines }), rescheduleMessageId,
       });
     }
     await queueRmv2Sync(ctx, bookingId);
@@ -1410,7 +1779,7 @@ export const prepareRefund = internalMutation({
       return prior;
     }
     const b = await ctx.db.get(bookingId);
-    if (!b || !["confirmed","active"].includes(b.status) || (!b.stripePaymentIntentId && !(await rentalPaymentSources(ctx,b)).length))
+    if (!b || !["confirmed","active"].includes(b.status) || !(await rentalPaymentSources(ctx,b)).length)
       throw Error("Only a paid rental can receive a rental refund");
     await assertSwapStockReconciled(ctx, bookingId);
     if (hasBlockingRentalOperation(b))
@@ -1423,6 +1792,10 @@ export const prepareRefund = internalMutation({
       .withIndex("by_booking", (q) => q.eq("bookingId", bookingId))
       .take(101);
     if(previous.length>100) throw Error("Refund history needs review");
+    const creditIssues=await ctx.db.query("credit_issues").withIndex("by_booking",q=>q.eq("bookingId",bookingId)).take(101);
+    if(creditIssues.length>100)throw Error("Rental credit history needs review before refunding.");
+    const rentalCreditsPence=creditIssues.reduce((sum,issue)=>sum+issue.amountPence,0);
+    if(lineIndex!==undefined&&creditIssues.some(issue=>!issue.lineAllocation))throw Error("A rental credit has no item allocation. Review the credit history before targeting an item.");
     if(expectedSnapshot && rentalControlsSnapshot(b,previous)!==expectedSnapshot) throw Error("The rental changed after price review. Review again.");
     if (previous.some(rentalRefundBlocksNewOperation))
       throw Error(
@@ -1431,10 +1804,11 @@ export const prepareRefund = internalMutation({
     const remaining = Math.max(
       0,
       Math.round((b.total - b.depositAmount) * 100) -
-        confirmedRentalRefundPence(previous),
+        confirmedRentalRefundPence(previous) - rentalCreditsPence,
     );
     let lineAllocation: {lineIndex:number;listingId:any;start:number;end:number;qty:number;paymentIntentId:string;amountPence:number;sourceCaps?:{paymentIntentId:string;amountPence:number}[]}|undefined;
     let lineCardPence: number | undefined;
+    let itemTitle: string | undefined;
     if(lineIndex!==undefined){
       const appliedSwap = await ctx.db.query("rental_item_swaps").withIndex("by_booking_status", q => q.eq("bookingId", bookingId).eq("status", "applied")).first();
       const activeExchange = !!b.exchangeRetiredLineSnapshots?.length;
@@ -1460,6 +1834,10 @@ export const prepareRefund = internalMutation({
           : sum;
       },0);
       lineCardPence=Math.max(0,(additionSource?.cardPence ?? Math.round(funding!.card*100))-alreadyForLine);
+      if(creditIssues.length){
+        const lineCredits=rentalItemCreditForLinePence(creditIssues,lineIndex,line);
+        lineCardPence=Math.max(0,lineCardPence-lineCredits);
+      }
       let sourceCaps: {paymentIntentId:string;amountPence:number}[] | undefined;
       if((appliedSwap || activeExchange) && ledger){
         const remaining=new Map(ledger.map(source=>[source.paymentIntentId,source.amountPence]));
@@ -1476,6 +1854,7 @@ export const prepareRefund = internalMutation({
       const paymentIntentId=sourceCaps?.[0]?.paymentIntentId ?? additionSource?.paymentIntentId ?? b.stripePaymentIntentId;
       if(!paymentIntentId)throw Error("This item has no verified card payment to refund.");
       lineAllocation={lineIndex,listingId:line.listingId,start:line.start,end:line.end,qty:line.qty,paymentIntentId,amountPence:0,...(sourceCaps?{sourceCaps}:{})};
+      itemTitle = line.title?.trim();
     }
     const amount = amountPence ?? (lineCardPence === undefined ? remaining : Math.min(remaining, lineCardPence));
     if (!Number.isSafeInteger(amount) || amount <= 0 || amount > remaining)
@@ -1492,6 +1871,7 @@ export const prepareRefund = internalMutation({
       amountPence: amount,
       reason: reason.trim().slice(0, 400),
       ...(lineAllocation?{lineAllocation}:{}),
+      ...(itemTitle ? { itemTitle } : {}),
       status: "prepared",
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -1520,7 +1900,7 @@ async function flagRefundStatusConflict(ctx: any, refund: any) {
     bookingId: booking._id,
     sender: "system",
     text: `The payment provider reported a change to your £${(refund.amountPence / 100).toFixed(2)} rental refund. The team is checking the latest result.`,
-    meta: { kind: "rental_refund_status", status: "needs_review", amountPence: refund.amountPence },
+    meta: { kind: "rental_refund_status", refundId: String(refund._id), status: "needs_review", amountPence: refund.amountPence },
   });
 }
 
@@ -1585,7 +1965,7 @@ export const recordRefund = internalMutation({
         bookingId: b._id,
         sender: "system",
         text: `Rental refund £${(r.amountPence / 100).toFixed(2)}: ${status === "succeeded" ? "confirmed by the payment provider" : status === "failed" ? "failed; the team is checking it" : "processing with the payment provider"}. ${r.reason}`,
-        ...(!equipmentChange ? { meta: refundStatusMeta(r.amountPence, status) } : {}),
+        ...(!equipmentChange ? { meta: refundStatusMeta(String(r._id), r.amountPence, status) } : {}),
       });
     const bound=!!r.expectedAccountId||r.expectedRecipientEmail!==undefined;
     if(status==="succeeded"&&bound&&!equipmentChange&&!r.refundAmbiguity){
@@ -1595,7 +1975,8 @@ export const recordRefund = internalMutation({
         bookingId: b._id,
         ...(r.expectedAccountId ? { expectedAccountId:r.expectedAccountId } : {}),
         ...(r.expectedRecipientEmail !== undefined ? { expectedRecipientEmail:r.expectedRecipientEmail } : {}),
-        ...(bound ? { refundId:r._id } : {}),
+        refundId:r._id,
+        expectedRefundStatus:status,
         kind: "rental refund",
         detail: `£${(r.amountPence / 100).toFixed(2)} · ${status}. ${r.reason}`,
       });
@@ -1799,7 +2180,7 @@ export const recordRefundPart = internalMutation({
             text: `Your £${(r.amountPence / 100).toFixed(2)} equipment-change refund is processing. Your rental still shows the original equipment until the refund settles and the change is applied.`,
           });
       } else {
-        const meta = refundStatusMeta(r.amountPence, aggregate, settledPence);
+        const meta = refundStatusMeta(String(r._id), r.amountPence, aggregate, settledPence);
         const refundTotal = `£${(r.amountPence / 100).toFixed(2)}`;
         const settledTotal = `£${(settledPence / 100).toFixed(2)}`;
         const partialStatus = meta.status === "needs_review" ? "The team is checking the remaining amount." : "The remaining amount is still processing.";
@@ -1822,7 +2203,8 @@ export const recordRefundPart = internalMutation({
             bookingId: b._id,
             ...(r.expectedAccountId ? { expectedAccountId: r.expectedAccountId } : {}),
             ...(r.expectedRecipientEmail !== undefined ? { expectedRecipientEmail: r.expectedRecipientEmail } : {}),
-            ...(bound ? { refundId: r._id } : {}),
+            refundId: r._id,
+            expectedRefundStatus: aggregate,
             kind: "rental refund",
             detail: `£${(r.amountPence / 100).toFixed(2)} · ${aggregate}. ${r.reason}`,
           });
@@ -1865,7 +2247,7 @@ export const abandonUnregisteredRefundAttempt = mutation({
 });
 
 export const refundAttemptStatus = query({
-  args: { token: v.string(), bookingId: v.id("bookings"), requestId: v.string() },
+  args: { token: v.string(), bookingId: v.id("bookings"), requestId: v.string(), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId, requestId }) => {
     if (!await authorizeRefundRead(ctx, token)) return null;
     if (!/^[a-zA-Z0-9-]{16,80}$/.test(requestId)) throw Error("Invalid refund request");

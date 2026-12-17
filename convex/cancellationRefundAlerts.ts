@@ -1,7 +1,9 @@
 import { v, type Infer } from "convex/values";
-import { internalMutation, query } from "./_generated/server";
+import { internalMutation, query, type QueryCtx } from "./_generated/server";
 import { paginationOptsValidator } from "convex/server";
 import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
+import { unmatchedRefundAlertTarget } from "../shared/adminNotificationPresentation";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { rentalPaymentSources } from "./lib/rentalPaymentSources";
 import { checkAdminToken } from "./adminAuth";
@@ -9,6 +11,72 @@ import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAcco
 
 const relevantStatuses = ["pending", "requires_action", "succeeded"];
 const stripeRefundSuccess = v.object({ eventId: v.string(), succeededAt: v.number(), amountPence: v.number(), livemode: v.boolean() });
+
+async function rentalUsesCancellationCredit(ctx: QueryCtx, booking: Doc<"bookings">) {
+  const decision = booking.cancellationDecision;
+  if (!decision) return false;
+  if (decision.fullCreditOfferId || decision.customerChoice === "credit" || decision.quote?.mode === "credit") return true;
+  const offer = decision.operatorOfferId ? await ctx.db.get(decision.operatorOfferId) : null;
+  return offer?.choice === "credit";
+}
+
+export async function currentCancellationCreditRefundAlert(ctx: QueryCtx, notification: Doc<"admin_notifications">) {
+  if (!notification.eventKey.startsWith("cancellation-credit-external-refund:")) return undefined;
+  const match = /^cancellation-credit-external-refund:([^:]+):(re_[A-Za-z0-9_]{1,120})$/.exec(notification.eventKey);
+  if (!match || notification.kind !== "checkout_failure" || notification.emailThreadId) return null;
+  const [, bookingReference, refundId] = match;
+  const bookingId = ctx.db.normalizeId("bookings", bookingReference);
+  if (!bookingId || bookingId !== notification.bookingId) return null;
+  const booking = await ctx.db.get(bookingId);
+  if (!booking || booking.accountId !== notification.accountId || !await rentalUsesCancellationCredit(ctx, booking)) return null;
+
+  const [matched, unmatched] = await Promise.all([
+    ctx.db.query("cancellation_refund_observations").withIndex("by_refund", q => q.eq("refundId", refundId)).take(2),
+    ctx.db.query("cancellation_unmatched_refund_observations").withIndex("by_refund", q => q.eq("refundId", refundId)).take(2),
+  ]);
+  if (matched.length + unmatched.length !== 1) return null;
+  const refund = matched[0] ?? unmatched[0];
+  if (!relevantStatuses.includes(refund.status)) return null;
+  if (matched[0] && matched[0].bookingId !== bookingId) return null;
+  if (unmatched[0]) {
+    try {
+      const sources = await rentalPaymentSources(ctx, booking);
+      if (!sources.some(source => source.paymentIntentId === refund.paymentIntentId)) return null;
+    } catch {
+      return { ...notification, title: "Cancellation payment history needs review",
+        body: "Check the original payment and this rental’s credit before making another adjustment." };
+    }
+  }
+
+  if (refund.status === "requires_action") return { ...notification, title: "Refund needs action while cancellation credit is selected",
+    body: "Check the action Stripe requires and whether credit was issued for this rental." };
+  if (refund.status === "pending") return { ...notification, title: "Refund processing while cancellation credit is selected",
+    body: "Check Stripe and this rental’s credit before making another adjustment." };
+  return { ...notification, title: "Refund completed while cancellation credit is selected",
+    body: "Check whether credit was also issued for this rental before adjusting the balance." };
+}
+
+export async function unmatchedRefundAlertStillCurrent(ctx: QueryCtx, notification: Doc<"admin_notifications">) {
+  const target = unmatchedRefundAlertTarget(notification);
+  if (!target) return true;
+  if (notification.kind !== "checkout_failure" || notification.bookingId || notification.accountId) return false;
+  const { refundId, paymentIntentId } = target;
+  const [unmatched, matched] = await Promise.all([
+    ctx.db.query("cancellation_unmatched_refund_observations").withIndex("by_refund", q => q.eq("refundId", refundId)).take(2),
+    ctx.db.query("cancellation_refund_observations").withIndex("by_refund", q => q.eq("refundId", refundId)).take(2),
+  ]);
+  if (unmatched.length > 1 || matched.length > 1 ||
+      paymentIntentId && [...unmatched, ...matched].some(row => row.paymentIntentId !== paymentIntentId)) return true;
+  if (matched.length) return false;
+  if (notification.eventKey.startsWith("unmatched-rental-refund-retry-ended:")) {
+    // The automatic retry drops its observation after one year. Keep that handoff visible.
+    return unmatched.length === 0 || relevantStatuses.includes(unmatched[0].status);
+  }
+  if (!unmatched.length || !relevantStatuses.includes(unmatched[0].status)) return false;
+  const ended = await ctx.db.query("admin_notifications").withIndex("by_event", q =>
+    q.eq("eventKey", `unmatched-rental-refund-retry-ended:${refundId}`)).first();
+  return !ended || unmatchedRefundAlertTarget(ended)?.paymentIntentId !== paymentIntentId;
+}
 
 export const adminUnmatched = query({
   args: { token: v.string(), paginationOpts: paginationOptsValidator },
@@ -20,6 +88,27 @@ export const adminUnmatched = query({
     if (!Number.isInteger(paginationOpts.numItems) || paginationOpts.numItems < 1 || paginationOpts.numItems > 30) throw Error("Invalid refund review page size.");
     const result = await ctx.db.query("cancellation_unmatched_refund_observations").withIndex("by_first_observed").order("asc").paginate(paginationOpts);
     return { ...result, page: result.page.map(row => ({ id: row._id, refundId: row.refundId, paymentIntentId: row.paymentIntentId, status: row.status, firstObservedAt: row.firstObservedAt, nextAttemptAt: row.nextAttemptAt })) };
+  },
+});
+
+export const adminUnmatchedByRefund = query({
+  args: { token: v.string(), refundId: v.string() },
+  handler: async (ctx, { token, refundId }) => {
+    if (process.env.ADMIN_SESSION_BILLING_PORTAL_V2 === "enabled" || process.env.ADMIN_SESSION_CREDIT_V2 === "enabled" || process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled") {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertAdminScopeSession(ctx, token, "payments:read");
+    } else if (!checkAdminToken(token)) throw Error("unauthorized");
+    if (!/^re_[A-Za-z0-9_]{1,120}$/.test(refundId)) throw Error("Invalid refund reference.");
+    const row = await ctx.db.query("cancellation_unmatched_refund_observations")
+      .withIndex("by_refund", (q: any) => q.eq("refundId", refundId)).first();
+    return row ? {
+      id: row._id,
+      refundId: row.refundId,
+      paymentIntentId: row.paymentIntentId,
+      status: row.status,
+      firstObservedAt: row.firstObservedAt,
+      nextAttemptAt: row.nextAttemptAt,
+    } : null;
   },
 });
 
@@ -93,9 +182,7 @@ async function observeRefund(ctx: any, args: { paymentIntentId:string; refundId:
           paymentIntentId: args.paymentIntentId, refundId: args.refundId, currency: "GBP" });
     }
     if (!relevantStatuses.includes(args.status)) return;
-    const decision = booking.cancellationDecision;
-    const operatorOffer: any = decision?.operatorOfferId ? await ctx.db.get(decision.operatorOfferId) : null;
-    if (!decision || !(decision.fullCreditOfferId || decision.customerChoice === "credit" || decision.quote?.mode === "credit" || operatorOffer?.choice === "credit")) return;
+    if (!await rentalUsesCancellationCredit(ctx, booking)) return;
     await notifyRefund(ctx, booking, args.refundId);
 }
 

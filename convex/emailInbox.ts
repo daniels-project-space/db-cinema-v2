@@ -1,39 +1,58 @@
-import { v } from "convex/values";
-import { returnHandoverAddress } from "../shared/rentalHandover";
-import { existingRentalEquipmentTarget, gafferBookedKitQuestion, gafferBookingLineItemHasOrderedDates, gafferBookingLineItemsHaveOrderedDates, selectGafferCancellationBooking } from "../shared/gafferBookingContext";
+import type { BusinessReplyReceipt } from "./emailMailer";
+import { ConvexError, v } from "convex/values";
+import { buildGafferMembershipContext, emailBookedKitQuestionText, existingRentalEquipmentTarget, gafferBookedKitQuestion, gafferBookingLineItemHasOrderedDates, gafferBookingLineItemsHaveOrderedDates, selectGafferCancellationBooking } from "../shared/gafferBookingContext";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
+import { returnStatementDeliverySnapshot, suppressUncollectedReturnStatement } from "./lib/returnStatementDelivery";
+import { rentalDateMessageIsCurrent } from "./lib/rentalDateMessage";
 import { contentsFor } from "../shared/rentalContents";
 import { createPublicListingCopy, publicListingVisible } from "./lib/publicListingCopy";
 import type { Doc, Id } from "./_generated/dataModel";
 import { paginationOptsValidator } from "convex/server";
 import { queueOwnerDeviceDeliveries, queueOwnerNotification } from "./lib/adminPush";
+import { activeEmailHumanRequest } from "./lib/emailHumanRequest";
 import { cartLine } from "./checkoutCartData";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
 import { assertNoConflictingDirectSend } from "./lib/ownerCrossChannel";
+import { activeExchangeEmailRecipient } from "./activeExchangeInvoice";
+import { currentSwapAdjustmentEmail } from "./invoiceAdjustments";
+import { currentDeliveryAdjustmentEmail } from "./deliveryInvoice";
+import { currentExtensionConfirmation } from "./lib/extensionSettlementReceipt";
 import { postRentalMessage, accountForToken, rentalThread, scheduleGafferAutoResume } from "./lib/rentalChat";
+import { approvedChatLink } from "../shared/chatLinkSafety";
 import { queueRenterNotification, renterPushNotice } from "./lib/renterPush";
 import { accountForRental, belongsToRentalAccount, hasUniqueVerifiedRentalEmail, hasVerifiedRentalEmail, paidVerificationRecipient, rentalOwnedByAccount } from "./lib/rentalAccount";
-import { BUSINESS_CONTACT_EMAIL, isBusinessSender } from "../shared/businessEmail";
-import { BUSINESS_GMAIL_ADDRESS } from "../shared/businessGmailAddress";
-import { mergeEmailRecipientDeliveryStatuses, type EmailRecipientDeliveryStatus, type ResendDeliveryStatus } from "../shared/emailDeliveryStatus";
+import { BUSINESS_CONTACT_EMAIL, canonicalBusinessFrom, isBusinessSender, rentalReplyDomain } from "../shared/businessEmail";
+import { BUSINESS_GMAIL_ADDRESS, isBusinessGmailAccountEmail } from "../shared/businessGmailAddress";
+import { GENERIC_EMAIL_PROVIDER_CHECK_MAX_AGE_MS, GENERIC_EMAIL_PROVIDER_CHECK_MAX_ATTEMPTS, genericEmailDeliveryUnconfirmed, mergeEmailRecipientDeliveryStatuses, OWNER_REPLY_DELIVERY_UNCONFIRMED, ownerReplyFailureTitle, type EmailRecipientDeliveryStatus, type ResendDeliveryStatus } from "../shared/emailDeliveryStatus";
+import { rentalContextEmailUncertainCopy } from "../shared/emailDeliveryStatus";
 import { checkoutCartUrl } from "../shared/checkoutCartUrl";
-import { archiveCaseConversation } from "./lib/chatCaseArchive";
+import { bindPendingCaseArchives } from "./lib/chatCaseArchive";
 import { reopenThreadAttachmentRetention } from "./lib/supportAttachmentRetention";
 import { renterHandoverDetailsReady, renterRentalActionReadyWithSource, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { bookingVerificationProvenance, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { gafferCancellationFacts } from "./lib/gafferCancellationFacts";
 import { gafferPendingExtension } from "./lib/gafferPendingExtension";
-import { bookingVerificationExpired, verificationExpired, verificationPickupIssue, verificationValidUntil } from "../shared/verificationProgress";
-import { LEO_SUPPORT_PHONE, redactPickupDisclosureText, redactRenterHandoverText, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import { customerDiditRetryAvailable } from "../shared/diditFailureReason";
+import { bookingVerificationExpired, renterVerificationNote, verificationExpired, verificationNoticeBlocked, verificationPickupIssue, verificationValidUntil, verificationWindowClosed } from "../shared/verificationProgress";
+import { redactPickupDisclosureText, redactRenterHandoverText } from "../shared/pickupLocation";
+import { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./lib/pickupLocation";
+import { laterPickupProjection, renterHandoverDetails } from "./lib/laterPickupProjection";
+import { laterPickupBlocked } from "../shared/rentalHandover";
 import { redactAccountBearerLinks } from "../shared/redactAccountBearerLinks";
+import { canUseGmailTransactional } from "./gmailConnection";
+import { accountAccessDestination } from "../shared/accountAccess";
+import { contactFormEmail } from "./lib/contactFormEmail";
 
 const OWNER_EMAIL = BUSINESS_CONTACT_EMAIL;
 const LEASE_MS = 2 * 60_000;
 const HUMAN_ALERT_RETRY_DELAYS_MS = [15_000, 60_000] as const;
 const UNMATCHED_DELIVERY_EVENT_TTL_MS = 24 * 60 * 60_000;
+const GENERIC_EMAIL_PROVIDER_CHECK_DELAY_MS = 15 * 60_000;
+const GENERIC_EMAIL_PROVIDER_CHECK_INITIAL_DELAY_MS = 5 * 60_000;
+const GENERIC_EMAIL_PROVIDER_CHECK_LEASE_MS = 2 * 60_000;
 const EMAIL_ADDRESS_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const DEFINITE_GAFFER_REJECTION = "Definite provider rejection: ";
 const DEFINITE_EMAIL_REPLY_REJECTION = "Definite provider rejection: ";
@@ -67,7 +86,7 @@ async function assertCurrentGmailLease(ctx: any, providerId: string | undefined,
   if (!lease || !Number.isSafeInteger(lease.generation) || lease.generation < 1) throw new Error("Gmail sync lease lost");
   const connection = await ctx.db.query("gmail_connections").first();
   const pending = lease.historical ? connection?.backfillPendingMessageIds : connection?.syncPendingMessageIds;
-  if (!connection || connection.email !== BUSINESS_GMAIL_ADDRESS || connection.syncGeneration !== lease.generation ||
+  if (!connection || !isBusinessGmailAccountEmail(connection.email) || connection.syncGeneration !== lease.generation ||
       (connection.syncLeaseUntil ?? 0) <= Date.now() || pending?.[0] !== providerId.slice(6)) throw new Error("Gmail sync lease lost");
 }
 
@@ -165,11 +184,11 @@ async function verifiedEmailBookingId(ctx: any, thread: any, bookingId: any, acc
 }
 
 export const reconcileGmailSent = internalMutation({
-  args: { generation: v.number(), mailbox: v.string(), gmailId: v.string(), rfcId: v.string(), sender: v.string(), recipients: v.array(v.string()), subject: v.string(), text: v.string(), at: v.number(), references: v.array(v.string()), providerThreadId: v.optional(v.string()) },
+  args: { generation: v.number(), mailbox: v.string(), gmailId: v.string(), rfcId: v.string(), sender: v.string(), recipients: v.array(v.string()), subject: v.string(), text: v.string(), at: v.number(), references: v.array(v.string()), providerThreadId: v.optional(v.string()), contentDigest: v.optional(v.string()) },
   handler: async (ctx, args) => {
     args={...args,subject:redactAccountBearerLinks(args.subject),text:redactAccountBearerLinks(args.text)};
     const connection = await ctx.db.query("gmail_connections").first();
-    if (!connection || connection.email !== args.mailbox || connection.syncGeneration !== args.generation || (connection.syncLeaseUntil ?? 0) <= Date.now()) throw new Error("Gmail sync lease lost");
+    if (!connection || connection.disconnectGeneration !== undefined || connection.email !== args.mailbox || connection.syncGeneration !== args.generation || (connection.syncLeaseUntil ?? 0) <= Date.now()) throw new Error("Gmail sync lease lost");
     const staged = await ctx.db.query("gmail_sent_staging").withIndex("by_mailbox_message", q => q.eq("mailbox", args.mailbox).eq("messageId", args.gmailId)).unique();
     if (!staged || staged.triageReason) return { state: "stale" as const };
     const hold = async (reason: string, retry: boolean) => {
@@ -187,9 +206,103 @@ export const reconcileGmailSent = internalMutation({
     const recipients = [...new Set(args.recipients.map(value => value.trim().toLowerCase()))];
     if (recipients.length !== 1 || !EMAIL_ADDRESS_RE.test(recipients[0]) || !isBusinessSender(args.sender) || !/^<[^<>\s@]+@[^<>\s@]+>$/.test(args.rfcId) || !args.text.trim() || args.text.length > 100_000 || !Number.isFinite(args.at) || args.at < 0 || args.at > Date.now() + 300_000) return await hold("Message needs manual matching", false);
     const recipient = recipients[0];
-    const sameProvider = await ctx.db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", `gmail:${args.gmailId}`)).take(2);
-    const sameRfc = await ctx.db.query("email_messages").withIndex("by_message_id", q => q.eq("messageId", args.rfcId)).take(2);
-    const existing = [...new Map([...sameProvider, ...sameRfc].map(row => [String(row._id), row])).values()];
+    const attemptKey = args.rfcId.match(/^<rental-([a-f0-9]{64})@dbcinemarentals\.com>$/i)?.[1]?.toLowerCase();
+    const attempt = attemptKey ? await ctx.db.query("gmail_send_attempts").withIndex("by_key", q => q.eq("keyDigest", attemptKey)).first() : null;
+    const [sameProvider, sameRfc, sameGmailId] = await Promise.all([
+      ctx.db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", `gmail:${args.gmailId}`)).take(2),
+      ctx.db.query("email_messages").withIndex("by_message_id", q => q.eq("messageId", args.rfcId)).take(2),
+      ctx.db.query("email_messages").withIndex("by_gmail_message_id", q => q.eq("gmailMessageId", args.gmailId)).take(2),
+    ]);
+    const existing = [...new Map([...sameProvider, ...sameRfc, ...sameGmailId].map(row => [String(row._id), row])).values()];
+    if (attempt && !attempt.privacyClass) {
+      const ownerReplies = await ctx.db.query("email_messages").withIndex("by_gmail_owner_reply_attempt", q => q.eq("gmailOwnerReplyAttempt", attempt._id)).take(2);
+      if (ownerReplies.length > 1) return await hold("Conflicting website reply identity", false);
+      const reply = ownerReplies[0];
+      if (reply) {
+        const thread = await ctx.db.get(reply.threadId);
+        const account = thread?.accountId ? await verifiedThreadAccount(ctx, thread) : null;
+        const bookingId = reply.bookingId ?? thread?.bookingId;
+        const automatic = reply.chatSender === "bot" && !reply.humanRequested && reply.providerId?.startsWith("out:email-auto:");
+        if (!thread || thread.quarantineReason || reply.quarantineReason || reply.direction !== "out" || (reply.chatSender !== "owner" && !automatic) ||
+            existing.some(row => row._id !== reply._id) || args.sender.trim().toLowerCase() !== OWNER_EMAIL ||
+            !/^[A-Za-z0-9_-]{1,255}$/.test(args.gmailId) ||
+            (args.providerThreadId !== undefined && !/^[A-Za-z0-9_-]{1,255}$/.test(args.providerThreadId)) ||
+            thread.email.trim().toLowerCase() !== recipient || reply.recipient.trim().toLowerCase() !== recipient ||
+            (thread.accountId && !account) || (thread.bookingId && reply.bookingId && thread.bookingId !== reply.bookingId) ||
+            (bookingId && !await verifiedEmailBookingId(ctx, thread, bookingId, account)) ||
+            !["processing", "uncertain", "sent"].includes(reply.state) ||
+            !["dispatching", "uncertain", "accepted"].includes(attempt.state) || attempt.messageId !== args.rfcId ||
+            !attempt.ownerReplyContentDigest || attempt.ownerReplyContentDigest !== args.contentDigest ||
+            attempt.credentialConnectionId !== connection._id || attempt.credentialGeneration !== (connection.credentialGeneration ?? 0) ||
+            args.at < attempt.createdAt - 300_000 || (attempt.providerMessageId && attempt.providerMessageId !== args.gmailId) ||
+            (reply.messageId && reply.messageId !== args.rfcId) || (reply.gmailMessageId && reply.gmailMessageId !== args.gmailId) ||
+            (reply.transport && reply.transport !== "gmail") ||
+            (reply.inReplyTo && !args.references.includes(reply.inReplyTo)) ||
+            (reply.providerThreadId && reply.providerThreadId !== args.providerThreadId) ||
+            (attempt.providerThreadId && attempt.providerThreadId !== args.providerThreadId)) {
+          return await hold("Website reply evidence needs review", false);
+        }
+        const receipt = { threadId: thread._id, outboundId: reply._id, text: reply.text, transport: "gmail" as const,
+          messageId: args.rfcId, gmailThreadId: args.providerThreadId };
+        if (automatic) {
+          const inboundProviderId = reply.replyToProviderId;
+          const inboundRows = inboundProviderId
+            ? await ctx.db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", inboundProviderId)).take(2)
+            : [];
+          const inbound = inboundRows.length === 1 ? inboundRows[0] : null;
+          if (!inbound || inbound.direction !== "in" || inbound.threadId !== thread._id || inbound.quarantineReason ||
+              reply.providerId !== `out:email-auto:${inbound.providerId}` || inbound.sender.trim().toLowerCase() !== recipient ||
+              (inbound.messageId && !args.references.includes(inbound.messageId)) ||
+              (inbound.providerThreadId && inbound.messageId && inbound.providerThreadId !== args.providerThreadId) ||
+              (inbound.bookingId && bookingId !== inbound.bookingId) ||
+              (reply.state !== "sent" && !["processing", "uncertain"].includes(inbound.state)) ||
+              (inbound.providerId?.startsWith("gmail:") && !reply.automaticReplyClaimToken)) {
+            return await hold("Automatic reply evidence needs review", false);
+          }
+          await persistAutomaticReply(ctx, { ...receipt, inboundId: inbound._id, humanRequested: false,
+            claimToken: reply.automaticReplyClaimToken, resolvedInquiry: reply.automaticReplyResolvedInquiry });
+        } else {
+          await persistOwnerReply(ctx, { ...receipt, inReplyTo: reply.inReplyTo, references: reply.references ?? [] });
+        }
+        await ctx.db.patch(reply._id, { gmailMessageId: args.gmailId, messageId: args.rfcId, transport: "gmail", error: undefined,
+          ...(args.providerThreadId ? { providerThreadId: args.providerThreadId } : {}) });
+        await ctx.db.patch(attempt._id, { state: "accepted", providerMessageId: args.gmailId,
+          ...(args.providerThreadId ? { providerThreadId: args.providerThreadId } : {}), updatedAt: Date.now() });
+        await finish();
+        return { state: "duplicate" as const };
+      }
+    }
+    if (attempt?.privacyClass === "account_security") {
+      const verifiedAlias = isBusinessGmailAccountEmail(connection.email) && connection.senderAliasEmail === BUSINESS_GMAIL_ADDRESS &&
+        Number.isSafeInteger(connection.senderAliasVerifiedAt) && connection.senderAliasVerifiedAt! > 0 && connection.senderAliasVerifiedAt! <= Date.now();
+      const validReceipt = !existing.length && verifiedAlias && args.sender.trim().toLowerCase() === BUSINESS_GMAIL_ADDRESS &&
+        attempt.messageId === args.rfcId && attempt.credentialConnectionId === connection._id &&
+        attempt.credentialGeneration === (connection.credentialGeneration ?? 0) &&
+        ["dispatching", "uncertain"].includes(attempt.state) && args.at >= attempt.createdAt - 300_000 &&
+        (!attempt.providerMessageId || attempt.providerMessageId === args.gmailId) &&
+        (!attempt.providerThreadId || attempt.providerThreadId === args.providerThreadId) &&
+        /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailId) &&
+        (args.providerThreadId === undefined || /^[A-Za-z0-9_-]{1,255}$/.test(args.providerThreadId));
+      if (validReceipt && !attempt.verificationDeliveryId) {
+        const [codes, links] = await Promise.all([
+          ctx.db.query("account_codes").withIndex("by_gmail_attempt", q => q.eq("gmailAttemptKey", attemptKey)).take(2),
+          ctx.db.query("account_access_links").withIndex("by_gmail_attempt", q => q.eq("gmailAttemptKey", attemptKey)).take(2),
+        ]);
+        const code = codes.length === 1 && links.length === 0 ? codes[0] : null;
+        const link = links.length === 1 && codes.length === 0 ? links[0] : null;
+        const knownCode = !attempt.signInLinkId && code?.deliveryTransport === "gmail" &&
+          code.email.trim().toLowerCase() === recipient && args.at >= code._creationTime - 300_000;
+        const knownSignIn = link && attempt.signInLinkId === link._id && link.signInOutbox?.transport === "gmail" &&
+          link.signInOutbox.recipientEmail === recipient && args.at >= link.createdAt - 300_000 && args.at <= link.expiresAt + 300_000;
+        if (knownCode || knownSignIn) {
+          await ctx.db.patch(attempt._id, { state: "accepted", providerMessageId: args.gmailId,
+            ...(args.providerThreadId ? { providerThreadId: args.providerThreadId } : {}), updatedAt: Date.now() });
+        }
+      }
+      // Private account mail never enters the inbox or renter conversation.
+      await finish();
+      return { state: "ignored" as const };
+    }
     if (existing.length) {
       if (existing.length !== 1 || existing[0].quarantineReason || existing[0].direction !== "out" || existing[0].state !== "sent" || !isBusinessSender(existing[0].sender) || existing[0].recipient.trim().toLowerCase() !== recipient || existing[0].text.trim() !== args.text.trim() || (existing[0].messageId && existing[0].messageId !== args.rfcId) || (existing[0].gmailMessageId && existing[0].gmailMessageId !== args.gmailId) || (existing[0].providerId?.startsWith("gmail:") && existing[0].providerId !== `gmail:${args.gmailId}`)) return await hold("Conflicting outbound message identity", false);
       const existingThread = await ctx.db.get(existing[0].threadId);
@@ -202,25 +315,6 @@ export const reconcileGmailSent = internalMutation({
       if (existingAccount && existing[0].providerId === `gmail:${args.gmailId}`) await mirrorVerifiedSentMessage(ctx, existingThread, existingAccount, existingBooking, existing[0]);
       await finish();
       return { state: "duplicate" as const };
-    }
-    const attemptKey = args.rfcId.match(/^<rental-([a-f0-9]{64})@dbcinemarentals\.com>$/i)?.[1]?.toLowerCase();
-    const attempt = attemptKey ? await ctx.db.query("gmail_send_attempts").withIndex("by_key", q => q.eq("keyDigest", attemptKey)).first() : null;
-    if (attempt?.privacyClass === "account_security") {
-      const codes = await ctx.db.query("account_codes").withIndex("by_gmail_attempt", q => q.eq("gmailAttemptKey", attemptKey)).take(2);
-      const code = codes.length === 1 ? codes[0] : null;
-      if (code?.deliveryTransport === "gmail" && code.email.trim().toLowerCase() === recipient && args.sender.trim().toLowerCase() === args.mailbox.trim().toLowerCase() &&
-          ["dispatching", "uncertain"].includes(attempt.state) && args.at >= code._creationTime - 300_000 && args.at <= Date.now() + 300_000 &&
-          (!attempt.providerMessageId || attempt.providerMessageId === args.gmailId)) {
-        await ctx.db.patch(attempt._id, { state: "accepted", providerMessageId: args.gmailId, ...(args.providerThreadId ? { providerThreadId: args.providerThreadId } : {}), updatedAt: Date.now() });
-      }
-      const accessLinks = await ctx.db.query("account_access_links").withIndex("by_gmail_attempt", q => q.eq("gmailAttemptKey", attemptKey)).take(2);
-      const accessLink = accessLinks.length === 1 ? accessLinks[0] : null;
-      if (!code && accessLink?.signInOutbox?.transport === "gmail" && accessLink.signInOutbox.recipientEmail === recipient && args.sender.trim().toLowerCase() === args.mailbox.trim().toLowerCase() &&
-          ["dispatching", "uncertain"].includes(attempt.state) && args.at >= accessLink.createdAt - 300_000 && args.at <= accessLink.expiresAt + 300_000 &&
-          (!attempt.providerMessageId || attempt.providerMessageId === args.gmailId)) {
-        await ctx.db.patch(attempt._id, { state: "accepted", providerMessageId: args.gmailId, ...(args.providerThreadId ? { providerThreadId: args.providerThreadId } : {}), updatedAt: Date.now() });
-      }
-      await finish(); return { state: "ignored" as const };
     }
     if (attempt) return await hold("A website send needs reconciliation", false);
     const parents: any[] = [];
@@ -242,7 +336,7 @@ export const reconcileGmailSent = internalMutation({
     const requestedBookingId = thread.bookingId ?? parentBookingIds[0];
     const bookingId = requestedBookingId ? await verifiedEmailBookingId(ctx, thread, requestedBookingId, account) : null;
     if (requestedBookingId && !bookingId) return await hold("Booking ownership needs review", false);
-    const messageId = await ctx.db.insert("email_messages", { threadId: thread._id, ...(bookingId ? { bookingId } : {}), direction: "out", chatSender: "owner", sender: args.sender, recipient, subject: args.subject.slice(0, 500), text: args.text, at: args.at, providerId: `gmail:${args.gmailId}`, ...(args.providerThreadId ? { providerThreadId: args.providerThreadId } : {}), messageId: args.rfcId, references: args.references.slice(-20), state: "sent", humanRequested: false });
+    const messageId = await ctx.db.insert("email_messages", { threadId: thread._id, ...(bookingId ? { bookingId } : {}), direction: "out", chatSender: "owner", sender: args.sender, recipient, subject: args.subject.slice(0, 500), text: args.text, at: args.at, providerId: `gmail:${args.gmailId}`, transport: "gmail", ...(args.providerThreadId ? { providerThreadId: args.providerThreadId } : {}), messageId: args.rfcId, references: args.references.slice(-20), state: "sent", humanRequested: false });
     if (account) await mirrorVerifiedSentMessage(ctx, thread, account, bookingId, await ctx.db.get(messageId), staged.historical === false);
     if (args.at > thread.lastAt) await ctx.db.patch(thread._id, { updatedAt: Date.now(), lastAt: args.at, lastDirection: "out", lastText: args.text.slice(0, 280) });
     await finish();
@@ -270,7 +364,6 @@ async function upsertBackfilledChatThread(ctx: any, accountId: any, bookingId: a
   const threadBookingId = bookingId ?? undefined;
   const chatThread = await rentalThread(ctx, accountId, threadBookingId);
   let threadId = chatThread?._id;
-  let caseArchivedAt = chatThread?.caseArchivedAt;
   if (!chatThread) {
     threadId = await ctx.db.insert("chat_threads", {
       accountId,
@@ -290,14 +383,9 @@ async function upsertBackfilledChatThread(ctx: any, accountId: any, bookingId: a
       ...(chatThread.closedAt !== undefined && message.at > chatThread.closedAt ? reopenThreadAttachmentRetention(chatThread, Date.now()) : {}),
     });
   }
-  if (threadBookingId && threadId && caseArchivedAt === undefined) {
-    const cases = await ctx.db.query("rental_damage_cases")
-      .withIndex("by_booking", (q: any) => q.eq("bookingId", threadBookingId))
-      .collect();
-    for (const caseRecord of cases) {
-      const archive = await archiveCaseConversation(ctx, caseRecord);
-      caseArchivedAt = caseArchivedAt === undefined ? archive?.archivedAt : Math.min(caseArchivedAt, archive?.archivedAt ?? caseArchivedAt);
-    }
+  if (threadBookingId && threadId) {
+    const currentThread = await ctx.db.get(threadId);
+    if (currentThread) await bindPendingCaseArchives(ctx, currentThread);
   }
 }
 
@@ -339,10 +427,18 @@ function isOwnerReplyId(replyId: string) {
 }
 
 export function gafferReplyAddress(replyKey: string, configuredAddress = process.env.INBOUND_REPLY_ADDRESS) {
-  const address = configuredAddress?.trim().toLowerCase();
-  if (!/^[a-f0-9]{24}$/i.test(replyKey) || !address || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) return null;
-  const domain = address.slice(address.lastIndexOf("@") + 1);
-  return `gaffer+${replyKey.toLowerCase()}@${domain}`;
+  const domain = rentalReplyDomain(configuredAddress);
+  return domain && /^[a-f0-9]{24}$/i.test(replyKey) ? `gaffer+${replyKey.toLowerCase()}@${domain}` : null;
+}
+
+async function uniqueVerifiedRentalEmailThread(ctx: MutationCtx, bookingId: Id<"bookings">, accountId: Id<"accounts">, recipient: string) {
+  const rows = await ctx.db.query("email_threads")
+    .withIndex("by_account_booking_updated", query => query.eq("accountId", accountId).eq("bookingId", bookingId))
+    .take(21);
+  if (rows.length === 21) return null;
+  const eligible = rows.filter(row => row.email === recipient && row.verifiedRenterEmail === recipient &&
+    !row.quarantineReason && gafferReplyAddress(row.replyKey ?? ""));
+  return eligible.length === 1 ? eligible[0] : null;
 }
 
 export const prepareRentalEmailThread = internalMutation({
@@ -390,10 +486,14 @@ export const prepareRentalEmailThread = internalMutation({
       if (existing.state === "processing" && (existing.leaseUntil ?? 0) > now) {
         return { ok: true as const, tracked: true as const, busy: true as const, replyTo: gafferReplyAddress(thread.replyKey)! };
       }
+      const rebuiltVerificationNotice = existing.error === "Waiting for the current verification result" &&
+        ["paid_verification", "verification_reminder"].includes(delivery.kind);
+      const subject = args.subject.trim().slice(0, 500) || "Rental email";
       await ctx.db.patch(existing._id, {
         state: "processing",
         leaseUntil: delivery.dueAt,
         error: undefined,
+        ...(rebuiltVerificationNotice ? { subject, text: args.text.trim().slice(0, 12_000) || subject } : {}),
       });
       return { ok: true as const, tracked: true as const, replyTo: gafferReplyAddress(thread.replyKey)! };
     }
@@ -463,11 +563,12 @@ export const finishRentalEmailThread = internalMutation({
     if (outbound.state === "sent") return true;
     const now = Date.now();
     const previousText = outbound.text;
+    const deliveryFields = await providerDeliveryFields(ctx, outbound, args.resendEmailId);
     await ctx.db.patch(outbound._id, {
       state: args.result === "suppressed" ? "failed" : args.result,
       ...(args.result === "suppressed" ? { subject: "Rental email not sent", text: "This email was not sent because the rental is no longer eligible." } : {}),
       ...(args.result === "sent" ? { at: now } : {}),
-      resendEmailId: args.resendEmailId,
+      ...deliveryFields,
       ...(args.gmailMessageId ? { gmailMessageId:args.gmailMessageId } : {}),
       ...(args.gmailThreadId ? { providerThreadId:args.gmailThreadId } : {}),
       ...(args.gmailRfcMessageId ? { messageId:args.gmailRfcMessageId } : {}),
@@ -488,6 +589,7 @@ export const prepareReturnStatementEmail = internalMutation({
   args: {
     bookingId: v.id("bookings"),
     generation: v.number(),
+    statementSnapshot: v.string(),
     recipientEmail: v.string(),
     subject: v.string(),
     text: v.string(),
@@ -496,6 +598,14 @@ export const prepareReturnStatementEmail = internalMutation({
     const booking = await ctx.db.get(args.bookingId);
     if (!booking || booking.status !== "returned" || booking.returnStatementEmailStatus !== "sending" || booking.returnStatementEmailGeneration !== args.generation || !booking.returnStatement) {
       return { ok: false as const };
+    }
+    if (suppressUncollectedReturnStatement(booking, booking.returnStatement)) {
+      if (booking.returnStatementEmailAmbiguous !== true) await ctx.db.patch(booking._id, { returnStatementEmailStatus: "suppressed" });
+      return { ok: false as const };
+    }
+    // The financial statement can change in place while the worker renders its PDF.
+    if ((await returnStatementDeliverySnapshot(ctx, booking))?.snapshot !== args.statementSnapshot) {
+      return { ok: false as const, statementChanged: true as const };
     }
     const account = await accountForRental(ctx, booking);
     const currentRecipient = account?.email ?? (booking.accountId ? null : booking.guestEmail);
@@ -538,14 +648,16 @@ export const prepareReturnStatementEmail = internalMutation({
       return { ok: true as const, state: "claimed" as const, deliveryKey, replyTo,transport:existing.transport??"resend" };
     }
 
-    const replyKey = makeReplyKey();
-    const replyTo = gafferReplyAddress(replyKey);
-    if (!replyTo) throw new Error("Gaffer email reply route is not configured");
     const linkedAccount = account && account.email.trim().toLowerCase() === recipient &&
       await rentalOwnedByAccount(ctx, booking, account) && hasVerifiedRentalEmail(account) ? account : null;
+    const prior = linkedAccount ? await uniqueVerifiedRentalEmailThread(ctx, booking._id, linkedAccount._id, recipient) : null;
+    const replyKey = prior?.replyKey ?? makeReplyKey();
+    const replyTo = gafferReplyAddress(replyKey);
+    if (!replyTo) throw new Error("Gaffer email reply route is not configured");
     const subject = args.subject.trim().slice(0, 500) || "Rental return statement";
     const text = args.text.trim().slice(0, 12_000) || subject;
-    const threadId = await ctx.db.insert("email_threads", {
+    const transport=await selectedChatReplyTransport(ctx);
+    const threadId = prior?._id ?? await ctx.db.insert("email_threads", {
       email: recipient,
       name: linkedAccount?.name ?? booking.guestName ?? undefined,
       subject,
@@ -571,12 +683,35 @@ export const prepareReturnStatementEmail = internalMutation({
       text,
       at: now,
       providerId: deliveryKey,
-      transport:process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail":"resend",
+      transport,
       state: "processing",
       leaseUntil: now + LEASE_MS,
       humanRequested: false,
     });
-    return { ok: true as const, state: "claimed" as const, deliveryKey, replyTo,transport:process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail" as const:"resend" as const };
+    return { ok: true as const, state: "claimed" as const, deliveryKey, replyTo,transport };
+  },
+});
+
+export const returnStatementDispatchCurrent = internalQuery({
+  args: { bookingId: v.id("bookings"), generation: v.number(), statementSnapshot: v.string(), recipientEmail: v.string(), replyTo: v.string() },
+  handler: async (ctx, args) => {
+    const booking = await ctx.db.get(args.bookingId);
+    if (!booking?.returnStatement || booking.status !== "returned" ||
+        booking.returnStatementEmailStatus !== "sending" || booking.returnStatementEmailGeneration !== args.generation ||
+        suppressUncollectedReturnStatement(booking, booking.returnStatement)) return false;
+    const outbound = await ctx.db.query("email_messages")
+      .withIndex("by_provider", q => q.eq("providerId", `return-statement:${booking._id}`)).first();
+    const recipient = args.recipientEmail.trim().toLowerCase();
+    if (!outbound || outbound.bookingId !== booking._id || outbound.direction !== "out" ||
+        outbound.state !== "processing" || (outbound.leaseUntil ?? 0) <= Date.now() ||
+        outbound.recipient !== recipient || booking.returnStatement.customerEmail?.trim().toLowerCase() !== recipient) return false;
+    const [thread, account, snapshot] = await Promise.all([
+      ctx.db.get(outbound.threadId), accountForRental(ctx, booking), returnStatementDeliverySnapshot(ctx, booking),
+    ]);
+    const currentRecipient = account?.email ?? (booking.accountId ? null : booking.guestEmail);
+    return !!thread && !thread.quarantineReason && thread.bookingId === booking._id &&
+      thread.email === recipient && !!thread.replyKey && gafferReplyAddress(thread.replyKey) === args.replyTo &&
+      currentRecipient?.trim().toLowerCase() === recipient && snapshot?.snapshot === args.statementSnapshot;
   },
 });
 
@@ -585,6 +720,7 @@ export const finishReturnStatementEmail = internalMutation({
     bookingId: v.id("bookings"),
     generation: v.number(),
     result: v.union(v.literal("sent"), v.literal("failed"), v.literal("uncertain")),
+    preflightStopped: v.optional(v.boolean()),
     resendEmailId: v.optional(v.string()),
     gmailMessageId:v.optional(v.string()),gmailThreadId:v.optional(v.string()),gmailRfcMessageId:v.optional(v.string()),
   },
@@ -599,26 +735,39 @@ export const finishReturnStatementEmail = internalMutation({
     if (outbound.state === "sent") return true;
     if (outbound.state !== "processing") return false;
     const thread = await ctx.db.get(outbound.threadId);
-    if (!thread || thread.bookingId !== args.bookingId || thread.email.trim().toLowerCase() !== outbound.recipient?.trim().toLowerCase()) return false;
+    const threadMatches = !!thread && thread.bookingId === args.bookingId &&
+      thread.email.trim().toLowerCase() === outbound.recipient?.trim().toLowerCase();
+    if (!threadMatches && !(args.preflightStopped && args.result === "failed")) return false;
     const now = Date.now();
+    const stillUncertain = args.preflightStopped === true && booking.returnStatementEmailAmbiguous === true;
+    const advancePreview = args.result === "sent" && !!thread && await transactionalEmailCanAdvancePreview(ctx, thread, outbound);
     const providerFields = args.result === "sent" ? await providerDeliveryFields(ctx, outbound, args.resendEmailId) : {};
     await ctx.db.patch(outbound._id, {
-      state: args.result,
+      state: stillUncertain ? "uncertain" : args.result,
       ...(args.result === "sent" ? { at: now } : {}),
       leaseUntil: undefined,
-      error: args.result === "failed" ? "Transport did not accept email" : undefined,
+      error: args.result === "failed" ? args.preflightStopped ? "Statement or recipient changed before email dispatch" : "Transport did not accept email" : undefined,
       ...providerFields,
       ...(args.gmailMessageId?{gmailMessageId:args.gmailMessageId}:{}),...(args.gmailThreadId?{providerThreadId:args.gmailThreadId}:{}),...(args.gmailRfcMessageId?{messageId:args.gmailRfcMessageId}:{}),
     });
-    await ctx.db.patch(thread._id, {
+    if (threadMatches && thread) await ctx.db.patch(thread._id, {
       updatedAt: now,
-      ...(args.result === "sent" ? { lastAt: now } : {}),
+      ...(advancePreview ? { lastAt: now, lastDirection: "out" as const, lastText: outbound.text.slice(0, 280) } : {}),
     });
     return true;
   },
 });
 
 const RENTAL_CONTEXT_EMAIL_KEY = /^rental-(?:security|late|return|hold|change|invoice):[A-Za-z0-9:_-]{1,180}$/;
+
+async function queueRentalContextEmailReview(ctx: MutationCtx, message: Doc<"email_messages">, bookingId: Id<"bookings">) {
+  const copy = rentalContextEmailUncertainCopy(message.providerId);
+  if (!copy) return;
+  await queueOwnerNotification(ctx, {
+    eventKey: `rental-context-email-review:${message._id}`, kind: "email_failure",
+    bookingId, emailThreadId: message.threadId, ...copy,
+  });
+}
 
 function plainRentalEmailText(value: string) {
   return value
@@ -646,10 +795,127 @@ function plainRentalEmailText(value: string) {
  * created. The reply address is an unguessable, per-thread capability; sender
  * address alone is never used to infer the rental.
  */
+const rescheduleEmailArgs = {
+  bookingId: v.id("bookings"), expectedAccountId: v.optional(v.id("accounts")),
+  rescheduleDates: v.optional(v.string()), rescheduleMessageId: v.optional(v.id("messages")),
+};
+
+async function rentalRescheduleEmailCurrent(ctx: Pick<QueryCtx, "db">, arguments_: {
+  bookingId: Id<"bookings">; expectedAccountId?: Id<"accounts">; rescheduleDates?: string; rescheduleMessageId?: Id<"messages">;
+}) {
+  const { bookingId, expectedAccountId, rescheduleDates, rescheduleMessageId } = arguments_;
+  if (!expectedAccountId || !rescheduleDates || !rescheduleMessageId) return false;
+  const [booking, message, account] = await Promise.all([
+    ctx.db.get(bookingId), ctx.db.get(rescheduleMessageId), ctx.db.get(expectedAccountId),
+  ]);
+  return !!booking && ["confirmed", "active"].includes(booking.status) && !!message &&
+    message.accountId === expectedAccountId && message.meta?.dateFingerprint === rescheduleDates &&
+    !!account && account.blockedAt == null && await rentalOwnedByAccount(ctx, booking, account) &&
+    await rentalDateMessageIsCurrent(ctx, booking, message);
+}
+
+export const beforeRentalRescheduleEmail = internalQuery({
+  args: { ...rescheduleEmailArgs, providerId: v.string(), recipientEmail: v.string() },
+  handler: async (ctx, args) => {
+    if (!await rentalRescheduleEmailCurrent(ctx, args)) return false;
+    const account = args.expectedAccountId ? await ctx.db.get(args.expectedAccountId) : null;
+    const recipient = args.recipientEmail.trim().toLowerCase();
+    if (!account || account.email.trim().toLowerCase() !== recipient ||
+        (await verifiedAccountForEmail(ctx, recipient))?._id !== account._id) return false;
+    const outbound = await ctx.db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", args.providerId)).first();
+    return !!outbound && outbound.direction === "out" && outbound.bookingId === args.bookingId &&
+      outbound.recipient === recipient && outbound.state === "processing" && (outbound.leaseUntil ?? 0) > Date.now();
+  },
+});
+
+const swapAdjustmentEmailArgs = { receiptId: v.id("rental_swap_adjustment_receipts"), claimAt: v.number() };
+const deliveryAdjustmentEmailArgs = { receiptId: v.id("rental_delivery_receipts"), claimAt: v.number(), documentSnapshot: v.string() };
+
+async function rentalExtensionEmailCurrent(ctx: Pick<QueryCtx, "db">, args: {
+  extensionId: Id<"booking_change_requests">; bookingId: Id<"bookings">; expectedAccountId?: Id<"accounts">; extensionInvoiceSnapshot?: string;
+}) {
+  const [booking, extension] = await Promise.all([ctx.db.get(args.bookingId), ctx.db.get(args.extensionId)]);
+  return !!booking && !!extension && !!args.expectedAccountId && extension.accountId === args.expectedAccountId &&
+    args.extensionInvoiceSnapshot === JSON.stringify(extension.supplementalInvoice ?? null) &&
+    await currentExtensionConfirmation(ctx, booking, extension);
+}
+
+export const beforeRentalExtensionEmail = internalQuery({
+  args: { extensionId: v.id("booking_change_requests"), bookingId: v.id("bookings"), expectedAccountId: v.id("accounts"),
+    providerId: v.string(), recipientEmail: v.string(), extensionInvoiceSnapshot: v.string() },
+  handler: async (ctx, args) => {
+    if (args.providerId !== `rental-context:rental-change:extension-${args.extensionId}` || !await rentalExtensionEmailCurrent(ctx, args)) return false;
+    const recipient = args.recipientEmail.trim().toLowerCase();
+    const booking = await ctx.db.get(args.bookingId);
+    if (!booking || (await accountForRental(ctx, booking))?._id !== args.expectedAccountId ||
+        (await verifiedAccountForEmail(ctx, recipient))?._id !== args.expectedAccountId) return false;
+    const outbound = await ctx.db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", args.providerId)).first();
+    return !!outbound && outbound.direction === "out" && outbound.bookingId === args.bookingId &&
+      outbound.recipient === recipient && outbound.state === "processing" && (outbound.leaseUntil ?? 0) > Date.now();
+  },
+});
+
+export const reportExtensionEmailFailure = internalMutation({
+  args: { bookingId: v.id("bookings"), extensionId: v.id("booking_change_requests"), expectedAccountId: v.id("accounts"),
+    extensionInvoiceSnapshot: v.string(), reason: v.union(v.literal("pdf"), v.literal("transport")) },
+  handler: async (ctx, args) => {
+    if (!await rentalExtensionEmailCurrent(ctx, args)) return;
+    const [booking, outbound] = await Promise.all([
+      ctx.db.get(args.bookingId),
+      ctx.db.query("email_messages").withIndex("by_provider", q =>
+        q.eq("providerId", `rental-context:rental-change:extension-${args.extensionId}`)).first(),
+    ]);
+    if (!booking || (await accountForRental(ctx, booking))?._id !== args.expectedAccountId ||
+        (outbound && outbound.state !== "failed")) return;
+    await queueOwnerNotification(ctx, {
+      eventKey: `extension-confirmation-email-failed:${args.extensionId}`, kind: "email_failure",
+      bookingId: args.bookingId, accountId: args.expectedAccountId,
+      title: "Extension email not sent",
+      body: args.reason === "pdf"
+        ? "The extension invoice could not be rendered after three attempts. Check the rental before sending it."
+        : "The extension confirmation could not be emailed after three attempts. Check the rental conversation and email delivery.",
+    });
+  },
+});
+
+export const beforeRentalDeliveryAdjustmentEmail = internalQuery({
+  args: { ...deliveryAdjustmentEmailArgs, bookingId: v.id("bookings"), providerId: v.string(), recipientEmail: v.string() },
+  handler: async (ctx, args) => {
+    if (args.providerId !== `rental-context:rental-invoice:delivery-${args.receiptId}` || !await currentDeliveryAdjustmentEmail(ctx, args)) return false;
+    const outbound = await ctx.db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", args.providerId)).first();
+    return !!outbound && outbound.direction === "out" && outbound.bookingId === args.bookingId &&
+      outbound.recipient === args.recipientEmail.trim().toLowerCase() && outbound.state === "processing" && (outbound.leaseUntil ?? 0) > Date.now();
+  },
+});
+
+export const beforeRentalSwapAdjustmentEmail = internalQuery({
+  args: { ...swapAdjustmentEmailArgs, bookingId: v.id("bookings"), providerId: v.string(), recipientEmail: v.string() },
+  handler: async (ctx, args) => {
+    if (args.providerId !== `rental-context:rental-return:swap-${args.receiptId}` || !await currentSwapAdjustmentEmail(ctx, args)) return false;
+    const recipient = args.recipientEmail.trim().toLowerCase();
+    const receipt = await ctx.db.get(args.receiptId);
+    if (!receipt || (await verifiedAccountForEmail(ctx, recipient))?._id !== receipt.accountId) return false;
+    const outbound = await ctx.db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", args.providerId)).first();
+    return !!outbound && outbound.direction === "out" && outbound.bookingId === args.bookingId &&
+      outbound.recipient === recipient && outbound.state === "processing" && (outbound.leaseUntil ?? 0) > Date.now();
+  },
+});
+
 export const prepareRentalContextEmail = internalMutation({
   args: {
-    bookingId: v.id("bookings"),
-    expectedAccountId: v.optional(v.id("accounts")),
+    ...rescheduleEmailArgs,
+    refundNotice: v.optional(v.object({
+      refundId: v.id("rental_refunds"),
+      status: v.union(v.literal("pending"), v.literal("succeeded"), v.literal("failed")),
+    })),
+    activeExchangeAdjustment: v.optional(v.object({
+      receiptId: v.id("active_exchange_adjustment_receipts"),
+      claimAt: v.number(),
+    })),
+    swapAdjustment: v.optional(v.object(swapAdjustmentEmailArgs)),
+    deliveryAdjustment: v.optional(v.object(deliveryAdjustmentEmailArgs)),
+    extensionId: v.optional(v.id("booking_change_requests")),
+    extensionInvoiceSnapshot: v.optional(v.string()),
     deliveryKey: v.string(),
     recipientEmail: v.string(),
     subject: v.string(),
@@ -658,8 +924,34 @@ export const prepareRentalContextEmail = internalMutation({
   handler: async (ctx, args) => {
     const booking = await ctx.db.get(args.bookingId);
     if (!booking || !RENTAL_CONTEXT_EMAIL_KEY.test(args.deliveryKey)) return { ok: false as const };
+    if ((args.rescheduleDates !== undefined || args.rescheduleMessageId !== undefined) &&
+        !await rentalRescheduleEmailCurrent(ctx, args)) return { ok: false as const };
+    if (args.swapAdjustment && (args.deliveryKey !== `rental-return:swap-${args.swapAdjustment.receiptId}` ||
+        !await currentSwapAdjustmentEmail(ctx, { ...args.swapAdjustment, bookingId: args.bookingId, recipientEmail: args.recipientEmail }))) return { ok: false as const };
+    if (args.deliveryAdjustment && (args.deliveryKey !== `rental-invoice:delivery-${args.deliveryAdjustment.receiptId}` ||
+        !await currentDeliveryAdjustmentEmail(ctx, { ...args.deliveryAdjustment, bookingId: args.bookingId, recipientEmail: args.recipientEmail }))) return { ok: false as const };
+    if (args.extensionId && (args.deliveryKey !== `rental-change:extension-${args.extensionId}` ||
+        !await rentalExtensionEmailCurrent(ctx, { ...args, extensionId: args.extensionId }))) return { ok: false as const };
     const recipient = args.recipientEmail.trim().toLowerCase();
     const rentalAccount = await accountForRental(ctx, booking);
+    if (args.activeExchangeAdjustment) {
+      const { receiptId, claimAt } = args.activeExchangeAdjustment;
+      const receipt = await ctx.db.get(receiptId);
+      if (args.deliveryKey !== `rental-invoice:active-exchange-${receiptId}` || !receipt ||
+        receipt.bookingId !== booking._id || receipt.accountId !== rentalAccount?._id ||
+        receipt.emailState !== "pending" || receipt.lastAttemptAt !== claimAt ||
+        claimAt < Date.now() - 300000) return { ok: false as const };
+      const verifiedEmail = await activeExchangeEmailRecipient(ctx, receipt);
+      if (verifiedEmail?.trim().toLowerCase() !== recipient) return { ok: false as const };
+    }
+    if (args.refundNotice) {
+      const refund = await ctx.db.get(args.refundNotice.refundId);
+      if (!refund || refund.bookingId !== booking._id || refund.status !== args.refundNotice.status ||
+        refund.refundAmbiguity || refund.refundStatusConflict ||
+        (refund.expectedAccountId && refund.expectedAccountId !== rentalAccount?._id) ||
+        (refund.expectedRecipientEmail !== undefined && refund.expectedRecipientEmail !== recipient))
+        return { ok: false as const };
+    }
     const verifiedAccount = await verifiedAccountForEmail(ctx, recipient);
     if (!rentalAccount || !verifiedAccount || verifiedAccount._id !== rentalAccount._id ||
       (args.expectedAccountId !== undefined && rentalAccount._id !== args.expectedAccountId) ||
@@ -684,9 +976,11 @@ export const prepareRentalContextEmail = internalMutation({
     const now = Date.now();
     if (existing) {
       const thread = await ctx.db.get(existing.threadId);
+      const deliveryWasSuppressed = !!args.deliveryAdjustment && existing.state === "failed" &&
+        existing.error === "The delivery receipt changed before sending. Email not sent.";
       if (!thread || existing.direction !== "out" || existing.bookingId !== booking._id ||
         thread.bookingId !== booking._id || existing.recipient?.trim().toLowerCase() !== recipient ||
-        thread.email.trim().toLowerCase() !== recipient || existing.subject !== subject || existing.text !== text ||
+        thread.email.trim().toLowerCase() !== recipient || !deliveryWasSuppressed && (existing.subject !== subject || existing.text !== text) ||
         !thread.replyKey) throw new Error("Rental transactional email key does not match its original booking message");
       const replyTo = gafferReplyAddress(thread.replyKey);
       if (!replyTo) throw new Error("Gaffer email reply route is not configured");
@@ -696,18 +990,21 @@ export const prepareRentalContextEmail = internalMutation({
         return { ok: true as const, state: "busy" as const, providerId, replyTo };
       if (existing.state !== "failed") {
         await ctx.db.patch(existing._id, { state: "uncertain", leaseUntil: undefined, error: "Email delivery was interrupted and its outcome is unknown. Check delivery before retrying." });
-        await queueOwnerNotification(ctx, { eventKey: `rental-context-email-review:${existing._id}`, kind: "email_failure", bookingId: booking._id, emailThreadId: thread._id, title: "Rental email needs checking", body: "Delivery could not be confirmed. Check the email conversation before sending again." });
+        await queueRentalContextEmailReview(ctx, existing, booking._id);
         return { ok: true as const, state: "uncertain" as const, providerId, replyTo };
       }
-      await ctx.db.patch(existing._id, { state: "processing", transport:existing.transport??"resend", leaseUntil: now + LEASE_MS, error: undefined });
+      await ctx.db.patch(existing._id, { state: "processing", transport:existing.transport??"resend", leaseUntil: now + LEASE_MS, error: undefined,
+        ...(deliveryWasSuppressed ? { subject, text } : {}) });
       return { ok: true as const, state: "claimed" as const, providerId, replyTo,transport:existing.transport??"resend" };
     }
 
     const linkedAccount = verifiedAccount;
-    const replyKey = makeReplyKey();
+    const prior = await uniqueVerifiedRentalEmailThread(ctx, booking._id, linkedAccount._id, recipient);
+    const replyKey = prior?.replyKey ?? makeReplyKey();
     const replyTo = gafferReplyAddress(replyKey);
     if (!replyTo) throw new Error("Gaffer email reply route is not configured");
-    const threadId = await ctx.db.insert("email_threads", {
+    const transport=await selectedChatReplyTransport(ctx);
+    const threadId = prior?._id ?? await ctx.db.insert("email_threads", {
       email: recipient,
       name: linkedAccount?.name ?? booking.guestName ?? undefined,
       subject,
@@ -733,12 +1030,12 @@ export const prepareRentalContextEmail = internalMutation({
       text,
       at: now,
       providerId,
-      transport:process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail":"resend",
+      transport,
       state: "processing",
       leaseUntil: now + LEASE_MS,
       humanRequested: false,
     });
-    return { ok: true as const, state: "claimed" as const, providerId, replyTo,transport:process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail" as const:"resend" as const };
+    return { ok: true as const, state: "claimed" as const, providerId, replyTo,transport };
   },
 });
 
@@ -746,7 +1043,7 @@ export const finishRentalContextEmail = internalMutation({
   args: {
     bookingId: v.id("bookings"),
     providerId: v.string(),
-    result: v.union(v.literal("sent"), v.literal("failed"), v.literal("uncertain")),
+    result: v.union(v.literal("sent"), v.literal("failed"), v.literal("uncertain"), v.literal("suppressed")),
     resendEmailId: v.optional(v.string()),
     gmailMessageId:v.optional(v.string()),gmailThreadId:v.optional(v.string()),gmailRfcMessageId:v.optional(v.string()),
   },
@@ -762,22 +1059,33 @@ export const finishRentalContextEmail = internalMutation({
     if (outbound.state === "sent") return true;
     if (outbound.state !== "processing") return false;
     const now = Date.now();
+    const advancePreview = args.result === "sent" && await transactionalEmailCanAdvancePreview(ctx, thread, outbound);
     const providerFields = args.result === "sent"
       ? await providerDeliveryFields(ctx, outbound, args.resendEmailId)
       : {};
     await ctx.db.patch(outbound._id, {
-      state: args.result,
+      state: args.result === "suppressed" ? "failed" : args.result,
       ...(args.result === "sent" ? { at: now } : {}),
       leaseUntil: undefined,
       ...(args.result === "failed" ? { error: "Transport did not accept email" } : {}),
+      ...(args.result === "suppressed" ? { error: args.providerId.startsWith("rental-context:rental-return:swap-")
+        ? "The equipment change could not be confirmed before sending. Email not sent."
+        : args.providerId.startsWith("rental-context:rental-invoice:delivery-")
+        ? "The delivery receipt changed before sending. Email not sent."
+        : args.providerId.startsWith("rental-context:rental-change:extension-")
+        ? "The extension could not be confirmed before sending. Email not sent."
+        : args.providerId.startsWith("rental-context:rental-return:deposit-refund-")
+        ? "The security refund changed before sending. Email not sent."
+        : "The rental dates changed before this email was sent." } : {}),
       ...(args.result === "uncertain" ? { error: "The provider may have accepted this email; check this booking thread before retrying." } : {}),
       ...providerFields,
       ...(args.gmailMessageId?{gmailMessageId:args.gmailMessageId}:{}),...(args.gmailThreadId?{providerThreadId:args.gmailThreadId}:{}),...(args.gmailRfcMessageId?{messageId:args.gmailRfcMessageId}:{}),
     });
     await ctx.db.patch(thread._id, {
       updatedAt: now,
-      ...(args.result === "sent" ? { lastAt: now } : {}),
+      ...(advancePreview ? { lastAt: now, lastDirection: "out" as const, lastText: outbound.text.slice(0, 280) } : {}),
     });
+    if (args.result === "uncertain") await queueRentalContextEmailReview(ctx, outbound, args.bookingId);
     return true;
   },
 });
@@ -788,24 +1096,26 @@ function assertInboundSecret(secret: string) {
 }
 
 function configuredBusinessSender() {
-  const from = process.env.RESEND_FROM?.trim();
-  if (!from) return null;
-  const email = from.match(/<([^>]+)>/)?.[1]?.trim() ?? from;
-  return isBusinessSender(email) ? email.toLowerCase() : null;
+  return canonicalBusinessFrom(process.env.RESEND_FROM) ? BUSINESS_CONTACT_EMAIL.toLowerCase() : null;
 }
 
-export function businessEmailReadiness(mailbox?: { email?: string; encryptedRefreshToken?: string; disconnectGeneration?: number } | null) {
-  if (process.env.GMAIL_CHAT_REPLY_ENABLED === "true") {
-    const validKey = (key?: string) => {
-      try { return !!key && atob(key).length === 32; } catch { return false; }
-    };
-    if (process.env.GMAIL_OUTBOUND_ENABLED !== "true" || !process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() ||
-        !process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() || !validKey(process.env.GMAIL_TOKEN_ENCRYPTION_KEY) ||
-        !validKey(process.env.GMAIL_DELIVERY_FINGERPRINT_KEY) || mailbox?.email !== BUSINESS_GMAIL_ADDRESS ||
-        !mailbox.encryptedRefreshToken || mailbox.disconnectGeneration !== undefined) return "missing_business_sender" as const;
-  } else if (!process.env.RESEND_API_KEY?.trim() || !configuredBusinessSender()) {
-    return "missing_business_sender" as const;
+type OutboundMailbox = { email?: string; encryptedRefreshToken?: string; disconnectGeneration?: number; senderAliasEmail?: string; senderAliasVerifiedAt?: number };
+
+function configuredOutboundRoute(mailbox?: OutboundMailbox | null) {
+  if (process.env.GMAIL_CHAT_REPLY_ENABLED === "true" && canUseGmailTransactional(mailbox)) {
+    return { address: BUSINESS_GMAIL_ADDRESS, transport: "gmail" as const };
   }
+  const address = process.env.RESEND_API_KEY?.trim() ? configuredBusinessSender() : null;
+  return address ? { address, transport: "resend" as const } : null;
+}
+
+async function selectedChatReplyTransport(ctx:any):Promise<"gmail"|"resend">{
+  if(process.env.GMAIL_CHAT_REPLY_ENABLED!=="true")return "resend";
+  return canUseGmailTransactional(await ctx.db.query("gmail_connections").first())?"gmail":"resend";
+}
+
+export function businessEmailReadiness(mailbox?: OutboundMailbox | null) {
+  if (!configuredOutboundRoute(mailbox)) return "missing_business_sender" as const;
   if (!gafferReplyAddress("a".repeat(24))) return "missing_reply_route" as const;
   return "ready" as const;
 }
@@ -862,7 +1172,8 @@ async function emailHistoryHandoverReady(ctx: any, thread: any, bookingId: any) 
     !email || thread.email.trim().toLowerCase() !== email || thread.verifiedRenterEmail.trim().toLowerCase() !== email
   ) return false;
   const booking = await ctx.db.get(bookingId);
-  return await rentalOwnedByAccount(ctx, booking, account) && await renterRentalActionReadyWithSource(ctx,booking);
+  return await rentalOwnedByAccount(ctx, booking, account) && await renterRentalActionReadyWithSource(ctx,booking) &&
+    !laterPickupBlocked(await laterPickupProjection(ctx, booking));
 }
 
 async function historyFor(ctx: any, thread: any, bookingId?: any, allowHandoverDetails = false, throughMessage?: any) {
@@ -877,14 +1188,20 @@ async function historyFor(ctx: any, thread: any, bookingId?: any, allowHandoverD
     .withIndex("by_thread_at", historyIndex)
     .order("desc")
     .take(101);
-  const oldestRows = await ctx.db.query("email_messages")
-    .withIndex("by_thread_at", historyIndex)
-    .order("asc")
-    .take(50);
+  const storedInbound = await ctx.db.query("email_messages")
+    .withIndex("by_thread_direction_at", (q: any) => {
+      const indexed = q.eq("threadId", threadId).eq("direction", "in");
+      return throughMessage && throughMessage.providerReceivedAt === undefined && typeof throughMessage.at === "number"
+        ? indexed.lte("at", throughMessage.at)
+        : indexed;
+    }).order("asc").take(50);
+  const providerInbound = await ctx.db.query("email_messages")
+    .withIndex("by_thread_inbound_source", (q: any) => q.eq("threadId", threadId).eq("direction", "in").gt("providerReceivedAt", 0))
+    .order("asc").take(50);
   const isUsableHistoryRow = (row: any) =>
     typeof row.text === "string" && !row.quarantineReason && (row.direction === "in" || row.state === "sent") &&
     (!throughMessage || row._id === throughMessage._id || emailSourceOrder(row, throughMessage) < 0);
-  const oldestInbound = oldestRows.filter((row: any) => row.direction === "in" && isUsableHistoryRow(row)).sort(emailSourceOrder)[0];
+  const oldestInbound = [...storedInbound, ...providerInbound].filter(isUsableHistoryRow).sort(emailSourceOrder)[0];
   const recentRows = rows.filter(isUsableHistoryRow).sort((left: Doc<"email_messages">, right: Doc<"email_messages">) => emailSourceOrder(right, left)).slice(0, 50);
   if (throughMessage && isUsableHistoryRow(throughMessage) && !recentRows.some((row: any) => row._id === throughMessage._id)) recentRows.unshift(throughMessage);
   if (recentRows.length > 50) recentRows.length = 50;
@@ -907,15 +1224,39 @@ function deliveryEventStatus(eventType: string): ResendDeliveryStatus | null {
     : null;
 }
 
+async function alertOwnerReplyDeliveryFailure(
+  ctx: MutationCtx,
+  message: Doc<"email_messages">,
+  statuses: EmailRecipientDeliveryStatus[],
+) {
+  const automatic = message.providerId?.startsWith("out:email-auto:");
+  if ((!automatic && !/^out:email-(owner|chat):/.test(message.providerId ?? "")) ||
+      !isBusinessSender(message.sender)) return;
+  const recipient = message.recipient.trim().toLowerCase();
+  const title = ownerReplyFailureTitle(statuses.find(entry => entry.recipient === recipient)?.status) ??
+    (genericEmailDeliveryUnconfirmed({ ...message, recipientDeliveryStatuses: statuses }) ? OWNER_REPLY_DELIVERY_UNCONFIRMED : null);
+  if (!title) return;
+  const thread = await ctx.db.get(message.threadId);
+  if (!thread || thread.email.trim().toLowerCase() !== recipient) return;
+  await queueOwnerNotification(ctx, {
+    eventKey: `${automatic ? "gaffer" : "owner"}-email-delivery-failed:${message._id}`,
+    kind: "email_failure",
+    emailThreadId: thread._id,
+    title: automatic ? `Gaffer’s ${title[0].toLowerCase()}${title.slice(1)}` : title,
+    body: title === OWNER_REPLY_DELIVERY_UNCONFIRMED
+      ? "The mail provider has not confirmed delivery. Check the email conversation before sending again."
+      : "Open the email conversation and follow up with the renter another way.",
+  });
+}
+
 function isSyntheticDeliveryMessageId(messageId: string) {
   return /^<rental-[a-f0-9]{64}@dbcinemarentals\.com>$/i.test(messageId);
 }
 
 function recipientDeliveryUpdates(
   event: { webhookEventId: string; eventType: ResendDeliveryStatus; recipients: string[]; occurredAt: number; reason?: string },
-  fallbackRecipient: string,
 ): EmailRecipientDeliveryStatus[] {
-  const recipients = [...new Set((event.recipients.length ? event.recipients : [fallbackRecipient])
+  const recipients = [...new Set(event.recipients
     .map(value => value.trim().toLowerCase())
     .filter(value => EMAIL_ADDRESS_RE.test(value)))];
   return recipients.map(recipient => ({
@@ -942,9 +1283,9 @@ async function linkPendingDeliveryEvents(ctx: any, message: any, resendEmailId: 
         recipients: event.recipients,
         occurredAt: event.occurredAt,
         reason: event.reason,
-      }, message.recipient));
+      }));
     }
-    if (event.messageId) {
+    if (event.messageId && event.recipients.includes(message.recipient.trim().toLowerCase())) {
       if (messageId && messageId !== event.messageId && !isSyntheticDeliveryMessageId(messageId)) {
         throw new Error("Resend Message-ID does not match the existing delivery receipt");
       }
@@ -955,18 +1296,156 @@ async function linkPendingDeliveryEvents(ctx: any, message: any, resendEmailId: 
   return { statuses, ...(messageId && messageId !== message.messageId ? { messageId } : {}) };
 }
 
-async function providerDeliveryFields(ctx: any, message: any, resendEmailId?: string) {
+type ProviderDeliveryFields = Partial<Pick<Doc<"email_messages">,
+  "resendEmailId" | "recipientDeliveryStatuses" | "messageId" |
+  "providerDeliveryCheckStartedAt" | "providerDeliveryCheckGeneration" |
+  "providerDeliveryCheckAttempts" | "providerDeliveryCheckDueAt"
+>>;
+
+async function providerDeliveryFields(ctx: any, message: ProviderDeliveryFields & Pick<Doc<"email_messages">, "providerId" | "recipient">, resendEmailId?: string): Promise<ProviderDeliveryFields> {
   if (!resendEmailId) return {};
   const normalizedId = resendEmailId.trim();
   if (!normalizedId || normalizedId.length > 200) throw new Error("Resend returned an invalid email ID");
   if (message.resendEmailId && message.resendEmailId !== normalizedId) throw new Error("Resend email ID does not match the existing delivery receipt");
   const linked = await linkPendingDeliveryEvents(ctx, message, normalizedId);
+  const isRentalTransactional = typeof message.providerId === "string" &&
+    (message.providerId.startsWith("rental-email:") || message.providerId.startsWith("rental-notice:"));
+  const recipientStatus = linked.statuses.find((item: EmailRecipientDeliveryStatus) =>
+    item.recipient === String(message.recipient ?? "").trim().toLowerCase());
+  const terminalDelivery = recipientStatus && recipientStatus.status !== "delivery_delayed";
+  const now = Date.now();
   return {
     resendEmailId: normalizedId,
     ...(linked.statuses.length ? { recipientDeliveryStatuses: linked.statuses } : {}),
     ...(linked.messageId ? { messageId: linked.messageId } : {}),
+    ...(!isRentalTransactional ? {
+      providerDeliveryCheckStartedAt: message.providerDeliveryCheckStartedAt ?? now,
+      providerDeliveryCheckGeneration: message.providerDeliveryCheckGeneration ?? 0,
+      providerDeliveryCheckAttempts: message.providerDeliveryCheckAttempts ?? 0,
+      providerDeliveryCheckDueAt: terminalDelivery ? undefined : now + (recipientStatus ? GENERIC_EMAIL_PROVIDER_CHECK_DELAY_MS : GENERIC_EMAIL_PROVIDER_CHECK_INITIAL_DELAY_MS),
+    } : {}),
   };
 }
+
+/** Lease generic outbound inbox emails for bounded provider status recovery. */
+export const checkResendDeliveryDue = internalMutation({ args: {}, handler: async (ctx) => {
+  const now = Date.now();
+  const rows = await ctx.db.query("email_messages")
+    .withIndex("by_provider_delivery_check", q =>
+      q.eq("direction", "out").eq("state", "sent")
+        .gte("providerDeliveryCheckDueAt", 0).lte("providerDeliveryCheckDueAt", now))
+    .take(20);
+  let scheduled = 0;
+  for (const row of rows) {
+    const isRentalTransactional = typeof row.providerId === "string" &&
+      (row.providerId.startsWith("rental-email:") || row.providerId.startsWith("rental-notice:"));
+    if (row.transport === "gmail" || !row.resendEmailId || !isBusinessSender(row.sender) || isRentalTransactional) {
+      await ctx.db.patch(row._id, { providerDeliveryCheckDueAt: undefined });
+      continue;
+    }
+    const startedAt = typeof row.providerDeliveryCheckStartedAt === "number" && Number.isSafeInteger(row.providerDeliveryCheckStartedAt)
+      ? row.providerDeliveryCheckStartedAt : row.at;
+    const attempts = typeof row.providerDeliveryCheckAttempts === "number" && Number.isSafeInteger(row.providerDeliveryCheckAttempts)
+      ? row.providerDeliveryCheckAttempts : 0;
+    if (now - startedAt >= GENERIC_EMAIL_PROVIDER_CHECK_MAX_AGE_MS || attempts >= GENERIC_EMAIL_PROVIDER_CHECK_MAX_ATTEMPTS) {
+      const monitoring = { providerDeliveryCheckDueAt: undefined, providerDeliveryCheckStartedAt: startedAt };
+      await ctx.db.patch(row._id, monitoring);
+      await alertOwnerReplyDeliveryFailure(ctx, { ...row, ...monitoring }, row.recipientDeliveryStatuses ?? []);
+      continue;
+    }
+    const generation = (row.providerDeliveryCheckGeneration ?? 0) + 1;
+    await ctx.db.patch(row._id, {
+      providerDeliveryCheckGeneration: generation,
+      providerDeliveryCheckAttempts: attempts + 1,
+      providerDeliveryCheckDueAt: now + GENERIC_EMAIL_PROVIDER_CHECK_LEASE_MS,
+    });
+    await ctx.scheduler.runAfter(0, (internal as any).emailInbox.checkResendDelivery, { emailMessageId: row._id, generation });
+    scheduled += 1;
+  }
+  return scheduled;
+} });
+
+export const resendDeliveryCheckContext = internalQuery({
+  args: { emailMessageId: v.id("email_messages"), generation: v.number() },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get(args.emailMessageId);
+    const isRentalTransactional = typeof message?.providerId === "string" &&
+      (message.providerId.startsWith("rental-email:") || message.providerId.startsWith("rental-notice:"));
+    if (!message || message.direction !== "out" || message.state !== "sent" || message.transport === "gmail" ||
+      message.providerDeliveryCheckGeneration !== args.generation || !message.resendEmailId || !EMAIL_ADDRESS_RE.test(message.recipient) ||
+      !isBusinessSender(message.sender) || isRentalTransactional ||
+      !Number.isSafeInteger(message.providerDeliveryCheckDueAt) || message.providerDeliveryCheckDueAt! < Date.now()) return null;
+    return { resendEmailId: message.resendEmailId, recipient: message.recipient, sender: message.sender, providerMessageId: message.messageId };
+  },
+});
+
+export const recordResendProviderLookup = internalMutation({
+  args: {
+    emailMessageId: v.id("email_messages"), generation: v.number(), checkedAt: v.number(),
+    eventType: v.optional(v.string()), messageId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get(args.emailMessageId);
+    const now = Date.now();
+    const isRentalTransactional = typeof message?.providerId === "string" &&
+      (message.providerId.startsWith("rental-email:") || message.providerId.startsWith("rental-notice:"));
+    if (!message || message.direction !== "out" || message.state !== "sent" || message.transport === "gmail" ||
+      message.providerDeliveryCheckGeneration !== args.generation || !message.resendEmailId || !isBusinessSender(message.sender) || isRentalTransactional ||
+      message.providerDeliveryCheckDueAt === undefined || message.providerDeliveryCheckDueAt < now ||
+      !Number.isFinite(args.checkedAt) || args.checkedAt > now ||
+      (args.messageId !== undefined && (args.messageId.length > 998 || !/^<[^<>\r\n\s]+@[^<>\r\n\s]+>$/.test(args.messageId)))) return false;
+    if (args.messageId && message.messageId && message.messageId !== args.messageId && !isSyntheticDeliveryMessageId(message.messageId)) return false;
+    const eventType: ResendDeliveryStatus | null = args.eventType === "opened" || args.eventType === "clicked"
+      ? "delivered"
+      : args.eventType === "canceled" ? "failed" : deliveryEventStatus(args.eventType ?? "");
+    const updates = eventType ? recipientDeliveryUpdates({
+      webhookEventId: `resend-poll:${message.resendEmailId}:${args.generation}`,
+      eventType,
+      recipients: [message.recipient],
+      occurredAt: args.checkedAt,
+    }) : [];
+    const merged = updates.length ? mergeEmailRecipientDeliveryStatuses(message.recipientDeliveryStatuses, updates) : message.recipientDeliveryStatuses ?? [];
+    const terminal = !!merged.find(item => item.recipient === message.recipient.trim().toLowerCase() && item.status !== "delivery_delayed");
+    const updated = updates.length > 0 && JSON.stringify(merged) !== JSON.stringify(message.recipientDeliveryStatuses ?? []);
+    await ctx.db.patch(message._id, {
+      ...(updated ? { recipientDeliveryStatuses: merged } : {}),
+      ...(args.messageId && (message.messageId === undefined || isSyntheticDeliveryMessageId(message.messageId)) ? { messageId: args.messageId } : {}),
+      providerDeliveryCheckDueAt: terminal ? undefined : now + GENERIC_EMAIL_PROVIDER_CHECK_DELAY_MS,
+    });
+    if (updated && terminal) await alertOwnerReplyDeliveryFailure(ctx, message, merged);
+    return updated;
+  },
+});
+
+export const checkResendDelivery = internalAction({
+  args: { emailMessageId: v.id("email_messages"), generation: v.number() },
+  handler: async (ctx, args) => {
+    const row = await ctx.runQuery((internal as any).emailInbox.resendDeliveryCheckContext, args);
+    if (!row) return;
+    const checkedAt = Date.now();
+    let eventType: string | undefined;
+    let messageId: string | undefined;
+    try {
+      const key = process.env.RESEND_API_KEY?.trim();
+      if (!key || !/^[a-zA-Z0-9_-]{1,128}$/.test(row.resendEmailId)) throw Error("Resend status lookup is unavailable");
+      const response = await fetch(`https://api.resend.com/emails/${encodeURIComponent(row.resendEmailId)}`, {
+        headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000),
+      });
+      if (response.ok) {
+        const body = await response.json() as { id?: unknown; last_event?: unknown; message_id?: unknown; from?: unknown; to?: unknown };
+        const recipients = Array.isArray(body.to) ? body.to : [];
+        if (body.id === row.resendEmailId && typeof body.from === "string" && isBusinessSender(body.from) &&
+          recipients.some(value => typeof value === "string" && value.trim().toLowerCase() === row.recipient.trim().toLowerCase())) {
+          if (typeof body.last_event === "string") eventType = body.last_event;
+          if (typeof body.message_id === "string" && body.message_id.length <= 998 && !/[\r\n]/.test(body.message_id)) messageId = body.message_id;
+        }
+      }
+    } catch { /* Retry later; a lookup failure is not a delivery failure. */ }
+    await ctx.runMutation((internal as any).emailInbox.recordResendProviderLookup, {
+      ...args, checkedAt, ...(eventType ? { eventType } : {}), ...(messageId ? { messageId } : {}),
+    });
+  },
+});
 
 export const recordResendDeliveryEvent = mutation({
   args: {
@@ -993,50 +1472,67 @@ export const recordResendDeliveryEvent = mutation({
     const webhookEventId = args.webhookEventId.trim();
     const resendEmailId = args.resendEmailId.trim();
     const messageId = args.messageId?.trim();
-    if (!webhookEventId || webhookEventId.length > 200 || !resendEmailId || resendEmailId.length > 200 || !Number.isFinite(args.occurredAt) ||
+    if (!webhookEventId || webhookEventId.length > 200 || !resendEmailId || resendEmailId.length > 200 ||
+      !Number.isFinite(args.occurredAt) || args.occurredAt < 0 || args.occurredAt > Date.now() + 300_000 ||
       (messageId !== undefined && (messageId.length > 998 || !/^<[^<>\r\n\s]+@[^<>\r\n\s]+>$/.test(messageId)))) {
       throw new Error("invalid Resend delivery event");
     }
     const eventType = deliveryEventStatus(args.eventType);
     if (!eventType && !(args.eventType === "sent" && messageId)) return { ok: true as const, ignored: "unsupported status" };
-    const recipients = [...new Set(args.recipients.map(value => value.trim().toLowerCase()).filter(value => EMAIL_ADDRESS_RE.test(value)))].slice(0, 25);
+    if (!isBusinessSender(args.from)) return { ok: true as const, ignored: "unmatched email" };
+    const recipients = [...new Set(args.recipients.map(value => value.trim().toLowerCase()).filter(value => EMAIL_ADDRESS_RE.test(value)))].slice(0, 25).sort();
+    if (!recipients.length) return { ok: true as const, ignored: "delivery recipient unavailable" };
     const reason = args.reason?.replace(/[\r\n\t]+/g, " ").trim().slice(0, 500) || undefined;
     const existingPending = await ctx.db.query("email_delivery_events")
       .withIndex("by_webhook_event_id", (q) => q.eq("webhookEventId", webhookEventId))
       .first();
     if (existingPending) {
       if (existingPending.resendEmailId !== resendEmailId) throw new Error("Resend event ID was replayed for a different email");
+      if (existingPending.eventType !== (eventType ?? undefined) ||
+          [...existingPending.recipients].sort().join("\n") !== recipients.join("\n")) throw new Error("Resend delivery evidence changed on replay");
       if (messageId && existingPending.messageId && messageId !== existingPending.messageId) throw new Error("Resend event Message-ID changed on replay");
       if (messageId && !existingPending.messageId) await ctx.db.patch(existingPending._id, { messageId });
       return { ok: true as const, duplicate: true as const, pending: true as const };
     }
 
-    const message = await ctx.db.query("email_messages")
+    const matches = await ctx.db.query("email_messages")
       .withIndex("by_resend_email_id", (q) => q.eq("resendEmailId", resendEmailId))
-      .first();
+      .take(2);
+    if (matches.length > 1) return { ok: true as const, ignored: "ambiguous email receipt" };
+    const message = matches[0];
     if (message) {
       if (message.direction !== "out") throw new Error("Resend delivery event matched a non-outbound email");
-      const updates = eventType ? recipientDeliveryUpdates({ webhookEventId, eventType, recipients, occurredAt: args.occurredAt, reason }, message.recipient) : [];
+      if (message.transport === "gmail" || !isBusinessSender(message.sender)) return { ok: true as const, ignored: "unmatched email" };
+      const updates = eventType ? recipientDeliveryUpdates({ webhookEventId, eventType, recipients, occurredAt: args.occurredAt, reason }) : [];
       const merged = updates.length
         ? mergeEmailRecipientDeliveryStatuses(message.recipientDeliveryStatuses, updates)
         : message.recipientDeliveryStatuses ?? [];
-      if (messageId && message.messageId && message.messageId !== messageId && !isSyntheticDeliveryMessageId(message.messageId)) {
+      const primaryMessageId = recipients.includes(message.recipient.trim().toLowerCase()) ? messageId : undefined;
+      if (primaryMessageId && message.messageId && message.messageId !== primaryMessageId && !isSyntheticDeliveryMessageId(message.messageId)) {
         throw new Error("Resend Message-ID does not match the existing delivery receipt");
       }
-      const providerMessageId = messageId && message.messageId !== messageId ? messageId : undefined;
+      const providerMessageId = primaryMessageId && message.messageId !== primaryMessageId ? primaryMessageId : undefined;
       const statusesUpdated = eventType !== null && JSON.stringify(merged) !== JSON.stringify(message.recipientDeliveryStatuses ?? []);
       const updated = statusesUpdated || !!providerMessageId;
-      if (updated) await ctx.db.patch(message._id, {
+      const currentRecipientStatus = merged.find((item: EmailRecipientDeliveryStatus) =>
+        item.recipient === String(message.recipient ?? "").trim().toLowerCase());
+      const deliveryCheckPatch = currentRecipientStatus && currentRecipientStatus.status !== "delivery_delayed"
+        ? { providerDeliveryCheckDueAt: undefined }
+        : currentRecipientStatus?.status === "delivery_delayed" && message.providerDeliveryCheckDueAt !== undefined
+          ? { providerDeliveryCheckDueAt: Date.now() + GENERIC_EMAIL_PROVIDER_CHECK_DELAY_MS }
+          : {};
+      if (updated || Object.keys(deliveryCheckPatch).length) await ctx.db.patch(message._id, {
         ...(statusesUpdated ? { recipientDeliveryStatuses: merged } : {}),
         ...(providerMessageId ? { messageId: providerMessageId } : {}),
+        ...deliveryCheckPatch,
       });
+      if (statusesUpdated) await alertOwnerReplyDeliveryFailure(ctx, message, merged);
       return { ok: true as const, matched: true as const, updated };
     }
 
     // Buffer only mail from this application's verified domain. The send
     // response can race this webhook before its email ID is saved on the
     // outbox row; unrelated Resend traffic must not become permanent orphans.
-    if (!isBusinessSender(args.from)) return { ok: true as const, ignored: "unmatched email" };
     const pendingId = await ctx.db.insert("email_delivery_events", {
       webhookEventId,
       resendEmailId,
@@ -1093,6 +1589,12 @@ function emailSourceOrder(left: Doc<"email_messages">, right: Doc<"email_message
     left._creationTime - right._creationTime;
 }
 
+async function transactionalEmailCanAdvancePreview(ctx: MutationCtx, thread: Doc<"email_threads">, outbound: Doc<"email_messages">) {
+  if (thread.lastAt > outbound.at) return false;
+  const inbound = await latestInboundMessage(ctx, thread);
+  return !inbound || emailSourceOrder(inbound, outbound) <= 0;
+}
+
 async function newerAutomaticEmail(ctx: MutationCtx | QueryCtx, thread: Doc<"email_threads">, inbound: Doc<"email_messages">) {
   const canReplace = (candidate: Doc<"email_messages"> | null) => candidate !== null &&
     candidate._id !== inbound._id && candidate.direction === "in" && !candidate.noAutoReply &&
@@ -1133,17 +1635,17 @@ async function humanReplyBlocksAutomaticReply(ctx: any, thread: any, inbound: an
 async function replyAnchor(ctx: any, thread: any) {
   const messages = await threadMessages(ctx, thread._id, 30);
   const latest = messages.find((message: any) => message.direction === "in" || message.state === "sent");
-  if (latest?.providerThreadId && latest.messageId) return latest;
   const inbound = await latestInboundMessage(ctx, thread);
+  if (latest?.direction === "in" && inbound && emailSourceOrder(latest, inbound) < 0) return inbound;
+  if (latest?.providerThreadId && latest.messageId) return latest;
   return latest?.direction === "out" && inbound?.providerThreadId && inbound.messageId ? inbound : latest;
 }
 
-async function makeReplyDeliveryUncertain(ctx: any, thread: any, outbound: any, error = "The previous email may have reached the renter; check delivery before sending again.") {
+async function makeReplyDeliveryUncertain(ctx: MutationCtx, outbound: Doc<"email_messages">, error = "The previous email may have reached the renter; check delivery before sending again.") {
   if (outbound.state === "sent") return "sent" as const;
   if (outbound.state !== "uncertain") {
     await ctx.db.patch(outbound._id, { state: "uncertain", leaseUntil: undefined, error: error.slice(0, 500) });
   }
-  await ctx.db.patch(thread._id, { updatedAt: Date.now(), lastAt: Date.now() });
   return "uncertain" as const;
 }
 
@@ -1154,14 +1656,15 @@ async function unresolvedReplyDelivery(ctx: any, thread: any, inbound: any, now 
   ]);
   const candidates = [...uncertain, ...processing].filter((message: any) => message.direction === "out");
   for (const message of candidates) {
-    const sameInbound = !inbound || inbound.at <= message.at ||
+    // Historical Gmail messages are stored when imported, which can be much later than their arrival.
+    const sameInbound = !inbound || (inbound.providerReceivedAt ?? inbound.at) <= message.at ||
       (message.replyToProviderId != null && message.replyToProviderId === (inbound.providerId ?? String(inbound._id))) ||
       (message.inReplyTo != null && inbound.messageId != null && message.inReplyTo === inbound.messageId);
     if (!sameInbound) continue;
     if (message.state === "uncertain") return "uncertain" as const;
     if ((message.leaseUntil ?? 0) > now) return "sending" as const;
     if (persistExpired) {
-      await makeReplyDeliveryUncertain(ctx, thread, message);
+      await makeReplyDeliveryUncertain(ctx, message);
     }
     return "uncertain" as const;
   }
@@ -1188,10 +1691,13 @@ async function generalThreadForReplyHeaders(ctx: any, email: string, inReplyTo?:
       .take(2);
     if (!matches.length) continue;
     if (matches.length !== 1) return { thread: null, conflict: true };
-    const outbound = matches[0];
-    if (outbound.direction === "in") continue;
-    if (outbound.state !== "sent" || outbound.recipient?.trim().toLowerCase() !== email) return { thread: null, conflict: false };
-    const thread = await ctx.db.get(outbound.threadId);
+    const anchor = matches[0];
+    if (anchor.direction === "in") {
+      if (anchor.sender?.trim().toLowerCase() !== email || anchor.quarantineReason) continue;
+    } else if (anchor.state !== "sent" || anchor.recipient?.trim().toLowerCase() !== email) {
+      return { thread: null, conflict: false };
+    }
+    const thread = await ctx.db.get(anchor.threadId);
     if (!thread || thread.quarantineReason || thread.email.trim().toLowerCase() !== email || thread.accountId || thread.bookingId) return { thread: null, conflict: false };
     if (matchedThread && matchedThread._id !== thread._id) return { thread: null, conflict: true };
     matchedThread = thread;
@@ -1222,8 +1728,11 @@ export const recordVerificationNotice=internalMutation({args:{deliveryId:v.id("r
   thread=(await ctx.db.get(id))!;
  }else if(sentAt>thread.lastAt)await ctx.db.patch(thread._id,{updatedAt:now,lastAt:sentAt,lastDirection:"out",lastText:text});
  const from=OWNER_EMAIL;
- const messageId=delivery.providerRfcMessageId??a.messageId;
- await ctx.db.insert("email_messages",{threadId:thread._id,direction:"out",sender:from,recipient:email,subject,text,at:sentAt,providerId,...(messageId?{messageId}:{}),...(a.transport?{transport:a.transport}:{}),state:"sent",humanRequested:false});
+ const messageId=delivery.gmailRfcMessageId??delivery.providerRfcMessageId??a.messageId;
+ const transport=delivery.transport??a.transport;
+ const resendEmailId=transport!=="gmail"&&!delivery.providerMessageId?.startsWith("gmail:")?delivery.providerMessageId:undefined;
+ const providerFields=await providerDeliveryFields(ctx,{providerId,recipient:email,messageId},resendEmailId);
+ await ctx.db.insert("email_messages",{threadId:thread._id,bookingId:delivery.bookingId,direction:"out",sender:from,recipient:email,subject,text,at:sentAt,providerId,...(messageId?{messageId}:{}),...(transport?{transport}:{}),...providerFields,state:"sent",humanRequested:false});
  if(verifiedAccount&&(!thread.accountId||thread.accountId===verifiedAccount._id)){
   if(!thread.accountId)await ctx.db.patch(thread._id,{accountId:verifiedAccount._id,verifiedRenterEmail:email});
   await ctx.scheduler.runAfter(0,internal.emailInbox.copyVerifiedHistory,{accountId:verifiedAccount._id,threadId:thread._id,cursor:null});
@@ -1350,6 +1859,13 @@ export const ingest = mutation({
     }
 
     const now = Date.now();
+    const providerReceivedAt = args.gmailLease && Number.isSafeInteger(args.providerReceivedAt) && args.providerReceivedAt! > 0 && args.providerReceivedAt! <= now
+      ? args.providerReceivedAt : undefined;
+    const previousInbound = thread && providerReceivedAt !== undefined ? await latestInboundMessage(ctx, thread) : null;
+    const historicalArrival = providerReceivedAt !== undefined && (
+      (previousInbound && providerReceivedAt < (previousInbound.providerReceivedAt ?? previousInbound.at)) ||
+      (args.gmailLease?.historical && thread?.lastDirection === "out" && providerReceivedAt < thread.lastAt)
+    );
     if (!thread) {
       const threadId = await ctx.db.insert("email_threads", {
         email,
@@ -1373,12 +1889,14 @@ export const ingest = mutation({
         ...(messageBookingId && !thread.bookingId ? { bookingId: messageBookingId } : {}),
         replyKey: thread.replyKey ?? makeReplyKey(),
         ...(args.name?.trim() && !thread.name ? { name: args.name.trim() } : {}),
-        updatedAt: now,
-        lastAt: now,
-        lastDirection: "in",
-        lastText: body.slice(0, 280),
-        unreadOwner: (thread.unreadOwner ?? 0) + 1,
-        status: thread.status === "closed" ? "open" : thread.status,
+        ...(!historicalArrival ? {
+          updatedAt: now,
+          lastAt: now,
+          lastDirection: "in",
+          lastText: body.slice(0, 280),
+          unreadOwner: (thread.unreadOwner ?? 0) + 1,
+          status: thread.status === "closed" ? "open" : thread.status,
+        } : {}),
       });
       thread = await ctx.db.get(thread._id);
     }
@@ -1413,8 +1931,7 @@ export const ingest = mutation({
       text: body,
       at: now,
       providerId,
-      ...(args.gmailLease && Number.isSafeInteger(args.providerReceivedAt) && args.providerReceivedAt! > 0 && args.providerReceivedAt! <= now
-        ? { providerReceivedAt: args.providerReceivedAt } : {}),
+      ...(providerReceivedAt !== undefined ? { providerReceivedAt } : {}),
       ...(providerId.startsWith("gmail:") || args.noAutoReply ? { noAutoReply: !!(args.noAutoReply || args.gmailLease?.historical) } : {}),
       ...(providerId.startsWith("gmail:") && args.providerThreadId && /^[A-Za-z0-9_-]{1,255}$/.test(args.providerThreadId) ? { providerThreadId: args.providerThreadId } : {}),
       messageId: args.messageId?.trim() || undefined,
@@ -1426,19 +1943,24 @@ export const ingest = mutation({
       state: quarantineReason ? "handoff" : "received",
       humanRequested: !!quarantineReason,
     });
-    await ctx.db.patch(thread._id, { lastInboundMessageId: inboundId, latestInboundMessageId: inboundId });
+    if (!historicalArrival || !previousInbound) await ctx.db.patch(thread._id, { lastInboundMessageId: inboundId, latestInboundMessageId: inboundId });
 
     if (privateReplyThread && account && account.blockedAt == null) {
-      const profileMessageId = await postRentalMessage(ctx, {
+      const profileMessage = {
         accountId: account._id,
         ...(messageBookingId ? { bookingId: messageBookingId } : {}),
-        sender: "renter",
+        sender: "renter" as const,
         text: body,
         meta: { channel: "email", emailThreadId: String(thread._id), emailMessageId: String(inboundId) },
-        ownerAlertSource: "email_inbox",
-      });
+      };
+      const profileMessageId = historicalArrival && providerReceivedAt !== undefined
+        ? await ctx.db.insert("messages", { ...profileMessage, at: providerReceivedAt, readByOwner: true, threadCounted: true })
+        : await postRentalMessage(ctx, { ...profileMessage, ownerAlertSource: "email_inbox" });
       await ctx.db.patch(inboundId, { profileMessageId });
-      await queueOwnerNotification(ctx, {
+      if (historicalArrival && providerReceivedAt !== undefined) {
+        await upsertBackfilledChatThread(ctx, account._id, messageBookingId, { direction: "in", text: body, at: providerReceivedAt }, thread);
+      }
+      if (!historicalArrival) await queueOwnerNotification(ctx, {
         eventKey: inboundOwnerEventKey(inboundId), emailThreadId: thread._id, accountId: account._id,
         ...(messageBookingId ? { bookingId: messageBookingId } : {}), ...inboundOwnerNotices.received,
       });
@@ -1521,7 +2043,7 @@ async function rentalContextForClaim(ctx: any, message: any, thread: any, now: n
   if (!await rentalOwnedByAccount(ctx, booking, account) || !Array.isArray(booking.lineItems) || !booking.lineItems.length) return null;
 
   const extension = await gafferPendingExtension(ctx, booking._id, account._id);
-  if (extension?.ambiguous) return null;
+  const extensionNeedsReview = extension?.ambiguous === true;
   const pendingLateOffer = extension?.adminLateTerms ? {
     awaitingRenterAcceptance: extension.status === "pending" && !extension.adminLateAcceptedAt && Number.isSafeInteger(extension.expiresAt) && extension.expiresAt > now,
     accepted: !!extension.adminLateAcceptedAt,
@@ -1530,7 +2052,7 @@ async function rentalContextForClaim(ctx: any, message: any, thread: any, now: n
   const savedMoney = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
   const lineItemsComplete = gafferBookingLineItemsHaveOrderedDates(booking.lineItems, 100);
   const validLines = booking.lineItems.slice(0, 100).filter(gafferBookingLineItemHasOrderedDates);
-  const listingIds = gafferBookedKitQuestion(message.text)
+  const listingIds = gafferBookedKitQuestion(emailBookedKitQuestionText(message.text))
     ? [...new Set<Id<"listings">>(validLines.map((line: any) => line.listingId).filter(Boolean))].slice(0, 12)
     : [];
   const listingRows = listingIds.length
@@ -1566,21 +2088,15 @@ async function rentalContextForClaim(ctx: any, message: any, thread: any, now: n
   const verificationExpiresAt = verificationValidUntil(booking);
   const sourceAllowed=await rentalVerificationSourceAllowed(ctx,booking);
   const handoverReady = sourceAllowed && renterHandoverDetailsReady(booking);
-  const pickupAddress = booking.fulfilment === "delivery"
-    ? (typeof booking.address === "string" ? booking.address.replace(/[\r\n\u0000-\u001f]+/g, " ").trim().slice(0, 500) : null)
-    : TRAFALGAR_PICKUP_ADDRESS;
-  const handoverDetails = handoverReady ? {
-    phone: LEO_SUPPORT_PHONE,
-    pickupAddress,
-    returnAddress: returnHandoverAddress(booking.fulfilment, booking.deliveryLegs, pickupAddress, TRAFALGAR_PICKUP_ADDRESS),
-    pickupInstructions: booking.fulfilment === "pickup" || booking.deliveryLegs === "one_way"
-      ? TRAFALGAR_PICKUP_INSTRUCTIONS
-      : null,
-    fulfilment: booking.fulfilment,
-  } : undefined;
+  const handoverDetails = handoverReady ? renterHandoverDetails({
+    fulfilment: booking.fulfilment === "delivery" ? "delivery" : "pickup",
+    deliveryLegs: booking.deliveryLegs,
+    address: typeof booking.address === "string" ? booking.address.replace(/[\r\n\u0000-\u001f]+/g, " ").trim().slice(0, 500) : null,
+  }, true, await laterPickupProjection(ctx, booking)) : null;
 
   return {
     customerName: typeof account.name === "string" ? account.name.trim().slice(0, 120) : undefined,
+    membershipContext: buildGafferMembershipContext(account),
     booking: {
       _id: booking._id,
       at: typeof booking.at === "number" ? booking.at : booking._creationTime,
@@ -1598,6 +2114,12 @@ async function rentalContextForClaim(ctx: any, message: any, thread: any, now: n
       verificationPickupIssue: ["confirmed", "pending_verification"].includes(booking.status) && booking.idVerifyStatus === "verified"
         ? verificationExpired(booking) ? "expires" : verificationPickupIssue(booking)
         : null,
+      verificationWindowClosed: verificationNoticeBlocked(booking) || verificationWindowClosed(booking),
+      verificationFailureReason: sourceAllowed && booking.diditProviderPendingRevision == null
+        ? renterVerificationNote(booking.verificationNote, booking.idVerifyStatus) : null,
+      verificationRetryAvailable: booking.idVerifyStatus === "rejected" && sourceAllowed && booking.diditProviderPendingRevision == null &&
+        booking.verificationProvider === "didit" && !!booking.diditSessionId &&
+        customerDiditRetryAvailable(booking.idVerifyStatus, booking.verificationNote),
       verificationLateApprovalBlocked: booking.verificationLateBlockedProviderStatus === "Approved" && !!booking.verificationLateBlockedAt,
       verificationChecks: sourceAllowed && booking.diditProviderPendingRevision == null ? booking.verificationChecks ?? null : null,
       lineItems,
@@ -1616,6 +2138,7 @@ async function rentalContextForClaim(ctx: any, message: any, thread: any, now: n
       pickupTime: typeof booking.pickupTime === "string" ? booking.pickupTime.slice(0, 16) : undefined,
       returnTime: typeof booking.returnTime === "string" ? booking.returnTime.slice(0, 16) : undefined,
       cancellation: gafferCancellationFacts(booking, now),
+      extensionNeedsReview,
       pendingLateOffer,
       paidConfirmedAt: Number.isSafeInteger(booking.paidConfirmedAt) && booking.paidConfirmedAt > 0 ? booking.paidConfirmedAt : null,
       ...(handoverDetails ? { handoverDetails } : {}),
@@ -1744,15 +2267,29 @@ export const failInbound = mutation({
   },
 });
 
+async function humanRequestAlertContext(ctx: QueryCtx | MutationCtx, inboundId: Id<"email_messages">) {
+  const active = await activeEmailHumanRequest(ctx, inboundId);
+  if (!active) return null;
+  const { inbound, thread } = active;
+  return { email: thread.email, subject: thread.subject, body: redactAccountBearerLinks(inbound.text).slice(0, 3000), emailThreadId: thread._id };
+}
+
+export const currentHumanRequestAlert = internalQuery({
+  args: { inboundId: v.id("email_messages") },
+  handler: async (ctx, { inboundId }) => humanRequestAlertContext(ctx, inboundId),
+});
+
 export const scheduleHumanRequestAlertRetry = internalMutation({
   args: { email: v.string(), subject: v.string(), body: v.string(), inboundId: v.id("email_messages"), failedAttempt: v.number() },
   handler: async (ctx, args) => {
     if (!Number.isInteger(args.failedAttempt) || args.failedAttempt < 1 || args.failedAttempt >= 3) throw new Error("human alert retry limit reached");
+    const current = await humanRequestAlertContext(ctx, args.inboundId);
+    if (!current) return { scheduled: false as const };
     const nextAttempt = args.failedAttempt + 1;
     await ctx.scheduler.runAfter(HUMAN_ALERT_RETRY_DELAYS_MS[args.failedAttempt - 1], internal.notify.emailHumanRequestAlert, {
-      email: args.email,
-      subject: args.subject,
-      body: args.body,
+      email: current.email,
+      subject: current.subject,
+      body: current.body,
       inboundId: args.inboundId,
       attempt: nextAttempt,
     });
@@ -1761,7 +2298,7 @@ export const scheduleHumanRequestAlertRetry = internalMutation({
 });
 
 export const claimAutomaticReply = internalMutation({
-  args: { threadId: v.id("email_threads"), inboundId: v.id("email_messages"), text: v.string(), humanRequested: v.boolean(), gmailLease: gmailLeaseValidator },
+  args: { threadId: v.id("email_threads"), inboundId: v.id("email_messages"), text: v.string(), humanRequested: v.boolean(), resolvedInquiry: v.optional(v.boolean()), gmailLease: gmailLeaseValidator },
   handler: async (ctx, args) => {
     const thread = await ctx.db.get(args.threadId);
     const inbound = await ctx.db.get(args.inboundId);
@@ -1783,7 +2320,7 @@ export const claimAutomaticReply = internalMutation({
     }
     if (existing?.state === "processing" && (existing.leaseUntil ?? 0) > now) return { state: "busy" as const };
     if (existing?.state === "processing" || (existing && existing.state !== "failed") || (existing?.state === "failed" && !emailReplyFailureIsRetryable(existing))) {
-      await makeReplyDeliveryUncertain(ctx, thread, existing);
+      await makeReplyDeliveryUncertain(ctx, existing);
       await ctx.db.patch(args.inboundId, { state: "uncertain", leaseUntil: undefined, error: "The automatic email reply may have reached the renter; delivery must be checked before retrying." });
       await updateInboundOwnerAlert(ctx, inbound, "uncertain");
       return { state: "uncertain" as const };
@@ -1824,7 +2361,7 @@ export const claimAutomaticReply = internalMutation({
       // outbox was finalized. Keep the original payload bound to its stable
       // provider idempotency key; a newly generated Gaffer answer must not
       // turn an ambiguous retry into a conflicting request.
-      await ctx.db.patch(outboundId, { state: "processing", leaseUntil: now + LEASE_MS, automaticReplyClaimToken, chatSender: "bot", humanRequested: replyHumanRequested, ...(bookingId ? { bookingId } : {}), error: undefined });
+      await ctx.db.patch(outboundId, { state: "processing", leaseUntil: now + LEASE_MS, automaticReplyClaimToken, automaticReplyResolvedInquiry: existing?.automaticReplyResolvedInquiry ?? args.resolvedInquiry, chatSender: "bot", humanRequested: replyHumanRequested, ...(bookingId ? { bookingId } : {}), error: undefined });
     } else {
       outboundId = await ctx.db.insert("email_messages", {
         threadId: args.threadId,
@@ -1839,6 +2376,7 @@ export const claimAutomaticReply = internalMutation({
         providerId: outboxKey,
         state: "processing",
         automaticReplyContextEvidence: contextEvidence,
+        automaticReplyResolvedInquiry: args.resolvedInquiry,
         leaseUntil: now + LEASE_MS,
         ...(automaticReplyClaimToken ? { automaticReplyClaimToken } : {}),
         replyToProviderId: inbound.providerId ?? String(inbound._id),
@@ -1863,9 +2401,9 @@ export const cancelGmailReplyBeforeDispatch = internalMutation({
   },
 });
 
-export const finishAutomaticReply = internalMutation({
-  args: { threadId: v.id("email_threads"), inboundId: v.id("email_messages"), outboundId: v.id("email_messages"), text: v.string(), messageId: v.optional(v.string()), resendEmailId: v.optional(v.string()), gmailThreadId: v.optional(v.string()), humanRequested: v.boolean(), claimToken: v.optional(v.string()), resolvedInquiry: v.optional(v.boolean()) },
-  handler: async (ctx, args) => {
+const finishAutomaticReplyArgs = { threadId: v.id("email_threads"), inboundId: v.id("email_messages"), outboundId: v.id("email_messages"), text: v.string(), messageId: v.optional(v.string()), resendEmailId: v.optional(v.string()), gmailMessageId: v.optional(v.string()), gmailThreadId: v.optional(v.string()), transport: v.optional(v.union(v.literal("gmail"), v.literal("resend"))), humanRequested: v.boolean(), claimToken: v.optional(v.string()), resolvedInquiry: v.optional(v.boolean()) };
+
+async function persistAutomaticReply(ctx: MutationCtx, args: import("convex/values").ObjectType<typeof finishAutomaticReplyArgs>) {
     const thread = await ctx.db.get(args.threadId);
     const inbound = await ctx.db.get(args.inboundId);
     const outbound = await ctx.db.get(args.outboundId);
@@ -1884,9 +2422,10 @@ export const finishAutomaticReply = internalMutation({
     const sameInboundHandoff = !newerInboundExists && thread.status === "human_requested";
     const references = [...new Set([...(inbound.references ?? []), inbound.messageId].filter((value): value is string => typeof value === "string" && value.length > 0))].slice(-20);
     const providerFields = await providerDeliveryFields(ctx, outbound, args.resendEmailId);
-    await ctx.db.patch(args.outboundId, { state: "sent", at: now, ...(args.messageId ? { messageId: args.messageId } : {}), ...(args.gmailThreadId && /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailThreadId) ? { providerThreadId: args.gmailThreadId } : {}), inReplyTo: inbound.messageId, references, leaseUntil: undefined, error: undefined, ...providerFields });
+    await ctx.db.patch(args.outboundId, { state: "sent", at: now, ...(args.transport ? { transport: args.transport } : {}), ...(args.messageId ? { messageId: args.messageId } : {}), ...(args.gmailMessageId && /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailMessageId) ? { gmailMessageId: args.gmailMessageId } : {}), ...(args.gmailThreadId && /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailThreadId) ? { providerThreadId: args.gmailThreadId } : {}), inReplyTo: inbound.messageId, references, leaseUntil: undefined, error: undefined, ...providerFields });
+    if (providerFields.recipientDeliveryStatuses) await alertOwnerReplyDeliveryFailure(ctx, outbound, providerFields.recipientDeliveryStatuses);
     const humanPending = args.humanRequested || sameInboundHandoff || thread.status === "human_requested";
-    const resolved = !newerInboundExists && args.resolvedInquiry === true && !humanPending;
+    const resolved = !newerInboundExists && (outbound.automaticReplyResolvedInquiry ?? args.resolvedInquiry) === true && !humanPending;
     await ctx.db.patch(args.inboundId, { state: humanPending ? "handoff" : "replied", leaseUntil: undefined, error: undefined, humanRequested: humanPending });
     if (!humanPending) await updateInboundOwnerAlert(ctx, inbound, resolved ? "resolved" : "replied");
     if (!newerInboundExists) {
@@ -1899,7 +2438,7 @@ export const finishAutomaticReply = internalMutation({
         unreadOwner: humanPending ? Math.max(thread.unreadOwner ?? 0, 1) : 0,
         ...(args.humanRequested ? { humanNotifiedAt: now } : {}),
       });
-      if (resolved) await ctx.scheduler.runAfter(0, internal.notify.emailResolvedSummary, {
+      if (resolved) await ctx.scheduler.runAfter(10 * 60_000, internal.notify.emailResolvedSummary, {
         threadId: args.threadId,
         inboundId: args.inboundId,
         outboundId: args.outboundId,
@@ -1915,8 +2454,9 @@ export const finishAutomaticReply = internalMutation({
       await ctx.db.patch(args.outboundId, { profileMessageId });
     }
     return { ok: true };
-  },
-});
+}
+
+export const finishAutomaticReply = internalMutation({ args: finishAutomaticReplyArgs, handler: persistAutomaticReply });
 
 export const automaticReplyDispatchSafe = internalQuery({
   args: { threadId: v.id("email_threads"), inboundId: v.id("email_messages"), outboundId: v.id("email_messages"), text: v.string(), gmailLease: gmailLeaseValidator, claimToken: v.optional(v.string()) },
@@ -1989,21 +2529,21 @@ export const markEmailReplyRetryable = internalMutation({
     if (outbound.state === "uncertain") return { state: "uncertain" as const };
     if (outbound.state === "superseded") return { state: "superseded" as const };
     if (outbound.providerId?.startsWith("out:email-auto:gmail:") && (!args.claimToken || outbound.automaticReplyClaimToken !== args.claimToken)) return { state: "stale" as const };
+    const inbound = args.inboundId ? await ctx.db.get(args.inboundId) : null;
+    if (args.inboundId && (!inbound || inbound.threadId !== thread._id || inbound.direction !== "in" ||
+        outbound.providerId !== `out:email-auto:${inbound.providerId ?? inbound._id}`)) {
+      throw new Error("email reply request no longer matches its inbound message");
+    }
     const prefix = args.kind === "provider_rejected" ? DEFINITE_EMAIL_REPLY_REJECTION : SAFE_EMAIL_REPLY_PREFLIGHT_FAILURE;
     await ctx.db.patch(outbound._id, {
       state: "failed",
       leaseUntil: undefined,
       error: `${prefix}${args.error}`.slice(0, 500),
     });
-    if (args.inboundId) {
-      const inbound = await ctx.db.get(args.inboundId);
-      if (!inbound || inbound.threadId !== thread._id || inbound.direction !== "in") throw new Error("email reply request no longer matches its inbound message");
-      if (inbound.state !== "replied" && inbound.state !== "handoff" && inbound.state !== "uncertain" && inbound.state !== "superseded") {
-        await ctx.db.patch(inbound._id, { state: "failed", leaseUntil: undefined, error: `${prefix}${args.error}`.slice(0, 500) });
-        if (outbound.providerId === `out:email-auto:${inbound.providerId ?? inbound._id}`) await updateInboundOwnerAlert(ctx, inbound, "failed");
-      }
+    if (inbound && inbound.state !== "replied" && inbound.state !== "handoff" && inbound.state !== "uncertain" && inbound.state !== "superseded") {
+      await ctx.db.patch(inbound._id, { state: "failed", leaseUntil: undefined, error: `${prefix}${args.error}`.slice(0, 500) });
+      await updateInboundOwnerAlert(ctx, inbound, "failed");
     }
-    await ctx.db.patch(thread._id, { updatedAt: Date.now(), lastAt: Date.now() });
     return { state: "failed" as const };
   },
 });
@@ -2019,7 +2559,7 @@ export const markAutomaticReplyUncertain = internalMutation({
     }
     if (inbound.providerId?.startsWith("gmail:") && (!args.claimToken || outbound.automaticReplyClaimToken !== args.claimToken)) return { state: "stale" as const };
     if (outbound.state === "superseded") return { state: "superseded" as const };
-    const state = await makeReplyDeliveryUncertain(ctx, thread, outbound, args.error);
+    const state = await makeReplyDeliveryUncertain(ctx, outbound, args.error);
     if (state !== "sent" && inbound.state !== "replied" && inbound.state !== "handoff") {
       await ctx.db.patch(inbound._id, { state: "uncertain", leaseUntil: undefined, error: args.error.slice(0, 500) });
       await updateInboundOwnerAlert(ctx, inbound, "uncertain");
@@ -2039,6 +2579,12 @@ export const replyContext = internalQuery({
   },
 });
 
+function gafferReplyDeliveryFailed(outbound: Doc<"email_messages">) {
+  const recipient = outbound.recipient.trim().toLowerCase();
+  return !!ownerReplyFailureTitle(outbound.recipientDeliveryStatuses?.find(entry =>
+    entry.recipient === recipient)?.status) || genericEmailDeliveryUnconfirmed(outbound);
+}
+
 export const resolvedSummaryContext = internalQuery({
   args: { threadId: v.id("email_threads"), inboundId: v.id("email_messages"), outboundId: v.id("email_messages") },
   handler: async (ctx, args) => {
@@ -2048,7 +2594,34 @@ export const resolvedSummaryContext = internalQuery({
       ctx.db.get(args.outboundId),
     ]);
     if (!thread || !inbound || !outbound || inbound.threadId !== thread._id || outbound.threadId !== thread._id || inbound.direction !== "in" || outbound.direction !== "out" || inbound.state !== "replied" || outbound.state !== "sent") return null;
+    // A summary is useful only while the same renter question is still resolved.
+    // A later reply (or escalation) supersedes this scheduled job.
+    if (thread.status !== "closed" || thread.lastDirection !== "out" || thread.latestInboundMessageId !== inbound._id ||
+        gafferReplyDeliveryFailed(outbound)) return null;
     return { thread, inbound, outbound };
+  },
+});
+
+export const alertResolvedSummaryFailure = internalMutation({
+  args: { threadId: v.id("email_threads"), inboundId: v.id("email_messages"), outboundId: v.id("email_messages"), uncertain: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const [thread, inbound, outbound] = await Promise.all([
+      ctx.db.get(args.threadId),
+      ctx.db.get(args.inboundId),
+      ctx.db.get(args.outboundId),
+    ]);
+    if (!thread || !inbound || !outbound || inbound.threadId !== thread._id || outbound.threadId !== thread._id || inbound.direction !== "in" || outbound.direction !== "out" || inbound.state !== "replied" || outbound.state !== "sent" || thread.status !== "closed" || thread.lastDirection !== "out" || thread.latestInboundMessageId !== inbound._id) return false;
+    if (gafferReplyDeliveryFailed(outbound)) return false;
+    await queueOwnerNotification(ctx, {
+      eventKey: `gaffer-resolved-email-failure:${thread._id}:${inbound._id}`,
+      kind: "email_failure",
+      emailThreadId: thread._id,
+      title: args.uncertain ? "Gaffer summary delivery unclear" : "Gaffer summary email failed",
+      body: args.uncertain
+        ? "The mail provider did not confirm delivery. Check the email conversation before resending."
+        : "The team summary email could not be delivered. Open the email conversation to review it.",
+    });
+    return true;
   },
 });
 
@@ -2061,7 +2634,23 @@ function safeHtml(text: string) {
     const clean = url.replace(/[.,!?;:]+$/, "");
     return `[Open contact form](${clean})${url.slice(clean.length)}`;
   });
-  const escaped = escapeHtml(contactButtons);
+  const allowedLinks = contactButtons
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+|\/(?!\/)[^\s)]+)\)/gi, (match, label: string, rawUrl: string) => {
+      const approved = approvedChatLink(rawUrl);
+      if (!approved) return `${label} (link unavailable)`;
+      const path = approved.pathname.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+      if (approved.hostname.toLowerCase().replace(/^www\./, "") === "dbcinemarentals.com" && /^\/(?:api|admin)(?:\/|$)/i.test(path)) return `${label} (link unavailable)`;
+      return `[${label}](${approved.toString()})`;
+    })
+    .replace(/https?:\/\/[^\s<>"']+|mailto:[^\s<>"']+/gi, (rawUrl) => {
+      const trimmed = rawUrl.replace(/[.,!?;:]+$/, "");
+      const approved = approvedChatLink(trimmed);
+      if (!approved) return `link unavailable${rawUrl.slice(trimmed.length)}`;
+      const path = approved.pathname.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+      if (approved.hostname.toLowerCase().replace(/^www\./, "") === "dbcinemarentals.com" && /^\/(?:api|admin)(?:\/|$)/i.test(path)) return `link unavailable${rawUrl.slice(trimmed.length)}`;
+      return approved.toString() + rawUrl.slice(trimmed.length);
+    });
+  const escaped = escapeHtml(allowedLinks);
   const inline = escaped
     .replace(/\[([^\]]+)\]\(((?:https?:\/\/(?:www\.)?dbcinemarentals\.com)?\/contact\/?(?:\?[^\s)]*)?)\)/gi, (_match, label: string, url: string) => {
       const href = /^https?:\/\//i.test(url) ? url : `https://dbcinemarentals.com${url}`;
@@ -2096,6 +2685,7 @@ export const sendAssistantReply = action({
       inboundId: args.inboundId,
       text,
       humanRequested: args.humanRequested,
+      resolvedInquiry: args.resolvedInquiry === true,
       ...(args.gmailLease ? { gmailLease: args.gmailLease } : {}),
     });
     if (claim.state === "sent") return { ok: true, duplicate: true };
@@ -2126,10 +2716,11 @@ export const sendAssistantReply = action({
       throw new Error("Automatic email requires review because handover access changed.");
     }
     const references = [...new Set([...(inbound.references ?? []), inbound.messageId].filter((value): value is string => typeof value === "string" && value.length > 0))].slice(-20);
-    let delivery: { sent: boolean; ambiguous?: boolean; messageId?: string; resendEmailId?: string; gmailThreadId?: string };
+    let delivery: BusinessReplyReceipt;
     try {
       delivery = await ctx.runAction(internal.emailMailer.sendBusinessReply, {
         to: thread.email,
+        ...(!humanRequested && inbound.providerId ? { ownerReplyId: outboundId } : {}),
         subject: replySubject(inbound.providerThreadId ? inbound.subject : thread.subject),
         html: safeHtml(replyText),
         replyTo,
@@ -2178,7 +2769,9 @@ export const sendAssistantReply = action({
         text: replyText,
         ...(delivery.messageId ? { messageId: delivery.messageId } : {}),
         ...(delivery.resendEmailId ? { resendEmailId: delivery.resendEmailId } : {}),
+        ...(delivery.gmailMessageId ? { gmailMessageId: delivery.gmailMessageId } : {}),
         ...(delivery.gmailThreadId ? { gmailThreadId: delivery.gmailThreadId } : {}),
+        ...(delivery.transport ? { transport: delivery.transport } : {}),
         humanRequested,
         ...(claim.automaticReplyClaimToken ? { claimToken: claim.automaticReplyClaimToken } : {}),
         resolvedInquiry: args.resolvedInquiry === true,
@@ -2244,18 +2837,16 @@ export const prepareGafferFollowUp = internalMutation({
       if (existing.state === "sent") return { state: "sent" as const };
       if (existing.state === "uncertain") return { state: "uncertain" as const };
       if (existing.state === "processing" && (existing.leaseUntil ?? 0) > now) return { state: "busy" as const };
-      if (existing.state === "processing" || (existing.state === "failed" && !existing.error?.startsWith(DEFINITE_GAFFER_REJECTION))) {
-        await ctx.db.patch(existing._id, {
-          state: "uncertain",
-          leaseUntil: undefined,
-          error: "The previous email may have reached the renter; check delivery before sending again.",
-        });
-        await ctx.db.patch(thread._id, { updatedAt: now, lastAt: now });
+      // Only a new claim has explicit evidence that it never crossed the dispatch boundary.
+      // Older records without the field still require reconciliation.
+      const expiredBeforeDispatch = existing.state === "processing" && existing.followUpDispatchStartedAt === null;
+      if ((!expiredBeforeDispatch && existing.state === "processing") || (existing.state === "failed" && !existing.error?.startsWith(DEFINITE_GAFFER_REJECTION))) {
+        await makeReplyDeliveryUncertain(ctx, existing);
         return { state: "uncertain" as const };
       }
-      if (existing.state !== "failed") return { state: "uncertain" as const };
+      if (existing.state !== "failed" && !expiredBeforeDispatch) return { state: "uncertain" as const };
       const claimToken = makeReplyKey();
-      await ctx.db.patch(existing._id, { state: "processing", leaseUntil: now + LEASE_MS, automaticReplyClaimToken: claimToken, followUpDispatchStartedAt: undefined, chatSender: existing.chatSender ?? "bot", error: undefined });
+      await ctx.db.patch(existing._id, { state: "processing", leaseUntil: now + LEASE_MS, automaticReplyClaimToken: claimToken, followUpDispatchStartedAt: null, chatSender: existing.chatSender ?? "bot", error: undefined });
       return {
         state: "claimed" as const,
         threadId: thread._id,
@@ -2301,6 +2892,7 @@ export const prepareGafferFollowUp = internalMutation({
       state: "processing",
       leaseUntil: now + LEASE_MS,
       automaticReplyClaimToken: claimToken,
+      followUpDispatchStartedAt: null,
       humanRequested: false,
     });
     return { state: "claimed" as const, threadId, outboundId, deliveryKey, claimToken, to: email, name: name ?? "", subject, text };
@@ -2315,6 +2907,7 @@ export const beginFollowUpDispatch = internalMutation({
         outbound.recipient !== thread.email || outbound.direction !== "out" || outbound.state !== "processing" ||
         outbound.automaticReplyClaimToken !== args.claimToken || outbound.followUpDispatchStartedAt != null) return "stale" as const;
     if ((outbound.leaseUntil ?? 0) <= Date.now()) {
+      if (outbound.followUpDispatchStartedAt === null) return "not_started" as const;
       await ctx.db.patch(outbound._id, { state: "uncertain", leaseUntil: undefined, error: "The follow-up claim expired before dispatch; check delivery before retrying." });
       return "stale" as const;
     }
@@ -2332,7 +2925,7 @@ export const beginFollowUpDispatch = internalMutation({
 });
 
 export const finishGafferFollowUp = internalMutation({
-  args: { threadId: v.id("email_threads"), outboundId: v.id("email_messages"), text: v.string(), claimToken: v.string(), messageId: v.optional(v.string()), resendEmailId: v.optional(v.string()), gmailThreadId: v.optional(v.string()) },
+  args: { threadId: v.id("email_threads"), outboundId: v.id("email_messages"), text: v.string(), claimToken: v.string(), messageId: v.optional(v.string()), resendEmailId: v.optional(v.string()), gmailThreadId: v.optional(v.string()), transport: v.optional(v.union(v.literal("gmail"), v.literal("resend"))) },
   handler: async (ctx, args) => {
     const thread = await ctx.db.get(args.threadId);
     const outbound = await ctx.db.get(args.outboundId);
@@ -2342,9 +2935,13 @@ export const finishGafferFollowUp = internalMutation({
     if (outbound.state === "sent") return { ok: true, duplicate: true };
     if (outbound.state !== "processing" || outbound.automaticReplyClaimToken !== args.claimToken) return { ok: false, stale: true };
     const now = Date.now();
+    const latestInbound = await latestInboundMessage(ctx, thread);
+    const newerInbound = latestInbound && emailSourceOrder(latestInbound, outbound) > 0;
     const providerFields = await providerDeliveryFields(ctx, outbound, args.resendEmailId);
-    await ctx.db.patch(args.outboundId, { state: "sent", at: now, ...(args.messageId ? { messageId: args.messageId } : {}), ...(args.gmailThreadId && /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailThreadId) ? { providerThreadId: args.gmailThreadId } : {}), leaseUntil: undefined, error: undefined, ...providerFields });
-    await ctx.db.patch(args.threadId, { updatedAt: now, lastAt: now, lastDirection: "out", lastText: args.text.slice(0, 280) });
+    await ctx.db.patch(args.outboundId, { state: "sent", at: now, ...(args.transport ? { transport: args.transport } : {}), ...(args.messageId ? { messageId: args.messageId } : {}), ...(args.gmailThreadId && /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailThreadId) ? { providerThreadId: args.gmailThreadId } : {}), leaseUntil: undefined, error: undefined, ...providerFields });
+    if (!newerInbound) {
+      await ctx.db.patch(args.threadId, { updatedAt: now, lastAt: now, lastDirection: "out", lastText: args.text.slice(0, 280) });
+    }
     if (thread.accountId) await ctx.scheduler.runAfter(0, internal.emailInbox.copyVerifiedHistory, { accountId: thread.accountId, threadId: thread._id, cursor: null });
     return { ok: true };
   },
@@ -2356,8 +2953,6 @@ export const failGafferFollowUp = internalMutation({
     const outbound = await ctx.db.get(args.outboundId);
     if (!outbound || outbound.direction !== "out" || outbound.state !== "processing" || outbound.automaticReplyClaimToken !== args.claimToken) return { ok: false };
     await ctx.db.patch(args.outboundId, { state: "failed", leaseUntil: undefined, error: `${DEFINITE_GAFFER_REJECTION}${args.error}`.slice(0, 500) });
-    const thread = await ctx.db.get(outbound.threadId);
-    if (thread) await ctx.db.patch(thread._id, { updatedAt: Date.now(), lastAt: Date.now() });
     return { ok: true };
   },
 });
@@ -2373,7 +2968,6 @@ export const markGafferFollowUpUncertain = internalMutation({
     if (outbound.state === "failed" && outbound.error?.startsWith(DEFINITE_GAFFER_REJECTION)) return { state: "failed" as const };
     if (outbound.state === "uncertain") return { state: "uncertain" as const };
     if (outbound.state !== "processing" || outbound.automaticReplyClaimToken !== args.claimToken) return { state: "stale" as const };
-    const now = Date.now();
     const providerFields = await providerDeliveryFields(ctx, outbound, args.resendEmailId);
     await ctx.db.patch(outbound._id, {
       state: "uncertain",
@@ -2381,8 +2975,6 @@ export const markGafferFollowUpUncertain = internalMutation({
       error: args.error.slice(0, 500),
       ...providerFields,
     });
-    const thread = await ctx.db.get(outbound.threadId);
-    if (thread) await ctx.db.patch(thread._id, { updatedAt: now, lastAt: now });
     return { state: "uncertain" as const };
   },
 });
@@ -2396,17 +2988,25 @@ export const sendGafferFollowUp = internalAction({
     if (prepared.state === "sent") return { ok: true, duplicate: true };
     if (prepared.state === "busy") return { ok: false, busy: true };
     if (prepared.state === "uncertain") return { ok: false, uncertain: true };
-    const dispatch: "ready" | "stale" | "authorization_expired" | "human_requested" = await ctx.runMutation(internal.emailInbox.beginFollowUpDispatch, {
+    const dispatch: "ready" | "stale" | "not_started" | "authorization_expired" | "human_requested" = await ctx.runMutation(internal.emailInbox.beginFollowUpDispatch, {
       ...(args.auth ? { auth: args.auth } : {}), email: prepared.to, threadId: prepared.threadId, outboundId: prepared.outboundId, claimToken: prepared.claimToken,
     });
     if (dispatch === "stale") return { ok: false, uncertain: true };
+    if (dispatch === "not_started") return { ok: false, busy: true };
     if (dispatch === "authorization_expired") return { ok: false, authorizationExpired: true };
     if (dispatch === "human_requested") return { ok: false, humanRequested: true };
     try {
+      // Call follow-ups do not have a trusted rental ID to link to. Remove any
+      // model-supplied account-chat URL and always point to the fixed general
+      // conversation entry point instead.
+      const followUpText = prepared.text
+        .replace(/\[[^\]]*\]\((?:https?:\/\/(?:www\.)?dbcinemarentals\.com)?\/account(?:\?[^\s)]*)?#chat\)|(?:https?:\/\/(?:www\.)?dbcinemarentals\.com)?\/account(?:\?[^\s)]*)?#chat/gi, "")
+        .trim();
+      const websiteChatUrl = `https://dbcinemarentals.com${accountAccessDestination(undefined, "chat")}`;
       const delivery = await ctx.runAction(internal.emailMailer.sendBusinessReply, {
         to: prepared.to,
         subject: prepared.subject,
-        html: `<div style="font-family:system-ui,sans-serif;line-height:1.55;color:#111"><p>${prepared.name ? `Hi ${escapeHtml(prepared.name)},` : "Hi,"}</p><p>Following up on your call with DB Cinema Rentals:</p><div style="border-left:3px solid #e0992f;padding:2px 0 2px 14px;margin:16px 0">${safeHtml(prepared.text)}</div><p>Reply to this email if you need anything else — it comes straight back to us.</p></div>`,
+        html: `<div style="font-family:system-ui,sans-serif;line-height:1.55;color:#111"><p>${prepared.name ? `Hi ${escapeHtml(prepared.name)},` : "Hi,"}</p><p>Following up on your call with DB Cinema Rentals:</p><div style="border-left:3px solid #e0992f;padding:2px 0 2px 14px;margin:16px 0">${safeHtml(followUpText)}</div><p><a href="${websiteChatUrl}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px;border:1px solid #d5a878">Continue in your website chat</a></p></div>`,
         replyTo,
         deliveryKey: prepared.deliveryKey,
         references: [],
@@ -2436,6 +3036,7 @@ export const sendGafferFollowUp = internalAction({
         ...(delivery.messageId ? { messageId: delivery.messageId } : {}),
         ...(delivery.resendEmailId ? { resendEmailId: delivery.resendEmailId } : {}),
         ...(delivery.gmailThreadId ? { gmailThreadId: delivery.gmailThreadId } : {}),
+        ...(delivery.transport ? { transport: delivery.transport } : {}),
       });
       if (!finished.ok) throw new Error("The follow-up claim changed before finalization.");
       return { ok: true };
@@ -2451,11 +3052,12 @@ export const sendGafferFollowUp = internalAction({
 });
 
 async function rentalConversationForEmailThread(ctx: any, thread: any) {
-  if (!thread.accountId || !thread.bookingId || !thread.latestInboundMessageId) return null;
+  const inboundId = thread.lastInboundMessageId ?? thread.latestInboundMessageId;
+  if (!thread.accountId || !thread.bookingId || !inboundId) return null;
   const [account, booking, latestInbound] = await Promise.all([
     ctx.db.get(thread.accountId),
     ctx.db.get(thread.bookingId),
-    ctx.db.get(thread.latestInboundMessageId),
+    ctx.db.get(inboundId),
   ]);
   if (!account || !booking || !await rentalOwnedByAccount(ctx, booking, account) || thread.accountId !== account._id || thread.bookingId !== booking._id) return null;
   const verifiedEmail = account.email?.trim().toLowerCase();
@@ -2481,36 +3083,55 @@ async function rentalConversationForEmailThread(ctx: any, thread: any) {
 }
 
 async function projectEmailThreads(ctx: any, threads: any[]) {
-  return Promise.all(threads.map(async thread => ({
-    ...thread,
-    subject: typeof thread.subject === "string" ? redactAccountBearerLinks(thread.subject) : thread.subject,
-    lastText: typeof thread.lastText === "string" ? redactAccountBearerLinks(thread.lastText) : thread.lastText,
-    rentalConversation: await rentalConversationForEmailThread(ctx, thread),
-  })));
+  return Promise.all(threads.map(async thread => {
+    const rentalConversation = await rentalConversationForEmailThread(ctx, thread);
+    const bookingId = !thread.quarantineReason && thread.bookingId
+      ? rentalConversation?.bookingId ?? await verifiedEmailBookingId(ctx, thread, thread.bookingId)
+      : null;
+    return {
+      ...thread,
+      subject: typeof thread.subject === "string" ? redactAccountBearerLinks(thread.subject) : thread.subject,
+      lastText: typeof thread.lastText === "string" ? redactAccountBearerLinks(thread.lastText) : thread.lastText,
+      rentalConversation,
+      rentalReference: bookingId ? `DBC-${String(bookingId).slice(-8).toUpperCase()}` : null,
+    };
+  }));
 }
 
 export const adminInbox = query({
-  args: { token: v.string(), limit: v.optional(v.number()) },
+  args: { token: v.string(), limit: v.optional(v.number()), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, limit }) => {
     if (!checkAdminToken(token)) return { authorized: false as const, items: [] };
     const count = Math.min(100, Math.max(1, Math.floor(limit ?? 100)));
     const rows = await ctx.db.query("email_threads").withIndex("by_updated").order("desc").take(count);
     const mailbox = process.env.GMAIL_CHAT_REPLY_ENABLED === "true" ? await ctx.db.query("gmail_connections").first() : null;
     const replySetupStatus = businessEmailReadiness(mailbox);
+    const outbound = configuredOutboundRoute(mailbox);
     const inboundForwardingAddress = configuredForwardingAddress();
-    return { authorized: true as const, items: await projectEmailThreads(ctx, rows), replyConfigured: replySetupStatus === "ready", replySetupStatus, outboundSenderAddress: process.env.GMAIL_CHAT_REPLY_ENABLED === "true" ? (replySetupStatus === "ready" ? BUSINESS_GMAIL_ADDRESS : null) : configuredBusinessSender(), replyToAddress: inboundForwardingAddress ?? OWNER_EMAIL, inboundForwardingAddress };
+    return { authorized: true as const, items: await projectEmailThreads(ctx, rows), replyConfigured: replySetupStatus === "ready", replySetupStatus, outboundSenderAddress: outbound?.address ?? null, outboundTransport: outbound?.transport ?? null, replyToAddress: inboundForwardingAddress ?? OWNER_EMAIL, inboundForwardingAddress };
   },
 });
 
 export const adminInboxPage = query({
-  args: { token: v.string(), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { token, paginationOpts }) => {
+  args: { token: v.string(), paginationOpts: paginationOptsValidator, email: v.optional(v.string()), unreadOnly: v.optional(v.boolean()), readAttempt: v.optional(v.number()) },
+  handler: async (ctx, { token, paginationOpts, email, unreadOnly }) => {
     if (!checkAdminToken(token)) {
       return { authorized: false as const, page: [], isDone: true, continueCursor: "" };
     }
     const numItems = Math.min(100, Math.max(1, Math.floor(paginationOpts.numItems)));
-    const page = await ctx.db.query("email_threads")
-      .withIndex("by_updated")
+    const exactEmail = email?.trim().toLowerCase();
+    if (exactEmail && (exactEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(exactEmail))) {
+      return { authorized: true as const, page: [], isDone: true, continueCursor: "" };
+    }
+    const threads = ctx.db.query("email_threads");
+    const indexedThreads = exactEmail
+      ? unreadOnly
+        ? threads.withIndex("by_email_unread_updated", q => q.eq("email", exactEmail).gt("unreadOwner", 0))
+        : threads.withIndex("by_email_updated", q => q.eq("email", exactEmail))
+      : unreadOnly
+        ? threads.withIndex("by_unread_updated", q => q.gt("unreadOwner", 0))
+        : threads.withIndex("by_updated");
+    const page = await indexedThreads
       .order("desc")
       .paginate({ cursor: paginationOpts.cursor, numItems });
     return { authorized: true as const, ...page, page: await projectEmailThreads(ctx, page.page) };
@@ -2518,36 +3139,74 @@ export const adminInboxPage = query({
 });
 
 export const adminThread = query({
-  args: { token: v.string(), threadId: v.id("email_threads") },
-  handler: async (ctx, { token, threadId }) => {
-    if (!checkAdminToken(token)) return { authorized: false as const, thread: null, messages: [] };
+  args: { token: v.string(), threadId: v.id("email_threads"), historyCursor: v.optional(v.string()), readAttempt: v.optional(v.number()), highlightMessageId: v.optional(v.string()) },
+  handler: async (ctx, { token, threadId, historyCursor, highlightMessageId }) => {
+    if (!checkAdminToken(token)) return { authorized: false as const, thread: null, messages: [], historyCursor: null };
     const thread = await ctx.db.get(threadId);
     const mailbox = process.env.GMAIL_CHAT_REPLY_ENABLED === "true" ? await ctx.db.query("gmail_connections").first() : null;
     const replySetupStatus = businessEmailReadiness(mailbox);
     const replyConfigured = replySetupStatus === "ready";
-    const outboundSenderAddress = process.env.GMAIL_CHAT_REPLY_ENABLED === "true" ? (replyConfigured ? BUSINESS_GMAIL_ADDRESS : null) : configuredBusinessSender();
+    const outboundSenderAddress = configuredOutboundRoute(mailbox)?.address ?? null;
     const inboundForwardingAddress = configuredForwardingAddress();
     const replyToAddress = inboundForwardingAddress ?? OWNER_EMAIL;
-    if (!thread) return { authorized: true as const, thread: null, messages: [], rentalConversation: null, replyConfigured, replySetupStatus, outboundSenderAddress, replyToAddress, inboundForwardingAddress };
-    const messages = (await threadMessages(ctx, threadId, 40))
-      .filter((message: Doc<"email_messages">) => message.direction !== "out" || message.state !== "superseded")
-      .reverse();
+    if (!thread) return { authorized: true as const, thread: null, messages: [], highlightedMessage: null, historyCursor: null, rentalConversation: null, replyConfigured, replySetupStatus, outboundSenderAddress, replyToAddress, inboundForwardingAddress };
+    const history = await ctx.db.query("email_messages")
+      .withIndex("by_thread_at", q => q.eq("threadId", threadId))
+      .order("desc")
+      .paginate({ cursor: historyCursor ?? null, numItems: 40 });
+    const projectMessage = async (stored: Doc<"email_messages">) => {
+      const message = { ...stored, subject: typeof stored.subject === "string" ? redactAccountBearerLinks(stored.subject) : stored.subject, text: typeof stored.text === "string" ? redactAccountBearerLinks(stored.text) : stored.text };
+      if (message.direction !== "out" || message.state !== "sent") return message;
+      if (!message.resendEmailId) {
+        return !message.transport && (message.gmailMessageId || message.providerId?.startsWith("gmail:"))
+          ? { ...message, transport: "gmail" as const }
+          : message;
+      }
+      const deliveryKey = /^(?:rental-email|rental-notice):(.+)$/.exec(message.providerId ?? "")?.[1];
+      if (!deliveryKey) {
+        return isBusinessSender(message.sender) && genericEmailDeliveryUnconfirmed(message)
+          ? { ...message, deliveryCheckStatus: "unconfirmed" as const }
+          : message;
+      }
+      const deliveryId = ctx.db.normalizeId("rental_email_deliveries", deliveryKey);
+      const delivery = deliveryId ? await ctx.db.get(deliveryId) : null;
+      if (!delivery || delivery.bookingId !== thread.bookingId || delivery.providerMessageId !== message.resendEmailId ||
+        delivery.providerDeliveryStatus !== "unconfirmed") return message;
+      return { ...message, deliveryCheckStatus: "unconfirmed" as const };
+    };
+    const [messages, highlightedMessage] = await Promise.all([
+      Promise.all(history.page.filter(message => message.direction !== "out" || message.state !== "superseded").reverse().map(projectMessage)),
+      (async () => {
+        const id = highlightMessageId && /^[A-Za-z0-9_-]{1,128}$/.test(highlightMessageId) ? ctx.db.normalizeId("email_messages", highlightMessageId) : null;
+        const row = id ? await ctx.db.get(id) : null;
+        return row?.threadId === threadId && !thread.quarantineReason && !row.quarantineReason && row.state !== "superseded"
+          ? await projectMessage(row) : null;
+      })(),
+    ]);
     const latestInbound = await latestInboundMessage(ctx, thread);
     const replyDeliveryStatus = await unresolvedReplyDelivery(ctx, thread, latestInbound);
     const rentalConversation = await rentalConversationForEmailThread(ctx, thread);
-    return { authorized: true as const, thread: { ...thread, subject: typeof thread.subject === "string" ? redactAccountBearerLinks(thread.subject) : thread.subject, lastText: typeof thread.lastText === "string" ? redactAccountBearerLinks(thread.lastText) : thread.lastText }, messages, rentalConversation, replyConfigured, replySetupStatus, outboundSenderAddress, replyToAddress, inboundForwardingAddress, replyDeliveryStatus };
+    const navigationBookingId = !thread.quarantineReason && thread.bookingId
+      ? await verifiedEmailBookingId(ctx, thread, thread.bookingId)
+      : null;
+    const rentalNavigation = navigationBookingId && thread.accountId
+      ? { accountId: thread.accountId, bookingId: navigationBookingId }
+      : null;
+    return { authorized: true as const, thread: { ...thread, subject: typeof thread.subject === "string" ? redactAccountBearerLinks(thread.subject) : thread.subject, lastText: typeof thread.lastText === "string" ? redactAccountBearerLinks(thread.lastText) : thread.lastText }, messages, highlightedMessage, historyCursor: history.isDone ? null : history.continueCursor, rentalConversation, rentalNavigation, replyConfigured, replySetupStatus, outboundSenderAddress, replyToAddress, inboundForwardingAddress, replyDeliveryStatus };
   },
 });
 
 export const markRead = mutation({
-  args: { token: v.string(), threadId: v.id("email_threads") },
-  handler: async (ctx, { token, threadId }) => {
+  args: { token: v.string(), threadId: v.id("email_threads"), observedAt: v.optional(v.number()), inboundMessageId: v.optional(v.id("email_messages")) },
+  handler: async (ctx, { token, threadId, observedAt, inboundMessageId }) => {
     await assertAdmin(ctx, token, "emailInbox.markRead");
     const thread = await ctx.db.get(threadId);
-    if (thread && (thread.unreadOwner ?? 0) !== 0) {
-      await ctx.db.patch(threadId, { unreadOwner: 0 });
-    }
-    return { ok: true };
+    if (!thread || !thread.unreadOwner) return { ok: true, stale: false };
+    // A client observing an older snapshot must never clear newer inbound mail.
+    const currentInboundId = thread.lastInboundMessageId ?? thread.latestInboundMessageId;
+    if (observedAt !== thread.updatedAt || inboundMessageId !== currentInboundId) return { ok: true, stale: true };
+    await ctx.db.patch(threadId, { unreadOwner: 0 });
+    return { ok: true, stale: false };
   },
 });
 
@@ -2565,8 +3224,28 @@ async function rentalEmailRecipient(ctx: QueryCtx, bookingId: Id<"bookings">, ac
   return { booking, account };
 }
 
+export const adminRentalEmailThread = query({
+  args: { token: v.string(), bookingId: v.id("bookings"), email: v.string(), readAttempt: v.optional(v.number()) },
+  handler: async (ctx, { token, bookingId, email }) => {
+    if (scopedRentalEmailAdminSession()) await assertCustomerReadSession(ctx, token);
+    else if (!checkAdminToken(token)) return null;
+    const booking = await ctx.db.get(bookingId);
+    const account = await accountForRental(ctx, booking);
+    const recipient = account?.email.trim().toLowerCase();
+    if (!account || !recipient || recipient !== email.trim().toLowerCase()) return null;
+    const threads = await ctx.db.query("email_threads")
+      .withIndex("by_account_booking_updated", q => q.eq("accountId", account._id).eq("bookingId", bookingId))
+      .order("desc")
+      .take(20);
+    const thread = threads.find(row => row.email === recipient && row.verifiedRenterEmail === recipient && !row.quarantineReason);
+    if (!thread) return null;
+    const [projected] = await projectEmailThreads(ctx, [thread]);
+    return projected;
+  },
+});
+
 export const rentalOwnerEmailTarget = query({
-  args: { token: v.string(), bookingId: v.id("bookings"), accountId: v.id("accounts") },
+  args: { token: v.string(), bookingId: v.id("bookings"), accountId: v.id("accounts"), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId, accountId }) => {
     if (scopedRentalEmailAdminSession()) await assertCustomerReadSession(ctx, token);
     else if (!checkAdminToken(token)) return null;
@@ -2577,10 +3256,66 @@ export const rentalOwnerEmailTarget = query({
   },
 });
 
+export const rentalOwnerEmailReceipt = query({
+  args: { token: v.string(), bookingId: v.id("bookings"), accountId: v.id("accounts"), replyId: v.string(), readAttempt: v.optional(v.number()) },
+  handler: async (ctx, { token, bookingId, accountId, replyId }) => {
+    if (scopedRentalEmailAdminSession()) await assertCustomerReadSession(ctx, token);
+    else if (!checkAdminToken(token)) return null;
+    if (!isOwnerReplyId(replyId)) return null;
+    const recipient = await rentalEmailRecipient(ctx, bookingId, accountId);
+    if (!recipient) return null;
+    const outboxKey = `out:email-owner:rental:${bookingId}:${replyId}`;
+    const matches = await ctx.db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", outboxKey)).take(2);
+    const reply = matches.length === 1 ? matches[0] : null;
+    if (!reply || reply.bookingId !== bookingId || reply.direction !== "out" || reply.chatSender !== "owner" ||
+        reply.quarantineReason || reply.recipient !== recipient.account.email || !isBusinessSender(reply.sender)) return null;
+    const thread = await ctx.db.get(reply.threadId);
+    if (!thread || thread.quarantineReason || thread.bookingId !== bookingId || thread.accountId !== accountId ||
+        thread.email !== reply.recipient || thread.verifiedRenterEmail !== reply.recipient) return null;
+    const emailThreadId = thread._id;
+    if (reply.state === "processing") return { emailThreadId, state: (reply.leaseUntil ?? 0) > Date.now() ? "sending" as const : "uncertain" as const };
+    if (reply.state === "uncertain") return { emailThreadId, state: "uncertain" as const };
+    if (reply.state !== "sent") return null;
+    const deliveryStatus = reply.recipientDeliveryStatuses?.find(entry => entry.recipient === reply.recipient)?.status ?? "accepted";
+    return { emailThreadId, state: "sent" as const, deliveryStatus };
+  },
+});
+
+const linkedOwnerReplyDispatchArgs = {
+  threadId: v.id("email_threads"), outboundId: v.id("email_messages"),
+  accountId: v.id("accounts"), expectedEmail: v.string(), replyKey: v.string(),
+};
+
+async function linkedOwnerReplyDispatchThread(
+  ctx: QueryCtx,
+  { threadId, outboundId, accountId, expectedEmail, replyKey }: import("convex/values").ObjectType<typeof linkedOwnerReplyDispatchArgs>,
+) {
+  const [thread, outbound] = await Promise.all([ctx.db.get(threadId), ctx.db.get(outboundId)]);
+  if (!thread || thread.quarantineReason || thread.accountId !== accountId || thread.email !== expectedEmail ||
+      thread.replyKey !== replyKey || !outbound || outbound.threadId !== threadId || outbound.direction !== "out" ||
+      outbound.chatSender !== "owner" || outbound.state !== "processing" || (outbound.leaseUntil ?? 0) <= Date.now() ||
+      outbound.recipient !== expectedEmail || outbound.bookingId !== thread.bookingId ||
+      !(outbound.providerId?.startsWith(`out:email-owner:${threadId}:`) ||
+        (thread.bookingId && outbound.providerId?.startsWith(`out:email-owner:rental:${thread.bookingId}:`)))) return null;
+  return thread;
+}
+
 export const rentalOwnerEmailRecipientCurrent = internalQuery({
-  args: { bookingId: v.id("bookings"), accountId: v.id("accounts"), expectedEmail: v.string() },
-  handler: async (ctx, { bookingId, accountId, expectedEmail }) =>
-    (await rentalEmailRecipient(ctx, bookingId, accountId))?.account.email === expectedEmail,
+  args: { ...linkedOwnerReplyDispatchArgs, bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    const thread = await linkedOwnerReplyDispatchThread(ctx, args);
+    if (thread?.bookingId !== args.bookingId || thread.verifiedRenterEmail !== args.expectedEmail) return false;
+    return (await rentalEmailRecipient(ctx, args.bookingId, args.accountId))?.account.email === args.expectedEmail;
+  },
+});
+
+export const generalOwnerEmailRecipientCurrent = internalQuery({
+  args: linkedOwnerReplyDispatchArgs,
+  handler: async (ctx, args) => {
+    const thread = await linkedOwnerReplyDispatchThread(ctx, args);
+    if (!thread || thread.bookingId) return false;
+    return (await verifiedThreadAccount(ctx, thread))?._id === args.accountId;
+  },
 });
 
 export const reserveOwnerReply = internalMutation({
@@ -2605,7 +3340,7 @@ export const reserveOwnerReply = internalMutation({
         await assertAdmin(ctx, rental.token, "emailInbox.sendRentalOwnerEmail", { entityId: String(rental.bookingId) });
       }
       const recipient = await rentalEmailRecipient(ctx, rental.bookingId, rental.accountId);
-      if (!recipient || recipient.account.email !== rental.expectedEmail) throw Error("The verified rental email changed. Refresh the conversation before sending.");
+      if (!recipient || recipient.account.email !== rental.expectedEmail) return { state: "recipient_changed" as const };
       const email = recipient.account.email;
       const threads = await ctx.db.query("email_threads")
         .withIndex("by_account_booking_updated", q => q.eq("accountId", rental.accountId).eq("bookingId", rental.bookingId))
@@ -2646,36 +3381,52 @@ export const reserveOwnerReply = internalMutation({
     const providerThreadId = anchor?.providerThreadId && inReplyTo ? anchor.providerThreadId : undefined;
     const bookingId = await verifiedEmailBookingId(ctx, thread, thread.bookingId);
     const linkedAccount = await verifiedThreadAccount(ctx, thread);
-    if (rental && (bookingId !== rental.bookingId || linkedAccount?._id !== rental.accountId)) throw Error("The verified rental email changed. Refresh the conversation before sending.");
-    if (linkedAccount && thread.bookingId && !bookingId) throw new Error("The email rental link needs review before replying.");
+    if (rental && (bookingId !== rental.bookingId || linkedAccount?._id !== rental.accountId)) return { state: "recipient_changed" as const };
+    if ((thread.bookingId && (!bookingId || thread.quarantineReason)) || (thread.accountId && !linkedAccount)) {
+      return { state: "recipient_changed" as const };
+    }
+    // Outbound-first and older linked threads may have no mirrored inbound.
+    // The verified account and booking relationship still determine the reply destination.
+    const rentalTarget = linkedAccount && bookingId
+      ? { bookingId, accountId: linkedAccount._id, expectedEmail: linkedAccount.email }
+      : undefined;
     const existing = await ctx.db.query("email_messages").withIndex("by_provider", (q) => q.eq("providerId", outboxKey)).first();
+    if (existing?.ownerGeneralChatLink && (!linkedAccount || thread.bookingId || thread.quarantineReason) && existing.state !== "sent" && existing.state !== "uncertain") {
+      return { state: "recipient_changed" as const };
+    }
+    const generalTarget = linkedAccount && !thread.bookingId && !thread.quarantineReason && (!existing || existing.ownerGeneralChatLink)
+      ? { threadId: thread._id, accountId: linkedAccount._id, expectedEmail: linkedAccount.email }
+      : undefined;
     if (existing && (existing.threadId !== thread._id || existing.direction !== "out" || existing.recipient !== thread.email)) {
       throw new Error("Email reply request does not match its thread.");
     }
     if (existing && existing.text !== args.text) throw new Error("Retry the same email reply text or start a new reply.");
-    if (existing?.state === "sent") return { state: "sent" as const };
-    if (existing?.state === "uncertain") return { state: "uncertain" as const };
+    const rentalThreadTarget = rental ? { emailThreadId: thread._id } : {};
+    if (existing?.state === "sent") return { state: "sent" as const, ...rentalThreadTarget };
+    if (existing?.state === "uncertain") return { state: "uncertain" as const, ...rentalThreadTarget };
     if (linkedAccount) await assertNoConflictingDirectSend(ctx, linkedAccount._id, bookingId ?? undefined, args.separateFromChatRequestId);
     if (existing?.state === "failed" && !emailReplyFailureIsRetryable(existing)) {
-      await makeReplyDeliveryUncertain(ctx, thread, existing);
-      return { state: "uncertain" as const };
+      await makeReplyDeliveryUncertain(ctx, existing);
+      return { state: "uncertain" as const, ...rentalThreadTarget };
     }
     const deliveryStatus = await unresolvedReplyDelivery(ctx, thread, latestInbound, now, true);
-    if (deliveryStatus) return { state: deliveryStatus === "sending" ? "busy" as const : deliveryStatus };
+    if (deliveryStatus) return { state: deliveryStatus === "sending" ? "busy" as const : deliveryStatus, ...rentalThreadTarget };
     const priorReply = await existingIdenticalOwnerReply(ctx, thread, latestInbound, args.text);
-    if (priorReply === "busy") return { state: "busy" as const };
-    if (priorReply === "sent" && !args.forceRepeat) return { state: "already_sent" as const };
+    if (priorReply === "busy") return { state: "busy" as const, ...rentalThreadTarget };
+    if (priorReply === "sent" && !args.forceRepeat) return { state: "already_sent" as const, ...rentalThreadTarget };
     if (args.forceRepeat && priorReply !== "sent") throw new Error("The original reply changed. Review the thread before sending again.");
     if (existing?.state === "processing") {
-      if ((existing.leaseUntil ?? 0) > now) return { state: "busy" as const };
+      if ((existing.leaseUntil ?? 0) > now) return { state: "busy" as const, ...rentalThreadTarget };
       await ctx.db.patch(existing._id, { state: "uncertain", leaseUntil: undefined, error: "The previous email send did not finish cleanly; check delivery before sending again." });
-      return { state: "uncertain" as const };
+      return { state: "uncertain" as const, ...rentalThreadTarget };
     }
     const outboundId = existing?._id ?? await ctx.db.insert("email_messages", {
       threadId: thread._id,
       ...(bookingId ? { bookingId } : {}),
       direction: "out",
       chatSender: "owner",
+      ownerPlainTextVersion: 1,
+      ...(generalTarget ? { ownerGeneralChatLink: true } : {}),
       sender: OWNER_EMAIL,
       recipient: thread.email,
       subject,
@@ -2692,10 +3443,24 @@ export const reserveOwnerReply = internalMutation({
     });
     if (existing) await ctx.db.patch(existing._id, { state: "processing", leaseUntil: now + LEASE_MS, chatSender: existing.chatSender ?? "owner", error: undefined });
     return { state: "claimed" as const, thread: replyThread, outboundId, deliveryKey,
+      plainTextEnabled: !existing || existing.ownerPlainTextVersion === 1,
       subject: existing?.subject ?? subject, inReplyTo: existing ? existing.inReplyTo : inReplyTo,
-      references: existing ? (existing.references ?? []) : references, providerThreadId: existing ? existing.providerThreadId : providerThreadId };
+      references: existing ? (existing.references ?? []) : references, providerThreadId: existing ? existing.providerThreadId : providerThreadId,
+      ...(rentalTarget ? { rental: rentalTarget } : {}), ...(generalTarget ? { general: generalTarget } : {}) };
   },
 });
+
+async function latestRenterMessageForEmailReply(ctx: Pick<QueryCtx, "db">, accountId: Id<"accounts">, bookingId?: Id<"bookings">) {
+  if (bookingId) {
+    return (await ctx.db.query("messages")
+      .withIndex("by_booking_account_sender_at", q => q.eq("bookingId", bookingId).eq("accountId", accountId).eq("sender", "renter"))
+      .order("desc").take(1))[0] ?? null;
+  }
+  return (await ctx.db.query("messages")
+    .withIndex("by_account", q => q.eq("accountId", accountId))
+    .order("desc").take(100))
+    .find(message => !message.bookingId && message.sender === "renter") ?? null;
+}
 
 export const reserveChatOwnerReply = internalMutation({
   args: {
@@ -2756,23 +3521,14 @@ export const reserveChatOwnerReply = internalMutation({
     }
     if (latestInboundId !== inbound._id) throw new Error("A newer email arrived. Refresh the conversation before replying.");
 
-    const latestRenterChatMessage = chatMessage.bookingId
-      ? (await ctx.db.query("messages")
-        .withIndex("by_booking_account_sender_at", (q: any) => q.eq("bookingId", chatMessage.bookingId).eq("accountId", account._id).eq("sender", "renter"))
-        .order("desc")
-        .take(1))[0]
-      : (await ctx.db.query("messages")
-        .withIndex("by_account", (q: any) => q.eq("accountId", account._id))
-        .order("desc")
-        .take(100))
-        .find((message: any) => !message.bookingId && message.sender === "renter");
+    const latestRenterChatMessage = await latestRenterMessageForEmailReply(ctx, account._id, chatMessage.bookingId);
     if (latestRenterChatMessage?._id !== chatMessage._id) {
       throw new Error("The renter has sent a newer message. Refresh the conversation before replying.");
     }
 
     const now = Date.now();
     if (existing?.state === "failed" && !emailReplyFailureIsRetryable(existing)) {
-      await makeReplyDeliveryUncertain(ctx, thread, existing);
+      await makeReplyDeliveryUncertain(ctx, existing);
       return { state: "uncertain" as const };
     }
     const deliveryStatus = await unresolvedReplyDelivery(ctx, thread, inbound, now, true);
@@ -2791,6 +3547,7 @@ export const reserveChatOwnerReply = internalMutation({
       ...(bookingId ? { bookingId } : {}),
       direction: "out",
       chatSender: "owner",
+      ownerPlainTextVersion: 1,
       sender: OWNER_EMAIL,
       recipient: email,
       subject: thread.subject,
@@ -2802,6 +3559,7 @@ export const reserveChatOwnerReply = internalMutation({
       replyToProviderId: inbound.providerId ?? String(inbound._id),
       inReplyTo: inbound.messageId,
       references: [...new Set([...(inbound.references ?? []), inbound.messageId].filter((value: any): value is string => typeof value === "string" && value.length > 0))].slice(-20),
+      ...(inbound.providerThreadId && inbound.messageId ? { providerThreadId: inbound.providerThreadId } : {}),
       humanRequested: true,
     });
     if (existing) await ctx.db.patch(existing._id, { state: "processing", leaseUntil: now + LEASE_MS, chatSender: existing.chatSender ?? "owner", replyToProviderId: inbound.providerId ?? String(inbound._id), ...(bookingId ? { bookingId } : {}), error: undefined });
@@ -2812,6 +3570,9 @@ export const reserveChatOwnerReply = internalMutation({
       state: "claimed" as const,
       thread: replyThread,
       inbound,
+      accountId: account._id,
+      plainTextEnabled: !existing || existing.ownerPlainTextVersion === 1,
+      ...(bookingId ? { bookingId } : {}),
       outboundId,
       deliveryKey,
       inReplyTo: inbound.messageId,
@@ -2820,9 +3581,9 @@ export const reserveChatOwnerReply = internalMutation({
   },
 });
 
-export const finishOwnerReply = internalMutation({
-  args: { threadId: v.id("email_threads"), outboundId: v.id("email_messages"), text: v.string(), messageId: v.optional(v.string()), resendEmailId: v.optional(v.string()), gmailThreadId: v.optional(v.string()), inReplyTo: v.optional(v.string()), references: v.array(v.string()) },
-  handler: async (ctx, args) => {
+const finishOwnerReplyArgs = { threadId: v.id("email_threads"), outboundId: v.id("email_messages"), text: v.string(), messageId: v.optional(v.string()), resendEmailId: v.optional(v.string()), gmailMessageId: v.optional(v.string()), gmailThreadId: v.optional(v.string()), transport: v.optional(v.union(v.literal("gmail"), v.literal("resend"))), inReplyTo: v.optional(v.string()), references: v.array(v.string()) };
+
+async function persistOwnerReply(ctx: MutationCtx, args: import("convex/values").ObjectType<typeof finishOwnerReplyArgs>) {
     const thread = await ctx.db.get(args.threadId);
     const out = await ctx.db.get(args.outboundId);
     if (!thread || !out || out.threadId !== thread._id || out.direction !== "out" || out.text !== args.text ||
@@ -2837,8 +3598,27 @@ export const finishOwnerReply = internalMutation({
     const latestInbound = await latestInboundMessage(ctx, thread);
     const newerInboundExists = !!latestInbound && (latestInbound.providerId ?? String(latestInbound._id)) !== out.replyToProviderId;
     const providerFields = await providerDeliveryFields(ctx, out, args.resendEmailId);
-    await ctx.db.patch(args.outboundId, { state: "sent", at: now, ...(args.messageId ? { messageId: args.messageId } : {}), ...(args.gmailThreadId && /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailThreadId) ? { providerThreadId: args.gmailThreadId } : {}), inReplyTo: args.inReplyTo, references: args.references, leaseUntil: undefined, ...providerFields });
-    await ctx.db.patch(args.threadId, { updatedAt: now, lastAt: now, lastDirection: "out", lastText: args.text.slice(0, 280), ...(newerInboundExists ? {} : { unreadOwner: 0, status: "open" }) });
+    await ctx.db.patch(args.outboundId, { state: "sent", at: now, ...(args.transport ? { transport: args.transport } : {}), ...(args.messageId ? { messageId: args.messageId } : {}), ...(args.gmailMessageId && /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailMessageId) ? { gmailMessageId: args.gmailMessageId } : {}), ...(args.gmailThreadId && /^[A-Za-z0-9_-]{1,255}$/.test(args.gmailThreadId) ? { providerThreadId: args.gmailThreadId } : {}), inReplyTo: args.inReplyTo, references: args.references, leaseUntil: undefined, ...providerFields });
+    if (out.chatSender === "owner" && out.replyToProviderId?.startsWith("contact-form:")) {
+      const contactId = ctx.db.normalizeId("contact_messages", out.replyToProviderId.slice("contact-form:".length));
+      const source = contactId ? await contactFormEmail(ctx, contactId) : null;
+      if (source && source.thread._id === thread._id) {
+        if (!source.contact.handled) await ctx.db.patch(source.contact._id, { handled: true });
+        const alert = await ctx.db.query("admin_notifications").withIndex("by_event", q => q.eq("eventKey", `contact-auto-reply-failed:${source.contact._id}`)).first();
+        if (alert) {
+          const managerPending = alert.managerStatus === "queued" && !alert.managerOutcomeUncertain;
+          if (!alert.read || managerPending) await ctx.db.patch(alert._id, {
+            read: true,
+            ...(managerPending ? { managerStatus: "skipped" } : {}),
+          });
+        }
+      }
+    }
+    if (providerFields.recipientDeliveryStatuses) await alertOwnerReplyDeliveryFailure(ctx, out, providerFields.recipientDeliveryStatuses);
+    await ctx.db.patch(args.threadId, {
+      updatedAt: now,
+      ...(newerInboundExists ? {} : { lastAt: now, lastDirection: "out" as const, lastText: args.text.slice(0, 280), unreadOwner: 0, status: "open" as const }),
+    });
     const account = await verifiedThreadAccount(ctx, thread);
     if (account && !out.profileMessageId) {
       const bookingContextMatches = !thread.bookingId || !out.bookingId || thread.bookingId === out.bookingId;
@@ -2852,8 +3632,9 @@ export const finishOwnerReply = internalMutation({
       }
     }
     return { ok: true };
-  },
-});
+}
+
+export const finishOwnerReply = internalMutation({ args: finishOwnerReplyArgs, handler: persistOwnerReply });
 
 export const markChatOwnerReplyUncertain = internalMutation({
   args: { threadId: v.id("email_threads"), outboundId: v.id("email_messages") },
@@ -2864,7 +3645,34 @@ export const markChatOwnerReplyUncertain = internalMutation({
     }
     const thread = await ctx.db.get(args.threadId);
     if (!thread) throw new Error("owner email reply could not be reconciled");
-    return { state: await makeReplyDeliveryUncertain(ctx, thread, outbound) };
+    return { state: await makeReplyDeliveryUncertain(ctx, outbound) };
+  },
+});
+
+export const chatOwnerReplyRecipientCurrent = internalQuery({
+  args: { threadId: v.id("email_threads"), outboundId: v.id("email_messages"), accountId: v.id("accounts"),
+    bookingId: v.optional(v.id("bookings")), expectedEmail: v.string(),
+    emailMessageId: v.id("email_messages"), chatMessageId: v.id("messages") },
+  handler: async (ctx, { threadId, outboundId, accountId, bookingId, expectedEmail, emailMessageId, chatMessageId }) => {
+    const [thread, outbound] = await Promise.all([ctx.db.get(threadId), ctx.db.get(outboundId)]);
+    if (!thread || thread.quarantineReason || thread.accountId !== accountId || thread.email !== expectedEmail || !outbound ||
+        outbound.threadId !== threadId || outbound.direction !== "out" || outbound.chatSender !== "owner" ||
+        !outbound.providerId?.startsWith(`out:email-chat:${threadId}:`) ||
+        outbound.state !== "processing" || (outbound.leaseUntil ?? 0) <= Date.now() ||
+        outbound.recipient !== expectedEmail || outbound.bookingId !== bookingId ||
+        (thread.bookingId && thread.bookingId !== bookingId)) return false;
+    const account = await verifiedThreadAccount(ctx, thread);
+    if (!account) return false;
+    const inbound = await latestInboundMessage(ctx, thread);
+    if (inbound?._id !== emailMessageId || outbound.replyToProviderId !== (inbound.providerId ?? String(inbound._id)) ||
+        !outbound.providerId.startsWith(`out:email-chat:${threadId}:${emailMessageId}:`)) return false;
+    const chatMessage = await ctx.db.get(chatMessageId);
+    if (!chatMessage || chatMessage.accountId !== accountId || chatMessage.sender !== "renter" ||
+        chatMessage.meta?.channel !== "email" || chatMessage.meta.emailMessageId !== String(emailMessageId) ||
+        chatMessage.meta.emailThreadId !== String(threadId) ||
+        (chatMessage.bookingId && chatMessage.bookingId !== bookingId)) return false;
+    if ((await latestRenterMessageForEmailReply(ctx, accountId, chatMessage.bookingId))?._id !== chatMessageId) return false;
+    return !outbound.bookingId || await rentalOwnedByAccount(ctx, await ctx.db.get(outbound.bookingId), account);
   },
 });
 
@@ -2895,12 +3703,34 @@ export const sendChatOwnerReply = action({
       await ctx.runMutation(internal.emailInbox.markEmailReplyRetryable, { threadId: args.threadId, outboundId: claim.outboundId, kind: "preflight", error: "Gaffer email reply route is not configured" });
       throw new Error("Gaffer email reply route is not configured");
     }
-    let delivery: { sent: boolean; ambiguous?: boolean; messageId?: string; resendEmailId?: string; gmailThreadId?: string };
+    let html = safeHtml(text);
+    let plainText = text;
+    // Email replies from a rental chat need to lead back to that exact
+    // rental. reserveChatOwnerReply includes bookingId only after the
+    // thread, account and booking ownership checks all pass.
+    if (claim.bookingId) {
+      const conversation = new URL("/account", "https://dbcinemarentals.com");
+      conversation.searchParams.set("rental", String(claim.bookingId));
+      conversation.hash = "chat";
+      html += `<p><a href="${escapeHtml(conversation.toString())}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">Open rental conversation</a></p>`;
+      plainText += `\n\nOpen rental conversation: ${conversation.href}`;
+    }
+    if (!await ctx.runQuery(internal.emailInbox.chatOwnerReplyRecipientCurrent, {
+      threadId: args.threadId, outboundId: claim.outboundId, accountId: claim.accountId,
+      expectedEmail: claim.thread.email, ...(claim.bookingId ? { bookingId: claim.bookingId } : {}),
+      emailMessageId: args.emailMessageId, chatMessageId: args.chatMessageId,
+    })) {
+      await ctx.runMutation(internal.emailInbox.markEmailReplyRetryable, { threadId: args.threadId, outboundId: claim.outboundId, kind: "preflight", error: "Verified email recipient changed or the reply is no longer current" });
+      throw new ConvexError({ code: "OWNER_EMAIL_RECIPIENT_CHANGED", message: "The email recipient or conversation changed. Refresh before sending." });
+    }
+    let delivery: BusinessReplyReceipt;
     try {
       delivery = await ctx.runAction(internal.emailMailer.sendBusinessReply, {
         to: claim.thread.email,
+        ownerReplyId: claim.outboundId,
         subject: replySubject(claim.inbound.providerThreadId ? claim.inbound.subject : claim.thread.subject),
-        html: safeHtml(text),
+        html,
+        ...(claim.plainTextEnabled ? { text: plainText } : {}),
         replyTo,
         deliveryKey: claim.deliveryKey,
         inReplyTo: claim.inReplyTo,
@@ -2926,7 +3756,9 @@ export const sendChatOwnerReply = action({
         text,
         ...(delivery.messageId ? { messageId: delivery.messageId } : {}),
         ...(delivery.resendEmailId ? { resendEmailId: delivery.resendEmailId } : {}),
+        ...(delivery.gmailMessageId ? { gmailMessageId: delivery.gmailMessageId } : {}),
         ...(delivery.gmailThreadId ? { gmailThreadId: delivery.gmailThreadId } : {}),
+        ...(delivery.transport ? { transport: delivery.transport } : {}),
         inReplyTo: claim.inReplyTo,
         references: claim.references,
       });
@@ -2972,7 +3804,7 @@ export const reserveCheckoutCartEmail = internalMutation({
       const thread = await ctx.db.get(existing.threadId);
       if (!thread) throw new Error("The rental kit email thread could not be found.");
       if (existing.state === "processing" || existing.state !== "failed" || !emailReplyFailureIsRetryable(existing)) {
-        await makeReplyDeliveryUncertain(ctx, thread, existing);
+        await makeReplyDeliveryUncertain(ctx, existing);
         return { state: "uncertain" as const };
       }
       if (await unresolvedReplyDelivery(ctx, thread, null, now, true)) return { state: "uncertain" as const };
@@ -3067,7 +3899,7 @@ export const markCheckoutCartEmailUncertain = internalMutation({
   handler: async (ctx, { threadId, outboundId }) => {
     const thread = await ctx.db.get(threadId), outbound = await ctx.db.get(outboundId);
     if (!thread || !outbound || outbound.threadId !== threadId || outbound.direction !== "out" || !outbound.providerId?.startsWith("out:checkout-cart:")) throw new Error("The rental kit email could not be reconciled.");
-    return { state: await makeReplyDeliveryUncertain(ctx, thread, outbound) };
+    return { state: await makeReplyDeliveryUncertain(ctx, outbound) };
   },
 });
 
@@ -3094,7 +3926,7 @@ export const sendCheckoutCartEmail = internalAction({
       return { sent: false };
     }
     const html = `<div style="margin:0;background:#101111;padding:32px 16px;color:#f6f0e8;font-family:Arial,sans-serif"><div style="max-width:520px;margin:auto;border:1px solid #ffffff22;border-radius:20px;background:linear-gradient(145deg,#25211d,#141515);padding:28px"><p style="margin:0 0 10px;color:#dfb98f;font-size:11px;letter-spacing:.16em;text-transform:uppercase">DB Cinema Rentals</p><h1 style="margin:0 0 12px;font-family:Georgia,serif;font-size:26px">Your rental kit is ready</h1><p style="color:#c9c4be;line-height:1.6">Continue as a guest at checkout; you do not need an account first. Use your own contact details and the same email address.</p><p style="margin:24px 0"><a href="${url}" style="display:inline-block;border-radius:999px;background:#d9ad80;padding:13px 22px;color:#17130f;text-decoration:none;font-weight:700">Continue to guest checkout</a></p><p style="color:#c9c4be;line-height:1.6">Once your rental is paid and confirmed, we will automatically create or connect your DB Cinema account and send a separate, one-time sign-in link. It is valid for one hour. After signing in, you can set a password in Account → Security.</p><p style="color:#aaa39c;font-size:12px;line-height:1.6">This private kit link expires in seven days. Availability and final pricing are checked again at checkout. Items are not reserved by opening this link.</p></div></div>`;
-    let delivery: { sent: boolean; ambiguous?: boolean; messageId?: string; resendEmailId?: string; gmailThreadId?: string };
+    let delivery: BusinessReplyReceipt;
     try {
       delivery = await ctx.runAction(internal.emailMailer.sendBusinessReply, {
         to: args.email.trim().toLowerCase(),
@@ -3125,6 +3957,7 @@ export const sendCheckoutCartEmail = internalAction({
       ...(delivery.messageId ? { messageId: delivery.messageId } : {}),
       ...(delivery.resendEmailId ? { resendEmailId: delivery.resendEmailId } : {}),
       ...(delivery.gmailThreadId ? { gmailThreadId: delivery.gmailThreadId } : {}),
+      ...(delivery.transport ? { transport: delivery.transport } : {}),
       ...(claim.inReplyTo ? { inReplyTo: claim.inReplyTo } : {}),
       references: claim.references,
     }); } catch {
@@ -3135,12 +3968,13 @@ export const sendCheckoutCartEmail = internalAction({
   },
 });
 
-type OwnerReplyOutcome = { ok: boolean; duplicate?: boolean; alreadySent?: boolean; busy?: boolean; uncertain?: boolean };
+type OwnerReplyOutcome = { ok: boolean; duplicate?: boolean; alreadySent?: boolean; busy?: boolean; uncertain?: boolean; retryable?: boolean; unavailable?: boolean; recipientChanged?: boolean; emailThreadId?: Id<"email_threads"> };
 type RentalEmailTarget = { bookingId: Id<"bookings">; accountId: Id<"accounts">; expectedEmail: string };
+type GeneralEmailTarget = { threadId: Id<"email_threads">; accountId: Id<"accounts">; expectedEmail: string };
 
 async function dispatchReservedOwnerReply(
   ctx: ActionCtx,
-  claim: { state: "sent" | "already_sent" | "busy" | "uncertain" } | {
+  claim: { state: "sent" | "already_sent" | "busy" | "uncertain" | "recipient_changed"; emailThreadId?: Id<"email_threads"> } | {
     state: "claimed";
     thread: { _id: Id<"email_threads">; email: string; replyKey: string };
     outboundId: Id<"email_messages">;
@@ -3148,39 +3982,60 @@ async function dispatchReservedOwnerReply(
     inReplyTo?: string;
     references: string[];
     providerThreadId?: string;
+    plainTextEnabled?: boolean;
+    rental?: RentalEmailTarget;
+    general?: GeneralEmailTarget;
   },
   text: string,
   deliveryKey: string,
   rental?: RentalEmailTarget,
+  includeEmailThreadId = false,
 ): Promise<OwnerReplyOutcome> {
-  if (claim.state === "sent") return { ok: true, duplicate: true };
-  if (claim.state === "already_sent") return { ok: false, alreadySent: true };
-  if (claim.state === "busy") return { ok: false, busy: true };
-  if (claim.state === "uncertain") return { ok: false, uncertain: true };
-  if (claim.state !== "claimed") return { ok: false, uncertain: true };
+  if (claim.state !== "claimed") {
+    const target = includeEmailThreadId && claim.emailThreadId ? { emailThreadId: claim.emailThreadId } : {};
+    if (claim.state === "recipient_changed") return { ok: false, recipientChanged: true };
+    if (claim.state === "sent") return { ok: true, duplicate: true, ...target };
+    if (claim.state === "already_sent") return { ok: false, alreadySent: true, ...target };
+    if (claim.state === "busy") return { ok: false, busy: true, ...target };
+    return { ok: false, uncertain: true, ...target };
+  }
   const threadId = claim.thread._id;
+  const target = includeEmailThreadId ? { emailThreadId: threadId } : {};
   const replyTo = gafferReplyAddress(claim.thread.replyKey);
   if (!replyTo) {
     await ctx.runMutation(internal.emailInbox.markEmailReplyRetryable, { threadId, outboundId: claim.outboundId, kind: "preflight", error: "Gaffer email reply route is not configured" });
+    if (includeEmailThreadId) return { ok: false, unavailable: true };
     throw new Error("Gaffer email reply route is not configured");
   }
   let html = safeHtml(text);
-  if (rental) {
-    if (!await ctx.runQuery(internal.emailInbox.rentalOwnerEmailRecipientCurrent, rental)) {
-      await ctx.runMutation(internal.emailInbox.markEmailReplyRetryable, { threadId, outboundId: claim.outboundId, kind: "preflight", error: "Verified rental email changed" });
-      throw Error("The verified rental email changed. Refresh the conversation before sending.");
+  let plainText = text;
+  const linkedRecipient = rental ?? claim.general;
+  if (rental || claim.general) {
+    const binding = { threadId, outboundId: claim.outboundId, replyKey: claim.thread.replyKey };
+    const recipientCurrent = rental
+      ? await ctx.runQuery(internal.emailInbox.rentalOwnerEmailRecipientCurrent, { ...rental, ...binding })
+      : await ctx.runQuery(internal.emailInbox.generalOwnerEmailRecipientCurrent, { ...claim.general!, ...binding });
+    if (!recipientCurrent) {
+      await ctx.runMutation(internal.emailInbox.markEmailReplyRetryable, { threadId, outboundId: claim.outboundId, kind: "preflight", error: rental ? "Verified rental email changed" : "Verified support email changed" });
+      return { ok: false, recipientChanged: true };
     }
-    const conversation = new URL("/account", "https://dbcinemarentals.com");
-    conversation.searchParams.set("rental", String(rental.bookingId));
-    conversation.hash = "chat";
-    html += `<p><a href="${escapeHtml(conversation.toString())}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">Open rental conversation</a></p>`;
+    const href = `https://dbcinemarentals.com${accountAccessDestination(rental ? String(rental.bookingId) : undefined, "chat")}`;
+    const label = rental ? "Open rental conversation" : "Open support conversation";
+    html += `<p><a href="${escapeHtml(href)}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">${label}</a></p>`;
+    plainText += `\n\n${label}: ${href}`;
   }
-  let delivery: { sent: boolean; ambiguous?: boolean; messageId?: string; resendEmailId?: string; gmailThreadId?: string };
+  let delivery: BusinessReplyReceipt;
   try {
     delivery = await ctx.runAction(internal.emailMailer.sendBusinessReply, {
       to: claim.thread.email,
+      ownerReplyId: claim.outboundId,
+      ...(linkedRecipient ? { linkedOwnerReply: {
+        threadId, accountId: linkedRecipient.accountId, replyKey: claim.thread.replyKey,
+        ...(rental ? { bookingId: rental.bookingId } : {}),
+      } } : {}),
       subject: claim.subject,
       html,
+      ...(claim.plainTextEnabled ? { text: plainText } : {}),
       replyTo,
       deliveryKey,
       inReplyTo: claim.inReplyTo,
@@ -3189,23 +4044,28 @@ async function dispatchReservedOwnerReply(
     });
   } catch {
     await ctx.runMutation(internal.emailInbox.markChatOwnerReplyUncertain, { threadId, outboundId: claim.outboundId });
-    return { ok: false, uncertain: true };
+    return { ok: false, uncertain: true, ...target };
   }
   if (!delivery.sent) {
+    if (delivery.recipientChanged) {
+      await ctx.runMutation(internal.emailInbox.markEmailReplyRetryable, { threadId, outboundId: claim.outboundId, kind: "preflight", error: "Verified email routing changed before dispatch" });
+      return { ok: false, recipientChanged: true };
+    }
     if (delivery.ambiguous) {
       await ctx.runMutation(internal.emailInbox.markChatOwnerReplyUncertain, { threadId, outboundId: claim.outboundId });
-      return { ok: false, uncertain: true };
+      return { ok: false, uncertain: true, ...target };
     }
     await ctx.runMutation(internal.emailInbox.markEmailReplyRetryable, { threadId, outboundId: claim.outboundId, kind: "provider_rejected", error: "The email provider did not accept the reply." });
+    if (includeEmailThreadId) return { ok: false, retryable: true, ...target };
     throw new Error("The email reply could not be sent.");
   }
   try {
-    await ctx.runMutation(internal.emailInbox.finishOwnerReply, { threadId, outboundId: claim.outboundId, text, ...(delivery.messageId ? { messageId: delivery.messageId } : {}), ...(delivery.resendEmailId ? { resendEmailId: delivery.resendEmailId } : {}), ...(delivery.gmailThreadId ? { gmailThreadId: delivery.gmailThreadId } : {}), inReplyTo: claim.inReplyTo, references: claim.references });
+    await ctx.runMutation(internal.emailInbox.finishOwnerReply, { threadId, outboundId: claim.outboundId, text, ...(delivery.messageId ? { messageId: delivery.messageId } : {}), ...(delivery.resendEmailId ? { resendEmailId: delivery.resendEmailId } : {}), ...(delivery.gmailMessageId ? { gmailMessageId: delivery.gmailMessageId } : {}), ...(delivery.gmailThreadId ? { gmailThreadId: delivery.gmailThreadId } : {}), ...(delivery.transport ? { transport: delivery.transport } : {}), inReplyTo: claim.inReplyTo, references: claim.references });
   } catch {
     await ctx.runMutation(internal.emailInbox.markChatOwnerReplyUncertain, { threadId, outboundId: claim.outboundId });
-    return { ok: false, uncertain: true };
+    return { ok: false, uncertain: true, ...target };
   }
-  return { ok: true };
+  return { ok: true, ...target };
 }
 
 export const sendOwnerReply = action({
@@ -3218,19 +4078,21 @@ export const sendOwnerReply = action({
     if (text.length > 12_000) throw new Error("Email replies must be 12,000 characters or fewer.");
     const deliveryKey = `email-owner:${args.threadId}:${args.replyId}`;
     const claim = await ctx.runMutation(internal.emailInbox.reserveOwnerReply, { threadId: args.threadId, replyId: args.replyId, text, ...(args.forceRepeat ? { forceRepeat: true } : {}), ...(args.separateFromChatRequestId ? { separateFromChatRequestId: args.separateFromChatRequestId } : {}) });
-    return dispatchReservedOwnerReply(ctx, claim, text, deliveryKey);
+    return dispatchReservedOwnerReply(ctx, claim, text, deliveryKey, claim.state === "claimed" ? claim.rental : undefined);
   },
 });
 
 export const sendRentalOwnerEmail = action({
-  args: { token: v.string(), bookingId: v.id("bookings"), accountId: v.id("accounts"), expectedEmail: v.string(), replyId: v.string(), text: v.string() },
-  handler: async (ctx, { replyId, text: draft, token, ...rental }): Promise<OwnerReplyOutcome> => {
+  args: { token: v.string(), bookingId: v.id("bookings"), accountId: v.id("accounts"), expectedEmail: v.string(), replyId: v.string(), text: v.string(), separateFromChatRequestId: v.optional(v.string()) },
+  handler: async (ctx, { replyId, text: draft, token, separateFromChatRequestId, ...rental }): Promise<OwnerReplyOutcome> => {
     const text = draft.trim();
     if (!isOwnerReplyId(replyId) || !text || text.length > 2_000) throw Error("Write a message up to 2,000 characters.");
     if (!scopedRentalEmailAdminSession() && !checkAdminToken(token)) throw Error("unauthorized");
-    if (!await businessEmailReady(ctx)) throw Error("Business email sending is not configured.");
-    const claim = await ctx.runMutation(internal.emailInbox.reserveOwnerReply, { rental: { ...rental, token }, replyId, text });
-    return dispatchReservedOwnerReply(ctx, claim, text, `email-owner:rental:${rental.bookingId}:${replyId}`, rental);
+    if (!await businessEmailReady(ctx)) return { ok: false, unavailable: true };
+    const claim = await ctx.runMutation(internal.emailInbox.reserveOwnerReply, {
+      rental: { ...rental, token }, replyId, text, ...(separateFromChatRequestId ? { separateFromChatRequestId } : {}),
+    });
+    return dispatchReservedOwnerReply(ctx, claim, text, `email-owner:rental:${rental.bookingId}:${replyId}`, rental, true);
   },
 });
 
@@ -3285,7 +4147,7 @@ export const copyVerifiedHistory = internalMutation({
       if (message.quarantineReason) continue;
       if (message.direction === "out" && message.state !== "sent") continue;
       const latestInbound = thread.latestInboundMessageId ? await ctx.db.get(thread.latestInboundMessageId) : null;
-      if (message.direction === "in" && (!latestInbound || latestInbound.at < message.at)) {
+      if (message.direction === "in" && (!latestInbound || emailSourceOrder(message, latestInbound) > 0)) {
         await ctx.db.patch(thread._id, { latestInboundMessageId: message._id });
         thread.latestInboundMessageId = message._id;
       }

@@ -3,25 +3,23 @@ import { useEffect, useState, type ReactNode } from "react";
 import { formatGbp } from "@/lib/pricing";
 import { ASSESSMENT_SECURITY_POLICY_VERSION } from "../../../shared/rentalSecurity";
 import styles from "./ReturnRentalForm.module.css";
-
-function emailDeliveryStatus(delivery: { status: string; ambiguous?: boolean } | null | undefined) {
-  if (!delivery) return null;
-  if (delivery.status === "sent") return { label: "Accepted by email service · inbox delivery not confirmed", state: "sent" };
-  if (delivery.status === "delivery_unknown") return { label: "Delivery uncertain · check Resend before sending again", state: "delivery_unknown" };
-  if (delivery.status === "sending") return { label: "Email is sending", state: "sending" };
-  if (delivery.status === "failed" && delivery.ambiguous) return { label: "Provider response uncertain · safe retry is in progress", state: "ambiguous" };
-  if (delivery.status === "failed") return { label: "Provider rejected the email · retry is queued", state: "failed" };
-  return { label: "Email is queued", state: "pending" };
-}
+import { returnEmailDeliveryStatus } from "./returnOutcomeSummary";
 
 export function ReturnSettlementReview({ data, busy, enabled, onReview, paymentSummary }: { data: any; busy: boolean; enabled: boolean; onReview: () => void; paymentSummary?: ReactNode }) {
   const [pdf, setPdf] = useState<{ source: string; url: string } | null>(null);
   const source = data?.pdf?.base64;
   const pdfUrl = pdf?.source === source ? pdf?.url ?? "" : "";
-  const deliveryStatus = !data?.draft ? emailDeliveryStatus(data?.emailDelivery) : null;
+  const deliveryStatus = !data?.draft ? returnEmailDeliveryStatus(data?.emailDelivery) : null;
   const refundState = data?.statement?.depositRefundState;
   const assessmentPolicy = data?.statement?.securityPolicyVersion === ASSESSMENT_SECURITY_POLICY_VERSION;
   const refundLabel = refundState === "succeeded" && data.financial.depositRefund > 0 ? "Cash refund confirmed by Stripe" : refundState === "pending" ? "Cash refund processing" : refundState === "awaiting_approval" ? "Cash refund awaiting approval" : refundState === "failed" ? "Cash refund needs attention" : data?.financial?.depositRefund === 0 && refundState === "succeeded" ? "No cash refund due" : "Expected cash deposit refund";
+  const holdRefund = Number(data?.financial?.holdRefund ?? data?.statement?.holdRefundAmount ?? 0);
+  const holdRefundState = data?.financial?.holdRefundState ?? data?.statement?.holdRefundState;
+  const holdRefundLabel = data?.draft ? "Captured hold refund to request on confirmation" : holdRefundState === "succeeded" ? "Captured hold refund confirmed by Stripe" : holdRefundState === "pending" || holdRefundState === "processing" ? "Captured hold refund processing" : holdRefundState === "awaiting_approval" ? "Captured hold refund awaiting Stripe approval" : holdRefundState === "failed" ? "Captured hold refund needs attention" : "Captured hold refund status unavailable";
+  const holdRefundRow = holdRefund > 0 && <div data-testid="return-hold-refund"><dt>{holdRefundLabel}</dt><dd>{formatGbp(holdRefund)}</dd></div>;
+  const returnTimeLabel = data?.statement?.returnTimeEstimate ? "Scheduled return time estimate" : "Actual return time";
+  const returnTimeValue = Number(data?.statement?.actualReturnedAt);
+  const returnTimeText = Number.isFinite(returnTimeValue) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date(returnTimeValue)) : null;
   useEffect(() => {
     if (!source) { setPdf(null); return; }
     const bytes = Uint8Array.from(atob(source), c => c.charCodeAt(0));
@@ -31,6 +29,7 @@ export function ReturnSettlementReview({ data, busy, enabled, onReview, paymentS
   return <section className={styles.review}>
     <div className={styles.reviewHead}><div><h3>Settlement review</h3><p>Review the amounts, itemised statement and email before confirming.</p></div><button type="button" disabled={!enabled || busy} onClick={onReview}>{busy ? "Preparing statement…" : data ? "Refresh review" : "Review statement & email"}</button></div>
     <div className={styles.settlementColumns}>{paymentSummary}<section className={styles.settlementPreview}><h4>Settlement preview</h4>{data ? <>
+      {data.statement && <p data-testid="return-time-provenance"><strong>{returnTimeLabel}:</strong> {returnTimeText ?? "unavailable"} London time</p>}
       {assessmentPolicy ? <>
         <dl className={styles.reviewAmounts}>
           <div><dt>{refundLabel}</dt><dd>{formatGbp(data.financial.depositRefund)}</dd></div>
@@ -38,11 +37,13 @@ export function ReturnSettlementReview({ data, busy, enabled, onReview, paymentS
           <div><dt>Deposit retained for this assessment</dt><dd>{formatGbp(data.financial.damageFromDeposit)}</dd></div>
           <div><dt>Remaining damage/loss assessment</dt><dd>{formatGbp(Math.max(0, data.financial.damageAssessed - data.financial.damageFromDeposit))}</dd></div>
           <div><dt>Late time assessed</dt><dd>{formatGbp(data.financial.lateAssessed)}</dd></div>
+          {holdRefundRow}
         </dl>
         <p>Collecting any remaining damage, loss or late fee requires itemised notice and separate approval.</p>
-      </> : data.financial.savedCardLimit!==undefined?<><dl className={styles.reviewAmounts}>{refundState && <div><dt>{refundLabel}</dt><dd>{formatGbp(data.financial.depositRefund)}</dd></div>}<div><dt>Damage/loss assessed</dt><dd>{formatGbp(data.financial.damageAssessed)}</dd></div><div><dt>Late time assessed</dt><dd>{formatGbp(data.financial.lateAssessed)}</dd></div><div><dt>Combined saved-card collection limit</dt><dd>{formatGbp(data.financial.savedCardLimit)}</dd></div></dl><p>{data.financial.immediateClaim ? "Only a claim you explicitly select sends an itemised notice and makes one saved-card attempt. No claim means no charge." : "An itemised claim follows this rental’s agreed notice and dispute period. No unclaimed amount is charged."} Further amounts above the limit require a separate payment agreement.</p></>:<><dl className={styles.reviewAmounts}>
+      </> : data.financial.savedCardLimit!==undefined?<><dl className={styles.reviewAmounts}>{refundState && <div><dt>{refundLabel}</dt><dd>{formatGbp(data.financial.depositRefund)}</dd></div>}<div><dt>Damage/loss assessed</dt><dd>{formatGbp(data.financial.damageAssessed)}</dd></div><div><dt>Late time assessed</dt><dd>{formatGbp(data.financial.lateAssessed)}</dd></div><div><dt>Combined saved-card collection limit</dt><dd>{formatGbp(data.financial.savedCardLimit)}</dd></div>{holdRefundRow}</dl><p>{data.financial.immediateClaim ? "Only a claim you select is sent with its evidence and reason. We use the remaining saved-card allowance first. Any documented excess is invoiced separately, due 7 days after issue. If a card attempt is needed but fails or is uncertain, excess invoicing pauses until reconciliation. No unclaimed amount is charged." : "An itemised claim follows this rental’s agreed notice and dispute period. Amounts above the limit need separate payment agreement. No unclaimed amount is charged."}</p></>:<><dl className={styles.reviewAmounts}>
         <div><dt>{refundLabel}</dt><dd>{formatGbp(data.financial.depositRefund)}</dd></div>
         <div><dt>Authorisation release in this step · not a cash refund</dt><dd>{formatGbp(data.financial.holdRelease)}</dd></div>
+        {holdRefundRow}
         <div><dt>Damage from card hold</dt><dd>{formatGbp(data.financial.damageFromHold)}</dd></div>
         <div><dt>Damage from cash deposit</dt><dd>{formatGbp(data.financial.damageFromDeposit)}</dd></div>
         <div><dt>Separate late rental assessed · not yet collected</dt><dd>{formatGbp(data.financial.lateAssessed)}</dd></div>

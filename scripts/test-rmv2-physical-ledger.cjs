@@ -14,6 +14,35 @@ const {isPaidPendingVerificationBooking}=load('shared/renterRentalActionGate.ts'
  const projection=await forRmv2SyncOne.handler({db},{bookingId:booking._id});assert.equal(projection.customerName,'Saved booking name');assert.equal(projection.physicalReservations.length,2);
  assert.equal(projection.lineItems[0].imageUrl,'https://dbcinemarentals.com/kit-photo.jpg','The booking feed carries the actual rented listing image');
  assert.equal(projection.lineItems[0].listingId,listing._id);
+ const lensListing=put('listings',{title:'Sony 24–70mm lens',reviewedImageUrls:['/lens-photo.jpg']});
+ const lensUnit=put('inventory_units',{sku:'GM2470',name:'Sony 24–70mm lens',rmv2ItemId:'master-gm2470'});
+ const overlapStart=Date.UTC(2027,0,20),overlapEnd=overlapStart+86400000;
+ const overlapCamera={...booking,_id:'booking-overlap-camera',status:'confirmed',lineItems:[{listingId:listing._id,title:'Sony FX3 camera kit',qty:1,start:overlapStart,end:overlapEnd}],subtotal:132,total:132,checkoutPaidAt:111000,paidConfirmedAt:112000,stripeCheckoutSessionId:'cs_overlap_camera',stripePaymentIntentId:'pi_overlap_camera',checkoutPaymentStatus:'paid',checkoutPaymentAmountPence:13200,checkoutExpectedAmountPence:13200};
+ const overlapLens={...booking,_id:'booking-overlap-lens',status:'confirmed',lineItems:[{listingId:lensListing._id,title:'Sony 24–70mm lens',qty:1,start:overlapStart+3600000,end:overlapEnd}],subtotal:208,total:208,checkoutPaidAt:211000,paidConfirmedAt:212000,stripeCheckoutSessionId:'cs_overlap_lens',stripePaymentIntentId:'pi_overlap_lens',checkoutPaymentStatus:'paid',checkoutPaymentAmountPence:20800,checkoutExpectedAmountPence:20800};
+ const overlapCameraReservation={_id:'reservation-overlap-camera',bookingId:overlapCamera._id,listingId:listing._id,inventoryUnitId:booked._id,source:'site',status:'confirmed',qty:1,start:overlapStart,end:overlapEnd};
+ const overlapLensReservation={_id:'reservation-overlap-lens',bookingId:overlapLens._id,listingId:lensListing._id,inventoryUnitId:lensUnit._id,source:'site',status:'confirmed',qty:1,start:overlapStart+3600000,end:overlapEnd};
+ const overlappingFeed=[overlapCamera,overlapLens].map((rental,index)=>mapBookingForSync(rental,new Map([[String(listing._id),listing],[String(lensListing._id),lensListing]]),new Map([[String(booked._id),booked],[String(lensUnit._id),lensUnit]]),new Map(),[index?overlapLensReservation:overlapCameraReservation]));
+ assert.deepEqual(overlappingFeed.map(item=>item.id),[overlapCamera._id,overlapLens._id],'Overlapping paid orders remain separate Rental Manager booking IDs');
+ assert.deepEqual(overlappingFeed.map(item=>item.total),[132,208],'Each Rental Manager booking retains its own paid total');
+ assert.deepEqual(overlappingFeed.map(item=>item.paymentEvidence.paymentIntentId),['pi_overlap_camera','pi_overlap_lens'],'Payment evidence remains attached to its original booking');
+ assert.deepEqual(overlappingFeed.map(item=>item.lineItems.map(line=>line.title)),[['Sony FX3 camera kit'],['Sony 24–70mm lens']],'Overlapping bookings do not merge line items');
+ assert.deepEqual(overlappingFeed.map(item=>item.physicalReservations[0].reservationId),[overlapCameraReservation._id,overlapLensReservation._id],'Inventory reservations stay attributed to their paid booking');
+ const samePhotoOtherListing=put('listings',{title:'Different listing with shared artwork',reviewedImageUrls:['/kit-photo.jpg']});
+ const splitListingProjection=mapBookingForSync({...booking,status:'active',checkoutPaidAt:123456,paidConfirmedAt:234567,lineItems:[
+  {...booking.lineItems[0],start:1000,end:2000},
+  {...booking.lineItems[0],start:3000,end:5000,qty:3},
+  {listingId:samePhotoOtherListing._id,title:'Different listing with shared artwork',qty:1,start:1000,end:5000},
+ ]},new Map([[String(listing._id),listing],[String(samePhotoOtherListing._id),samePhotoOtherListing]]),new Map(),new Map());
+ assert.equal(projection.status,'confirmed','The website confirmed status remains explicit in the outbound projection');
+ assert.equal(splitListingProjection.status,'active','An active website rental remains active in each outbound feed projection');
+ assert.equal(splitListingProjection.checkoutPaidAt,123456,'The verified checkout time stays distinct from rental confirmation');
+ assert.equal(splitListingProjection.paidConfirmedAt,234567,'The confirmation timestamp is carried separately for active rentals');
+ assert.equal(splitListingProjection.lineItems.length,3,'Separate booking periods remain independent Rental Manager rows');
+ assert.deepEqual(splitListingProjection.lineItems.map(item=>[item.start,item.end]),[[1000,2000],[3000,5000],[1000,5000]],'Separate rental rows preserve their own booking periods');
+ assert.deepEqual(splitListingProjection.lineItems.map(item=>item.qty),[1,3,1],'Each exported booking line retains its quantity without expanding into one row per unit');
+ assert.deepEqual(splitListingProjection.lineItems.map(item=>item.imageUrl),[
+  'https://dbcinemarentals.com/kit-photo.jpg','https://dbcinemarentals.com/kit-photo.jpg','https://dbcinemarentals.com/kit-photo.jpg',
+ ],'Every separate rental row carries its listing image, including repeated split periods and distinct listings sharing an asset');
  assert.equal(projection.physicalReservations[0].lineInstanceId,undefined,'Legacy ledger identity remains unknown');
  const lineId='00000000-0000-4000-8000-000000000001';
  const identified=mapBookingForSync({...booking,lineItems:booking.lineItems.map(li=>({...li,lineInstanceId:lineId}))},new Map([[String(listing._id),listing]]),new Map([[String(booked._id),booked]]),new Map(),[{...row,lineInstanceId:lineId}]);
@@ -84,6 +113,9 @@ const {isPaidPendingVerificationBooking}=load('shared/renterRentalActionGate.ts'
  const paidPending={...booking,status:'pending_verification',verificationProvider:'didit',idVerifyStatus:'processing',stripeCheckoutSessionId:'cs_paid_pending',stripePaymentIntentId:'pi_paid_pending',checkoutPaidAt:123456};
  const pendingHold={...row,_id:'pending-paid-hold',status:'hold',holdExpiresAt:undefined};
  const pendingProjection=mapBookingForSync(paidPending,new Map(),new Map([[String(booked._id),booked]]),new Map(),[pendingHold]);
+ assert.equal(pendingProjection.status,'pending_verification','Paid verification holds remain pending in the website-to-Manager projection');
+ assert.equal(pendingProjection.checkoutPaidAt,123456,'Pending verification exports its verified checkout time');
+ assert.equal(pendingProjection.paidConfirmedAt,null,'A pending rental never borrows a confirmation timestamp');
  const pendingSubstitution=put('bookings',{status:'pending_verification',verificationProvider:'didit',checkoutPaidAt:123456,stripeCheckoutSessionId:'cs_substitution_fixture',stripePaymentIntentId:'pi_substitution_fixture',lineItems:[{listingId:listing._id,title:'Camera kit',qty:1,start:1000,end:5000,physicalAllocation:{version:'component-allocation-v1',id:'pending-allocation',replacementValuePence:100000,components:[{inventoryUnitId:booked._id,qty:1},{inventoryUnitId:substitute._id,qty:1}]}}]});
  for(const unit of [booked,substitute])put('reservations',{bookingId:pendingSubstitution._id,listingId:listing._id,inventoryUnitId:unit._id,source:'site',status:'hold',qty:1,start:1000,end:5000});
  const pendingSingle=await forRmv2SyncOne.handler({db},{bookingId:pendingSubstitution._id});

@@ -3,6 +3,7 @@ import { action, internalMutation, internalQuery, mutation } from "./_generated/
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { bump } from "./rateLimit";
+import { isVoiceEmail } from "../shared/voiceContact";
 
 /**
  * Written follow-ups from a Gaffer voice call.
@@ -16,12 +17,8 @@ import { bump } from "./rateLimit";
  * may only be sent to that account's verified address.
  */
 
-/** Conservative: no display names, no quoted locals, no spaces. */
-const EMAIL_RE = /^[^\s@,;:<>"'\\]+@[^\s@.,;:<>"'\\]+\.[a-z]{2,}$/i;
-
-export function isEmail(s: string): boolean {
-  const e = String(s ?? "").trim();
-  return e.length <= 254 && EMAIL_RE.test(e);
+export function isEmail(value: string): boolean {
+  return isVoiceEmail(value);
 }
 
 /** Per-address cap, so one caller can't be used to mail-bomb someone. */

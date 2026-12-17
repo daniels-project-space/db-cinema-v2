@@ -1,8 +1,9 @@
-import { internalMutation, internalQuery, query } from "./_generated/server";
+import { internalMutation, internalQuery, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { activeExchangeAdjustmentDocumentIdentity } from "../shared/activeExchangeAdjustmentDocument";
-import { rentalOwnedByAccount } from "./lib/rentalAccount";
+import { hasVerifiedRentalEmail, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 
@@ -34,16 +35,22 @@ export const dueAdjustmentEmails=internalQuery({args:{},handler:async(ctx)=>{
   return rows.map(row=>row._id);
 }});
 
-export const claimAdjustmentEmail=internalMutation({args:{receiptId:v.id("active_exchange_adjustment_receipts")},handler:async(ctx,{receiptId})=>{
-  if(process.env.ACTIVE_EXCHANGE_INVOICE_EMAIL_ENABLED!=="enabled")return null;
-  const receipt=await ctx.db.get(receiptId),now=Date.now();
-  if(!receipt||receipt.emailState!=="pending"||(receipt.lastAttemptAt??0)>now-300000||!Number.isSafeInteger(receipt.cardChargePence)||receipt.cardChargePence<=0)return null;
+export async function activeExchangeEmailRecipient(ctx: Pick<QueryCtx, "db">, receipt: Doc<"active_exchange_adjustment_receipts">) {
+  if(process.env.ACTIVE_EXCHANGE_INVOICE_EMAIL_ENABLED!=="enabled"||!Number.isSafeInteger(receipt.cardChargePence)||receipt.cardChargePence<=0)return null;
   const [settlement,booking,account]=await Promise.all([ctx.db.get(receipt.settlementId),ctx.db.get(receipt.bookingId),ctx.db.get(receipt.accountId)]);
-  if(!settlement||settlement.state!=="applied"||!settlement.managerConversionReceipt||settlement.managerConversionReceipt!==receipt.managerConversionReceipt||!booking||booking.activeExchangeProposalId!==undefined||!account||account.blockedAt!=null||!await rentalOwnedByAccount(ctx,booking,account)||typeof account.email!=="string"||!account.email.includes("@"))return null;
+  if(!settlement||settlement.state!=="applied"||settlement.bookingId!==receipt.bookingId||settlement.proposalId!==receipt.proposalId||settlement.deltaPence!==receipt.cardChargePence||settlement.restoredPence!==0||!settlement.managerConversionReceipt||settlement.managerConversionReceipt!==receipt.managerConversionReceipt||!booking||booking.activeExchangeProposalId!==undefined||!account||account.blockedAt!=null||!hasVerifiedRentalEmail(account)||!await rentalOwnedByAccount(ctx,booking,account)||!account.email.includes("@"))return null;
   const [proposal,payment]=await Promise.all([ctx.db.get(receipt.proposalId),settlement.checkoutAttemptId?ctx.db.get(settlement.checkoutAttemptId):null]);
   if(!proposal||!proposal.settlementPlan||JSON.stringify(canonical(proposal.settlementPlan))!==settlement.accountingPlanSnapshot||proposal.accountId!==account._id||proposal.bookingId!==booking._id||!payment||payment.state!=="paid"||payment.settlementDecision!=="apply"||payment.paymentIntentId!==settlement.paymentIntentId||payment.sessionId!==settlement.paymentSessionId||payment.amountPence!==receipt.cardChargePence||payment.proposalId!==proposal._id||payment.bookingId!==booking._id||receipt.oldTitle!==proposal.oldLine?.title||receipt.newTitle!==proposal.newLine?.title||receipt.quantity!==proposal.oldLine?.qty||receipt.quantity!==proposal.newLine?.qty||Math.round(proposal.oldLine?.lineTotal*100)!==receipt.oldLineTotalPence||Math.round(proposal.newLine?.lineTotal*100)!==receipt.newLineTotalPence||booking.invoiceSnapshot?.number!==receipt.originalInvoiceNumber||activeExchangeAdjustmentDocumentIdentity(String(proposal._id),receipt.cardChargePence).documentNumber!==receipt.documentNumber)return null;
+  return account.email;
+}
+
+export const claimAdjustmentEmail=internalMutation({args:{receiptId:v.id("active_exchange_adjustment_receipts")},handler:async(ctx,{receiptId})=>{
+  const receipt=await ctx.db.get(receiptId),now=Date.now();
+  if(!receipt||receipt.emailState!=="pending"||(receipt.lastAttemptAt??0)>now-300000)return null;
+  const recipientEmail=await activeExchangeEmailRecipient(ctx,receipt);
+  if(!recipientEmail)return null;
   await ctx.db.patch(receipt._id,{lastAttemptAt:now});
-  return {...receipt,recipientEmail:account.email,claimAt:now};
+  return {...receipt,recipientEmail,claimAt:now};
 }});
 
 export const markAdjustmentEmailSent=internalMutation({args:{receiptId:v.id("active_exchange_adjustment_receipts"),claimAt:v.number()},handler:async(ctx,{receiptId,claimAt})=>{

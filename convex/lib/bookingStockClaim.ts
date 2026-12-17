@@ -14,7 +14,7 @@ export function hasStockCheckoutPaymentEvidence(booking:any,paymentIntentId?:str
 }
 
 export function bookingReadyForStockClaim(booking:any,sessionId:string,paymentIntentId?:string) {
-  if(!booking || checkoutLocalStockNeedsReview(booking) || !["pending_payment","pending_verification"].includes(booking.status) || booking.cancellationDecision || booking.returnDecision || booking.stripeCheckoutSessionId!==sessionId || !hasStockCheckoutPaymentEvidence(booking,paymentIntentId)) return false;
+  if(!booking || checkoutLocalStockNeedsReview(booking) || !["pending_payment","pending_verification"].includes(booking.status) || booking.cancellationDecision || booking.returnDecision || booking.activeDateStockTransferId || booking.stripeCheckoutSessionId!==sessionId || !hasStockCheckoutPaymentEvidence(booking,paymentIntentId)) return false;
   return booking.verificationProvider!=="didit" || hasBookingDiditApproval(booking) && (verificationValidUntil(booking)??0)>Date.now() &&
     diditApprovalWithinVerificationWindow(booking, booking.idVerificationSource === "reused_didit" ? booking.idVerifiedAt : booking.diditDecisionAt);
 }
@@ -41,5 +41,8 @@ export async function bookingClaimItems(ctx:any,booking:any) {
     }
   }
   if(!items.length||items.length>64)throw Error("Booking stock allocation needs review.");
-  return items.sort((left,right)=>left.itemId.localeCompare(right.itemId)||left.start-right.start||left.returnAt-right.returnAt||left.quantity-right.quantity);
+  const sorted = items.sort((left,right)=>left.itemId.localeCompare(right.itemId)||left.start-right.start||left.returnAt-right.returnAt||left.quantity-right.quantity);
+  if (booking.replacementManagerStockFingerprint !== undefined && booking.replacementManagerStockFingerprint !== JSON.stringify(sorted))
+    throw Error("The replacement Manager stock mapping or time window changed. Review the original checkout before proceeding.");
+  return sorted;
 }

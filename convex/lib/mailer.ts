@@ -1,15 +1,18 @@
 import { brandedEmailHtml } from "../../shared/emailBrand";
-import { BUSINESS_CONTACT_EMAIL, isBusinessSender } from "../../shared/businessEmail";
+import { BUSINESS_CONTACT_EMAIL, canonicalBusinessFrom, isBusinessSender } from "../../shared/businessEmail";
+import { mailAttachmentContentType } from "../../shared/mailAttachmentMime";
 import { internal } from "../_generated/api";
 
 export type MailAttachment = {
   filename: string;
   path?: string;
   content?: string;
+  contentType?: string;
 };
 
 export type MailInput = {
   deliveryKey?: string;
+  privacyClass?: "account_security";
   promotional?: boolean;
   cleanReturnRequired?: boolean;
   from?: string;
@@ -25,10 +28,62 @@ export type MailInput = {
   providerThreadId?: string;
 };
 
+export type MailFailure = {
+  provider: "gmail" | "resend" | "none";
+  code:
+    | "gmail_not_ready"
+    | "gmail_payload_unsupported"
+    | "gmail_failed_before_dispatch"
+    | "gmail_outcome_uncertain"
+    | "resend_not_configured"
+    | "resend_sender_unverified"
+    | "resend_http_rejected"
+    | "resend_network_uncertain"
+    | "unexpected_sender_error";
+  httpStatus?: number;
+  ambiguous: boolean;
+  fallbackFrom?: "gmail_not_ready" | "gmail_payload_unsupported" | "gmail_failed_before_dispatch";
+};
+
+export type MailSendOutcome =
+  | { sent: true; provider: "gmail" | "resend" }
+  | { sent: false; failure: MailFailure };
+
+/** Safe internal summary: never includes addresses, content, credentials, or provider response bodies. */
+export function formatMailFailure(failure: MailFailure): string {
+  const reason = failure.code === "gmail_not_ready"
+    ? "Gmail sender is unavailable"
+    : failure.code === "gmail_payload_unsupported"
+      ? "Gmail could not prepare this message"
+      : failure.code === "gmail_failed_before_dispatch"
+        ? "Gmail confirmed it did not send the message"
+        : failure.code === "gmail_outcome_uncertain"
+          ? "Gmail did not confirm whether it sent the message"
+          : failure.code === "resend_not_configured"
+            ? "Resend is not configured"
+            : failure.code === "resend_sender_unverified"
+              ? "Resend sender is not verified"
+              : failure.code === "resend_http_rejected"
+                ? `Resend rejected the message${failure.httpStatus ? ` (HTTP ${failure.httpStatus})` : ""}`
+                : failure.code === "resend_network_uncertain"
+                  ? "Resend did not confirm whether it accepted the message"
+                  : "The mail sender failed unexpectedly";
+  if (failure.provider === "gmail" && failure.ambiguous) return `${reason}. No fallback was sent to avoid a duplicate.`;
+  if (failure.fallbackFrom) return `${reason} after the Gmail fallback path was selected.`;
+  return reason;
+}
+
 export const OWNER_EMAIL = () => process.env.OWNER_EMAIL?.trim() || BUSINESS_CONTACT_EMAIL;
 
-export const supportEmailFrom = () =>
-  process.env.SUPPORT_EMAIL_FROM?.trim() || `DB Cinema Rentals <${BUSINESS_CONTACT_EMAIL}>`;
+export const supportEmailFrom = () => `DB Cinema Rentals <${BUSINESS_CONTACT_EMAIL}>`;
+
+function resendAttachments(attachments: MailAttachment[]) {
+  return attachments.map((attachment) => {
+    const { contentType: _contentType, ...providerAttachment } = attachment;
+    const contentType = mailAttachmentContentType(attachment.filename, attachment.contentType);
+    return { ...providerAttachment, ...(contentType ? { content_type: contentType } : {}) };
+  });
+}
 
 const SHA256_ROUND_CONSTANTS = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -108,18 +163,64 @@ export function deliveryMessageId(deliveryKey: string): string {
   return `<rental-${sha256Hex(deliveryKey)}@dbcinemarentals.com>`;
 }
 
+/**
+ * Older one-off callers do not have a durable row ID to pass as an idempotency
+ * key. Derive a stable, content-addressed key for them so Gmail validation and
+ * retry protection still apply. Only the digest is stored by the send ledger;
+ * private links and message contents never become the key itself.
+ */
+function normalizedGmailMail(m: MailInput) {
+  const replyTo = Array.isArray(m.replyTo)
+    ? (m.replyTo.length === 1 ? m.replyTo[0] : null)
+    : m.replyTo;
+  if (Array.isArray(m.replyTo) && m.replyTo.length !== 1) return null;
+  const attachments = m.attachments?.map((attachment) => {
+    if (typeof attachment.content !== "string") return null;
+    const contentType = mailAttachmentContentType(attachment.filename, attachment.contentType);
+    return { filename: attachment.filename, content: attachment.content, ...(contentType ? { contentType } : {}) };
+  });
+  if (attachments?.some((attachment) => attachment === null)) return null;
+  const normalized = {
+    to: m.to.trim().toLowerCase(),
+    cc: m.cc?.map((address) => address.trim().toLowerCase()).sort(),
+    subject: m.subject,
+    html: m.html,
+    text: m.text,
+    replyTo: replyTo?.trim().toLowerCase(),
+    inReplyTo: m.inReplyTo,
+    references: m.references,
+    providerThreadId: m.providerThreadId,
+    attachments: attachments?.map((attachment) => ({ filename: attachment!.filename, contentType: attachment!.contentType, digest: sha256Hex(attachment!.content) })),
+  };
+  const deliveryKey = m.deliveryKey?.trim() || `mail:auto:${sha256Hex(JSON.stringify(normalized))}`;
+  return {
+    deliveryKey,
+    ...(m.privacyClass ? { privacyClass: m.privacyClass } : {}),
+    to: m.to.trim(),
+    ...(m.cc?.length ? { cc: m.cc } : {}),
+    subject: m.subject,
+    html: m.html,
+    ...(m.text !== undefined ? { text: m.text } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(m.inReplyTo ? { inReplyTo: m.inReplyTo } : {}),
+    ...(m.references?.length ? { references: m.references } : {}),
+    ...(m.providerThreadId ? { providerThreadId: m.providerThreadId } : {}),
+    ...(attachments?.length ? { attachments } : {}),
+  };
+}
+
 function defaultReplyAddress() {
   const inboundAddress = process.env.INBOUND_REPLY_ADDRESS?.trim();
   return inboundAddress && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(inboundAddress)
     ? inboundAddress
-    : OWNER_EMAIL();
+    : BUSINESS_CONTACT_EMAIL;
 }
 
-async function viaResend(m: MailInput, key: string): Promise<{ sent: boolean; resendEmailId?: string; messageId?: string; ambiguous?: boolean }> {
+async function viaResend(m: MailInput, key: string): Promise<{ sent: boolean; resendEmailId?: string; messageId?: string; ambiguous?: boolean; failure?: MailFailure }> {
   const from = m.from?.trim() || process.env.RESEND_FROM?.trim();
   if (!from || !isBusinessSender(from)) {
     console.error("[mail] refusing customer mail without the verified DB Cinema sender");
-    return { sent: false };
+    return { sent: false, ambiguous: false, failure: { provider: "resend", code: "resend_sender_unverified", ambiguous: false } };
   }
   try {
     const response = await fetch("https://api.resend.com/emails", {
@@ -138,14 +239,19 @@ async function viaResend(m: MailInput, key: string): Promise<{ sent: boolean; re
           ...(m.inReplyTo ? { "In-Reply-To": m.inReplyTo } : {}),
           ...(m.references?.length ? { References: m.references.join(" ") } : {}),
         } } : {}),
-        ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+        ...(m.attachments?.length ? { attachments: resendAttachments(m.attachments) } : {}),
       }),
     });
     if (!response.ok) {
       let detail = "";
       try { detail = (await response.text()).slice(0, 300); } catch { /* status still classifies the outcome */ }
       console.error(`[mail] resend rejected ${response.status}:`, detail);
-      return { sent: false, ambiguous: response.status === 408 || response.status === 409 || response.status >= 500 };
+      const ambiguous = response.status === 408 || response.status === 409 || response.status >= 500;
+      return {
+        sent: false,
+        ambiguous,
+        failure: { provider: "resend", code: "resend_http_rejected", httpStatus: response.status, ambiguous },
+      };
     }
     let result: any = null;
     try { result = await response.json(); } catch { /* a successful API status means accepted */ }
@@ -160,30 +266,173 @@ async function viaResend(m: MailInput, key: string): Promise<{ sent: boolean; re
     };
   } catch (error) {
     console.error("[mail] resend send failed:", String((error as any)?.message ?? error));
-    return { sent: false, ambiguous: true };
+    return { sent: false, ambiguous: true, failure: { provider: "resend", code: "resend_network_uncertain", ambiguous: true } };
   }
 }
 
 function configuredBusinessSender() {
-  const from = process.env.RESEND_FROM?.trim();
-  if (!from) return null;
-  const email = from.match(/<([^>]+)>/)?.[1]?.trim() ?? from;
-  if (!isBusinessSender(email)) return null;
-  return { from, email: email.toLowerCase() };
+  return canonicalBusinessFrom(process.env.RESEND_FROM);
 }
 
-export async function sendBusinessMailTracked(m: MailInput): Promise<{ sent: boolean; resendEmailId?: string; messageId?: string; ambiguous?: boolean }> {
+function businessResendConfiguration() {
   const key = process.env.RESEND_API_KEY?.trim();
-  const sender = configuredBusinessSender();
-  if (!key || !sender) {
+  const from = configuredBusinessSender();
+  return key && from ? { key, from } : null;
+}
+
+export function businessResendConfigured() {
+  return businessResendConfiguration() !== null;
+}
+
+export async function sendBusinessMailTracked(m: MailInput): Promise<{ sent: boolean; resendEmailId?: string; messageId?: string; ambiguous?: boolean; failure?: MailFailure }> {
+  const configuration = businessResendConfiguration();
+  if (!configuration) {
     console.error("[mail] business Resend sender is not configured for dbcinemarentals.com");
-    return { sent: false, ambiguous: false };
+    return { sent: false, ambiguous: false, failure: { provider: "resend", code: "resend_not_configured", ambiguous: false } };
   }
-  return viaResend({ ...m, from: sender.from, replyTo: m.replyTo ?? defaultReplyAddress() }, key);
+  return viaResend({ ...m, from: configuration.from, replyTo: m.replyTo ?? defaultReplyAddress() }, configuration.key);
+}
+
+export type BusinessMailTransport = "gmail" | "resend";
+
+/**
+ * Resolve the business mail transport once, before a durable outbox claim is
+ * sent. Callers must persist this result with the delivery attempt and reuse
+ * it for every retry; changing providers after an ambiguous response can send
+ * the same message twice.
+ */
+export async function preferredBusinessMailTransport(ctx: any): Promise<BusinessMailTransport> {
+  try {
+    return await ctx.runQuery(internal.gmailConnection.canSendTransactional, {}) === true ? "gmail" : "resend";
+  } catch {
+    return "resend";
+  }
+}
+
+/** Send only through a previously pinned provider. This function never falls
+ * back to another provider; callers can safely retry its known pre-dispatch
+ * failures on the same transport and must stop on ambiguous outcomes. */
+export async function sendBusinessMailOnTransport(
+  ctx: any,
+  transport: BusinessMailTransport,
+  mail: MailInput,
+): Promise<MailSendOutcome> {
+  if (transport === "resend") {
+    const result = await sendBusinessMailTracked(mail);
+    return result.sent
+      ? { sent: true, provider: "resend" }
+      : { sent: false, failure: result.failure ?? { provider: "resend", code: "resend_network_uncertain", ambiguous: result.ambiguous === true } };
+  }
+
+  let ready = false;
+  try { ready = await ctx.runQuery(internal.gmailConnection.canSendTransactional, {}) === true; } catch { ready = false; }
+  if (!ready) return { sent: false, failure: { provider: "gmail", code: "gmail_not_ready", ambiguous: false } };
+  const normalized = normalizedGmailMail(JSON.parse(JSON.stringify(mail)) as MailInput);
+  if (!normalized) return { sent: false, failure: { provider: "gmail", code: "gmail_payload_unsupported", ambiguous: false } };
+  try {
+    const result = await ctx.runAction(internal.gmailTransport.send, { mail: normalized });
+    if (result?.sent === true || result?.status === "accepted") return { sent: true, provider: "gmail" };
+    if (result?.status === "failed_before_dispatch") return { sent: false, failure: { provider: "gmail", code: "gmail_failed_before_dispatch", ambiguous: false } };
+    return { sent: false, failure: { provider: "gmail", code: "gmail_outcome_uncertain", ambiguous: true } };
+  } catch (error) {
+    console.error("[mail] pinned Gmail delivery failed with an unknown outcome:", String((error as any)?.message ?? error));
+    return { sent: false, failure: { provider: "gmail", code: "gmail_outcome_uncertain", ambiguous: true } };
+  }
 }
 
 export async function sendBusinessMail(m: MailInput): Promise<boolean> {
   return (await sendBusinessMailTracked(m)).sent;
+}
+
+export function sendMailWithOutcome(m: MailInput): Promise<MailSendOutcome>;
+export function sendMailWithOutcome(ctx: any, m: MailInput, onReceipt?: (id: string) => void, onTransport?: (provider: "gmail") => void): Promise<MailSendOutcome>;
+export async function sendMailWithOutcome(
+  ctxOrMail: any,
+  legacyMail?: MailInput,
+  onReceipt?: (id: string) => void,
+  onTransport?: (provider: "gmail") => void,
+): Promise<MailSendOutcome> {
+  if (!legacyMail) {
+    const result = await sendBusinessMailTracked(ctxOrMail as MailInput);
+    return result.sent
+      ? { sent: true, provider: "resend" }
+      : { sent: false, failure: result.failure ?? { provider: "resend", code: "resend_network_uncertain", ambiguous: result.ambiguous === true } };
+  }
+
+  const mail = legacyMail;
+  const normalized = normalizedGmailMail(JSON.parse(JSON.stringify(mail)) as MailInput);
+  const automaticDeliveryKey = `mail:auto:${sha256Hex(JSON.stringify({
+    to: mail.to.trim().toLowerCase(),
+    cc: mail.cc?.map((address) => address.trim().toLowerCase()).sort(),
+    subject: mail.subject,
+    html: mail.html,
+    text: mail.text,
+    replyTo: Array.isArray(mail.replyTo)
+      ? mail.replyTo.map((address) => address.trim().toLowerCase())
+      : mail.replyTo?.trim().toLowerCase(),
+    inReplyTo: mail.inReplyTo,
+    references: mail.references,
+    providerThreadId: mail.providerThreadId,
+    attachments: mail.attachments?.map((attachment) => ({
+      filename: attachment.filename,
+      contentType: mailAttachmentContentType(attachment.filename, attachment.contentType),
+      contentDigest: attachment.content === undefined ? undefined : sha256Hex(attachment.content),
+      path: attachment.content === undefined ? attachment.path : undefined,
+    })),
+  }))}`;
+  const deliveryKey = normalized?.deliveryKey ?? (mail.deliveryKey?.trim() || automaticDeliveryKey);
+  const sendResendFallback = async (fallbackFrom: MailFailure["fallbackFrom"]): Promise<MailSendOutcome> => {
+    const result = await sendBusinessMailTracked({ ...mail, from: undefined, deliveryKey });
+    if (!result.sent) {
+      return {
+        sent: false,
+        failure: {
+          ...(result.failure ?? { provider: "resend" as const, code: "resend_network_uncertain" as const, ambiguous: result.ambiguous === true }),
+          ...(fallbackFrom ? { fallbackFrom } : {}),
+        },
+      };
+    }
+    onReceipt?.(`resend:${result.resendEmailId ?? deliveryKey}`);
+    return { sent: true, provider: "resend" };
+  };
+
+  // Never send from the linked Gmail unless the complete business sender
+  // setup (including the verified info@ alias) is enabled. Missing readiness
+  // or query errors safely route to the configured business sender.
+  let gmailReady = false;
+  try {
+    gmailReady = await ctxOrMail.runQuery(internal.gmailConnection.canSendTransactional, {}) === true;
+  } catch {
+    gmailReady = false;
+  }
+  if (!gmailReady) {
+    console.info("[mail] verified Gmail business sender is unavailable; using Resend business sender");
+    return sendResendFallback("gmail_not_ready");
+  }
+
+  // If local validation or the provider confirms that no dispatch occurred,
+  // use the configured DB Cinema business sender instead. Never fall back
+  // after an ambiguous Gmail result: the message may already be accepted and
+  // a second provider could duplicate it.
+  if (!normalized) {
+    console.info("[mail] Gmail cannot send this message shape; trying the configured business sender");
+    return sendResendFallback("gmail_payload_unsupported");
+  }
+  try {
+    const result = await ctxOrMail.runAction(internal.gmailTransport.send, { mail: normalized });
+    const accepted = result?.sent === true || result?.status === "accepted";
+    if (accepted) {
+      const providerId = typeof result.providerId === "string" ? result.providerId : result.providerMessageId;
+      if (typeof providerId === "string") onReceipt?.(`gmail:${providerId}`);
+      onTransport?.("gmail");
+      return { sent: true, provider: "gmail" };
+    }
+    if (result?.status === "failed_before_dispatch") return sendResendFallback("gmail_failed_before_dispatch");
+    return { sent: false, failure: { provider: "gmail", code: "gmail_outcome_uncertain", ambiguous: true } };
+  } catch (error) {
+    console.error("[mail] Gmail delivery action failed with an unknown outcome:", String((error as any)?.message ?? error));
+    return { sent: false, failure: { provider: "gmail", code: "gmail_outcome_uncertain", ambiguous: true } };
+  }
 }
 
 export function sendMail(m: MailInput): Promise<boolean>;
@@ -194,18 +443,5 @@ export async function sendMail(
   onReceipt?: (id: string) => void,
   onTransport?: (provider: "gmail") => void,
 ): Promise<boolean> {
-  if (!legacyMail) return sendBusinessMail(ctxOrMail as MailInput);
-  try {
-    const mail = JSON.parse(JSON.stringify(legacyMail)) as MailInput;
-    const result = await ctxOrMail.runAction(internal.gmailTransport.send, { mail });
-    const accepted = result?.sent === true || result?.status === "accepted";
-    if (!accepted) return false;
-    const providerId = typeof result.providerId === "string" ? result.providerId : result.providerMessageId;
-    if (typeof providerId === "string") onReceipt?.(`gmail:${providerId}`);
-    onTransport?.("gmail");
-    return true;
-  } catch (error) {
-    console.error("[mail] Gmail delivery action failed:", String((error as any)?.message ?? error));
-    return false;
-  }
+  return (await sendMailWithOutcome(ctxOrMail, legacyMail as MailInput, onReceipt, onTransport)).sent;
 }

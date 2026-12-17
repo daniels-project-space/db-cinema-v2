@@ -17,7 +17,7 @@ export const metadata = publicPageMetadata(
 export const dynamic = "force-dynamic";
 
 const FLOW_IMAGE = "/images/home/rental-flow-atlas-20261103-fixed.webp";
-const VERIFICATION_DEADLINE_VERSIONS = ["2026-11-v30", "2026-11-v31", "2026-11-v32", "2026-11-v33", "2026-11-v34"];
+const VERIFICATION_DEADLINE_VERSIONS = ["2026-11-v30", "2026-11-v31", "2026-11-v32", "2026-11-v33", "2026-11-v34", "2026-12-v35", "2026-12-v36"];
 
 const STEPS = [
   {
@@ -211,9 +211,9 @@ export default async function HowItWorksPage() {
           </Reveal>
         </section>
 
-        <Reveal className="mt-9 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-black/20 px-4 py-3 sm:mt-12 sm:px-5">
+        <Reveal className="mt-9 flex flex-col items-start justify-between gap-3 rounded-2xl border border-white/10 bg-black/20 px-4 py-3 sm:mt-12 sm:flex-row sm:items-center sm:px-5">
           <p className="flex items-center gap-2 text-xs text-white/60 sm:text-sm"><IconBolt className="h-4 w-4 shrink-0 text-accent-300" />Multi-day rates and eligible account savings are shown in your quote.</p>
-          <Link href="/membership" className="shrink-0 text-xs font-semibold text-accent-200 transition-colors hover:text-white">Membership details <span aria-hidden="true">→</span></Link>
+          <Link href="/membership" className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border border-accent-300/25 bg-accent-300/[.07] px-4 text-xs font-semibold text-accent-200 transition-colors hover:border-accent-300/45 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-300">Membership details <span aria-hidden="true">→</span></Link>
         </Reveal>
 
         <Reveal className="mt-10 sm:mt-14">

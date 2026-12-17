@@ -40,11 +40,11 @@ async function addressResults(response: Response, postcode: string, provider: Pr
     reader.releaseLock();
   }
 
-  const data = JSON.parse(raw + decoder.decode()) as { results?: Array<ProviderResult | null>; postcode?: unknown };
+  const data = JSON.parse(raw + decoder.decode()) as { results?: Array<ProviderResult | null>; postcode?: unknown; header?: {totalresults?: unknown} };
   const expectedPostcode = normalizeDeliveryPostcode(postcode);
   if (!Array.isArray(data?.results)) {
-    if (provider === "addressconnect") throw new Error("Missing postcode lookup results");
-    return [];
+    if (provider === "os" && data?.results === undefined && data?.header?.totalresults === 0) return [];
+    throw new Error("Missing postcode lookup results");
   }
   if (provider === "addressconnect" && (
     typeof data.postcode !== "string" || normalizeDeliveryPostcode(data.postcode) !== expectedPostcode
@@ -112,17 +112,20 @@ export async function GET(request: Request) {
   const limit = await rateLimit(request, "delivery-addresses", 5, 60_000, { failOpen: false });
   if (!limit.allowed) return reply([], 429, limit.retryAfterSec);
 
-  const osKey = process.env.DBC_OS_PLACES_API_KEY?.trim();
-  const addressConnectKey = process.env.DBC_ADDRESSCONNECT_API_KEY?.trim();
-  const key = osKey || addressConnectKey;
-  const provider: Provider = osKey ? "os" : "addressconnect";
+  const providers: Array<[Provider, string | undefined]> = [
+    ["os", process.env.DBC_OS_PLACES_API_KEY?.trim()],
+    ["addressconnect", process.env.DBC_ADDRESSCONNECT_API_KEY?.trim()],
+  ];
   let upstreamUnavailable = false;
   let addressConnectResponded = false;
-  if (key) {
+  for (const [provider, key] of providers) {
+    if (!key || request.signal.aborted) continue;
     try {
       const { addresses, notFound } = await licensedAddresses(request, postcode, provider, key);
+      upstreamUnavailable = false;
       addressConnectResponded = !notFound && provider === "addressconnect";
       if (addresses.length) return reply(addresses, 200, undefined, addressConnectResponded ? "addressconnect" : undefined);
+      break;
     } catch {
       upstreamUnavailable = true;
     }

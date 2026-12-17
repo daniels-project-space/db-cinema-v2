@@ -6,6 +6,7 @@ const billing = load('convex/lib/membershipBilling.ts');
 const m = load('convex/membershipBenefits.ts');
 const bookings = load('convex/bookings.ts');
 const { membershipRentalBenefitAccount } = load('convex/lib/rentalBenefitAccount.ts');
+const { loyaltyProgress } = load('convex/lib/loyalty.ts');
 const ctx = { db };
 const version = shared.MEMBERSHIP_TERMS_VERSION;
 (async () => {
@@ -83,9 +84,54 @@ const version = shared.MEMBERSHIP_TERMS_VERSION;
   assert.equal(paidBest.kind,'loyalty');assert.equal(paidBest.savingPence,400,'Only the larger active-member or Encore saving is selected');
   const assignedBenefits=rentalBenefits.memberRentalBenefitCandidates({account:{adminEncoreLevel:2,loyaltyEligible:true,loyaltyLevel:2,loyaltyPercent:4,loyaltyCompleted:0},subtotalPence:10000,weekendSavingPence:0});
   assert.equal(assignedBenefits.find(candidate=>candidate.kind==='loyalty').savingPence,400,'an authenticated admin-assigned tier grants its selected benefit immediately without fabricating earned progress');
+  for (const [level,percent] of [[1,2],[2,4],[3,10]]) {
+    const assigned=put('accounts',{email:`encore-assigned-${level}@example.invalid`,adminEncoreLevel:level});
+    const assignedProgress=await loyaltyProgress(ctx,assigned);
+    const assignedBenefitAccount=await load('convex/lib/rentalBenefitAccount.ts').rentalBenefitAccount(ctx,assigned);
+    const candidates=rentalBenefits.memberRentalBenefitCandidates({account:assignedBenefitAccount,subtotalPence:10000,weekendSavingPence:0});
+    assert.equal(assignedProgress.eligible,true,`manual Encore ${level} remains eligible without earned rentals`);
+    assert.equal(assignedProgress.completed,0,`manual Encore ${level} does not invent completed rentals`);
+    assert.equal(assignedProgress.percent,percent,`manual Encore ${level} resolves its configured percentage`);
+    assert.equal(candidates.find(candidate=>candidate.kind==='loyalty').savingPence,percent*100,`manual Encore ${level} reaches the shared checkout/extension/addition calculator immediately`);
+  }
+  const overrideProgress=await loyaltyProgress(ctx,{_id:'encore-override-matrix',email:'encore-override@example.invalid',adminEncoreLevel:3,loyaltyHistoricalLevel:1,loyaltyPolicyVersion:'reviewed-clean-completed-rental-earned-v6'});
+  assert.equal(overrideProgress.completed,0,'an admin tier never fabricates reviewed completed rentals');
+  assert.equal(overrideProgress.earnedLevel,1,'an admin tier leaves the earned Encore level intact');
+  assert.equal(overrideProgress.level,3,'the admin tier is a separate effective access level');
+  for (const [level,percent] of [[1,2],[2,4],[3,10]]) {
+    const candidates=rentalBenefits.memberRentalBenefitCandidates({account:{...activePaidEncore,loyaltyPercent:percent,loyaltyLevel:level,loyaltyCompleted:level,loyaltyEligible:true},subtotalPence:10000,weekendSavingPence:700});
+    const best=rentalBenefits.bestBenefit(candidates);
+    const encoreSaving=percent*100;
+    assert.equal(best.savingPence,Math.max(700,encoreSaving),`paid Pro vs Encore ${level} applies the larger saving`);
+    assert.equal(best.kind,encoreSaving>700?'loyalty':'weekend',`paid Pro vs Encore ${level} records one winning benefit`);
+    assert(best.savingPence<=700+encoreSaving,'membership and Encore savings are never added together');
+  }
+  const rentalSaving=rentalBenefits.memberRentalBenefitCandidates({account:{...activePaidEncore,loyaltyPercent:10},subtotalPence:10000,weekendSavingPence:0}).find(candidate=>candidate.kind==='loyalty').savingPence;
+  const deliveryWins=rentalBenefits.membershipDeliveryBenefit(activePaidEncore,10000).discountPence;
+  const encoreWins=rentalBenefits.membershipDeliveryBenefit(activePaidEncore,500).discountPence;
+  assert.equal(deliveryWins,3000,'paid Pro delivery savings are calculated against the delivery price');
+  assert.equal(encoreWins,150);
+  assert.deepEqual(
+    [
+      rentalBenefits.bestBenefit([{kind:'delivery',savingPence:deliveryWins,label:'Member delivery saving'},{kind:'loyalty',savingPence:rentalSaving,label:'Encore saving'}]),
+      rentalBenefits.bestBenefit([{kind:'delivery',savingPence:encoreWins,label:'Member delivery saving'},{kind:'loyalty',savingPence:rentalSaving,label:'Encore saving'}]),
+    ].map(({kind,savingPence})=>[kind,savingPence]),
+    [['delivery',deliveryWins],['loyalty',rentalSaving]],
+    'checkout compares membership delivery and Encore by actual saving and never stacks them',
+  );
   assert.equal(shared.membershipRentalBenefitsActiveNow({...activePaidEncore,membershipPaidThrough:undefined}),false,'Stripe active status without a verified paid-through period cannot unlock subscription rental perks');
   const weekendWins=rentalBenefits.bestBenefit(rentalBenefits.memberRentalBenefitCandidates({account:activePaidEncore,subtotalPence:10000,weekendSavingPence:800}));
   assert.equal(weekendWins.kind,'weekend');assert.equal(weekendWins.savingPence,800,'A larger paid-membership weekend saving beats Encore without stacking');
+  const activeStudio={...activePaidEncore,membershipTier:'studio'};
+  assert.equal(shared.tierByKey('studio').weekend,true,'Studio is the Premium plan and includes Pro weekend rates');
+  assert.equal(rentalBenefits.memberRentalBenefitCandidates({account:activeStudio,subtotalPence:10000,weekendSavingPence:800}).find(candidate=>candidate.kind==='weekend').savingPence,800,'Paid Studio members receive the same weekend rate benefit as Pro');
+  const weekendCandidates=account=>rentalBenefits.memberRentalBenefitCandidates({account,subtotalPence:10000,weekendSavingPence:800});
+  assert.equal(weekendCandidates({...activePaidEncore,adminMembershipTier:'pro'}).find(candidate=>candidate.kind==='weekend').savingPence,0,'an admin-assigned Pro tier alone cannot unlock subscription-only weekend rates');
+  assert.equal(weekendCandidates({...activePaidEncore,membershipAdminGranted:true}).find(candidate=>candidate.kind==='weekend').savingPence,0,'a manual membership grant alone cannot unlock subscription-only weekend rates');
+  assert.equal(weekendCandidates({...activePaidEncore,stripeSubscriptionId:undefined,membershipSource:'collective-comp'}).find(candidate=>candidate.kind==='weekend').savingPence,0,'a complimentary membership is not a paid subscription for weekend pricing');
+  assert.equal(weekendCandidates({...activePaidEncore,membershipStatus:'trialing',membershipPaidThrough:undefined,membershipTrialEnd:Date.now()+86400000}).find(candidate=>candidate.kind==='weekend').savingPence,0,'a free trial cannot unlock weekend pricing even after a clean rental');
+  assert.equal(weekendCandidates({...activePaidEncore,membershipStatus:'past_due'}).find(candidate=>candidate.kind==='weekend').savingPence,0,'a non-active billing status cannot unlock weekend pricing');
+  assert.equal(weekendCandidates({...activePaidEncore,membershipPaidThrough:Date.now()-1}).find(candidate=>candidate.kind==='weekend').savingPence,0,'an expired paid-through period cannot unlock weekend pricing');
   const paidButFirstRentalPending={...activePaidEncore,firstRentalPaidAt:Date.now(),membershipFirstCleanRentalCompletedAt:undefined,loyaltyEligible:false,loyaltyPercent:0};
   assert.equal(shared.membershipActiveNow(paidButFirstRentalPending),true,'billing remains active before the first rental');
   assert.equal(shared.membershipRentalBenefitsActiveNow(paidButFirstRentalPending),false,'paid billing and a first paid booking do not unlock recurring rental benefits yet');
@@ -110,10 +156,11 @@ const version = shared.MEMBERSHIP_TERMS_VERSION;
   assert.equal(shared.membershipRentalBenefitsActiveNow(standalonePaid),false,'standalone paid membership does not unlock rental perks before a clean completed rental');
   const sub = {id:'sub_first',customer:'cus_first',items:{data:[{id:'si_member'}]}};
   const line = {amount:4900,currency:'gbp',parent:{type:'subscription_item_details',subscription_item_details:{subscription:sub.id,proration:false,subscription_item:'si_member'}},period:{start:Math.floor(Date.now()/1000),end:Math.floor((Date.now()+30*86400000)/1000)},discount_amounts:[]};
-  const invoice = {status:'paid',currency:'gbp',amount_paid:24900,billing_reason:'subscription_create',customer:sub.customer,parent:{subscription_details:{subscription:sub.id}}};
+  const invoice = {status:'paid',paid_out_of_band:false,currency:'gbp',amount_paid:24900,billing_reason:'subscription_create',customer:sub.customer,parent:{subscription_details:{subscription:sub.id}}};
   const rentalLine={...line,amount:20000,parent:{type:'invoice_item_details'}};
   const grant=billing.paidRecurringMembership(invoice,[rentalLine,line],sub);
   assert.equal(grant.paidMembershipPence,4900,'rental charge is excluded from monthly credit');
+  assert.equal(billing.paidRecurringMembership({...invoice,paid_out_of_band:true},[line],sub),null,'a manually marked paid invoice cannot mint automatic subscription credit');
   assert.equal(billing.paidRecurringMembership(invoice,[{...line,period:{...line.period,start:Math.floor(Date.UTC(2026,8,1)/1000)}}],sub),null,'no historical invoice windfall before the policy starts');
   assert.equal(billing.paidRecurringMembership({...invoice,amount_paid:0},[line],sub),null);
   assert.equal(billing.paidRecurringMembership({...invoice,status:'open'},[line],sub),null);

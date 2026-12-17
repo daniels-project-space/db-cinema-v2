@@ -43,18 +43,26 @@ async function conversionContext(ctx:any,id:any){
 
 export const conversionRequest=internalQuery({args:{id:v.id("active_exchange_settlement_operations")},handler:async(ctx,{id})=>{
   if(process.env.ACTIVE_EXCHANGE_CONVERSION_DISPATCH_ENABLED!=="enabled")throw Error("Active exchange conversion is unavailable.");
+  const saved = await ctx.db.get(id);
+  // Only acceptConversion writes this receipt. A delayed dispatch must not
+  // contact Manager again after the booking has advanced to its next revision.
+  if (saved?.state === "applied" && saved.managerConversionReceipt) return null;
   const {operation,mapping,manager}=await conversionContext(ctx,id);
   return {requestId:mapping.managerRequestId,fingerprint:manager.fingerprint!,bookingRevision:operation.appliedBookingRevision!};
 }});
 
 export const acceptConversion=internalMutation({args:{id:v.id("active_exchange_settlement_operations"),result:v.any()},handler:async(ctx,{id,result})=>{
   if(process.env.ACTIVE_EXCHANGE_CONVERSION_DISPATCH_ENABLED!=="enabled")throw Error("Active exchange conversion is unavailable.");
-  const {operation,booking,mapping,manager}=await conversionContext(ctx,id);
   if(result?.stockRisk!==false||result?.paymentVerified!==false||typeof result.receipt!=="string")throw Error("Active exchange conversion needs review.");
+  const saved = await ctx.db.get(id);
+  if (saved?.state === "applied" && saved.managerConversionReceipt) {
+    if (saved.managerConversionReceipt !== result.receipt) throw Error("Active exchange conversion needs review.");
+    return {accepted:true,replayed:true};
+  }
+  const {operation,booking,mapping,manager}=await conversionContext(ctx,id);
   let receipt:any;try{receipt=JSON.parse(result.receipt);}catch{throw Error("Active exchange conversion needs review.");}
   const windows=mapping.newItems.map((row:any)=>({managerItemId:row.itemId,start:row.start,end:row.returnAt+3600000,quantity:row.quantity}));
-  if(receipt.kind!=="active_split_conversion_v1"||receipt.requestId!==mapping.managerRequestId||receipt.fingerprint!==manager.fingerprint||receipt.bookingId!==String(booking._id)||receipt.bookingRevision!==operation.appliedBookingRevision||receipt.handoverEvidence!==operation.handoverReceipt||!equal(receipt.windows,windows)||operation.managerConversionReceipt&&operation.managerConversionReceipt!==result.receipt)throw Error("Active exchange conversion needs review.");
-  if(operation.managerConversionReceipt)return {accepted:true,replayed:true};
+  if(receipt.kind!=="active_split_conversion_v1"||receipt.requestId!==mapping.managerRequestId||receipt.fingerprint!==manager.fingerprint||receipt.bookingId!==String(booking._id)||receipt.bookingRevision!==operation.appliedBookingRevision||receipt.handoverEvidence!==operation.handoverReceipt||!equal(receipt.windows,windows))throw Error("Active exchange conversion needs review.");
   await ctx.db.patch(id,{managerConversionReceipt:result.receipt});
   if(process.env.ACTIVE_EXCHANGE_INVOICE_ISSUANCE_ENABLED==="enabled")await ctx.scheduler.runAfter(0,(internal as any).activeExchangeInvoice.issueAdjustment,{settlementId:id});
   return {accepted:true,replayed:false};

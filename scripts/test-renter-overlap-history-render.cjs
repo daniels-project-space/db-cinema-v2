@@ -10,9 +10,9 @@ const temp = fs.mkdtempSync(path.join(root, ".tmp-renter-overlap-render-"));
 const stubs = new Map([
   ["next/link", `import React from "react"; export default function Link({href,children,...props}) { return React.createElement("a",{href,...props},children); }`],
   ["next/navigation", `export function useSearchParams() { return new URLSearchParams(); }`],
-  ["./BookingTile", `import React from "react"; export function BookingTile({booking}) { return React.createElement("article",{"data-featured-rental":booking._id}); }`],
+  ["./BookingTile", `import React from "react"; export function BookingTile({booking}) { return React.createElement("article",{"data-featured-rental":booking._id,"data-featured-total":booking.total}); }`],
   ["./BookingSections", `import React from "react"; export function BookingSections() { return React.createElement("div",{"data-booking-sections":"fixture"}); }`],
-  ["./AuthenticatedBookingDownload", `import React from "react"; export function AuthenticatedBookingDownload({label}) { return React.createElement("a",null,label); }`],
+  ["./AuthenticatedBookingDownload", `import React from "react"; export function AuthenticatedBookingDownload({label,bookingId}) { return React.createElement("a",{"data-invoice-booking":bookingId},label); }`],
   ["@/components/SmartImage", `import React from "react"; export function SmartImage({src,alt="",className=""}) { return React.createElement("img",{src:src??undefined,alt,className,"data-fixture-image":"true"}); }`],
   ["@/lib/pricing", `export function formatGbp(value) { return new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP"}).format(value); }`],
   ["@/lib/rentalPresentation", `export function rentalTitle(value) { return value; }`],
@@ -68,9 +68,12 @@ function booking(id, start, end, items, total, eligible = true) {
   const reviewOnly = booking("unqualified-rental", start, end, [
     line("unqualified-kit", "Unverified overlapping kit", start, end, 1, "/fixtures/unverified.webp"),
   ], 80, false);
+  const cancelledWithReceipt = { ...booking("cancelled-with-receipt", start, end, [], 35, false), status: "cancelled", receiptAvailable: true };
+  const cancelledWithoutReceipt = { ...booking("cancelled-no-receipt", start, end, [], 35, false), status: "cancelled", receiptAvailable: false };
+  const pendingVerification = { ...booking("pending-verification-no-receipt", start, end, [], 35, false), status: "pending_verification", receiptAvailable: false };
 
   const html = renderToStaticMarkup(React.createElement(RenterOverview, {
-    bookings: [first, second, reviewOnly], token: "preview", historyLoading: false, unreadMessages: 0,
+    bookings: [first, second, reviewOnly, cancelledWithReceipt, cancelledWithoutReceipt, pendingVerification], token: "fixture-synthetic-session", historyLoading: false, unreadMessages: 0,
     onOpenChat: () => {}, onOpenCalendar: () => {},
   }));
   const rentalHistory = html.split('data-testid="renter-rental-history"')[1];
@@ -80,25 +83,25 @@ function booking(id, start, end, items, total, eligible = true) {
     return match[1];
   };
 
-  const firstRow = rowFor(first._id);
   const secondRow = rowFor(second._id);
   const unqualifiedRow = rowFor(reviewOnly._id);
-  assert.match(firstRow, /Overlapping dates · 2 separate rentals/, "eligible bookings are linked visually as separate rentals");
-  assert.doesNotMatch(secondRow, /Overlapping dates/, "group heading appears once, not as a merged rental");
-  for (const [row, expectedTitles, forbiddenTitle, expectedTotal] of [
-    [firstRow, ["Sony FX3 camera body", "V-mount battery kit"], "Sony 24–70mm G Master lens", "£132.00"],
-    [secondRow, ["Sony 24–70mm G Master lens", "4×5.65 matte box"], "Sony FX3 camera body", "£208.00"],
-  ]) {
-    for (const title of expectedTitles) assert(row.includes(title), `each booking exposes all of its own items: ${title}`);
-    assert(!row.includes(forbiddenTitle), "item coverage does not bleed across independent bookings");
-    assert(row.includes(expectedTotal), "each booking keeps its own total");
-    assert.equal((row.match(/data-testid="rental-item-coverage-entry"/g) ?? []).length, 2, "coverage count matches that booking’s line items");
-    assert(row.includes('data-fixture-image="true"'), "coverage uses each line’s real listing image source");
-  }
+  assert.equal((html.match(new RegExp(`data-featured-rental="${first._id}"`, "g")) ?? []).length, 1, "the featured booking renders once");
+  assert.match(html, /data-featured-total="132"/, "the featured booking keeps its own paid total");
+  assert.equal((rentalHistory.match(new RegExp(`data-booking-id="${first._id}"`, "g")) ?? []).length, 0, "the featured booking is not duplicated in the upcoming list");
+  assert.match(secondRow, /Overlaps rental DBC-L-CAMERA above.*2 separate rentals/, "the companion booking remains visibly linked to the featured rental");
+  assert.match(secondRow, /DBC-TAL-LENS/, "the current rental reference stays distinct from the featured rental");
+  assert.match(secondRow, /rental=paid-rental-lens&amp;view=rental#rentals/, "details use the companion booking");
+  assert.match(secondRow, /data-invoice-booking="paid-rental-lens"/, "invoice uses the companion booking");
+  assert.doesNotMatch(secondRow, /Sony FX3 camera body|V-mount battery kit/, "the companion row does not merge the featured booking’s items");
+  assert.match(secondRow, /Sony 24–70mm G Master lens|4×5\.65 matte box/, "the companion row lists its own equipment");
+  assert.match(secondRow, /£208\.00/, "the companion row retains its own total");
+  assert.equal((secondRow.match(/data-testid="rental-item-coverage-entry"/g) ?? []).length, 2, "coverage count matches the companion booking’s lines");
+  assert(secondRow.includes('data-fixture-image="true"'), "coverage uses real listing image sources");
   assert.doesNotMatch(unqualifiedRow, /Overlapping dates/, "unqualified bookings remain ungrouped");
-  assert.match(firstRow, /data-listing-id="camera-body"/);
-  assert.match(firstRow, /data-listing-id="camera-battery"/);
   assert.match(secondRow, /data-listing-id="lens-wide"/);
   assert.match(secondRow, /data-listing-id="lens-filter"/);
+  assert.match(rowFor(cancelledWithReceipt._id), /data-invoice-booking="cancelled-with-receipt"/, "a settled cancellation links to its authorised invoice");
+  assert.doesNotMatch(rowFor(cancelledWithoutReceipt._id), /data-invoice-booking=/, "a cancelled booking without authorisation has no invoice link");
+  assert.doesNotMatch(rowFor(pendingVerification._id), /data-invoice-booking=/, "pending verification does not expose an invoice link");
   console.log("PASS renter overlap history: linked bookings show every own item and image while preserving booking IDs and separate totals.");
 })().finally(() => fs.rmSync(temp, { recursive: true, force: true }));

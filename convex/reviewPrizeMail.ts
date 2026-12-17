@@ -32,6 +32,7 @@ export const processDue = internalAction({
         ).origin;
         const winner = c.stage === "winner_notice";
         ok = await sendMail(ctx, {
+          deliveryKey: `review-prize:${c.id}:${c.stage}`,
           to: winner ? c.email : OWNER_EMAIL(),
           subject: winner
             ? `Your set story won £${REVIEW_PRIZE_GBP} · DB Cinema`

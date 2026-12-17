@@ -1,27 +1,14 @@
 import { query, mutation } from "./_generated/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { accountForToken, ownedBooking } from "./lib/rentalChat";
 import { accountForRental } from "./lib/rentalAccount";
 import { customerReviewGate, reviewSettlementFingerprint } from "./lib/reviewEligibility";
 import { reviewContext } from "./lib/reviewContext";
 import { loyaltyProgress, unlockLoyalty } from "./lib/loyalty";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
-import type { QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
-
-async function publicReviewAvatar(ctx: QueryCtx, account: Doc<"accounts"> | null, permitted: boolean) {
-  if (!permitted || !account) return null;
-  let uploaded: string | null = null;
-  if (account.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId) {
-    try {
-      uploaded = await ctx.storage.getUrl(account.avatarStorageId);
-    } catch {
-      uploaded = null;
-    }
-  }
-  return uploaded ?? (account.googleAvatarRemoved === true ? null : account.googleAvatarUrl ?? null);
-}
+import { consentedReviewAvatar, uploadedReviewAvatar } from "./lib/reviewAvatar";
 
 export const listPublished = query({
   args: { limit: v.optional(v.number()) },
@@ -62,8 +49,8 @@ export const listPublished = query({
       selected.push(useNative ? native[n++] : imported[h++]);
     }
     return Promise.all(selected.map(async (r) => {
-      const account = r.authorAccountId ? await ctx.db.get(r.authorAccountId) : null;
-      const photo = await publicReviewAvatar(ctx, account, r.source === "native" && r.authorImagePublic === true);
+      const account = r.source === "native" && r.authorImageStorageId && r.authorAccountId ? await ctx.db.get(r.authorAccountId) : null;
+      const photo = await consentedReviewAvatar(ctx, account, r);
       return ({
       _id: r._id,
       source: r.source,
@@ -134,8 +121,8 @@ export const listNativePublished = query({
       review.rating <= 5,
     );
     return Promise.all(withText.map(async (review) => {
-      const account = review.authorAccountId ? await ctx.db.get(review.authorAccountId) : null;
-      const photo = await publicReviewAvatar(ctx, account, review.authorImagePublic === true);
+      const account = review.authorImageStorageId && review.authorAccountId ? await ctx.db.get(review.authorAccountId) : null;
+      const photo = await consentedReviewAvatar(ctx, account, review);
       return {
         _id: review._id,
         source: review.source,
@@ -261,17 +248,35 @@ export const adminPendingNative = query({
   },
 });
 
+export const adminNativeModerationStatus = query({
+  args: { token: v.string(), reviewId: v.id("reviews"), submissionDate: v.number(), readAttempt: v.number() },
+  handler: async (ctx, { token, reviewId, submissionDate }) => {
+    if (!checkAdminToken(token)) return { status: "unauthorized" as const };
+    const review = await ctx.db.get(reviewId);
+    if (!review || review.source !== "native" || review.date !== submissionDate)
+      return { status: "changed" as const };
+    if (review.moderationStatus === "approved" && review.published) return { status: "approved" as const };
+    if (review.moderationStatus === "rejected" && !review.published)
+      return { status: "rejected" as const, noteShared: review.moderationNoteShared === true };
+    if (review.moderationStatus === "pending" && !review.published) return { status: "pending" as const };
+    return { status: "changed" as const };
+  },
+});
+
 export const moderateNative = mutation({
   args: {
     token: v.string(),
     reviewId: v.id("reviews"),
+    submissionDate: v.optional(v.number()),
     decision: v.union(v.literal("approve"), v.literal("reject")),
     note: v.optional(v.string()),
+    shareNoteWithRenter: v.optional(v.boolean()),
   },
-  handler: async (ctx, { token, reviewId, decision, note }) => {
+  handler: async (ctx, { token, reviewId, submissionDate, decision, note, shareNoteWithRenter }) => {
     await assertAdmin(ctx, token, "reviews.moderateNative");
     const review = await ctx.db.get(reviewId);
-    if (!review || review.source !== "native" || review.moderationStatus !== "pending" || review.published)
+    if (!review || review.source !== "native" || review.moderationStatus !== "pending" || review.published ||
+      (submissionDate !== undefined && review.date !== submissionDate))
       throw Error("This review is no longer waiting for moderation.");
     const moderationNote = note?.trim();
     if (moderationNote && moderationNote.length > 500) throw Error("Moderation note is too long.");
@@ -296,6 +301,7 @@ export const moderateNative = mutation({
       moderationStatus: approved ? "approved" : "rejected",
       moderationAt: Date.now(),
       moderationNote: moderationNote || undefined,
+      moderationNoteShared: !approved && shareNoteWithRenter === true && moderationNote ? true : undefined,
     });
     return { status: approved ? "approved" as const : "rejected" as const };
   },
@@ -303,8 +309,8 @@ export const moderateNative = mutation({
 
 /** A logged-in customer leaves a verified review for one of their bookings. */
 export const submitNative = mutation({
-  args: { token: v.string(), bookingId: v.id("bookings"), rating: v.number(), text: v.string(), showProfilePhoto: v.optional(v.boolean()) },
-  handler: async (ctx, { token, bookingId, rating, text, showProfilePhoto }) => {
+  args: { token: v.string(), bookingId: v.id("bookings"), rating: v.number(), text: v.string(), showProfilePhoto: v.optional(v.boolean()), profilePhotoId: v.optional(v.id("_storage")), revisionOf: v.optional(v.number()) },
+  handler: async (ctx, { token, bookingId, rating, text, showProfilePhoto, profilePhotoId, revisionOf }) => {
     const acct = await accountForToken(ctx, token);
     if (!acct) throw new Error("Please sign in to review.");
     const b = await ownedBooking(ctx, acct, bookingId);
@@ -317,21 +323,27 @@ export const submitNative = mutation({
     const existing = await ctx.db.query("reviews").withIndex("by_booking", q => q.eq("verifiedBookingId", bookingId)).first();
     if (existing && (existing.authorAccountId !== acct._id || existing.moderationStatus !== "rejected"))
       throw new Error("You've already reviewed this booking.");
+    if (revisionOf !== existing?.date)
+      throw new ConvexError({ message: "A newer review revision is available. Load the latest review before resending." });
+    const authorImageStorageId = showProfilePhoto === true && profilePhotoId &&
+      profilePhotoId === acct.avatarOwnedStorageId && await uploadedReviewAvatar(ctx, acct) ? profilePhotoId : undefined;
     const review = {
       source: "native" as const,
       author: acct.name ?? acct.email.split("@")[0],
       authorAccountId: acct._id,
-      authorImagePublic: showProfilePhoto === true,
+      authorImagePublic: authorImageStorageId !== undefined,
+      authorImageStorageId,
       rating,
       text: text.trim(),
       product: b.lineItems[0]?.title,
       listingId: b.lineItems[0]?.listingId,
       verifiedBookingId: bookingId,
-      date: Date.now(),
+      date: existing ? Math.max(Date.now(), existing.date + 1) : Date.now(),
       published: false,
       moderationStatus: "pending" as const,
       moderationAt: undefined,
       moderationNote: undefined,
+      moderationNoteShared: undefined,
       incentivized: false,
       encoreReward: false,
     };
@@ -341,5 +353,19 @@ export const submitNative = mutation({
     const earnedEncoreReward = earnedLoyalty.completed !== null && earnedLoyalty.earnedLevel > (priorLoyalty.earnedLevel ?? 0);
     if (earnedEncoreReward) await ctx.db.patch(reviewId, { incentivized: true, encoreReward: true });
     return { ok: true, status: "pending" as const };
+  },
+});
+
+export const withdrawNativePhoto = mutation({
+  args: { token: v.string(), bookingId: v.id("bookings") },
+  handler: async (ctx, { token, bookingId }) => {
+    const account = await accountForToken(ctx, token, true);
+    if (!account) throw Error("Sign in again to manage your review photo.");
+    const review = await ctx.db.query("reviews").withIndex("by_booking", q => q.eq("verifiedBookingId", bookingId)).first();
+    if (!review || review.source !== "native" || review.authorAccountId !== account._id)
+      throw Error("This review is not available to your account.");
+    if (review.authorImagePublic === true || review.authorImageStorageId)
+      await ctx.db.patch(review._id, { authorImagePublic: false, authorImageStorageId: undefined });
+    return { photoPublic: false as const };
   },
 });

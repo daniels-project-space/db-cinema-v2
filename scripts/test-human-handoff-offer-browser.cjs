@@ -45,7 +45,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await client.evaluate(`window.fail(Error('unknown'))`); await wait(80);
     assert.match(await client.evaluate('document.querySelector("[role=alert]").textContent'), /confirm your request.*check the chat/i);
     await client.evaluate(`document.querySelector('button').click()`); await wait(80);assert.equal(await client.evaluate('window.calls'), 2);
-    await client.evaluate(`window.finish()`); await wait(80);
+    await client.evaluate(`window.finish({ok:true})`); await wait(80);
     assert.match(await client.evaluate('document.querySelector("[role=status]").textContent'), /Request sent\. The team can reply here/);
     assert.equal(await client.evaluate('document.querySelector("button")'), null, 'An accepted request cannot be sent twice while state catches up');
     console.log("PASS human-handoff offer: explicit request, pending lock, failure retry, accepted state and 320px layout; synthetic data only.");

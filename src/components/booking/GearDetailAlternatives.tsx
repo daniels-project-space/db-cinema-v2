@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useConvex } from "convex/react";
+import { useAction, useConvex } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { SmartImage } from "@/components/SmartImage";
 import { Calendar } from "@/components/booking/Calendar";
 import { useCart } from "@/components/cart/CartProvider";
 import { dayMs } from "@/lib/dates";
+import { datedListingHref } from "@/lib/datedListingHref";
 import { formatGbp } from "@/lib/pricing";
+import { withCheckoutReadDeadline } from "@/lib/withCheckoutReadDeadline";
 import { sameVisibleReplacementOffers } from "../../../shared/cartReplacementOffer";
 
 type Listing = {
@@ -33,6 +35,7 @@ type Alternative = {
 
 type Results =
   | { status: "refresh_required"; reason?: "retained_mapping" }
+  | { status: "expired" }
   | { status: "ready"; keys: string[]; requested: number; options: { id: string; total: number; items: Alternative[] }[]; singles: Alternative[]; searchLimited: boolean; coverage?: "partial" | "review_required" }
   | null;
 
@@ -58,6 +61,7 @@ export function GearDetailAlternatives({
   onMonthChange: (date: Date) => void;
 }) {
   const convex = useConvex();
+  const refreshStock = useAction(api.sync.refreshCartDurationStock);
   const cart = useCart();
   const [selectedSourceKey, setSelectedSourceKey] = useState("");
   const latestCartItems = useRef(cart.items);
@@ -66,6 +70,7 @@ export function GearDetailAlternatives({
   latestSelection.current = JSON.stringify([listing._id, listing.bookable, listing.displayOnly, start, end, selectedSourceKey]);
   const [result, setResult] = useState<Results>(null);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
   const [added, setAdded] = useState("");
@@ -119,7 +124,7 @@ export function GearDetailAlternatives({
     setResult(null);
     setError("");
     setLoading(true);
-    void convex.query(api.cartReplacements.sets, args)
+    void withCheckoutReadDeadline(convex.query(api.cartReplacements.sets, args))
       .then((value) => {
         if (!current) return;
         if (!value) {
@@ -134,6 +139,23 @@ export function GearDetailAlternatives({
   }, [args, canReplace, cart.items.length, convex, listing.bookable, listing.displayOnly, mustChooseExistingWindow, retry]);
 
   if (listing.displayOnly || listing.bookable !== false) return null;
+
+  async function retrySharedStock() {
+    if (!args || refreshing) return;
+    const selection = latestSelection.current;
+    const lineIndex = args.items.findIndex(item => item.key === args.sourceKey);
+    setRefreshing(true);
+    setError("");
+    try {
+      await withCheckoutReadDeadline(refreshStock({ items: args.items.map(({ key: _key, ...item }) => item), lineIndex }));
+      if (latestSelection.current === selection) setRetry(value => value + 1);
+    } catch {
+      if (latestSelection.current === selection) setError("Couldn’t refresh stock. Please try again.");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
 
   const requestDates = (choice: Alternative[]) => choice.map((item) => ({
     listingId: item.listingId,
@@ -167,10 +189,12 @@ export function GearDetailAlternatives({
     setError("");
     setAdded("");
     try {
-      const fresh = await convex.query(api.cartReplacements.sets, args) as Results;
+      const fresh = await withCheckoutReadDeadline(convex.query(api.cartReplacements.sets, args))
+        .catch(() => { throw Error("Couldn’t check that alternative. Please try again."); }) as Results;
       if (latestSelection.current !== expectedSelection) throw Error("Your selected dates changed. Check the alternatives again.");
       if (fresh?.status !== "ready") {
         setResult(fresh);
+        if (fresh?.status === "expired") return;
         if (fresh?.reason !== "retained_mapping") setError(fresh?.status === "refresh_required" ? "Shared stock is refreshing. Check again shortly." : "This option changed. Refresh the results.");
         return;
       }
@@ -246,11 +270,14 @@ export function GearDetailAlternatives({
           <p role="status" className="rounded-xl border border-amber-200/20 bg-amber-200/[.06] p-3 text-xs text-amber-100/80">Your kit is full. Remove an item before adding alternatives.</p>
         ) : loading ? (
           <div role="status" aria-live="polite" className="rounded-xl border border-accent-200/15 bg-accent-200/[.05] p-3 text-xs text-white/65">Checking live stock and price…</div>
+        ) : displayResult?.status === "expired" ? (
+          <p role="status" className="text-xs text-white/70">Choose new dates to see alternatives.</p>
         ) : displayResult?.status === "refresh_required" ? (
           <div className="rounded-xl border border-amber-200/20 bg-amber-200/[.05] p-3">
             {displayResult.reason === "retained_mapping" ? <p role="status" className="text-xs text-amber-100/80">Stock for another item in this rental window needs a team check. <a href="/contact" className="underline underline-offset-4">Contact the team</a>.</p> : <>
               <p role="status" className="text-xs text-amber-100/80">Live stock is refreshing. No availability is shown yet.</p>
-              <button type="button" onClick={() => setRetry((value) => value + 1)} className="mt-3 min-h-11 rounded-full border border-amber-100/25 px-4 text-xs font-medium text-amber-50 hover:bg-amber-100/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Check again</button>
+              {error && <p role="alert" className="mt-2 text-xs text-amber-100/80">{error}</p>}
+              <button type="button" disabled={refreshing} onClick={() => void retrySharedStock()} className="mt-3 min-h-11 rounded-full border border-amber-100/25 px-4 text-xs font-medium text-amber-50 hover:bg-amber-100/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-50">{refreshing ? "Checking stock…" : "Check again"}</button>
             </>}
           </div>
         ) : error ? (
@@ -292,7 +319,7 @@ export function GearDetailAlternatives({
                     <SmartImage fit="contain" src={item.heroImage} fallbackSources={item.imageSources} alt={item.title} className="h-16 w-20 shrink-0 rounded-lg bg-black/30" />
                     <div className="min-w-0 flex-1"><p className="line-clamp-2 text-xs font-medium text-white/90">{item.title}</p><p className="mt-1 text-[10px] text-emerald-200">Available · {formatGbp(item.total)} for {item.days} days</p></div>
                     {displayResult.coverage === "partial"
-                      ? <a href={`/gear/${item.slug}`} className="inline-flex min-h-11 shrink-0 items-center rounded-lg border border-accent-200/30 px-3 text-xs font-semibold text-accent-100 hover:bg-accent-200/10">View gear</a>
+                      ? <a href={datedListingHref(item.slug, start, end)} aria-label={`Check dates for ${item.title}`} className="inline-flex min-h-11 shrink-0 items-center rounded-lg border border-accent-200/30 px-3 text-xs font-semibold text-accent-100 hover:bg-accent-200/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200">Check dates</a>
                       : <button type="button" disabled={loading || !!reason} onClick={() => void addFreshOption(item.listingId, true)} className="min-h-11 shrink-0 rounded-lg border border-white/15 px-3 text-[10px] font-semibold text-white hover:border-accent-200/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200 disabled:opacity-40">{loading ? "Checking…" : reason || "Add one"}</button>}
                   </article>;
                 })}

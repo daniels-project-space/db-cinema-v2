@@ -8,6 +8,13 @@ const {renterNeedsFurtherHelp,removeGafferHumanHandoffOffers}=load('shared/gaffe
 const proofSecret='synthetic-only-delayed-notification-proof-secret';process.env.GAFFER_COMPLETION_PROOF_SECRET=proofSecret;
 const ctx={db,scheduler:{runAfter:async(...args)=>{scheduled.push(args);return put('_scheduled_functions',{state:{kind:'pending'}})._id;}}};
 const realNow=Date.now;let now=realNow();Date.now=()=>now;
+async function recoverAlerts() {
+  const start = scheduled.length;
+  await chat.recoverGafferAlerts.handler(ctx, {});
+  for (const [, fn, args] of scheduled.slice(start)) {
+    if (fn === "chat.recoverGafferAlertJob") await chat.recoverGafferAlertJob.handler(ctx, args);
+  }
+}
 const notifications=()=>tables.get('admin_notifications')??[];
 const messages=()=>tables.get('messages')??[];
 const latest=(accountId,bookingId)=>[...messages()].reverse().find(row=>row.accountId===accountId&&row.bookingId===bookingId);
@@ -110,6 +117,13 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
  assert.equal(await adminPush.gafferHandledStillCurrent(ctx,handledAlert),false,'A newer conversation generation invalidates delivery and retry');
  handledThread.gafferGeneration=handledGeneration;
  assert.equal(await adminPush.gafferHandledStillCurrent(ctx,handledAlert),true,'The original unchanged generation remains eligible');
+ await db.patch(handledThread._id,{closedAt:now});
+ assert.equal(await adminPush.gafferHandledStillCurrent(ctx,handledAlert),false,'A closed conversation no longer produces a resolved-answer summary');
+ await db.patch(handledThread._id,{closedAt:undefined});
+ const originalQuestion=await db.get(job.renterMessageId);
+ await db.patch(originalQuestion._id,{sender:'owner'});
+ assert.equal(await adminPush.gafferHandledStillCurrent(ctx,handledAlert),false,'A queued summary needs its original renter message as well as the reply');
+ await db.patch(originalQuestion._id,{sender:'renter'});
  assert.deepEqual(await fireInquiry(job),{notified:false},'A duplicate scheduler replay cannot notify twice');assert.equal(notifications().filter(row=>row.eventKey===handledAlert.eventKey).length,1);
  await db.patch(job._id,{state:'pending'});assert.deepEqual(await fireInquiry(job),{notified:true},'A replay after a pending-state recovery remains idempotent');assert.equal(notifications().filter(row=>row.eventKey===handledAlert.eventKey).length,1);
  await adminPush.acknowledgeOwnerNotifications(ctx,renter.account._id,renter.booking._id,now+1,{at:answerMessage.at,creationTime:answerMessage._creationTime});assert.equal(handledAlert.read,true,'Opening the related conversation acknowledges the handled-answer notification');
@@ -136,8 +150,28 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
  }
  for(const text of ['Can a human not take over?','What if a human takes over?','Can the team reply automatically?','Can someone from the team reply automatically?',"Can a human take over my friend's chat?",'Could someone from the team reply to my colleague?'])assert.equal(helpIntent.explicitlyRequestsHuman(text),false,`A declined, hypothetical, third-party or automatic handoff must not escalate: ${text}`);
  const thirdParty=newRenter('third-party-handoff@example.invalid','third-party-handoff');const thirdPartyResult=await chat.send.handler(ctx,{token:thirdParty.token,bookingId:thirdParty.booking._id,text:"Can a human take over my friend's chat?",requestId:'third-party-handoff-test-0001'});assert.equal(thirdPartyResult.handledByHuman,false,'A third-party handoff question does not escalate this renter’s chat');
+ for(const [index,text] of ["What if I want to speak to a person?", "Suppose I need a human to contact me", "If I ask to speak to the team, what happens?"].entries()) {
+  const person=newRenter(`hypothetical-handoff-${index}@example.invalid`,`hypothetical-handoff-${index}`);
+  const before=notifications().length;
+  const result=await chat.send.handler(ctx,{token:person.token,bookingId:person.booking._id,text,requestId:`hypothetical-rental-request-000${index}`});
+  assert.equal(result.handledByHuman,false,'An informational handoff question stays with Gaffer');
+  const widgetResult=await chat.recordGafferUserMessage.handler(ctx,{token:person.token,text,requestId:`hypothetical-widget-request-000${index}`});
+  assert.equal(widgetResult.handledByHuman,false,'The storefront widget also treats a hypothetical question as informational');
+  assert.equal(notifications().length,before,'A hypothetical question does not alert the team');
+ }
  for(const text of ['Hi team, please check my booking', 'Thanks team please confirm the pickup time', 'Hey team, please tell me the price'])assert.equal(helpIntent.explicitlyRequestsHuman(text),false,text);
  for(const text of ['human please', 'a real person please', 'team now'])assert.equal(helpIntent.explicitlyRequestsHuman(text),true,text);
+ for(const [index,text] of ["I'd rather talk to an actual person", "I would prefer to speak with a real person"].entries()){
+  const renter=newRenter(`handoff-preference-${index}@example.invalid`,`handoff-preference-${index}`);
+  const before=notifications().length;
+  const result=index===0
+    ?await chat.recordGafferUserMessage.handler(ctx,{token:renter.token,text,requestId:'handoff-preference-support-0001'})
+    :await chat.send.handler(ctx,{token:renter.token,bookingId:renter.booking._id,text,requestId:'handoff-preference-rental-0001'});
+  assert.equal(result.handledByHuman,true,`A direct preference for human support is a handoff: ${text}`);
+  assert.equal(notifications().length,before+1);
+  assert.equal(notifications().at(-1).kind,'human_request');
+ }
+ for(const text of ["I'd rather not talk to an actual person","Imagine I would prefer to speak with a real person"])assert.equal(helpIntent.explicitlyRequestsHuman(text),false,text);
  const greetedSupport=newRenter('greeted-support@example.invalid','greeted-support');const greetingBefore=notifications().length;const greeting=await chat.recordGafferUserMessage.handler(ctx,{token:greetedSupport.token,text:'Hi team, please check my booking',requestId:'greeted-support-request-0001'});assert.equal(greeting.handledByHuman,false,'A greeting and ordinary question stay with Gaffer');assert.equal(notifications().length,greetingBefore,'A greeting does not immediately alert the team');
  const greetedRental=newRenter('greeted-rental@example.invalid','greeted-rental');await ask(greetedRental,'Hey team, please tell me the price');assert.equal(notifications().length,greetingBefore,'The rental chat follows the same handoff rule');
  for(const [index,text] of ['My rented camera has been stolen', 'Someone stole my lens'].entries()){
@@ -197,8 +231,14 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
  const introductionRental=newRenter('introduce-rental@example.invalid','introduce-rental');await ask(introductionRental,'Can you put me in contact with the team?');assert.equal(notifications().length,introduceBefore+2,'Rental chat recognizes the same request');assert.equal(helpIntent.explicitlyRequestsHuman('Can you put the camera near the team?'),false,'Equipment questions do not trigger a handoff');
  for(const text of ['Can you get a human to contact me?', 'Could you get a member of the team to email me?', 'Please put me in touch with a human.'])assert.equal(helpIntent.explicitlyRequestsHuman(text),true,text);
  for(const text of ['Please do not get a human to contact me.', 'Please do not put me in touch with a human.'])assert.equal(helpIntent.explicitlyRequestsHuman(text),false,text);
- const callbackSupport=newRenter('callback-support@example.invalid','callback-support');const callbackBefore=notifications().length;const callbackResult=await chat.recordGafferUserMessage.handler(ctx,{token:callbackSupport.token,text:'Can you get a human to contact me?',requestId:'callback-support-request-0001'});assert.equal(callbackResult.handledByHuman,true);assert.equal(notifications().length,callbackBefore+1,'Account chat alerts the team for a request to get a person to contact the renter');
- const callbackRental=newRenter('callback-rental@example.invalid','callback-rental');await ask(callbackRental,'Could you get a member of the team to email me?');assert.equal(notifications().length,callbackBefore+2,'Rental chat alerts the team for the same request');
+ for (const text of ['Can someone from your team call us back?', 'Could you get someone to give us a call?', 'Can a team member get back to us?']) {
+  assert.equal(helpIntent.explicitlyRequestsHuman(text), true, text);
+ }
+ for (const text of ["Please don't get someone to give us a call", 'Could you not get someone to give us a call?', 'Can someone from your team check the lens compatibility for us?']) {
+  assert.equal(helpIntent.explicitlyRequestsHuman(text), false, text);
+ }
+ const callbackSupport=newRenter('callback-support@example.invalid','callback-support');const callbackBefore=notifications().length;const callbackResult=await chat.recordGafferUserMessage.handler(ctx,{token:callbackSupport.token,text:'Could you get someone to give us a call?',requestId:'callback-support-request-0001'});assert.equal(callbackResult.handledByHuman,true);assert.equal(notifications().length,callbackBefore+1,'Account chat alerts the team for a request to get a person to contact the renter');
+ const callbackRental=newRenter('callback-rental@example.invalid','callback-rental');await ask(callbackRental,'Can someone from your team call us back?');assert.equal(notifications().length,callbackBefore+2,'Rental chat alerts the team for the same request');
  for(const rentalScope of [false,true]){
   const person=newRenter(`direct-callback-${rentalScope}@example.invalid`,`direct-callback-${rentalScope}`),bookingId=rentalScope?person.booking._id:undefined,before=notifications().length;
   const result=rentalScope?await chat.send.handler(ctx,{token:person.token,bookingId,text:'Please call me',requestId:'direct-callback-rental-0001'}):await chat.recordGafferUserMessage.handler(ctx,{token:person.token,text:'Please call me',requestId:'direct-callback-support-001'});
@@ -265,6 +305,21 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
  assert.equal(await chat._setEscalated.handler(ctx,{accountId:directRental.account._id,bookingId:directRental.booking._id,escalated:true,expectedGeneration:originalGeneration,tgMessageId:12345}),false,'A delayed Telegram receipt cannot reopen a resumed handoff');
  const humanActivity=newRenter('human-activity@example.invalid','human-activity');await chat.send.handler(ctx,{token:humanActivity.token,bookingId:humanActivity.booking._id,text:'Please connect me to a human'});const activityThread=tables.get('chat_threads').find(row=>row.accountId===humanActivity.account._id&&row.bookingId===humanActivity.booking._id);now+=60*60*1000;await rentalChat.postRentalMessage(ctx,{accountId:humanActivity.account._id,bookingId:humanActivity.booking._id,sender:'owner',text:'I am looking into this.'});const activityAt=activityThread.lastHumanActivityAt,activityGeneration=activityThread.gafferGeneration;const activityTimer=scheduled.filter(row=>row[1]==='chat.autoResumeGaffer'&&row[2].accountId===humanActivity.account._id).at(-1);now+=60*60*1000;
  await chat._setEscalated.handler(ctx,{accountId:humanActivity.account._id,bookingId:humanActivity.booking._id,escalated:true,expectedGeneration:activityGeneration,tgMessageId:23456});assert.equal(activityThread.lastHumanActivityAt,activityAt,'Telegram delivery preserves the last actual human reply');now=activityAt+rentalChat.GAFFER_AUTO_RESUME_MS;assert.deepEqual(await chat.autoResumeGaffer.handler(ctx,activityTimer[2]),{resumed:true},'Gaffer returns four hours after the latest human reply');
+ {
+  const beforeSameTickClock=now;
+  const sameTick=newRenter('handoff-same-tick@example.invalid','handoff-same-tick');
+  await chat.send.handler(ctx,{token:sameTick.token,bookingId:sameTick.booking._id,text:'Please connect me to a human'});
+  const timer=scheduled.filter(row=>row[1]==='chat.autoResumeGaffer'&&row[2].accountId===sameTick.account._id).at(-1);
+  const question=await chat.send.handler(ctx,{token:sameTick.token,bookingId:sameTick.booking._id,text:'Does the camera include a battery?'});
+  await db.patch(question.messageId,{at:timer[2].expectedActivityAt});
+  now=timer[2].expectedActivityAt+rentalChat.GAFFER_AUTO_RESUME_MS;
+  const before=scheduled.length;
+  assert.deepEqual(await chat.autoResumeGaffer.handler(ctx,timer[2]),{resumed:true});
+  assert.deepEqual(await chat.autoResumeGaffer.handler(ctx,timer[2]),{resumed:false});
+  assert.equal(scheduled.slice(before).filter(row=>row[0]===0&&row[1]==='gaffer.gafferReply'&&row[2]?.messageId===question.messageId).length,1,
+    'Gaffer catches the unanswered enquiry even when it shares the handoff timestamp');
+  now=beforeSameTickClock;
+ }
  const beforeCancellationClock=now;
  const cancellationResume=newRenter('resume-cancellation@example.invalid','resume-cancellation');
  await chat.send.handler(ctx,{token:cancellationResume.token,bookingId:cancellationResume.booking._id,text:'Please connect me to a human'});
@@ -279,27 +334,37 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
  const directRentalMessageCount=messages().length,directRentalAlertCount=notifications().filter(row=>row.accountId===directRental.account._id&&row.kind==='human_request').length,directRentalScheduled=scheduled.length;const directRentalRetry=await chat.send.handler(ctx,{token:directRental.token,bookingId:directRental.booking._id,text:rentalText,requestId:rentalRequestId});assert.equal(directRentalRetry.duplicate,true);assert.equal(directRentalRetry.messageId,directRentalResult.messageId);assert.equal(messages().length,directRentalMessageCount);assert.equal(notifications().filter(row=>row.accountId===directRental.account._id&&row.kind==='human_request').length,directRentalAlertCount);assert.equal(scheduled.length,directRentalScheduled,'an explicit rental handoff retry cannot duplicate its team alert or timer');
  const racing=newRenter('racing@example.invalid','racing');question=await ask(racing,'Can I get help?');await answer(racing,question,{answerComplete:true});const raceJob=tables.get('gaffer_alert_jobs').at(-1);now=raceJob.dueAt;await ask(racing,'I have one more question');assert.deepEqual(await fireInquiry(raceJob),{notified:false},'A renter reply committed at the due time wins over the stale team alert');assert.equal(raceJob.state,'skipped');assert.equal(notifications().some(row=>row.eventKey===`gaffer-handled:${raceJob.botMessageId}`),false,'The due-time reply race produces no stale alert');
  const sameTimestamp=newRenter('same-timestamp@example.invalid','same-timestamp');question=await ask(sameTimestamp,'Original question');await answer(sameTimestamp,question,{answerComplete:true});const sameTimestampJob=tables.get('gaffer_alert_jobs').at(-1);const sameTimestampReply=await ask(sameTimestamp,'A follow-up in the same millisecond');await db.patch(sameTimestampReply._id,{at:(await db.get(sameTimestampJob.botMessageId)).at});now=sameTimestampJob.dueAt;assert.deepEqual(await fireInquiry(sameTimestampJob),{notified:false},'A renter reply sharing the bot timestamp suppresses the stale resolved alert');assert.equal(sameTimestampJob.state,'skipped');
- const sameTimestampRecovery=newRenter('same-timestamp-recovery@example.invalid','same-timestamp-recovery');question=await ask(sameTimestampRecovery,'Original question');await answer(sameTimestampRecovery,question,{answerComplete:true});const sameTimestampRecoveryJob=tables.get('gaffer_alert_jobs').at(-1);const sameTimestampRecoveryReply=await ask(sameTimestampRecovery,'A same-millisecond follow-up before recovery');await db.patch(sameTimestampRecoveryReply._id,{at:(await db.get(sameTimestampRecoveryJob.botMessageId)).at});now=sameTimestampRecoveryJob.checkAt;await db.patch(sameTimestampRecoveryJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await chat.recoverGafferAlerts.handler(ctx,{});assert.equal(sameTimestampRecoveryJob.state,'skipped','Recovery also suppresses a stale resolved alert for the same-millisecond follow-up');
+ const sameTimestampRecovery=newRenter('same-timestamp-recovery@example.invalid','same-timestamp-recovery');question=await ask(sameTimestampRecovery,'Original question');await answer(sameTimestampRecovery,question,{answerComplete:true});const sameTimestampRecoveryJob=tables.get('gaffer_alert_jobs').at(-1);const sameTimestampRecoveryReply=await ask(sameTimestampRecovery,'A same-millisecond follow-up before recovery');await db.patch(sameTimestampRecoveryReply._id,{at:(await db.get(sameTimestampRecoveryJob.botMessageId)).at});now=sameTimestampRecoveryJob.checkAt;await db.patch(sameTimestampRecoveryJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await recoverAlerts();assert.equal(sameTimestampRecoveryJob.state,'skipped','Recovery also suppresses a stale resolved alert for the same-millisecond follow-up');
  for(const recover of [false,true]){
   const person=newRenter(`email-owner-${recover}@example.invalid`,`email-owner-${recover}`);question=await ask(person,'Original question');await answer(person,question,{answerComplete:true});const emailJob=tables.get('gaffer_alert_jobs').at(-1),bot=await db.get(emailJob.botMessageId);
   put('messages',{accountId:person.account._id,bookingId:person.booking._id,sender:'owner',text:'Following up by email.',at:bot.at,meta:{channel:'email'}});
   now=recover?emailJob.checkAt:emailJob.dueAt;
-  if(recover){await db.patch(emailJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await chat.recoverGafferAlerts.handler(ctx,{});}else await fireInquiry(emailJob);
+  if(recover){await db.patch(emailJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await recoverAlerts();}else await fireInquiry(emailJob);
   assert.equal(emailJob.state,'skipped','An owner email after the answer cancels a stale resolved alert in both delivery paths');
   assert.equal(notifications().some(row=>row.eventKey===`gaffer-handled:${emailJob.botMessageId}`),false);
  }
  const activeHandoff=newRenter('handoff@example.invalid','handoff');question=await ask(activeHandoff,'Please answer this');await answer(activeHandoff,question,{answerComplete:true});const handoffJob=tables.get('gaffer_alert_jobs').at(-1);const handoffThread=tables.get('chat_threads').find(row=>row.accountId===activeHandoff.account._id&&row.bookingId===handoffJob.bookingId);await db.patch(handoffThread._id,{escalated:true,gafferGeneration:handoffJob.generation+1});now=handoffJob.dueAt;await fireInquiry(handoffJob);assert.equal(handoffJob.state,'skipped');assert.equal(notifications().some(row=>row.eventKey===`gaffer-handled:${handoffJob.botMessageId}`),false,'An active human handoff suppresses the delayed handled alert');
  const watchdog=newRenter('watchdog@example.invalid','watchdog');question=await ask(watchdog,'Resolved enquiry');await answer(watchdog,question,{answerComplete:true});const retryJob=tables.get('gaffer_alert_jobs').at(-1);
- for(let attempt=0;attempt<3;attempt++){now=retryJob.checkAt;await db.patch(retryJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await chat.recoverGafferAlerts.handler(ctx,{});if(attempt<2){assert.equal(retryJob.attempts,attempt+2);await db.patch(retryJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});}}
- now=Math.max(realNow(),retryJob.dueAt+120000);await db.patch(retryJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await chat.recoverGafferAlerts.handler(ctx,{});assert.equal(retryJob.state,'review');const failedAlert=notifications().find(row=>row.eventKey===`gaffer-alert-failure:${retryJob._id}`);assert(failedAlert,'Repeated scheduler failure alerts the team for recovery');assert.equal(failedAlert.kind,'gaffer_alert_failure','A failed chat summary must not be labelled as an email problem');
+ for(let attempt=0;attempt<3;attempt++){now=retryJob.checkAt;await db.patch(retryJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await recoverAlerts();if(attempt<2){assert.equal(retryJob.attempts,attempt+2);await db.patch(retryJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});}}
+ now=Math.max(realNow(),retryJob.dueAt+120000);await db.patch(retryJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await recoverAlerts();assert.equal(retryJob.state,'review');const failedAlert=notifications().find(row=>row.eventKey===`gaffer-alert-failure:${retryJob._id}`);assert(failedAlert,'Repeated scheduler failure alerts the team for recovery');assert.equal(failedAlert.kind,'gaffer_alert_failure','A failed chat summary must not be labelled as an email problem');
+ const legacyFailure={...failedAlert,kind:'email_failure'};
+ assert.ok(await pushNotifications.currentAdminNotification(ctx,failedAlert),'The failed summary still needs attention while the conversation is unchanged');
+ assert.ok(await pushNotifications.currentAdminNotification(ctx,legacyFailure),'Legacy failure alerts follow the same conversation');
+ await db.patch(failedAlert._id,{managerStatus:'queued',managerAttempts:0,managerDueAt:now});
+ const failedSummaryClaim=await managerNotifications.claim.handler(ctx,{notificationId:failedAlert._id});
+ assert.ok(failedSummaryClaim);
  await ask(watchdog,'Another resolved enquiry');await answer(watchdog,latestRenter(watchdog.account._id,watchdog.booking._id),{answerComplete:true});const staleJob=tables.get('gaffer_alert_jobs').at(-1);await ask(watchdog,'A newer question');now=staleJob.dueAt;await fireInquiry(staleJob);assert.equal(staleJob.state,'skipped');
+ assert.equal(await pushNotifications.currentAdminNotification(ctx,failedAlert),null,'A new renter question retires the obsolete summary failure');
+ assert.equal(await pushNotifications.currentAdminNotification(ctx,legacyFailure),null,'The historical email-labelled failure also leaves the inbox');
+ assert.equal(await managerNotifications.beforeDelivery.handler(ctx,{notificationId:failedAlert._id,generation:failedSummaryClaim.generation}),null,'The older failure cannot dispatch after a newer renter enquiry');
+ assert.equal((await db.get(retryJob._id)).state,'review','The failure evidence is retained');
  for(const reason of ['blocked','reassigned','missing-renter'])for(const recover of [false,true]){
   const person=newRenter(`invalid-${reason}-${recover}@example.invalid`,`invalid-${reason}-${recover}`);question=await ask(person,'Original question');await answer(person,question,{answerComplete:true});const invalidJob=tables.get('gaffer_alert_jobs').at(-1);
   if(reason==='blocked')await db.patch(person.account._id,{blockedAt:now});
   if(reason==='reassigned'){const other=put('accounts',{email:`other-${recover}@example.invalid`});await db.patch(person.booking._id,{accountId:other._id,guestEmail:other.email});}
   if(reason==='missing-renter')await db.delete(question._id);
   const before=notifications().length;now=invalidJob.checkAt;
-  if(recover){await db.patch(invalidJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await chat.recoverGafferAlerts.handler(ctx,{});}else await fireInquiry(invalidJob);
+  if(recover){await db.patch(invalidJob.scheduledId,{state:{kind:'failed',error:'synthetic'}});await recoverAlerts();}else await fireInquiry(invalidJob);
   assert.equal(invalidJob.state,'skipped',`${reason} skips ${recover?'recovery':'scheduled delivery'}`);
   assert.equal(notifications().slice(before).some(row=>row.eventKey===`gaffer-handled:${invalidJob.botMessageId}`||row.eventKey===`gaffer-alert-failure:${invalidJob._id}`),false,'An invalid conversation cannot emit a handled or failure alert');
  }
@@ -312,11 +377,11 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
  const typedRental=newRenter('typed-rental@example.invalid','typed-rental');const typedFirst=await ask(typedRental,'Question');await answer(typedRental,typedFirst);const typedNext=await ask(typedRental,'It still does not work');await answer(typedRental,typedNext);assert.equal(latest(typedRental.account._id,typedRental.booking._id).meta.offerHuman,true);const typedBefore=notifications().length;const typedResult=await chat.send.handler(ctx,{token:typedRental.token,bookingId:typedRental.booking._id,text:'Yes please',requestId:'typed-rental-accept-0001'});assert.equal(typedResult.handledByHuman,true,'Typing yes accepts the current rental handoff offer');assert.equal(notifications().length,typedBefore+1);await chat.send.handler(ctx,{token:typedRental.token,bookingId:typedRental.booking._id,text:'Yes please',requestId:'typed-rental-accept-0001'});assert.equal(notifications().length,typedBefore+1,'A typed acceptance retry does not alert twice');
  for(const useButton of [true,false]){
   const person=newRenter(`reminder-offer-${useButton}@example.invalid`,`reminder-offer-${useButton}`);const first=await ask(person,'Question');await answer(person,first);const followup=await ask(person,'That did not work');await answer(person,followup);const offer=latest(person.account._id,person.booking._id);assert.equal(offer.meta.offerHuman,true);
-  await rentalChat.postRentalMessage(ctx,{accountId:person.account._id,bookingId:person.booking._id,sender:'system',text:'Your pickup is in one hour.',meta:{kind:'rental_chat_reminder'}});
+  for(let reminder=0;reminder<24;reminder++)await rentalChat.postRentalMessage(ctx,{accountId:person.account._id,bookingId:person.booking._id,sender:'system',text:'Your pickup is in one hour.',meta:{kind:'rental_chat_reminder'}});
   const before=notifications().length;
   if(useButton)await chat.requestHuman.handler(ctx,{token:person.token,bookingId:person.booking._id,offerMessageId:offer._id});
   else assert.equal((await chat.send.handler(ctx,{token:person.token,bookingId:person.booking._id,text:'Yes please',requestId:'reminder-human-accept-0001'})).handledByHuman,true);
-  assert.equal(notifications().length,before+1,'A reminder does not invalidate the offered human handoff');
+  assert.equal(notifications().length,before+1,'Even a burst of reminders does not invalidate the offered human handoff');
  }
  const typedSupport=newRenter('typed-support@example.invalid','typed-support');const typedSupportFirst=await chat.recordGafferUserMessage.handler(ctx,{token:typedSupport.token,text:'Question',requestId:'typed-support-first-0001'});await accountReply(typedSupport,typedSupportFirst,'Try this.');const typedSupportNext=await chat.recordGafferUserMessage.handler(ctx,{token:typedSupport.token,text:'That did not help',requestId:'typed-support-next-00001'});await accountReply(typedSupport,typedSupportNext,'Let us check.');const typedSupportBefore=notifications().length;const typedSupportResult=await chat.recordGafferUserMessage.handler(ctx,{token:typedSupport.token,text:'Yes please',requestId:'typed-support-accept-001'});assert.equal(typedSupportResult.handledByHuman,true,'Typing yes accepts the current support handoff offer');assert.equal(notifications().length,typedSupportBefore+1);
  const ordinaryYes=newRenter('ordinary-yes@example.invalid','ordinary-yes');const ordinaryQuestion=await ask(ordinaryYes,'Question');await answer(ordinaryYes,ordinaryQuestion);const ordinaryBefore=notifications().length;const ordinaryResult=await chat.send.handler(ctx,{token:ordinaryYes.token,bookingId:ordinaryYes.booking._id,text:'Yes please'});assert.equal(ordinaryResult.handledByHuman,false,'A yes to another question never transfers the chat');assert.equal(notifications().length,ordinaryBefore);
@@ -356,6 +421,8 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
   assert.equal(alerts().length,0,'One provider failure does not alert the team');
   const second=await fail('Please try again');assert.equal(alerts().length,1,'A repeated provider failure alerts the correct conversation');assert.equal(alerts()[0].bookingId,bookingId);assert.equal(tables.get('chat_threads').find(row=>row.accountId===person.account._id&&row.bookingId===bookingId).escalated,false,'Provider failure does not hand off without a renter request');
   assert.equal(await load('convex/lib/adminPush.ts').gafferHandledStillCurrent(ctx,alerts()[0]),true,'An unresolved failure alert remains deliverable');
+  const activeOutage = alerts()[0];
+  assert.ok(await pushNotifications.currentAdminNotification(ctx,activeOutage),'An unresolved failure is visible in the admin inbox');
   await chat._postBot.handler(ctx,{accountId:person.account._id,bookingId,replyTo:second.messageId,generation:0,text:'I could not finish the answer.',providerFailure:true});await fail('Still waiting');assert.equal(alerts().length,1,'Retries and further failures do not spam alerts');
   if(rentalScope){
    await db.patch(failureThread._id,{notificationPromptMessageId:failureThread.gafferProviderFailureFirstMessageId});
@@ -368,6 +435,61 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
   assert.equal(failureThread.notificationPromptMessageId,successfulAnswer._id,'The first real answer sets or repairs the invitation anchor');
   assert.deepEqual((await chat.myThread.handler(ctx,{token:person.token,bookingId})).filter(message=>message.notificationPromptAnchor).map(message=>message._id),[successfulAnswer._id]);
   assert.equal(await load('convex/lib/adminPush.ts').gafferHandledStillCurrent(ctx,alerts()[0]),false,'A queued alert cannot send after the answer succeeds');assert.equal(alerts()[0].read,true,'A resolved provider alert leaves the priority inbox');await fail('A later problem');await fail('Please retry the later problem');assert.equal(alerts().length,2,'A successful answer ends the failure episode');
+  if (!rentalScope) {
+   const unresolvedOutage=alerts()[1];
+   await db.patch(failureThread._id,{updatedAt:now-91*24*60*60*1000});
+   await load('convex/chatAttachments.ts').closeInactiveSupportThreads.handler(ctx,{});
+   assert.equal(await pushNotifications.currentAdminNotification(ctx,unresolvedOutage),null,'A closed support conversation drops the old provider alert');
+   now+=61_000;
+   await fail('New question after reopening');
+   assert.equal(failureThread.closedAt,undefined);
+   assert.equal(await pushNotifications.currentAdminNotification(ctx,unresolvedOutage),null,'Reopening support does not revive its prior outage');
+   await fail('Can you try my new question?');
+   assert.equal(alerts().length,3,'A fresh reopened support conversation can still generate its own outage alert');
+  }
+ }
+ for(const [name, worker] of [
+  ['manager', managerNotifications],
+  ['telegram', load('convex/ownerTelegram.ts')],
+ ]) {
+  const person=newRenter(`handoff-during-${name}@example.invalid`,`handoff-during-${name}`);
+  for(const text of ['Can you help?','Can you try again?']){
+   const question=await ask(person,text);
+   await answer(person,question,{text:'I could not finish the answer.',providerFailure:true});
+  }
+  const outage=notifications().find(row=>row.kind==='gaffer_provider_failure'&&row.accountId===person.account._id);
+  assert.ok(outage,'Two consecutive failures create an alert');
+  await db.patch(outage._id,{[`${name}Status`]:'queued',[`${name}Attempts`]:0,[`${name}DueAt`]:now});
+  const claim=await worker.claim.handler(ctx,{notificationId:outage._id});
+  assert.ok(claim,`A current outage is claimed by ${name}`);
+  assert.ok(await worker.beforeDelivery.handler(ctx,{notificationId:outage._id,generation:claim.generation}));
+  const handoff=await chat.send.handler(ctx,{token:person.token,bookingId:person.booking._id,text:'Please connect me with a human.'});
+  assert.equal(handoff.handledByHuman,true);
+  assert.equal(await worker.beforeDelivery.handler(ctx,{notificationId:outage._id,generation:claim.generation}),null,`A claimed ${name} outage is dropped after a real human handoff`);
+  assert.equal(await pushNotifications.currentAdminNotification(ctx,outage),null,'A real handoff leaves only the current reason for attention in the inbox');
+  assert.ok(await db.get(outage._id),'The earlier failure remains on record');
+  await chat.resumeGaffer.handler(ctx,{token:person.token,bookingId:person.booking._id});
+  assert.equal(await pushNotifications.currentAdminNotification(ctx,outage),null,'Resuming Gaffer cannot revive the old outage');
+  const firstRetry = await ask(person,'How do I collect my kit?');
+  await answer(person,firstRetry,{text:'I could not finish the answer.',providerFailure:true});
+  assert.equal(notifications().filter(row=>row.kind==='gaffer_provider_failure'&&row.accountId===person.account._id).length,1,'A resumed conversation starts with one fresh failure');
+  const repeatedRetry = await ask(person,'Could you try that again?');
+  await answer(person,repeatedRetry,{text:'I could not finish the answer.',providerFailure:true});
+  const currentOutage = notifications().find(row=>row.kind==='gaffer_provider_failure'&&row.accountId===person.account._id&&row._id!==outage._id);
+  assert.ok(currentOutage,'Two fresh failures after resume produce a new outage alert');
+  const resumeAlert = notifications().find(row=>row.kind==='gaffer_resumed'&&row.accountId===person.account._id);
+  assert.ok(await pushNotifications.currentAdminNotification(ctx,resumeAlert));
+  if (name==='manager') {
+   await db.patch(resumeAlert._id,{managerStatus:'queued',managerAttempts:0,managerDueAt:now});
+  } else {
+   await db.patch(resumeAlert._id,{telegramStatus:'queued',telegramAttempts:0,telegramDueAt:now});
+  }
+  const resumeClaim = await worker.claim.handler(ctx,{notificationId:resumeAlert._id});
+  assert.ok(resumeClaim);
+  await chat.send.handler(ctx,{token:person.token,bookingId:person.booking._id,text:'Please put me back in touch with a human.'});
+  assert.equal(await worker.beforeDelivery.handler(ctx,{notificationId:resumeAlert._id,generation:resumeClaim.generation}),null,'A new team request stops the obsolete Gaffer resumed notification');
+  await chat.resumeGaffer.handler(ctx,{token:person.token,bookingId:person.booking._id});
+  assert.equal(await pushNotifications.currentAdminNotification(ctx,resumeAlert),null,'A later resume cannot revive an earlier resume notice');
  }
  const widgetAfterOutage=newRenter('widget-after-outage@example.invalid','widget-after-outage');
  const firstWidgetQuestion=await chat.recordGafferUserMessage.handler(ctx,{token:widgetAfterOutage.token,text:'Can you help?',requestId:'widget-legacy-invite-0001'});

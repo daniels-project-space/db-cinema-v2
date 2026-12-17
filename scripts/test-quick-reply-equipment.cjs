@@ -1,11 +1,11 @@
 const assert = require("node:assert/strict");
-const { load, db, put, tables, putFreshSharedStock } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, tables, putFreshSharedStock, paidDiditFixture } = require("./lib/rentalTestHarness.cjs");
 process.env.ADMIN_TOKEN = "fixture-equipment-owner";
 const token = process.env.ADMIN_TOKEN,
   state = load("convex/rentalAdditionState.ts"),
   ops = load("convex/rentalOperations.ts");
 const ctx = { db, scheduler: { runAfter: async () => {} } },
-  start = Date.UTC(2031, 1, 4),
+  start = new Date().setUTCHours(0, 0, 0, 0) + 10 * 86400000,
   end = start + 86400000;
 putFreshSharedStock();
 const unit = put("inventory_units", {
@@ -23,6 +23,7 @@ const item = put("listings", {
 const account = put("accounts", { email: "equipment@fixture.invalid" });
 function booking() {
   return put("bookings", {
+    ...paidDiditFixture(start),
     guestEmail: account.email,
     status: "confirmed",
     subtotal: 60,
@@ -60,7 +61,7 @@ function snapshot() {
   const b = booking(),
     before = snapshot();
   const p = await state.preview.handler(ctx, args(b));
-  assert.equal(p.ok, true);
+  assert.equal(p.ok, true, p.reason);
   assert.equal(p.lineTotal, 60);
   assert.ok(p.snapshot);
   assert.ok(p.quoteSnapshot);

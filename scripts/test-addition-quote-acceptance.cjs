@@ -1,16 +1,20 @@
 const assert = require("node:assert/strict");
-const { load, db, put } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, putFreshSharedStock, paidDiditFixture } = require("./lib/rentalTestHarness.cjs");
 const state = load("convex/rentalAdditionState.ts");
 const owner = put("accounts", { email: "quote-owner@example.invalid" });
 const stranger = put("accounts", { email: "quote-other@example.invalid" });
 put("sessions", { accountId: owner._id, token: "owner", expiresAt: Date.now() + 60000 });
 put("sessions", { accountId: stranger._id, token: "other", expiresAt: Date.now() + 60000 });
-const listing = put("listings", { title: "Lens", active: true });
-const booking = put("bookings", { accountId: owner._id, status: "confirmed" });
-const addition = put("rental_additions", { bookingId: booking._id, listingId: listing._id, title: "Lens", start: Date.now() + 86400000, end: Date.now() + 172800000, qty: 1, lineTotal: 20, securityCharge: 0, status: "awaiting_payment", createdAt: Date.now() });
+const unit = put("inventory_units", { quantityOwned: 3 });
+const listing = put("listings", { title: "Lens", active: true, components: [{ inventoryUnitId: unit._id, qty: 1 }] });
+const start = new Date().setUTCHours(0, 0, 0, 0) + 86400000;
+const booking = put("bookings", { ...paidDiditFixture(start), accountId: owner._id, status: "confirmed",
+  lineItems: [{ listingId: listing._id, qty: 1, start, end: start + 86400000, pickupTime: "10:00", returnTime: "18:00" }] });
+const addition = put("rental_additions", { bookingId: booking._id, listingId: listing._id, title: "Lens", start, end: start + 86400000, qty: 1, lineTotal: 20, securityCharge: 0, status: "awaiting_payment", createdAt: Date.now() });
 booking.activeAdditionId = addition._id;
 const ctx = { db, scheduler: { runAfter: async () => {} } };
 (async () => {
+  putFreshSharedStock();
   const args = { token: "owner", bookingId: booking._id, additionId: addition._id, expectedSnapshot: "invalid", confirmed: true };
   delete process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED;
   await assert.rejects(state.acceptAdditionQuote.handler(ctx, args), /unavailable/);

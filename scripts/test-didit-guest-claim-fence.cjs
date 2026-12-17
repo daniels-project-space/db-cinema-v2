@@ -60,6 +60,23 @@ const ctx = { db, scheduler: { runAfter: async () => {} } };
   assert.equal(await bookings.markDiditSessionCreationUnknown.handler(ctx, {...launch, expectedSnapshot: await diditCreationSnapshot(updatedContact)}), true);
   staleContact.diditCreationUnknown = undefined;
   staleContact.diditSessionClaim = undefined;
+  const futurePaymentOwner = put('accounts',{email:'future-payment-source@example.invalid',name:'Future Payment',emailVerifiedAt:now});
+  const futurePaymentSource = rental({accountId:futurePaymentOwner._id,guestEmail:futurePaymentOwner.email,agreementName:futurePaymentOwner.name,
+    checkoutPaidAt:now+60_000,diditSessionId:'future-payment-session',idVerifyStatus:'processing'});
+  const actualPaid = rental({accountId:futurePaymentOwner._id,guestEmail:futurePaymentOwner.email,agreementName:futurePaymentOwner.name});
+  futurePaymentOwner.activeDiditVerification={bookingId:futurePaymentSource._id,sessionId:futurePaymentSource.diditSessionId};
+  assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:actualPaid._id,claimId:'actual-paid',protocolVersion:1}),
+    {kind:'busy'},'A future-dated receipt cannot be used as a linked source, or permit a second provider session');
+  assert.equal(actualPaid.verificationInProgressFrom,undefined);
+  assert.equal(futurePaymentOwner.activeDiditVerification.bookingId,futurePaymentSource._id);
+  const guestPaid = rental({accountId:futurePaymentOwner._id,guestEmail:futurePaymentOwner.email,agreementName:futurePaymentOwner.name,
+    accountAccessRequired:true,accountAccessEmailVerifiedAt:now});
+  assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:guestPaid._id,claimId:'guest-actual-paid',protocolVersion:1}),
+    {kind:'busy'},'The same unusable source cannot become a recovery link for a guest checkout');
+  assert.equal(guestPaid.verificationInProgressFrom,undefined);
+  futurePaymentSource.checkoutPaidAt=now;
+  assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:actualPaid._id,claimId:'actual-paid',protocolVersion:1}),
+    {kind:'waiting',sourceBookingId:futurePaymentSource._id},'When payment timing is valid the same bound source can be reused');
   const legacyAccount = put('accounts', { email: 'legacy-flight@example.invalid', name: 'Legacy Flight', emailVerifiedAt: now });
   const legacyGuest = rental({ accountId: legacyAccount._id, accountAccessRequired: true, accountAccessEmailVerifiedAt: now, guestEmail: legacyAccount.email, agreementName: legacyAccount.name, diditSessionClaim: { claimId: 'old-worker', leaseUntil: now - 1 } });
   const legacySigned = rental({ accountId: legacyAccount._id, guestEmail: legacyAccount.email, agreementName: legacyAccount.name });
@@ -163,13 +180,29 @@ const ctx = { db, scheduler: { runAfter: async () => {} } };
   assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx, { bookingId: third._id, claimId: 'third-attempt' }), { kind: 'waiting', sourceBookingId: prelinked._id }, 'the linked unknown guest attempt blocks a third provider request');
   await assert.rejects(claims.exchange.handler(ctx, { secretHash: 'exchange-proof', sessionToken: 'replay' }));
   const many = put('accounts', { email: 'many@example.invalid', name: 'Many Rentals', emailVerifiedAt: now });
+  const closedOwner=put('accounts',{email:'closure-owner@example.invalid',name:'Closure Owner',emailVerifiedAt:now});
+  const closingSource=rental({accountId:closedOwner._id,guestEmail:closedOwner.email,accountAccessRequired:true,
+   idVerifyStatus:'requires_input',diditSessionId:'closing-session',
+   noHandoverClosureFence:{decisionId:'closing',decidedAt:now,evidence:{providerSessionId:'unrelated-session'}}});
+  const newGuest=rental({accountId:closedOwner._id,guestEmail:closedOwner.email,accountAccessRequired:true,
+   verificationInProgressFrom:closingSource._id});
+  await recordGuestDiditFence(ctx,closedOwner._id,closingSource._id);
+  closedOwner.activeDiditVerification={bookingId:closingSource._id,sessionId:'closing-session'};
+  const newGuestArgs={bookingId:newGuest._id,claimId:'new-guest',protocolVersion:1};
+  assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,newGuestArgs),{kind:'waiting',sourceBookingId:closingSource._id},
+   'a different provider session cannot retire the existing slot');
+  closingSource.noHandoverClosureFence.evidence.providerSessionId=closingSource.diditSessionId;
+  assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,newGuestArgs),{kind:'owner'},
+   'an exact fenced terminal source does not block the next paid guest rental');
+  assert.equal(newGuest.verificationInProgressFrom,undefined);
+  assert.equal(closedOwner.activeDiditVerification,undefined);
   for (let index = 0; index < 51; index++) put('bookings', { accountId: many._id, accountAccessRequired: false, status: 'confirmed', verificationProvider: 'didit', idVerifyStatus: 'verified' });
   const manyRental = put('bookings', { accountId: many._id, accountAccessRequired: false, guestEmail: many.email, agreementName: many.name, status: 'pending_verification', verificationProvider: 'didit', idVerifyStatus: 'required', checkoutPaidAt: now, lineItems: prelinked.lineItems, depositHoldAmount: 0 });
   assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx, { bookingId: manyRental._id, claimId: 'many-signed', protocolVersion: 1 }), { kind: 'owner' }, 'the enabled legacy scan does not count unrelated signed-in rentals');
   await bookings.releaseDiditSessionClaim.handler(ctx, { bookingId: manyRental._id, claimId: 'many-signed' });
   for (let index = 0; index < 51; index++) put('bookings', { accountId: many._id, accountAccessRequired: true, status: 'confirmed', verificationProvider: 'didit', idVerifyStatus: 'verified' });
   assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx, { bookingId: manyRental._id, claimId: 'legacy-overflow' }), { kind: 'busy' }, 'a bounded legacy guest overflow fails closed instead of skipping unknown older attempts');
-  delete process.env.GUEST_VERIFICATION_REUSE_ENABLED;
+  process.env.GUEST_VERIFICATION_REUSE_ENABLED = 'false';
   const legacy = put('accounts', { email: 'flag-off@example.invalid', name: 'Flag Off', emailVerifiedAt: now });
   for (let index = 0; index < 51; index++) put('bookings', { accountId: legacy._id, accountAccessRequired: false, status: 'confirmed', idVerifyStatus: 'verified', verificationProvider: 'didit' });
   const staleGuest = put('bookings', { accountId: legacy._id, accountAccessRequired: true, status: 'active', verificationProvider: 'didit', idVerifyStatus: 'verified', diditSessionId: 'stale-guest-session' });

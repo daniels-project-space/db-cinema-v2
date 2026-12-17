@@ -19,6 +19,8 @@ const source = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs
 const connect = new Function("require", source.slice(0, source.indexOf("const { ConvexHttpClient }")) + ";return connect;")(require);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+let portraitRequests = 0;
+const portraitErrors = new Map([[1, 503]]);
 
 (async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-private-portrait-"));
@@ -36,6 +38,9 @@ const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
         const requested = JSON.parse(Buffer.concat(chunks).toString());
         const selected = await portrait.selected.handler(ctx, { token: (request.headers.authorization || "").replace(/^Bearer /, ""), accountId: account._id, refresh: 0 });
         if (!selected || selected.documentId !== requested.documentId) { response.writeHead(403); response.end(); return; }
+        portraitRequests++;
+        const errorStatus = portraitErrors.get(portraitRequests);
+        if (errorStatus) { response.writeHead(errorStatus); response.end(); return; }
         response.setHeader("Content-Type", "image/png"); response.end(pixel); return;
       }
       if (request.url === "/query" || request.url === "/mutation") {
@@ -64,16 +69,36 @@ const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
     await until(`document.querySelector('#account')?.textContent.includes('Current choice: Not allowed')`);
     await client.evaluate(`[...document.querySelectorAll('#account button')].find(x=>x.textContent==='Allow private use').click()`);
     await until(`document.querySelector('#account')?.textContent.includes('Current choice: Allowed')`);
-    await until(`!!document.querySelector('#admin img[alt="Private verification portrait"]')`);
+    await until(`document.querySelector('#admin img[alt="Private verification portrait"]')?.naturalWidth > 0`);
+    assert.equal(portraitRequests, 2, "A still-authorized portrait recovers from one temporary failure");
+    assert.equal(await client.evaluate(`!!document.querySelector('#account img')`), false, "The portrait does not enter the renter profile");
     await client.evaluate(`window.renderFixture('other-session',${JSON.stringify(other._id)})`);
     await until(`document.querySelector('#account')?.textContent.includes('Current choice: Not allowed') && !document.querySelector('#admin img')`);
     await client.evaluate(`window.renderFixture('fixture-session',${JSON.stringify(account._id)})`);
     await until(`!!document.querySelector('#admin img') && document.querySelector('#account')?.textContent.includes('Current choice: Allowed')`);
     await client.evaluate(`[...document.querySelectorAll('#account button')].find(x=>x.textContent==='Withdraw permission').click()`);
     await until(`document.querySelector('#account')?.textContent.includes('Current choice: Not allowed') && !document.querySelector('#admin img')`);
+    const failedAttempt = portraitRequests + 1;
+    portraitErrors.set(failedAttempt, 503);
+    await client.evaluate(`[...document.querySelectorAll('#account button')].find(x=>x.textContent==='Allow private use').click()`);
+    for (let attempt = 0; attempt < 100 && portraitRequests < failedAttempt; attempt++) await wait(30);
+    assert.equal(portraitRequests, failedAttempt, "The new portrait load encountered a temporary failure");
+    await client.evaluate(`[...document.querySelectorAll('#account button')].find(x=>x.textContent==='Withdraw permission').click()`);
+    await until(`document.querySelector('#account')?.textContent.includes('Current choice: Not allowed') && !document.querySelector('#admin img')`);
+    await wait(1200);
+    assert.equal(portraitRequests, failedAttempt, "Withdrawal cancels the queued retry");
+    const deniedAttempt = portraitRequests + 1;
+    portraitErrors.set(deniedAttempt, 403);
+    await client.evaluate(`[...document.querySelectorAll('#account button')].find(x=>x.textContent==='Allow private use').click()`);
+    for (let attempt = 0; attempt < 100 && portraitRequests < deniedAttempt; attempt++) await wait(30);
+    await wait(1200);
+    assert.equal(portraitRequests, deniedAttempt, "HTTP permission denial does not retry or display a portrait");
+    assert.equal(await client.evaluate(`!!document.querySelector('#admin img')`), false);
+    await client.evaluate(`[...document.querySelectorAll('#account button')].find(x=>x.textContent==='Withdraw permission').click()`);
+    await until(`document.querySelector('#account')?.textContent.includes('Current choice: Not allowed')`);
     assert.equal(other.privateVerificationPortraitConsentVersion, undefined, "Choice remains bound to the authenticated account");
     assert.equal(account.privateVerificationPortraitConsentVersion, undefined, "Withdrawal removes consent");
-    console.log("PASS private portrait browser: feature-off, authenticated consent, private display, account switch and withdrawal; local synthetic fixtures only");
+    console.log("PASS private portrait browser: consent, temporary fetch recovery, private display, account switch, withdrawal and retry cancellation; local synthetic fixtures only");
   } finally {
     if (client) { client.close(); await fetch(`${process.env.DBC_CDP_URL || 'http://localhost:9224'}/json/close/${client.tabId}`); }
     if (chrome.pid) try { process.kill(-chrome.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }

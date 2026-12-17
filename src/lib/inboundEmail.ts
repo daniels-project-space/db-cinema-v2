@@ -10,6 +10,8 @@
  */
 
 import { explicitlyRequestsHuman, requestsHumanIntroductionOrCallback } from "../../convex/lib/gafferHumanIntent";
+import { accountAccessDestination } from "../../shared/accountAccess";
+import { hasInternalRouteDiagnostics, stripInternalRouteDiagnostics } from "../../shared/chatMessageDiagnostics";
 
 /** gaffer+<key>@domain — the key that says which conversation this belongs to. */
 export function replyKeyFrom(...candidates: unknown[]): string | null {
@@ -44,12 +46,12 @@ export function inboundReplyRoute(configuredAddress: string | undefined, ...cand
  * round-trip gets longer — by the third reply it is reading the whole thread
  * back to the customer.
  */
-export function newTextOnly(body: string): string {
+export function newTextOnly(body: string, limit = 4000): string {
   const text = String(body ?? "").replace(/\r/g, "");
   const quoted = /^[ \t]*(?:On [^\n]{1,200}(?:\n[^\n]{1,200})? wrote:|Am [^\n]{1,200}(?:\n[^\n]{1,200})? schrieb(?: [^\n]{1,100})?:|-{2,}[ \t]*Original Message|_{5,}|>{1,}[ \t]?)/im.exec(text);
   const outlook = /^[ \t]*From:[^\n]+\n(?=(?:[^\n]*\n){0,4}[ \t]*(?:Sent|Date):[^\n]+\n)(?=(?:[^\n]*\n){0,5}[ \t]*(?:To|Subject):)/im.exec(text);
   const end = Math.min(quoted?.index ?? text.length, outlook?.index ?? text.length);
-  return text.slice(0, end).trim().slice(0, 4000);
+  return text.slice(0, end).trim().slice(0, limit);
 }
 
 /** "Dan <dan@x.com>" and "dan@x.com" both mean dan@x.com. */
@@ -253,6 +255,13 @@ export function hasSpecificModelQuoteMismatch(customerText: string, enquiry?: im
   });
 }
 
+function emailModelBody(value: string) {
+  return value.trim()
+    .replace(/^(?:(?:hi|hello|dear)(?:[^\S\n]+[\p{L}\p{M}'’.-]+){0,4}[,!]|(?:hi|hello)(?: there)?)[^\S\n]*\n+/iu, "")
+    .replace(/(?:^|\n)(?:(?:kind regards|best regards|all the best|regards|thanks|many thanks)[,!]?\s*\n+)?(?:gaffer(?:\s*[-–·]\s*db cinema rentals)?|(?:the )?db cinema rentals(?: team)?)[.!]?\s*(?:\n+(?:the )?db cinema rentals(?: team)?[.!]?\s*)?$/iu, "")
+    .trim();
+}
+
 /** Preserve Gaffer's exact catalogue cards in email, where there is no separate card UI. */
 export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: import("../../shared/gafferEmailQuote").GafferEmailQuote, preparedBasketUrl?: string, additionalAnswer?: string, recipientName?: string, customerText?: string, alternativesAllowed?: boolean, alternativeHistory?: { role?: string; content?: unknown }[], includeGreeting = true): string {
   const gbp = (value: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(value);
@@ -267,6 +276,8 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
   const firstName = String(recipientName ?? "").trim().replace(/^['"]|['"]$/g, "").split(/\s+/)[0] ?? "";
   const greeting = /^[\p{L}][\p{L}\p{M}'’-]{0,31}$/u.test(firstName) ? `Hi ${firstName},` : "Hi there,";
   const sections: string[] = includeGreeting ? [greeting] : [];
+  const modelBody = emailModelBody(String(reply ?? ""));
+  const supplementalBody = additionalAnswer ? emailModelBody(additionalAnswer) : undefined;
   const customerEquipmentText = customer.replace(/\b(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/gi, " ");
   const requestedModels = equipmentModelTokens(customerEquipmentText);
   const mismatchedSpecificQuote = hasSpecificModelQuoteMismatch(customerEquipmentText, enquiry, alternativesAllowed, alternativeHistory);
@@ -275,7 +286,7 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
     const requestedItem = requestedModels.length === 1 ? `the ${requestedModels[0].toUpperCase()}` : "your requested model";
     const hasTime = /\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\b(?:[01]?\d|2[0-3])\s*(?:am|pm)\b|\b(?:at|around|about)\s+(?:[01]?\d|2[0-3])\b/i.test(customer);
     sections.push(`I have your request for ${requestedItem}. I couldn't verify an exact match in this quote, so I won't send a different camera or bundle. ${hasTime ? "Could another pickup and return time work?" : "What pickup and return times should I check?"}`);
-    const independentAnswer = sanitizeQuoteSupplementalAnswer(additionalAnswer, customer);
+    const independentAnswer = sanitizeQuoteSupplementalAnswer(supplementalBody, customer);
     if (independentAnswer) sections.push(independentAnswer);
   } else if (enquiry) {
     const period = enquiry.start === enquiry.end ? date(enquiry.start) : date(enquiry.start) + " to " + date(enquiry.end);
@@ -328,9 +339,12 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
             : "I need your pickup and return times before I can confirm availability.";
         const price = unavailable ? "" : ` One listing is ${gbp(conflict.total)} for ${enquiry.days === 1 ? "the day" : `${enquiry.days} days`}.`;
         const next = unavailable
-          ? "Would another time or date work, or should I look for another FX3 configuration?"
+          ? "Would another time or date work, or should I check another package with the same model?"
           : "Would you accept this package?";
-        return `The ${subjectLabel(request)} is listed as ${offer}, with a different package configuration.${contents} ${stock}${price} ${next}`;
+        const partial = typeof request.fulfilled === "number" && request.fulfilled > 0
+          ? `I can supply ${request.fulfilled} of the ${request.quantity} requested ${subjectLabel(request)}. For the rest, `
+          : "";
+        return `${partial}${partial ? "the" : "The"} ${subjectLabel(request)} is listed as ${offer}, with a different package configuration.${contents} ${stock}${price} ${next}`;
       }).join("\n\n"));
     } else if (enquiry.estimated) {
       const options = lines.filter(({ line }) => !line.alternative).map(({ line }) => {
@@ -351,7 +365,11 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
       sections.push(`I couldn't find one pickup and return window for all the gear on ${period}. Could you move either time?`);
     } else if (unresolved.length) {
       const names = unresolved.map(request => `${request.quantity} × ${subjectLabel(request)}`).join(", ");
-      sections.push(`${confirmed.length ? `I can supply ${confirmed.join(", ")}. ` : ""}I couldn't verify stock for ${names} on ${period}, so I can't confirm those quantities yet. Could you try a different time?`);
+      const requestedWindow = enquiry.timed ? `, with ${pickupWindow} and ${returnWindow}` : "";
+      const retry = enquiry.timed
+        ? "Reply if you'd like me to recheck the same rental times."
+        : "Reply with your pickup and return times and I can recheck those dates.";
+      sections.push(`${confirmed.length ? `I can supply ${confirmed.join(", ")}. ` : ""}I couldn't verify stock for ${names} on ${period}${requestedWindow}, so I can't confirm those quantities yet. ${retry}`);
     } else if (enquiry.availabilityIssue === "combined_stock_changed") {
       const status = enquiry.requests.map(request => request.fulfilled === 0
         ? `none of the ${request.quantity} requested ${subjectLabel(request)}`
@@ -383,8 +401,6 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
         ? " The multi-day rate is already included."
         : "";
       sections.push(`${availability} Gear hire is ${quoteAmount(enquiry)} for ${enquiry.days === 1 ? "the day" : `${enquiry.days} days`}.${discountNote}`);
-    } else if (enquiry.timeWindowPricingConservative) {
-      sections.push(`I have ${requested} available on ${period}. I checked ${pickupWindow} and ${returnWindow}.`);
     } else if (suggestedDateOnlyWindow) {
       const coverage = enquiry.requests.map(request => request.fulfilled === request.quantity
         ? `${request.quantity} × ${subjectLabel(request)}`
@@ -413,9 +429,11 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
     } else if (enquiry.stockVerified && hasAlternative) {
       sections.push(`I found an available alternative for ${period}. Would you like to consider it?`);
     } else if (enquiry.stockVerified && enquiry.complete) {
-      sections.push(enquiry.timed
-        ? `Yes, ${requested} is available for ${period}. Pickup at ${enquiry.pickupTime} and return at ${enquiry.returnTime} work.`
-        : `I have ${requested} available on ${period}. What pickup and return times would suit you?`);
+      sections.push(enquiry.timeWindowPricingConservative
+        ? `I have ${requested} available on ${period}. I checked ${pickupWindow} and ${returnWindow}.`
+        : enquiry.timed
+          ? `Yes, ${requested} is available for ${period}. Pickup at ${enquiry.pickupTime} and return at ${enquiry.returnTime} work.`
+          : `I have ${requested} available on ${period}. What pickup and return times would suit you?`);
     } else if (!enquiry.timed) {
       sections.push(`I can check ${requested} for ${period}. What pickup and return times do you have in mind?`);
     } else {
@@ -425,8 +443,8 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
     const bundled = enquiry.requests.filter(request => request.includedInListingId).map(request => subjectLabel(request));
     if (bundled.length) sections.push(`${bundled.join(" and ")} ${bundled.length === 1 ? "is" : "are"} included in the listed kit; there is no additional charge for ${bundled.length === 1 ? "it" : "them"}.`);
 
-    if (enquiry.timeWindowPricingConservative && !minimumPeriodRequests.length) {
-      sections.push("I've priced the full time windows, so this is the maximum hire cost. The total may be lower once you choose exact times.");
+    if (enquiry.timeWindowPricingConservative && !minimumPeriodRequests.length && enquiry.total !== null) {
+      sections.push("I've priced the full time windows for the listed gear. The final total may be lower once you choose exact times.");
     }
 
     if (lines.length && !enquiry.estimated && !compactSingleItemQuote && !suggestedDateOnlyWindow) {
@@ -443,8 +461,10 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
           ? [spokenPackingReview(line.displayTitle || line.title, line.verifiedContents ?? [])]
           : []);
         if (contentNotes.length) sections.push(contentNotes.join("\n"));
-        if ((lines.length > 1 || enquiry.requests.length > 1 || !enquiry.complete || (enquiry.sameDayFee ?? 0) > 0) && enquiry.total !== null) {
-          const totalLabel = enquiry.timeWindowPricingConservative ? "Maximum gear hire" : hasAlternative ? "Total for this option" : enquiry.complete ? "Total gear hire" : "Confirmed gear hire";
+        if ((enquiry.timeWindowPricingConservative || lines.length > 1 || enquiry.requests.length > 1 || !enquiry.complete || (enquiry.sameDayFee ?? 0) > 0) && enquiry.total !== null) {
+          const totalLabel = enquiry.timeWindowPricingConservative
+            ? enquiry.complete && !hasAlternative ? "Maximum hire cost" : "Maximum hire for the listed gear"
+            : hasAlternative ? "Total for this option" : enquiry.complete ? "Total gear hire" : "Confirmed gear hire";
           sections.push(`${totalLabel}: ${quoteAmount(enquiry)} for ${enquiry.days} day${enquiry.days === 1 ? "" : "s"}.`);
         } else if (lines.length === 1 && enquiry.days > 1) {
           const card = rows.find(row => String(row?.item?.listingId) === lines[0].line.listingId);
@@ -460,15 +480,18 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
     const clarification = enquiry.requests.find(request => request.quantityUnit);
     if (clarification) sections.push(`How many complete ${clarification.quantityUnit} would you like?`);
     if (enquiry.alternativeBudgetNeedsBasis) sections.push("Is your alternative budget per day, per item, or for the full rental? I haven't checked alternatives against it yet.");
-    const extraAnswer = sanitizeQuoteSupplementalAnswer(additionalAnswer, customerText);
+    const extraAnswer = sanitizeQuoteSupplementalAnswer(supplementalBody, customerText);
     if (extraAnswer) sections.push(extraAnswer);
     if (preparedBasketUrl) {
-      const label = minimumRentalBasketLines(enquiry) ? "Review this option and its later return" : enquiry.timed ? "Review your gear and continue to checkout" : "Review your gear and choose times";
+      const chooseTimes = !enquiry.timed || enquiry.pickupTimeWindow || enquiry.returnTimeWindow;
+      const label = minimumRentalBasketLines(enquiry)
+        ? chooseTimes ? "Review the later return and choose times" : "Review this option and its later return"
+        : chooseTimes ? "Review your gear and choose times" : "Review your gear and continue to checkout";
       sections.push(`[${label}](${preparedBasketUrl})`);
     }
     else if (lines.length && enquiry.timed) sections.push("Availability is checked again when you book.");
   } else {
-    const text = String(reply ?? "").trim();
+    const text = modelBody;
     const ungroundedQuote = /(?:your rental enquiry|indicative proposal|provisional gear quote|equipment options? and stock checked|quantity not yet confirmed|proposed alternative|multi[ -]day rates per unit|rate ladder)/i.test(text) ||
       /£\s?\d/.test(text) && /\b(?:rental|gear|hire|quote|price|stock|availability|available)\b/i.test(text);
     const kitRecommendation = rows.some(card => /^Kit\b/i.test(String(card?.reason ?? "")));
@@ -507,7 +530,7 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
       } else {
         sections.push("I couldn't pull together catalogue suggestions in this pass. Which parts of the kit should I prioritise: camera, lenses, lighting or audio?");
       }
-      const independentAnswer = sanitizeQuoteSupplementalAnswer(additionalAnswer, customer);
+      const independentAnswer = sanitizeQuoteSupplementalAnswer(supplementalBody, customer);
       if (independentAnswer) sections.push(independentAnswer);
     } else if (ungroundedQuote || rentalRequestWithoutQuote) {
       const requestedItem = requestedModels.length === 1 ? `the ${requestedModels[0].toUpperCase()}` : "your requested gear";
@@ -518,7 +541,7 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
           : "What pickup and return times should I check for that date? I’ll confirm the exact listing, live stock and gear-only price."
         : "What rental dates and pickup and return times should I check? I’ll confirm the exact listing, live stock and gear-only price.";
       sections.push(`I have your request for ${requestedItem}. ${nextStep}`);
-      const independentAnswer = sanitizeQuoteSupplementalAnswer(additionalAnswer, customer) || sanitizeQuoteSupplementalAnswer(text, customer);
+      const independentAnswer = sanitizeQuoteSupplementalAnswer(supplementalBody, customer) || sanitizeQuoteSupplementalAnswer(text, customer);
       if (independentAnswer) sections.push(independentAnswer);
     } else {
       if (text) sections.push(text);
@@ -528,7 +551,27 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
     }
   }
 
-  return sections.filter(Boolean).join("\n\n");
+  const rawReply = sections.filter(Boolean).join("\n\n");
+  const publicReply = stripInternalRouteDiagnostics(rawReply);
+  const meaningfulReply = publicReply.split("\n").some(line => line.trim() && !/^Hi [^,]+,$/i.test(line.trim()));
+  if (!meaningfulReply && hasInternalRouteDiagnostics(rawReply)) {
+    return [publicReply, "I couldn’t open one of the links. Tell me what you need and I’ll help."].filter(Boolean).join("\n\n");
+  }
+  if (!meaningfulReply && reply.trim() && !modelBody) {
+    return [publicReply, "I couldn’t put together an answer this time. Reply here and I’ll check again."].filter(Boolean).join("\n\n");
+  }
+  return publicReply;
+}
+
+/** Use only a booking from the trusted email claim context for this action link. */
+export function ensureEmailRentalConversationLink(reply: string, bookingId?: string): string {
+  const destination = `https://dbcinemarentals.com${accountAccessDestination(bookingId, "chat")}`;
+  // The model must not choose the account or rental that this action opens.
+  const text = String(reply ?? "").trim()
+    .replace(/\[[^\]]*\]\((?:https?:\/\/dbcinemarentals\.com)?\/account(?:\?[^\s)]*)?#chat\)|(?:https?:\/\/dbcinemarentals\.com)?\/account(?:\?[^\s)]*)?#chat/gi, "")
+    .trim();
+  const label = bookingId ? "Continue in your rental chat" : "Continue in your website chat";
+  return [text, `[${label}](${destination})`].filter(Boolean).join("\n\n");
 }
 
 /** Every place a provider might put the recipient address. */

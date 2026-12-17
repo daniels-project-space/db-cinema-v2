@@ -6,6 +6,24 @@ export function diditFailureState(booking: any) {
     booking.accountId ?? null, booking.accountAccessRequired ?? null, booking.accountAccessEmailVerifiedAt ?? null]);
 }
 
+export async function diditFailureIncident(snapshot: {
+  sessionId: string; email: string; eventId: string | null; eventAt: number | null;
+  manualDecisionAt: number | null; lateEventId: string | null; lateEventAt: number | null;
+  stateSnapshot: string; ownerAccountId: string | null;
+}) {
+  const input = JSON.stringify([snapshot.sessionId, snapshot.email, snapshot.eventId, snapshot.eventAt,
+    snapshot.manualDecisionAt, snapshot.lateEventId, snapshot.lateEventAt, snapshot.stateSnapshot, snapshot.ownerAccountId]);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input)));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function diditBookingFailureSnapshot(booking: any, ownerAccountId: string | null) {
+  return {sessionId:booking.diditSessionId, email:booking.guestEmail ?? "", eventId:booking.diditEventId ?? null,
+    eventAt:booking.diditEventAt ?? null, manualDecisionAt:booking.diditManualDecisionAt ?? null,
+    lateEventId:booking.verificationLateBlockedEventId ?? null, lateEventAt:booking.verificationLateBlockedEventAt ?? null,
+    stateSnapshot:diditFailureState(booking), ownerAccountId};
+}
+
 export function diditSnapshotRevision(snapshot: string): number | null {
   try {
     const state = JSON.parse(snapshot);

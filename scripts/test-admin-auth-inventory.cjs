@@ -6,9 +6,16 @@ const { inventory } = require("./admin-auth-inventory.cjs");
 
 const root = path.resolve(__dirname, "..");
 for (const [filename, names] of [
+  ["convex/sync.ts", {refreshCartDurationStock:"action"}],
+  ["convex/availability.ts", {forCartLines:"query"}],
+  ["convex/bookings.ts", {completeReplacementStockTiming:"internalMutation",retryReplacementStockTiming:"internalMutation"}],
+  ["convex/checkout.ts", {recoverReplacementStockTiming:"internalAction"}],
+  ["convex/rentalAdditions.ts", {reconcileExpiredCheckout:"internalAction"}],
+  ["convex/rentalDelivery.ts", {reconcileExpiredCheckout:"internalAction"}],
   ["convex/rentalAdditionState.ts", {acceptAdditionQuote:"mutation"}],
+  ["convex/rentalAdditionState.ts", {recordManagerAdditionReservation:"internalMutation",clearVerifiedExpiredFundingSwitch:"internalMutation"}],
   ["convex/rentalAdditions.ts", {continueAcceptedQuote:"action"}],
-  ["convex/rentalOperationPaymentReceipts.ts", {deliveryTarget:"internalQuery",recordDeliverySuccess:"internalMutation"}],
+  ["convex/rentalOperationPaymentReceipts.ts", {deliveryTarget:"internalQuery",extensionTarget:"internalQuery",recordDeliverySuccess:"internalMutation",recordExtensionSuccess:"internalMutation"}],
   ["convex/noHandoverEvidence.ts", {fetchObservation:"action",request:"internalQuery",ingest:"internalMutation"}],
   ["convex/activeExchangeApply.ts", {apply:"internalMutation"}],
   ["convex/activeExchangeDowngrade.ts", {prepare:"internalMutation",handoverRequest:"internalQuery",recordHandover:"internalMutation",fetchHandover:"internalAction",planRefund:"internalMutation",decisionRequest:"internalQuery",recordDecision:"internalMutation",fetchDecision:"internalAction",prepareAttempt:"internalMutation",prepareAttemptWithManager:"internalAction",armAttempt:"internalMutation",armAttemptWithManager:"internalAction",managerExecutionRequest:"internalQuery",recordManagerExecution:"internalMutation",fetchManagerExecution:"internalAction",managerExecutionRecoveryRequest:"internalQuery",recoverManagerExecution:"internalAction"}],
@@ -19,16 +26,26 @@ for (const [filename, names] of [
   ["convex/activeExchangeMirrorEvidence.ts", {acceptedProposal:"query"}],
   ["convex/accountBasketRevision.ts", {read:"query",commit:"mutation"}],
   ["convex/accountBasketSnapshot.ts", {read:"mutation",execute:"mutation",copyGuestBasket:"mutation",acceptMembership:"mutation",resolveOwner:"internalQuery",reserveCheckout:"internalMutation",purgeExpiredConsent:"internalMutation"}],
-  ["convex/accountClaims.ts", {reportSignInOutboxConfigurationFailure:"internalMutation"}],
+  ["convex/accountClaims.ts", {reportSignInOutboxConfigurationFailure:"internalMutation",guestRecoveryDeliveryEligible:"internalQuery",beginRentalAccessDispatch:"internalMutation",uncertainRentalAccess:"internalMutation"}],
+  ["convex/deliveryInvoice.ts", {customerReceiptData:"query",customerReceiptSummaries:"query"}],
   ["convex/guestBasketIngress.ts", {issue:"mutation",read:"mutation",execute:"mutation"}],
   ["convex/guestBasketRevision.ts", {read:"internalQuery",commit:"internalMutation"}],
   ["convex/guestBasketSnapshot.ts", {read:"internalQuery",initialize:"internalMutation",execute:"internalMutation",reserveValidatedCheckout:"internalMutation",releaseUnboundLease:"internalMutation",bindPendingBooking:"internalMutation",bindCheckout:"internalMutation",reconcileCheckout:"internalMutation",reconcileBooking:"internalMutation",alertRecovery:"internalMutation",recoverBooking:"internalAction"}],
   ["convex/rentalOperations.ts", {claimDateStockTransfer:"internalMutation",recordDateStockTransferPrepared:"internalMutation",beginDateStockTransferAbortAfterConflict:"internalMutation",applyPreparedDateStockTransfer:"internalMutation",validateDateStockTransferBeforeCommit:"internalMutation",retryDateStockTransfer:"internalMutation",finishDateStockTransferCommit:"fencedInternalMutation",finishDateStockTransferAbort:"fencedInternalMutation",markDateStockTransferReview:"internalMutation",processDateStockTransfer:"internalAction"}],
   ["convex/renterNotifications.ts", {beginDispatch:"internalMutation"}],
+  ["convex/rentalExtensions.ts", {recordManagerExtensionReservation:"internalMutation"}],
+  ["convex/rentalRequests.ts", {activeReplacementReview:"query",customerReceipt:"query",requestActiveReplacement:"mutation",requestAdditionReview:"mutation",resolveActiveReplacement:"mutation"}],
+  ["convex/bookings.ts", {renterUnpaidCheckoutCancellationReceipt:"query"}],
+  ["convex/chatAttachments.ts", {uploadReceipt:"query"}],
 ]) {
   const source=fs.readFileSync(path.join(root,filename),"utf8");
   for (const [name,kind] of Object.entries(names)) assert.match(source,new RegExp(`export const ${name}\\s*=\\s*${kind}\\(`),`${filename}:${name} must remain ${kind}.`);
 }
+const deliveryReceiptSource = fs.readFileSync(path.join(root, "convex/deliveryInvoice.ts"), "utf8");
+const customerReceiptList = deliveryReceiptSource.split("export const customerReceiptSummaries = query(")[1]?.split("export const ")[0] ?? "";
+const customerReceiptFile = deliveryReceiptSource.split("export const customerReceiptData = query(")[1]?.split("export const ")[0] ?? "";
+assert.match(customerReceiptList, /accountForToken\(ctx, token, true\)[\s\S]*?rentalOwnedByAccount\(ctx, booking, account\)[\s\S]*?receipt\.accountId === account\._id && await eligible\(ctx, receipt\)/, "A renter can list only eligible delivery receipts for their own bookings.");
+assert.match(customerReceiptFile, /accountForToken\(ctx, token, true\)[\s\S]*?receipt\.bookingId !== bookingId \|\| receipt\.accountId !== account\._id[\s\S]*?await eligible\(ctx, receipt\)/, "Downloading a renter delivery receipt checks the exact booking and account again.");
 const additionConsentSource=fs.readFileSync(path.join(root,"convex/rentalAdditionState.ts"),"utf8");
 const dateOperationsSource = fs.readFileSync(path.join(root, "convex/rentalOperations.ts"), "utf8");
 assert.match(dateOperationsSource, /export const previewAdminGafferDate = internalQuery\(\{[\s\S]*?await assertAdminGafferRentalScope\(ctx, \{ token, accountId, bookingId, includeArchive: true \}\)/,
@@ -82,6 +99,8 @@ for(const name of ["offer","accept"])assert.match(activeConsentSource,new RegExp
 assert.match(fs.readFileSync(path.join(root,"convex/activeExchangeCheckoutState.ts"),"utf8"),/export const begin\s*=\s*internalMutation\(\{[\s\S]*?await current\(ctx,input\)/,"Exchange checkout creation must use the renter ownership check.");
 assert.match(fs.readFileSync(path.join(root,"convex/activeExchangeCheckout.ts"),"utf8"),/export const create\s*=\s*action\(\{[\s\S]*?activeExchangeCheckoutState\.begin/,"Public exchange checkout creation must invoke its guarded internal start.");
 assert.match(fs.readFileSync(path.join(root, "convex/checkoutRecovery.ts"), "utf8"), /export const _deferFailedClaim\s*=\s*internalMutation\(/, "Recovery retry deferral must remain internal-only.");
+const guestBasketRecoverySource = fs.readFileSync(path.join(root, "convex/checkoutRecovery.ts"), "utf8").split("export const resumeGuest = query(")[1]?.split("export const ")[0] ?? "";
+assert.match(guestBasketRecoverySource, /checkoutRecoveryGuestToken\(row\._id, row\.consentAt, row\.guestSessionId, row\.guestEmail, checkoutRecoveryLinkSecret\(\)\)[\s\S]*?if \(!equalRecoveryTokens\(args\.token, expected\)\) return null;/, "Guest basket recovery must verify its signed row-bound token before exposing saved basket data.");
 for (const [filename, names] of [
   ["convex/lib/activeExchangeLineReservations.ts", ["planActiveExchangeLineReservations","assertExchangeStockConservation"]],
   ["convex/lib/bookability.ts", ["hasUnknownBasketInventory"]],
@@ -101,9 +120,11 @@ for (const [filename, names] of [
   ["convex/rentalSwapState.ts", ["assertSettlementPlan"]],
   ["convex/lib/verificationSourceFence.ts", ["verificationSourceReady"]],
   ["convex/lib/diditAccountClaimBoundary.ts", ["conflictingDiditAccountClaim"]],
+  ["convex/lib/diditGuestClaimFence.ts", ["activeDiditClaimCompetes", "diditNoHandoverSourceRetired"]],
   ["convex/lib/verificationArchiveLink.ts", ["verificationRetentionSessionMatches"]],
   ["convex/lib/gafferBookingGuidance.ts", ["recordedCourierCollection", "cancellationTimingFollowUp"]],
   ["convex/lib/laterPickupProjection.ts", ["laterPickupProjection"]],
+  ["convex/lib/marketingInventory.ts", ["conflictsWithCurrentManagerTag"]],
   ["convex/lib/verificationDocumentProjection.ts", ["verificationDocumentProjection"]],
   ["convex/lib/verificationDocumentCopy.ts", ["verificationDocumentMetadataMatches"]],
   ["convex/lib/verificationSourceFence.ts", ["resolveRotatedVerificationSource", "promotedChainContains"]],
@@ -112,6 +133,8 @@ for (const [filename, names] of [
   ["convex/rentalChatReminders.ts", ["reminderDeadline"]],
   ["convex/verificationArchive.ts", ["shadowArchiveEvidence"]],
   ["convex/verificationArchiveWorker.ts", ["providerReportMatchesArchive"]],
+  ["convex/cancellationRefundAlerts.ts", ["unmatchedRefundAlertStillCurrent"]],
+  ["convex/rentalEmailDelivery.ts", ["reminderDue"]],
 ]) {
   const source = fs.readFileSync(path.join(root, filename), "utf8");
   for (const name of names) assert.match(source, new RegExp(`export (?:async )?function ${name}\\s*\\(`), `${filename}:${name} must remain a module helper, not a callable endpoint.`);
@@ -139,6 +162,26 @@ assert.match(fs.readFileSync(path.join(root, "convex/bookings.ts"), "utf8"), /aw
 assert.match(manualDecision, /!MANUAL_BOOKING_VERIFICATION_READY\s*\|\|\s*!adminSessionMigrationReady\(\)/, "Manual booking decisions remain disabled until both release gates are ready");
 assert.match(manualDecisionHandler, /assertAdminScopeSession\(ctx, input\.token, "verification:write"\)/, "Manual booking decisions require scoped admin authorization");
 const expected = fs.readFileSync(path.join(__dirname, "admin-auth-inventory.txt"), "utf8").trimEnd().split("\n");
+const equipmentEnquirySource = fs.readFileSync(path.join(root, "convex/rentalRequests.ts"), "utf8").split("export const requestAdditionReview = mutation({")[1]?.split("export const requestActiveReplacement")[0] ?? "";
+assert.match(equipmentEnquirySource, /accountForToken\(ctx, token, true\)[\s\S]*booking\.accountId !== account\._id[\s\S]*belongsToRentalAccount\(booking, account\)/,
+  "Checkout and Gaffer equipment enquiries require a signed-in renter who owns the booking.");
+assert.match(equipmentEnquirySource, /enforceRenterMessageRate\(ctx, account\._id\)[\s\S]*postRentalMessage\(ctx,[\s\S]*sender: "renter"/,
+  "Equipment enquiries may send a rate-limited renter message only.");
+const noHandoverClosure = fs.readFileSync(path.join(root, "convex/noHandoverClosure.ts"), "utf8");
+assert.match(noHandoverClosure, /export const candidate\s*=\s*internalQuery\(/,
+  "No-handover candidate reads remain internal.");
+assert.match(noHandoverClosure, /await hasRentalFinanceReadAccess\(ctx, token\)[\s\S]*assertAdminScopeSession\(ctx, token, "verification:read"\)/,
+  "No-handover preparation checks finance and verification read permissions.");
+for (const [symbol, registration] of [["begin", "internalMutation"], ["finalize", "internalMutation"], ["release", "internalAction"]]) {
+  assert.match(noHandoverClosure, new RegExp(`export const ${symbol}\\s*=\\s*${registration}\\(`),
+    `No-handover ${symbol} must remain an internal server operation.`);
+}
+assert.match(noHandoverClosure, /assertAdminScopeSession\(ctx, token, "rentals:write"\)/,
+  "No-handover decisions require the rental write scope in scoped-session mode.");
+assert.match(fs.readFileSync(path.join(root, "convex/didit.ts"), "utf8"), /export const inspectNoHandoverClosure\s*=\s*internalAction\(/,
+  "Cross-system no-handover inspection remains internal.");
+assert.match(noHandoverClosure, /export const closeAsAdmin\s*=\s*action\([\s\S]*?RENTAL_NO_HANDOVER_CLOSURE_ENABLED !== "enabled"[\s\S]*didit\.beginNoHandoverClosure/,
+  "The admin closure command remains gated and delegates to the evidence-bound server flow.");
 const ownerRenterActionsQuery = fs.readFileSync(path.join(root, "convex/rentalChat.ts"), "utf8").split("export const ownerRenterActions = query({")[1]?.split("export const beginSendAttempt")[0] ?? "";
 assert.match(ownerRenterActionsQuery, /ownerCustomerReadAuthorized\(ctx, token\)/, "Only authorized staff can read the action card picker");
 assert.match(ownerRenterActionsQuery, /await ownerAccount\(ctx, bookingId, accountId\)[\s\S]*accountId !== account\._id/, "The picker remains bound to the rental's resolved account");
@@ -157,6 +200,8 @@ assert.match(fs.readFileSync(path.join(root, "convex/lib/rentalContextEmail.ts")
 assert.match(fs.readFileSync(path.join(root, "convex/gmailTransport.ts"), "utf8"), /export async function sendGmail\(/, "Gmail dispatch must remain an internal helper, not a public endpoint.");
 assert.match(fs.readFileSync(path.join(root, "convex/lib/rentalAccount.ts"), "utf8"), /export async function paidVerificationRecipient\(/, "Paid verification recipient selection must remain an internal helper, not a public endpoint.");
 assert.match(fs.readFileSync(path.join(root, "convex/notify.ts"), "utf8"), /export async function preparePaidVerificationEmail\(/, "Private verification email preparation must remain an internal helper.");
+assert.match(fs.readFileSync(path.join(root, "convex/notify.ts"), "utf8"), /export const priceAdjustmentReceipt\s*=\s*internalAction\(/,
+  "Supplementary payment receipt delivery remains server-only.");
 assert.match(fs.readFileSync(path.join(root, "convex/rentalEmailDelivery.ts"), "utf8"), /export async function preparedVerificationClaimCurrent\(/, "Verification claim validation must remain an internal helper.");
 assert.match(fs.readFileSync(path.join(root, "convex/lib/gafferHumanIntent.ts"), "utf8"), /export function explicitlyRequestsRentalCancellation\(/, "Cancellation intent detection must remain an internal helper, not a public endpoint.");
 assert.match(fs.readFileSync(path.join(root, "convex/rentalEmailDelivery.ts"), "utf8"), /export const pinPrivateVerificationGmailKey\s*=\s*internalMutation\(/, "Private verification mail key pinning must remain internal.");
@@ -202,8 +247,8 @@ for (const [filename, names, kind] of [
   ["convex/rentalChatSearch.ts", ["authorize", "__bookingPage"], "internalQuery"],
   ["convex/accountCodeClaims.ts", ["expirePendingAvatar", "finishDelivery", "releaseAvatar", "reserveAvatar", "stageAvatar"], "internalMutation"],
   ["convex/accountCodeClaims.ts", ["pendingAvatar", "normalizeReturnBooking"], "internalQuery"],
-  ["convex/adminGafferRequests.ts", ["selectedRentalRequests"], "internalQuery"],
-  ["convex/adminGafferPayment.ts", ["checkoutEvidence", "selectedRentalCash"], "internalQuery"],
+  ["convex/adminGafferRequests.ts", ["selectedChatReminder", "selectedRentalRequests"], "internalQuery"],
+  ["convex/adminGafferPayment.ts", ["checkoutEvidence", "selectedRentalCash", "selectedPriceAdjustmentInvoices"], "internalQuery"],
   ["convex/adminGafferArchive.ts", ["selectedRentalArchive"], "internalQuery"],
   ["convex/adminGafferScope.ts", ["recheck", "creditAction", "customerContact", "encoreAction", "starAction", "findCustomerByEmail", "findCustomerByBookingId"], "internalQuery"],
   ["convex/adminGafferHistory.ts", ["accountRentalHistory"], "internalQuery"],
@@ -220,6 +265,35 @@ for (const [filename, names, kind] of [
   ["convex/gmailSync.ts", ["sync"], "internalAction"],
   ["convex/gmailTransport.ts", ["send", "revoke"], "internalAction"],
   ["convex/rentalEmailDelivery.ts", ["preparedVerificationClaimValid", "reminderEmailLines"], "internalQuery"],
+  ["convex/rentalEmailDelivery.ts", ["dueForDispatch"], "internalQuery"],
+  ["convex/rentalEmailDelivery.ts", ["deferFailedDispatch", "fallbackGmailToResendAfterRejection", "reportReminderQueueFailure"], "internalMutation"],
+  ["convex/rentalEmailDelivery.ts", ["dispatchDue"], "internalAction"],
+  ["convex/reviewFollowUpState.ts", ["deferInterruptedCheck"], "internalMutation"],
+  ["convex/cancellationRecovery.ts", ["adminSettlementById"], "internalQuery"],
+  ["convex/cancellationRecovery.ts", ["authorizeAdminCancellation", "beginAdminSettlement", "freezeAdminSettlement", "markAdminHold", "deferUnclaimedRetry", "reportUnpaidRecoveryFailure"], "internalMutation"],
+  ["convex/checkout.ts", ["recoverUnpaidCheckoutCancellation"], "internalAction"],
+  ["convex/checkoutRecovery.ts", ["_guestConfirmationsDue"], "internalQuery"],
+  ["convex/checkoutRecovery.ts", ["_deferGuestConfirmation"], "internalMutation"],
+  ["convex/checkoutRecoveryMail.ts", ["recoverGuestConfirmations"], "internalAction"],
+  ["convex/securityChargeState.ts", ["byExcessInvoice", "pendingExcessInvoices", "pendingPaymentReceipts"], "internalQuery"],
+  ["convex/securityChargeState.ts", ["claimExcessInvoice", "claimExcessInvoiceEmail", "finishExcessInvoiceEmail", "finishExcessInvoiceReceipt", "markExcessInvoicePaid", "recordExcessInvoice"], "internalMutation"],
+  ["convex/securityCharges.ts", ["createExcessInvoice", "reconcileExcessInvoicePayment"], "internalAction"],
+  ["convex/bookings.ts", ["depositRefundSettledContext", "unpaidCheckoutCancellationReceipt"], "internalQuery"],
+  ["convex/bookings.ts", ["finalizeDepositHoldReturn", "recordDepositHoldReturnReceipt"], "internalMutation"],
+  ["convex/invoice.ts", ["depositRefundSettledEmail"], "internalAction"],
+  ["convex/filmFund.ts", ["notificationConsent"], "internalQuery"],
+  ["convex/accountCredits.ts", ["rentalItemCreditsForBooking"], "internalQuery"],
+  ["convex/bookings.ts", ["adminRetryPaidDiditConfirmation"], "fencedMutation"],
+  ["convex/accountClaims.ts", ["backfillConfirmedRentalContact"], "internalMutation"],
+  ["convex/accountCodeClaims.ts", ["fallbackGmailDeliveryToResend"], "internalMutation"],
+  ["convex/activeExchangeCheckoutState.ts", ["receiptStatus"], "internalQuery"],
+  ["convex/adminGafferDirectory.ts", ["lookup"], "internalQuery"],
+  ["convex/adminGafferScope.ts", ["deliveryAction", "selectedHandoverStatus", "selectedRentalItems"], "internalQuery"],
+  ["convex/bookingStockClaims.ts", ["reopenSafeReview"], "fencedInternalMutation"],
+  ["convex/emailInbox.ts", ["alertResolvedSummaryFailure", "checkResendDeliveryDue", "recordResendProviderLookup"], "internalMutation"],
+  ["convex/emailInbox.ts", ["resendDeliveryCheckContext"], "internalQuery"],
+  ["convex/emailInbox.ts", ["checkResendDelivery"], "internalAction"],
+  ["convex/gmailConnection.ts", ["canSendTransactional"], "internalQuery"],
   ["convex/bookings.ts", ["freezeLegacyDepositRefund", "markDiditSessionCreationUnknown", "recordDiditReconcileFailure", "beginDiditReconcileRead", "markDiditSuccessfulRead", "claimDiditAmbiguousRead"], "internalMutation"],
   ["convex/bookings.ts", ["continueDiditReviewAlertCleanup"], "internalMutation"],
   ["convex/diditSweep.ts", ["deliverFailureAlert", "retryFailureAlerts"], "internalMutation"],
@@ -334,6 +408,8 @@ for (const required of [
 ]) assert(actualSet.has(required), `Inventory missed ${required}`);
 assert(actualSet.has("call src/components/BotBubble.tsx:chat.recordGafferUserMessage"),
   "The signed-in support widget must persist renter questions through the account-authenticated mutation.");
+assert(actualSet.has("call src/components/BotBubble.tsx:rentalExtensions.state") && actualSet.has("call src/components/BotBubble.tsx:rentalRequests.context"),
+  "Storefront rental actions must use the existing renter-owned extension and request queries.");
 assert(!actualSet.has("call src/components/BotBubble.tsx:chat.recordGafferReply"),
   "The browser must not submit Gaffer's account-support response; the server-owned action handles it.");
 const chatSource = fs.readFileSync(path.join(root, "convex/chat.ts"), "utf8");
@@ -360,9 +436,11 @@ const gafferSource = fs.readFileSync(path.join(root, "convex/gaffer.ts"), "utf8"
 assert.match(gafferSource, /export const gafferReply\s*=\s*internalAction\(/,
   "Public callers must not invoke the server-owned Gaffer reply action directly.");
 for (const required of [
+  "export convex/reviews.ts:adminNativeModerationStatus",
   "export convex/reviews.ts:adminPendingNative",
   "export convex/reviews.ts:moderateNative",
   "call src/components/admin/NativeReviewModeration.tsx:bookings.adminAuthorized",
+  "call src/components/admin/NativeReviewModeration.tsx:reviews.adminNativeModerationStatus",
   "call src/components/admin/NativeReviewModeration.tsx:reviews.adminPendingNative",
   "call src/components/admin/NativeReviewModeration.tsx:reviews.moderateNative",
 ]) assert(actualSet.has(required), `Review moderation inventory missed ${required}`);
@@ -421,6 +499,11 @@ const helperChecks = [
   ["convex/lib/rentalCreditReservationIntegrity.ts", "assertRentalCreditReservationIntegrity", "function"],
   ["convex/lib/lateFee.ts", "hasAmbiguousLateRate", "function"],
   ["convex/lib/verificationReuse.ts", "verificationRecordMatchesSource", "function"],
+  ["convex/lib/restrictedIdentityMatch.ts", "restrictedIdentitySourcePending", "async function"],
+  ["convex/lib/paidRentalConfirmation.ts", "queuePaidRentalConfirmation", "async function"],
+  ["convex/lib/accountSessionRevocation.ts", "revokeAccountSession", "async function"],
+  ["convex/lib/gafferBookingGuidance.ts", "rentalRefundStatusRecovery", "function"],
+  ["convex/activeExchangeInvoice.ts", "activeExchangeEmailRecipient", "async function"],
   ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentGeneration", "function"],
   ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentStage", "function"],
   ["convex/lib/rmv2SyncQueue.ts", "isRmv2SyncProgressNotice", "function"],
@@ -432,6 +515,7 @@ const helperChecks = [
   ["convex/adminPushDelivery.ts", "rmv2SyncPushTag", "function"],
   ...["weekendCapAfterSaving", "weekendCapAfterSwap", "weekendCapAtCheckout", "weekendCapRemainingPence"].map(name => ["convex/lib/weekendBenefitLedger.ts", name, "function"]),
   ["convex/lib/shared_stock_sync.ts", "hasFreshSharedStock", "async function"],
+  ["convex/lib/sharedStockQuarantine.ts", "pickupStockNeedsReview", "async function"],
 ];
 for (const [filename, name, kind] of helperChecks) {
   const helperSource = fs.readFileSync(path.join(root, filename), "utf8");
@@ -448,6 +532,9 @@ assert.match(fs.readFileSync(path.join(root, "convex/lib/rmv2SyncQueue.ts"), "ut
 assert.match(fs.readFileSync(path.join(root, "convex/lib/rentalInventory.ts"), "utf8"), /export class RentalCapacityConflictError extends RentalInventoryUnavailableError/,
   "Capacity conflict is a server-side error class, not an exposed Convex endpoint.");
 const waiverSource = fs.readFileSync(path.join(root, "convex/lib/strictDepositWaiver.ts"), "utf8");
+assert.match(fs.readFileSync(path.join(root, "convex/lib/rentalContextEmail.ts"), "utf8"), /export type RefundNoticeFence\s*=/);
+assert.match(fs.readFileSync(path.join(root, "convex/rentalOperations.ts"), "utf8"), /export const refundEmailStatusCurrent\s*=\s*internalQuery\(/,
+  "Refund notice status checks remain server-only.");
 assert.match(waiverSource, /export \{ checkoutCreditFullyCoversDue \}/,
   "The clean-rental predicate remains available to waiver code through its reviewed helper re-export.");
 const mailerSource = fs.readFileSync(path.join(root, "convex/lib/mailer.ts"), "utf8");
@@ -466,6 +553,13 @@ for (const required of [
   "export convex/emailInbox.ts:finishRentalContextEmail",
 ]) assert(actualSet.has(required), `Return/email access inventory missed ${required}`);
 const creditSource = fs.readFileSync(path.join(root, "convex/lib/checkoutCredit.ts"), "utf8");
+const reviewAvatarSource = fs.readFileSync(path.join(root, "convex/lib/reviewAvatar.ts"), "utf8");
+assert.match(reviewAvatarSource, /export async function uploadedReviewAvatar\(/,
+  "Eligible review photos are resolved by an internal helper, not a callable Convex endpoint.");
+assert.match(reviewAvatarSource, /export function consentedReviewAvatar\(/,
+  "Exact photo consent is resolved by an internal helper, not a callable Convex endpoint.");
+assert.match(fs.readFileSync(path.join(root, "convex/lib/chatCaseArchive.ts"), "utf8"), /export async function chatCaseArchiveStatus\(/,
+  "The case archive ownership lookup stays an internal helper, not a callable Convex endpoint.");
 for (const helper of ["checkoutCreditSpentPence", "checkoutMembershipCreditSpentPence"]) {
   assert.match(creditSource, new RegExp(`export function ${helper}\\(`),
     `${helper} remains a pure internal helper rather than a callable Convex endpoint.`);

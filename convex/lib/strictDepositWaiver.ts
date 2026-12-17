@@ -26,7 +26,7 @@ export async function strictDepositWaiverReason(
       replacementValuePence <= 0 || replacementValuePence >= 400000) return undefined;
   if (!await accountVerificationReady(ctx, account, agreementName, billingAddress, starts)) return undefined;
 
-  const progress = await loyaltyProgress(ctx, account);
+  const progress = await loyaltyProgress(ctx, account, { requireCheckoutReceipt: true });
   if (progress.hasCleanCompletedRental !== true) return undefined;
   // The membership route needs one clean settled return. Encore III remains
   // the separate review-earned route; manual assignments never waive security.

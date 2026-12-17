@@ -36,6 +36,16 @@ const ctx = {
   await checkout.expireCheckoutAtPickup.handler(ctx, { bookingId: 'booking', sessionId: 'session', attempt: 0 });
   assert(trace.includes('expire')); assert(mutations.some(row => row[0] === 'bookings.recordPaidCheckoutReceipt'));
   assert(!mutations.some(row => row[0] === 'bookings.expireUnpaidPending'), 'A racing payment is recorded, never expired locally');
+  mutations.length = 0;
+  const additionCalls=[];
+  provider = { ...provider, metadata:{bookingId:'booking',pendingAdditionId:'addition-fixture'} };
+  await checkout.expireCheckoutAtPickup.handler({...ctx,runAction:async(ref,args)=>{
+    additionCalls.push([ref,args]);
+    return {closed:false,status:'needs_review'};
+  }}, { bookingId: 'booking', sessionId: 'session', attempt: 0 });
+  assert.deepEqual(additionCalls,[['rentalAdditions.finalizePaid',{id:'addition-fixture',sessionId:'session'}]]);
+  assert.equal(mutations.length,0,'The paid replacement is left intact while its addition needs review');
+  provider = { ...provider, metadata:{bookingId:'booking'} };
   race = false; trace.length = 0; mutations.length = 0; provider = { ...provider, status: 'complete' };
   await checkout.expireCheckoutAtPickup.handler(ctx, { bookingId: 'booking', sessionId: 'session', attempt: 0 });
   assert.deepEqual(trace, ['retrieve']); assert.equal(mutations.length, 0, 'Processing payments are left intact');

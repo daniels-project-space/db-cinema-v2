@@ -30,6 +30,12 @@ const booking = put("bookings", {
   const caseRow = put("rental_damage_cases", { bookingId: booking._id, status: "open" });
   booking.verificationProvider = "didit"; booking.idVerifyStatus = "verified";
   assert.equal((await inspect.handler({ db }, args)).caseHistory, "open");
+  assert.equal((await inspect.handler({ db }, args)).diditStatus, "needs_review");
+  booking.idVerificationSource = "didit";
+  booking.idVerifiedAt = Date.UTC(2020, 0, 1);
+  booking.verificationChecks = { identity: "approved", selfie: "approved", address: "pending" };
+  assert.equal((await inspect.handler({ db }, args)).diditStatus, "needs_review");
+  booking.verificationChecks.address = "approved";
   assert.equal((await inspect.handler({ db }, args)).diditStatus, "verified_recorded");
   booking.diditProviderPendingRevision = 2;
   assert.equal((await inspect.handler({ db }, args)).diditStatus, "needs_review");

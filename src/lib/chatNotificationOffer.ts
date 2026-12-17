@@ -1,7 +1,18 @@
 export type ChatNotificationOfferStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export function chatNotificationSetupUrl(bookingId: string | null) {
-  return bookingId ? `/account?rental=${encodeURIComponent(bookingId)}#chat` : "/account?conversation=general#chat";
+  return bookingId ? `/account?rental=${encodeURIComponent(bookingId)}&chatAlerts=setup#chat` : "/account?conversation=general&chatAlerts=setup#chat";
+}
+
+export function chatNotificationSetupTarget(url: URL) {
+  const { searchParams } = url;
+  if (url.pathname !== "/account" || url.hash !== "#chat" ||
+      searchParams.getAll("chatAlerts").length !== 1 || searchParams.get("chatAlerts") !== "setup") return null;
+  const rentals = searchParams.getAll("rental");
+  const conversations = searchParams.getAll("conversation");
+  if (!rentals.length && conversations.length === 1 && conversations[0] === "general") return "general";
+  if (!conversations.length && rentals.length === 1 && rentals[0] !== "general" && /^[a-zA-Z0-9_-]{1,128}$/.test(rentals[0])) return rentals[0];
+  return null;
 }
 
 export function latestAnsweredQuestionReplyId(messages: readonly { _id: unknown; sender: string; text?: string | null }[]) {
@@ -52,6 +63,9 @@ export function dismissChatNotificationOffer(accountId: string, storage?: ChatNo
   try {
     resolveStorage(storage)?.setItem(chatNotificationOfferKey(accountId), "dismissed");
   } catch {}
+  if (storage === undefined && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("dbc:chat-notification-offer-dismissed", { detail: accountId }));
+  }
 }
 
 export function clearChatNotificationOfferDismissal(accountId: string, storage?: ChatNotificationOfferStorage | null) {

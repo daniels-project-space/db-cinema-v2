@@ -1,4 +1,4 @@
-const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path'),{spawn}=require('node:child_process'),esbuild=require('esbuild');
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path'),{spawn}=require('node:child_process'),{createHash}=require('node:crypto'),esbuild=require('esbuild');
 const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient'))+';return connect;')(require);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -41,7 +41,7 @@ const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('
        previousRequest.current={key:requestKey,requests};
        return Object.fromEntries(entries.map(([key,{query,args}])=>{
          window.queries.push([String(query),args]);
-         return[key,query==='checkoutRecovery.mine'?(accountLookupFails?expiredAccountLookup:state):(guestLookupFails?failedGuestLookup:null)];
+         return[key,query==='checkoutRecovery.mine'?(accountLookupFails?expiredAccountLookup:state):(guestLookupFails?failedGuestLookup:state??null)];
        }));
      }
      export const useAction=()=>async()=>({});export const useConvex=()=>({query:async()=>[]});
@@ -54,11 +54,14 @@ const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('
    `export const dayMs=v=>Date.parse(v+'T00:00:00Z');export const rentalDayMs=v=>Date.parse(String(v).slice(0,10)+'T00:00:00Z');export const daysInclusive=(a,b)=>Math.round((dayMs(b)-dayMs(a))/86400000)+1;`}));
  }}]});
  const guestPosts=[];
+ let rejectGuestVersion=false;
  const server=http.createServer(async(req,res)=>{
   if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text)}
   if(req.url==='/api/checkout-recovery/guest'&&req.method==='POST'){
    let body='';for await(const chunk of req)body+=chunk;
-   guestPosts.push(JSON.parse(body));return res.end('{}');
+   guestPosts.push(JSON.parse(body));
+   if(rejectGuestVersion){rejectGuestVersion=false;res.statusCode=409;}
+   return res.end('{}');
   }
   res.setHeader('content-type','text/html');res.end('<div id="root"></div><script src="/bundle.js"></script>');
  });
@@ -143,8 +146,49 @@ const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('
   for(let attempt=0;attempt<100&&!guestPosts.length;attempt++)await wait(50);
   assert.equal(guestPosts[0]?.email,'guest@example.invalid');
   assert.equal(guestPosts[0]?.emailFollowupConsent,true,'Only explicit guest opt-in posts consent');
+  assert.equal(guestPosts[0]?.operation,'enable');
+  assert.equal(guestPosts[0]?.consentVersion,'none');
+  for(let attempt=0;attempt<100&&!await browser.evaluate(`document.querySelector('[role="status"]')?.textContent.includes('Reminder request received')`);attempt++)await wait(50);
+  assert.match(await browser.evaluate(`document.querySelector('[role="status"]')?.textContent||''`),/Reminder request received/,"Generic HTTP acknowledgement makes no delivery claim");
+  assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(guestCheckbox)}).checked`),false,"Only the authoritative state enables the checkbox");
   assert.equal(await browser.evaluate(`window.stableRecoveryRerenders.includes('checkoutRecovery.mineGuest')`),true,'Typing a guest email and changing consent retain the same lookup');
   assert.deepEqual(await browser.evaluate('window.unstableRecoveryRequests'),[],'Guest form state and skipped account subscriptions must reuse the same request objects');
+  const guestBasketFingerprint=lines=>createHash('sha256').update(JSON.stringify(lines.map(line=>[line.listingId,line.start,line.end,line.pickupTime??null,line.returnTime??null,line.qty,line.offerType??null]))).digest('hex');
+  const observed={state:'pending_confirmation',consentVersion:'guest-consent-1',basketVersion:'guest-basket-1',basketFingerprint:guestBasketFingerprint(guestPosts[0].lines)};
+  await browser.evaluate(`window.setRecovery(${JSON.stringify(observed)})`);
+  await wait(100);
+  assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(guestCheckbox)}).checked`),true);
+  assert.match(await browser.evaluate(`document.querySelector('[role="status"]')?.textContent||''`),/check your email to confirm/i,"Only an authoritative pending confirmation gets the email prompt");
+  assert.equal(await browser.evaluate(`!!document.querySelector('input[type="email"]')`),false,"Pending browser status never needs the mailbox");
+  await browser.evaluate(`window.cart.updateDates(window.cart.items[0].key,'2030-11-06','2030-11-08',300,'10:00','12:00')`);
+  for(let attempt=0;attempt<100&&guestPosts.length<2;attempt++)await wait(50);
+  assert.equal(guestPosts[1]?.operation,'refresh');
+  assert.equal(guestPosts[1]?.email,'',"Automatic saves carry no editable recipient");
+  assert.equal(guestPosts[1]?.consentVersion,'guest-consent-1');
+  assert.equal(guestPosts[1]?.basketVersion,'guest-basket-1');
+  const afterSave={...observed,basketVersion:'guest-basket-2',basketFingerprint:guestBasketFingerprint(guestPosts[1].lines)};
+  await browser.evaluate(`window.setRecovery(${JSON.stringify(afterSave)})`);
+  await wait(100);
+  await browser.evaluate(`window.cart.updateDates(window.cart.items[0].key,'2030-11-06','2030-11-08',300,'11:00','12:00')`);
+  await browser.evaluate(`window.setRecovery({state:'stopped',consentVersion:'guest-stop-1',basketVersion:'none'})`);
+  await wait(650);
+  assert.equal(guestPosts.length,2,'A remote stop cancels this tab’s queued automatic refresh');
+  assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(guestCheckbox)}).checked`),false);
+  await browser.evaluate(`(()=>{const input=document.querySelector('input[type="email"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'guest@example.invalid');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  rejectGuestVersion=true;
+  await browser.evaluate(`document.querySelector(${JSON.stringify(guestCheckbox)}).click()`);
+  for(let attempt=0;attempt<100&&guestPosts.length<3;attempt++)await wait(50);
+  assert.equal(guestPosts[2]?.operation,'enable');
+  assert.equal(guestPosts[2]?.consentVersion,'guest-stop-1');
+  for(let attempt=0;attempt<100&&!await browser.evaluate(`document.querySelector('[role="alert"]')?.textContent.includes('Please select the option again')`);attempt++)await wait(50);
+  assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(guestCheckbox)}).checked`),false,"Revision conflict does not show guest consent as enabled");
+  assert.match(await browser.evaluate(`document.querySelector('[role="alert"]')?.textContent||''`),/settings changed.*select the option again/i,"Revision conflict tells the guest what to do next");
+  await browser.evaluate(`window.setRecovery({state:'stopped',consentVersion:'guest-stop-2',basketVersion:'none'})`);
+  await wait(100);
+  await browser.evaluate(`document.querySelector(${JSON.stringify(guestCheckbox)}).click()`);
+  for(let attempt=0;attempt<100&&guestPosts.length<4;attempt++)await wait(50);
+  assert.equal(guestPosts[3]?.operation,'enable');
+  assert.equal(guestPosts[3]?.consentVersion,'guest-stop-2','Explicit retry observes the newer revocation');
   console.log('PASS isolated real CartProvider and consent checkbox: loading, completed-cycle opt-in version, stale error and rapid opt-out.');
   console.log('PASS optional guest and expired account recovery failures preserve checkout, signed-in hydration skips guest lookup, and guest reminders remain explicit opt-in.');
  }finally{if(browser)browser.close();const closed=new Promise(resolve=>server.close(resolve));server.closeAllConnections();if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();await Promise.all([closed,chromeClosed]);await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100})}

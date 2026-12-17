@@ -7,9 +7,10 @@ import { queueOwnerNotification } from "./lib/adminPush";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession, assertCustomerReadSession } from "./adminAccountSessionV2";
 import { paginationOptsValidator } from "convex/server";
+import { verificationNoticeBlocked } from "../shared/verificationProgress";
 
 const stages = ["pending_verification", "confirmed", "active"] as const;
-const currentPaid = (booking: any) => ["pending_verification", "confirmed", "active"].includes(booking?.status) &&
+const currentPaid = (booking: any) => ["pending_verification", "confirmed", "active"].includes(booking?.status) && !verificationNoticeBlocked(booking) &&
   ((Number.isSafeInteger(booking.checkoutPaidAt) && booking.checkoutPaidAt > 0) || (Number.isSafeInteger(booking.paidConfirmedAt) && booking.paidConfirmedAt > 0));
 
 async function updateCaseMatchAlert(ctx: any, bookingId: any, linkId: any, active: boolean, accountId?: any, knownRenter = false) {
@@ -31,7 +32,7 @@ async function updateCaseMatchAlert(ctx: any, bookingId: any, linkId: any, activ
   }
   const generation = (state?.generation ?? 0) + 1;
   const eventKey = `case-identity-match:v3:${bookingId}:${linkId}:${generation}`;
-  await queueOwnerNotification(ctx, { eventKey, kind: "identity_match", ...(accountId ? { accountId } : {}), bookingId, title, body: knownRenter ? "This account has a previous or open rental case. Open the account to review it. No automatic block was applied." : "An approved identity matches a renter with a previous or open rental case. Open the renter’s account to compare the case. No automatic block was applied." });
+  await queueOwnerNotification(ctx, { eventKey, kind: "identity_match", ...(accountId ? { accountId } : {}), bookingId, title, body: knownRenter ? "This account has a previous or open rental case. Open the linked rental and review the customer’s case history. No booking is blocked automatically." : "An approved identity may match a renter with a previous or open rental case. Open the linked rental and compare the customer’s case history. No booking is blocked automatically." });
   if (state) await ctx.db.patch(state._id, { active: true, generation, eventKey, updatedAt: Date.now() });
   else await ctx.db.insert("rental_case_identity_match_states", { bookingId, linkId, active: true, generation, eventKey, updatedAt: Date.now() });
 }

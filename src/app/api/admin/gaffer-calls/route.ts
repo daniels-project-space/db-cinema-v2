@@ -72,6 +72,19 @@ function providerText(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
 
+function preferredConversation(previous: ElConversation, next: ElConversation) {
+  const previousComplete = previous.status === "done";
+  const nextComplete = next.status === "done";
+  if (previousComplete !== nextComplete) return nextComplete ? next : previous;
+
+  const previousCount = Number.isSafeInteger(previous.message_count) ? previous.message_count : 0;
+  const nextCount = Number.isSafeInteger(next.message_count) ? next.message_count : 0;
+  if (previousCount !== nextCount) return nextCount > previousCount ? next : previous;
+
+  // Rows at the same transcript stage can differ while the analysis is being published.
+  return !providerText(previous.transcript_summary) && providerText(next.transcript_summary) ? next : previous;
+}
+
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({} as any));
 
@@ -193,7 +206,8 @@ export async function POST(req: NextRequest) {
           truncated = true;
           continue;
         }
-        all.set(conversation.conversation_id, conversation);
+        const previous = all.get(conversation.conversation_id);
+        all.set(conversation.conversation_id, previous ? preferredConversation(previous, conversation) : conversation);
       }
       if (!d.has_more) break;
       if (typeof d.next_cursor !== "string" || !d.next_cursor || d.next_cursor === cursor || page === MAX_PAGES - 1) {

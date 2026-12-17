@@ -3,6 +3,7 @@ const { load, db, put, tables } = require('./lib/rentalTestHarness.cjs');
 const sweep = load('convex/diditSweep.ts');
 const bookings = load('convex/bookings.ts');
 const { diditFailureState } = load('convex/lib/diditReconciliationFence.ts');
+const { currentAdminNotification } = load('convex/adminNotifications.ts');
 
 (async () => {
   const tasks = [];
@@ -37,7 +38,28 @@ const { diditFailureState } = load('convex/lib/diditReconciliationFence.ts');
   assert.equal(tasks[0].ref, 'didit.reconcileOpenSessions');
   const generation = tasks.shift().args.generation;
   await sweep.configurationFailure.handler(ctx, { generation });
-  assert.ok((tables.get('admin_notifications') ?? []).some(row => row.title === 'Verification configuration needs attention' && !row.accountId), 'configuration incidents are stored without requiring an account');
+  const configAlert=(tables.get('admin_notifications') ?? []).find(row => row.title === 'Verification configuration needs attention' && !row.accountId);
+  assert(configAlert,'configuration incidents are stored without requiring an account');
+  const originalNow=Date.now;
+  const config={DIDIT_API_KEY:'fixture',DIDIT_WORKFLOW_ID:'fixture',DIDIT_WEBHOOK_SECRET:'fixture',DIDIT_APPLICATION_ID:'fixture',DIDIT_ENVIRONMENT:'sandbox'};
+  const previous=new Map(Object.keys(config).map(key=>[key,process.env[key]]));
+  try {
+    Object.assign(process.env,config,{DIDIT_ENVIRONMENT:'invalid'});
+    assert(await currentAdminNotification(ctx,configAlert),'Invalid configuration still needs staff attention');
+    Date.now=()=>((Math.floor(configAlert.createdAt/86400000)+1)*86400000);
+    if(Date.now()-configAlert.createdAt<86400000)assert(await currentAdminNotification(ctx,configAlert),'The last alert remains briefly visible across midnight');
+    await sweep.configurationFailure.handler(ctx,{generation});
+    const newAlert=tables.get('admin_notifications').find(row=>row.createdAt===Date.now()&&row.eventKey.startsWith('didit-configuration:'));
+    assert(newAlert);
+    assert.equal(await currentAdminNotification(ctx,configAlert),null,'Only the latest daily warning remains');
+    assert(await currentAdminNotification(ctx,newAlert),'An invalid configured environment is not accepted');
+    Object.assign(process.env,config);
+    assert.equal(await currentAdminNotification(ctx,newAlert),null,'Restoring required settings clears configuration-only warnings');
+    assert(await db.get(newAlert._id),'The incident remains in the audit record');
+  } finally {
+    Date.now=originalNow;
+    for (const [key,value] of previous) if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
   const batch = await sweep.batch.handler(ctx, { generation });
   assert.equal(batch.length, 50, 'provider reads stay capped at 50 per sweep');
   assert.deepEqual(batch.slice(0, 30).map(row => row.bookingId), pendingVerification.slice(0, 30).map(row => row._id),

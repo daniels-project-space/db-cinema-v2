@@ -16,6 +16,10 @@ assert.match(rentalConversation, /resolveRentalChatLink\(rawUrl, suppliedLabel, 
   "Renter rental, general support and admin chat use the shared formatted-message renderer");
 assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === "owner"\}/,
   "Only staff-authored messages in the admin role may expose first-party admin navigation");
+assert.match(rentalConversation, /suppressInternalRouteDiagnostics = true/,
+  "All rendered rental chat copy hides internal route diagnostics while structured message metadata remains available to the chat components");
+assert.match(rentalConversation, /suppressActionUrls=\{m\.meta\?\.kind === "paylink" && paymentUrl \? \[paymentUrl\] : (?:checkoutKitCard \? \[checkoutKitCard\] : )?undefined\}/,
+  "A structured paylink message suppresses its exact duplicate URL in the prose while retaining other links");
 
 (async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-chat-message-presentation-"));
@@ -27,7 +31,21 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
     import { resolveRentalChatLink } from './src/lib/chatLinks';
     const oversizedLabel = "Open this very detailed payment button " .repeat(4).trim();
     const message = "**Kit total: £1,240.00**\\nDelivery is £18.50.\\n\\nKit:\\n- Sony FX3 body — £950.00\\n- Sony 24–70mm f/2.8 — £290.00\\n\\nMy email is renter@example.net.\\nContact email: dbcinemarentals@gmail.com.\\n\\n[Open contact form](https://dbcinemarentals.com/contact) or [contact the team](https://www.dbcinemarentals.com/contact/?source=chat)\\n[Continue verification](https://verify.didit.me/session/abc)\\n[Email the team](mailto:dbcinemarentals@gmail.com)\\n[" + oversizedLabel + "](https://checkout.stripe.com/c/pay/cs_test_presentation)\\nCustomer-provided path: /admin\\nCustomer-provided endpoint: /api/chat\\n[Admin route](https://dbcinemarentals.com/admin)\\n[API route](/api/chat)\\n[Other site](https://malicious.example/a-long-path-that-must-wrap-without-widening-the-chat)\\nhttps://malicious.example/a-very-long-raw-path-that-must-wrap-without-widening-the-conversation";
-    const customerMessage = "Can you check this kit?\\n\\n- Sony FX3 — £54\\n- Lens f/2.8\\n\\nhttps://malicious.example/my-rental";
+    const customerMessage = "Can you check this kit?\\n\\nCustomer-provided path: /admin\\n- Sony FX3 — £54\\n- Lens f/2.8\\n\\nhttps://malicious.example/my-rental";
+    const routeDiagnostics = [
+      "Customer-provided path: Link unavailable",
+      "Customer-provided endpoint: Link unavailable",
+      "Admin route - unavailable",
+      "API route: Link unavailable",
+      "Other site · unavailable",
+      "Link unavailable",
+      "- **Customer-provided path:** /admin",
+      "1. " + String.fromCharCode(96) + "Customer-provided endpoint" + String.fromCharCode(96) + ": /api/chat",
+      "> **Admin route** — unavailable",
+      "- [API route](https://dbcinemarentals.com/api/chat)",
+      "- **Other site · unavailable**",
+      "- Link unavailable",
+    ].join(String.fromCharCode(10));
     const staffMessage = "[Open staff workspace](/admin/customers)\\n[Open API endpoint](/api/chat)";
     const numberedMessage = "3. Check the camera\\n5. Return the lens";
     const nestedQuote = [
@@ -35,9 +53,12 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       '   - [Untrusted link](https://malicious.example/pickup)',
       '2. Lens package', '\\t1. Sony 24–70mm — £29', '\\t2. [View lens](/gear/sony-24-70)',
     ].join(String.fromCharCode(10));
-    const destinationMessage = "https://dbcinemarentals.com/gear/sony-fx3\\nhttps://dbcinemarentals.com/cart/quote/example\\nhttps://dbcinemarentals.com/checkout\\nhttps://dbcinemarentals.com/legal/delivery-disclaimer";
+    const destinationMessage = "https://dbcinemarentals.com/gear/sony-fx3\\nhttps://dbcinemarentals.com/legal/delivery-disclaimer";
+    const paymentDedupeMessage = "[Open secure payment](https://checkout.stripe.com/c/pay/cs_test_presentation)\\n[Pay securely](https://checkout.stripe.com/c/pay/cs_test_presentation)\\n[View equipment](/gear/sony-fx3)\\n[Read delivery terms](/legal/delivery-disclaimer)\\nhttps://dbcinemarentals.com/cart/quote/example\\nhttps://dbcinemarentals.com/checkout";
+    const structuredPaymentMessage = "Complete payment with [Open secure payment](https://checkout.stripe.com/c/pay/cs_test_presentation).\\n[View equipment](/gear/sony-fx3)\\n[Read delivery terms](/legal/delivery-disclaimer)";
+    const hostedPaymentMessage = "[Open secure payment](https://checkout.stripe.com/g/pay/cs_test_presentation-second)\\n[Open basket](/cart)\\n[Read delivery terms](/legal/delivery-disclaimer)";
     function RentalMessage({ sender }) {
-      return <article className='sample-card' data-testid={sender + '-message'}><header>{sender === 'admin' ? 'DB Cinema team' : 'Renter'}</header><div className='message-copy'><FormattedChatMessage text={message} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article>;
+      return <article className='sample-card' data-testid={sender + '-message'}><header>{sender === 'admin' ? 'DB Cinema team' : 'Renter'}</header><div className='message-copy'><FormattedChatMessage text={message} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental' suppressInternalRouteDiagnostics/></div></article>;
     }
     function App() {
       return <main className='presentation-fixture'><h1>Chat message presentation</h1><section className='sample-card' data-testid='stream-bracket'><header>Streamed answer</header><Stream text={'Your kit includes [2 cameras] and a lens.'} speed={100}/></section><section className='sample-card' data-testid='gaffer-message'><header>Gaffer</header><ChatBubble role='assistant' text={message}/></section><section className='sample-card' data-testid='gaffer-user-message'><header>Customer</header><ChatBubble role='user' text={customerMessage}/></section><RentalMessage sender='renter'/><RentalMessage sender='admin'/><article className='sample-card' data-testid='destinations'><div className='message-copy'><FormattedChatMessage text={destinationMessage} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='numbered-list'><header>Numbered steps</header><div className='message-copy'><FormattedChatMessage text={numberedMessage} tone='rental'/></div></article><article className='sample-card' data-testid='duplicate-email'><div className='message-copy'><FormattedChatMessage text={'Email dbcinemarentals@gmail.com.\\nFor help, contact dbcinemarentals@gmail.com.'} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='parenthesized-links'><div className='message-copy'><FormattedChatMessage text={'Verify (https://verify.didit.me/session/abc). More details: https://dbcinemarentals.com/gear/lens(test).'} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='admin-staff-route' style={{display:'none'}}><header>DB Cinema team · staff-authored</header><div className='message-copy'><FormattedChatMessage text={staffMessage} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label, {allowAdminNavigation: true})} tone='rental'/></div></article></main>;
@@ -46,13 +67,21 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
     createRoot(document.getElementById('root')).render(<App/>);
     createRoot(document.getElementById('link-probe')).render(<><div data-testid='gaffer-double-slash'><ChatBubble role='assistant' text={'[Open page](https://dbcinemarentals.com//evil.example/path)'}/></div><div data-testid='rental-double-slash'><FormattedChatMessage text={'[Open page](https://dbcinemarentals.com//evil.example/path)'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></>);
     createRoot(document.getElementById('terms-probe')).render(<>
+      <article className='sample-card' data-testid='quote-with-intro'><FormattedChatMessage tone='gaffer' text={'Here is your estimate.\\n**Rental total: £1,240.00**\\nDelivery is £18.50.\\n### Kit\\n- Sony FX3 body — £950.00\\n- Sony 24–70mm f/2.8 — £290.00'}/></article>
       <article className='sample-card' data-testid='delivery-terms-prose'><header>Delivery terms</header><div className='message-copy'><FormattedChatMessage text={'Please read the [delivery terms](/legal/delivery-disclaimer) before accepting.'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></article>
+      <article className='sample-card' data-testid='unsafe-inline-label'><header>Unavailable destination</header><div className='message-copy'><FormattedChatMessage text={'Read the [supplier page](https://malicious.example/private) before continuing.'} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} suppressInternalRouteDiagnostics/></div></article>
       <section className='sample-card' data-testid='gaffer-list-actions'><ChatBubble role='assistant' text={['1. Read the [delivery terms](/legal/delivery-disclaimer) before continuing.', '2. [Continue verification](https://verify.didit.me/session/chat-listed)'].join(String.fromCharCode(10))}/></section>
     </>);
     createRoot(document.getElementById('nested-probe')).render(<>
       <article className='sample-card' data-testid='nested-quote-gaffer'><header>Gaffer widget</header><ChatBubble role='assistant' text={nestedQuote}/></article>
       <article className='sample-card' data-testid='nested-quote-renter'><header>Renter Messages</header><div className='message-copy'><FormattedChatMessage text={nestedQuote} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)}/></div></article>
       <article className='sample-card' data-testid='nested-quote-owner'><header>Admin Messages</header><div className='message-copy'><FormattedChatMessage text={nestedQuote} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label,{allowAdminNavigation:true})}/></div></article>
+      <article data-testid='payment-dedupe-probe' style={{display:'none'}}><FormattedChatMessage text={paymentDedupeMessage} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='gaffer'/></article>
+      <article data-testid='structured-payment-dedupe-probe' style={{display:'none'}}><FormattedChatMessage text={structuredPaymentMessage} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='rental' suppressActionUrls={['https://checkout.stripe.com/c/pay/cs_test_presentation']}/></article>
+      <article className='sample-card' data-testid='hosted-payment-probe'><ChatBubble role='assistant' text={hostedPaymentMessage}/></article>
+      <article className='sample-card' data-testid='public-route-recovery'><header>Renter recovery</header><div className='message-copy'><FormattedChatMessage text={routeDiagnostics} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='rental'/></div></article>
+      <article className='sample-card' data-testid='rejected-link-recovery'><header>Chat link recovery</header><div className='message-copy'><FormattedChatMessage text={'[View the kit](https://malicious.example/kit) or [Check availability](https://malicious.example/availability)'} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)}/></div></article>
+      <article className='sample-card' data-testid='admin-route-diagnostics'><header>Authorized admin diagnostics</header><div className='message-copy'><FormattedChatMessage text={routeDiagnostics} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label,{allowAdminNavigation:true})} tone='rental' suppressInternalRouteDiagnostics={false}/></div></article>
     </>);
   `;
   await esbuild.build({
@@ -99,7 +128,13 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
     client = await connect("about:blank");
     await client.cmd("Page.enable");
     const origin = `http://127.0.0.1:${server.address().port}`;
-    for (const device of [{ name: "mobile-320", width: 320, height: 844, mobile: true }, { name: "mobile-360", width: 360, height: 844, mobile: true }, { name: "desktop-1440", width: 1440, height: 960, mobile: false }]) {
+    for (const device of [
+      { name: "mobile-320", width: 320, height: 844, mobile: true },
+      { name: "mobile-390", width: 390, height: 844, mobile: true },
+      { name: "tablet-768", width: 768, height: 900, mobile: true },
+      { name: "desktop-1280", width: 1280, height: 900, mobile: false },
+      { name: "desktop-1440", width: 1440, height: 960, mobile: false },
+    ]) {
       await client.cmd("Emulation.setDeviceMetricsOverride", { ...device, deviceScaleFactor: 1 });
       await client.cmd("Page.navigate", { url: origin });
       for (let attempt = 0; attempt < 100 && !await client.evaluate("!!document.querySelector('[data-testid=gaffer-message] .msg-left')"); attempt++) await wait(50);
@@ -121,13 +156,15 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       })()`);
       for (const report of nestedReports) {
         assert.deepEqual(report.steps,[
-          {number:1,kind:'UL',details:['Sony FX3 body — £54','View equipment','Untrusted link · unavailable']},
+          {number:1,kind:'UL',details:['Sony FX3 body — £54','View equipment']},
           {number:2,kind:'OL',details:['Sony 24–70mm — £29','View lens']},
         ], `${report.surface} keeps nested prices and actions with their numbered package at ${device.name}`);
+        assert(!report.steps.flatMap(step=>step.details).some(text=>/\b(?:unavailable|link unavailable)\b/i.test(text)), `${report.surface} suppresses rejected-link diagnostics inside nested lists at ${device.name}`);
         assert.deepEqual(report.links.map(link=>link.path),['/gear/sony-fx3','/gear/sony-24-70']);
+        assert(!report.links.some(link=>new URL(link.href, origin).hostname==='malicious.example'), `${report.surface} explains rejected external links without exposing them as clickable actions at ${device.name}`);
         assert(report.links.every(link=>link.height>=44)&&!report.overflow&&report.interLoaded&&report.font.includes('Inter')&&report.title==='DB Cinema message formatting',JSON.stringify(report));
       }
-      if (process.env.DBC_NESTED_CHAT_EVIDENCE && device.width !== 360) {
+      if (process.env.DBC_NESTED_CHAT_EVIDENCE) {
         await client.evaluate(`document.querySelector('[data-testid="nested-quote-gaffer"]').scrollIntoView({block:'start',behavior:'instant'})`);
         const screenshot=await client.cmd('Page.captureScreenshot',{format:'png'});
         fs.writeFileSync(path.join(process.env.DBC_NESTED_CHAT_EVIDENCE,`dbc-18-nested-chat-${device.width}.png`),Buffer.from(screenshot.data,'base64'));
@@ -137,6 +174,26 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       assert.equal(new URL(terms.href, origin).pathname, '/legal/delivery-disclaimer', `Delivery terms open the full policy at ${device.name}`);
       assert.equal(terms.display, 'inline', `Embedded terms do not interrupt the sentence with a button at ${device.name}`);
       assert(terms.decoration.includes('underline') && !terms.overflow, `Terms are visibly linked without overflow at ${device.name}`);
+      const unsafeInline = await client.evaluate(`(()=>{const box=document.querySelector('[data-testid="unsafe-inline-label"]'),copy=box.querySelector('.message-copy');return {text:copy.innerText,links:copy.querySelectorAll('a').length,scroll:copy.scrollWidth,client:copy.clientWidth}})()`);
+      assert(unsafeInline.text.includes('supplier page') && !/unavailable|malicious\.example/i.test(unsafeInline.text) && unsafeInline.links === 0 && unsafeInline.scroll <= unsafeInline.client + 1, `Rejected inline links keep their human label without diagnostics or an unsafe action at ${device.name}: ${JSON.stringify(unsafeInline)}`);
+      const routeRecovery = await client.evaluate(`(()=>{const box=document.querySelector('[data-testid="public-route-recovery"]'),copy=box.querySelector('.message-copy'),action=copy.querySelector('a');return {text:copy.innerText,href:action?.getAttribute('href'),label:action?.getAttribute('aria-label'),height:action?.getBoundingClientRect().height,scroll:copy.scrollWidth,client:copy.clientWidth}})()`);
+      assert.match(routeRecovery.text, /I couldn’t open that link\. Tell me what you need here/);
+      assert(!/Customer-provided|Admin route|API route|Other site|Link unavailable/i.test(routeRecovery.text), `Renter recovery hides internal route diagnostics at ${device.name}: ${JSON.stringify(routeRecovery)}`);
+      assert.equal(routeRecovery.href, '/contact');
+      assert.equal(routeRecovery.label, 'Open contact form');
+      assert(routeRecovery.height >= 44 && routeRecovery.scroll <= routeRecovery.client + 1, `Renter recovery action stays usable without overflow at ${device.name}: ${JSON.stringify(routeRecovery)}`);
+      const rejectedLink = await client.evaluate(`(() => {
+        const copy = document.querySelector('[data-testid="rejected-link-recovery"] .message-copy');
+        return { recovery: !!copy.querySelector('[data-testid="chat-link-recovery"]'), hrefs: [...copy.querySelectorAll('a')].map(link => link.getAttribute('href')) };
+      })()`);
+      assert.deepEqual(rejectedLink, { recovery: true, hrefs: ['/contact'] }, `Rejected action-only messages offer recovery instead of an empty bubble at ${device.name}`);
+      const adminDiagnostics = await client.evaluate(`document.querySelector('[data-testid="admin-route-diagnostics"] .message-copy').innerText`);
+      assert(adminDiagnostics.includes('Customer-provided path: Link unavailable') && adminDiagnostics.includes('API route: Link unavailable'), `Authorized admin view retains diagnostics for investigation at ${device.name}: ${adminDiagnostics}`);
+      if ([320, 390, 1280].includes(device.width)) {
+        await client.evaluate(`document.querySelector('[data-testid="public-route-recovery"]').scrollIntoView({block:'center',behavior:'instant'})`);
+        const recoveryScreenshot = await client.cmd('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(`/tmp/dbc-chat-route-recovery-${device.width}.png`, Buffer.from(recoveryScreenshot.data, 'base64'));
+      }
       const gafferList = await client.evaluate(`(()=>{
         const links=[...document.querySelectorAll('[data-testid="gaffer-list-actions"] ol li a')];
         return links.map(link=>({label:link.innerText,display:getComputedStyle(link).display,height:link.getBoundingClientRect().height}));
@@ -158,18 +215,50 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       const partialAnswers = await client.evaluate(`['Your kit includes [2 cameras] and a', 'Open [verification](https://verify.didit.me/sess', 'Open [verification](https://verify.didit.me/session)', 'Your kit includes [2 cam'].map(window.testTrimPartialLink)`);
       assert.deepEqual(partialAnswers, ['Your kit includes [2 cameras] and a', 'Open ', 'Open [verification](https://verify.didit.me/session)', 'Your kit includes '], `Plain bracketed text keeps streaming while incomplete links stay hidden at ${device.name}`);
       const destinationActions = await client.evaluate(`Array.from(document.querySelectorAll('[data-testid="destinations"] a'), link => ({ label: link.innerText.trim(), href: new URL(link.href).pathname }))`);
+      const actionGlyphs = await client.evaluate(`[...document.querySelectorAll('[data-testid="destinations"] a [data-chat-action-glyph], [data-testid="gaffer-message"] a [data-chat-action-glyph]')].map(glyph => glyph.dataset.chatActionGlyph)`);
+      assert.deepEqual(actionGlyphs, ["message", "verify", "payment", "gear", "terms"], `${device.name} distinguishes gear, delivery terms, contact, verification and payment actions`);
       assert.deepEqual(destinationActions, [
         {label: 'View equipment', href: '/gear/sony-fx3'},
-        {label: 'View your quoted basket', href: '/cart/quote/example'},
-        {label: 'Continue checkout', href: '/checkout'},
         {label: 'Read delivery terms', href: '/legal/delivery-disclaimer'},
-      ], `Bare chat links explain their destinations at ${device.name}`);
+      ], `Distinct equipment and delivery-terms actions remain visible without repeating the payment action at ${device.name}`);
+      const dedupedPaymentActions = await client.evaluate(`Array.from(document.querySelectorAll('[data-testid="payment-dedupe-probe"] a'), link => ({label:link.innerText.trim(), href:new URL(link.href).pathname}))`);
+      assert.deepEqual(dedupedPaymentActions, [
+        {label: 'Open secure payment', href: '/c/pay/cs_test_presentation'},
+        {label: 'View equipment', href: '/gear/sony-fx3'},
+        {label: 'Read delivery terms', href: '/legal/delivery-disclaimer'},
+      ], `A payment action is rendered only once when the same payment URL is repeated, while distinct actions remain available at ${device.name}`);
+      const structuredPaymentActions = await client.evaluate(`Array.from(document.querySelectorAll('[data-testid="structured-payment-dedupe-probe"] a'), link => ({label:link.innerText.trim(), href:new URL(link.href).pathname}))`);
+      assert.deepEqual(structuredPaymentActions, [
+        {label: 'View equipment', href: '/gear/sony-fx3'},
+        {label: 'Read delivery terms', href: '/legal/delivery-disclaimer'},
+      ], `A structured payment button owns its duplicate link; equipment and terms remain separately actionable at ${device.name}`);
+      const hostedPayment = await client.evaluate(`[...document.querySelectorAll('[data-testid="hosted-payment-probe"] a')].map(link => ({
+        path: new URL(link.href).pathname, background: getComputedStyle(link).backgroundImage,
+      }))`);
+      assert.deepEqual(hostedPayment.map(link => link.path), ['/g/pay/cs_test_presentation-second', '/legal/delivery-disclaimer'],
+        `Hosted Stripe payment hides duplicate checkout actions and keeps delivery terms at ${device.name}`);
+      assert.notEqual(hostedPayment[0].background, hostedPayment[1].background, 'Hosted Stripe payment gets the primary button treatment');
+      if (device.width === 320 || device.width === 1280) {
+        await client.evaluate(`document.querySelector('[data-testid="hosted-payment-probe"]').scrollIntoView({block:'center',behavior:'instant'})`);
+        const hostedScreenshot = await client.cmd('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(`/tmp/dbc-chat-hosted-payment-${device.width}.png`, Buffer.from(hostedScreenshot.data, 'base64'));
+      }
+      if (device.width === 320 || device.width === 390) {
+        await client.evaluate(`document.querySelector('[data-testid="destinations"]').scrollIntoView({block:'start',behavior:'instant'})`);
+        const paymentActionsScreenshot = await client.cmd('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(`/tmp/dbc-chat-payment-action-dedupe-${device.width}.png`, Buffer.from(paymentActionsScreenshot.data, 'base64'));
+      }
       const layout = await client.evaluate(`(()=>{
         const boxes=[...document.querySelectorAll('[data-testid$="-message"]')];
         const results=boxes.map(box=>{const copy=box.querySelector('.message-copy,.msg-left>div:last-child>div:last-child,.msg-right>div');const rect=copy?.getBoundingClientRect();const links=[...(copy?.querySelectorAll('a')??[])].map(a=>{const raw=a.getAttribute('href');const url=new URL(raw,location.origin);return{href:raw,host:url.hostname,path:url.pathname,text:a.textContent.trim(),ariaLabel:a.getAttribute('aria-label'),target:a.target,rel:a.rel,rect:a.getBoundingClientRect().toJSON(),display:getComputedStyle(a).display}});return{surface:box.dataset.testid,copyWidth:rect?.width,copyRight:rect?.right,copyScroll:copy?.scrollWidth,copyClient:copy?.clientWidth,anchors:links,lists:copy?.querySelectorAll('ul').length,listItems:[...(copy?.querySelectorAll('li')??[])].map(item=>item.innerText.trim()),paragraphs:copy?.querySelectorAll('p')?.length,text:copy?.innerText??''}});
         return{viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,surfaces:results};
       })()`);
       if (process.env.DBC_CHAT_LAYOUT_DEBUG === "1") console.log(JSON.stringify(layout, null, 2));
+      const gafferBody = layout.surfaces.find(surface => surface.surface === "gaffer-message")?.text ?? "";
+      assert(!/Customer-provided (?:path|endpoint)|\bAdmin route\b|\bAPI route\b/i.test(gafferBody),
+        `Gaffer never exposes internal route diagnostics in renter-facing chat at ${device.name}: ${gafferBody}`);
+      assert(!/\bLink unavailable\b|\bOther site\s*·\s*unavailable\b/i.test(gafferBody),
+        `Blocked links leave no debug-like placeholder in Gaffer's message at ${device.name}: ${gafferBody}`);
       const contrast = await client.evaluate(`(()=>{const action=document.querySelector('[data-testid="gaffer-message"] a[href="https://verify.didit.me/session/abc"]');const style=getComputedStyle(action),colors=[...style.backgroundImage.matchAll(/rgb\\((\\d+),\\s*(\\d+),\\s*(\\d+)\\)/g)].map(match=>match.slice(1).map(Number));const fg=style.color.match(/\\d+/g).slice(0,3).map(Number);const lum=rgb=>rgb.map(value=>{value/=255;return value<=.04045?value/12.92:((value+.055)/1.055)**2.4}).reduce((sum,value,index)=>sum+value*[.2126,.7152,.0722][index],0);return {colors,ratios:colors.map(background=>{const a=lum(background),b=lum(fg);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)})}})()`);
       assert(contrast.ratios.length >= 2 && contrast.ratios.every(ratio => ratio >= 4.5), `The verification action text meets 4.5:1 contrast across both gradient stops at ${device.name}: ${JSON.stringify(contrast)}`);
       assert(layout.documentWidth <= device.width + 1, `The whole page has no horizontal overflow at ${device.name}: ${JSON.stringify(layout)}`);
@@ -179,6 +268,7 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
         if (surface.surface === "gaffer-user-message") {
           assert.equal(surface.anchors.length, 0, `Customer-supplied links stay plain text in Gaffer's widget at ${device.name}`);
           assert.equal(surface.lists, 1, `Customer messages use semantic lists in Gaffer's widget at ${device.name}`);
+          assert(surface.text.includes("Customer-provided path: /admin"), `Customer-authored route text stays intact in Gaffer's widget at ${device.name}`);
           assert.deepEqual(surface.listItems, ["Sony FX3 — £54", "Lens f/2.8"], `Customer list formatting preserves item text at ${device.name}`);
           assert(surface.text.includes("https://malicious.example/my-rental"), `Customer-supplied URLs stay readable but non-clickable at ${device.name}`);
           continue;
@@ -201,18 +291,57 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
         assert(!surface.anchors.some((anchor) => /malicious\.example/.test(anchor.href)), `${surface.surface} never activates an unapproved external URL at ${device.name}`);
         assert(!surface.anchors.some((anchor) => anchor.path.startsWith("/admin") || anchor.path.startsWith("/api")), `${surface.surface} never turns customer-supplied private routes into active links at ${device.name}`);
         assert(!surface.text.includes("/admin") && !surface.text.includes("/api"), `${surface.surface} does not display blocked private routes as misleading raw paths at ${device.name}`);
-        assert(surface.text.includes("Other site · unavailable") && surface.text.includes("Link unavailable"), `${surface.surface} labels blocked external links and hides raw unapproved URL text at ${device.name}`);
+        assert(!/\bLink unavailable\b|\bOther site\s*·\s*unavailable\b/i.test(surface.text), `${surface.surface} never exposes link-validation diagnostics in chat copy at ${device.name}`);
         assert(!surface.text.includes("malicious.example"), `${surface.surface} does not expose raw unapproved hosts at ${device.name}`);
         assert(surface.text.includes("renter@example.net"), `${surface.surface} preserves ordinary email addresses as readable text at ${device.name}`);
         assert.equal(surface.lists, 1, `${surface.surface} uses semantic gear lists at ${device.name}`);
-        assert.deepEqual(surface.listItems, ["Sony FX3 body — £950.00", "Sony 24–70mm f/2.8 — £290.00"], `${surface.surface} preserves lens aperture text and prices without inserting a false action link at ${device.name}`);
+        assert.deepEqual(surface.listItems.map(item => item.replace(/\s+/g, " ")), ["Sony FX3 body — £950.00", "Sony 24–70mm f/2.8 — £290.00"], `${surface.surface} preserves lens aperture text and prices without inserting a false action link at ${device.name}`);
         assert(!surface.anchors.some((anchor) => anchor.path === "/2.8"), `${surface.surface} never treats the lens aperture slash as a link at ${device.name}`);
         assert(surface.text.includes("£1,240.00") && surface.text.includes("£18.50") && surface.text.includes("£950.00") && surface.text.includes("£290.00"), `${surface.surface} preserves exact item and delivery prices at ${device.name}`);
         if (device.mobile) assert(surface.anchors.filter((anchor) => anchor.display === "inline-flex").every((anchor) => anchor.rect.height >= 44), `${surface.surface} link actions retain a 44px touch target at ${device.name}`);
       }
+      const quoteFormat = await client.evaluate(`(() => {
+        const quote = document.querySelector('[data-testid="gaffer-message"] [data-testid="chat-quote-summary"]');
+        const box = quote?.getBoundingClientRect();
+        return { total: quote?.querySelector('strong')?.textContent,
+          delivery: quote?.querySelector('p:nth-child(2) strong')?.textContent,
+          fits: box && box.left >= 0 && box.right <= innerWidth && quote.scrollWidth <= quote.clientWidth + 1,
+          renterSummary: !!document.querySelector('[data-testid="renter-message"] [data-testid="chat-quote-summary"]'),
+          ordinaryUserSummary: !!document.querySelector('[data-testid="gaffer-user-message"] [data-testid="chat-quote-summary"]') };
+      })()`);
+      assert.deepEqual(quoteFormat, { total: "£1,240.00", delivery: "£18.50.", fits: true, renterSummary: false, ordinaryUserSummary: false }, `${device.name} uses a contained quote summary only for the formatted Gaffer answer`);
+      const introducedQuote = await client.evaluate(`(() => {
+        const card = document.querySelector('[data-testid="quote-with-intro"]');
+        const quote = card.querySelector('[data-testid="chat-quote-summary"]');
+        return { intro: card.querySelector('p')?.textContent,
+          amounts: [...quote.querySelectorAll('strong')].map(amount => amount.textContent),
+          heading: card.querySelector('h5')?.textContent,
+          prices: [...card.querySelectorAll('li strong')].map(amount => amount.textContent.trim()),
+          fits: card.scrollWidth <= card.clientWidth + 1 };
+      })()`);
+      assert.deepEqual(introducedQuote, { intro: "Here is your estimate.", amounts: ["£1,240.00", "£18.50."], heading: "Kit", prices: ["— £950.00", "— £290.00"], fits: true }, `${device.name} preserves quote layout after a short introduction and under a Kit heading`);
+      const itemAmounts = await client.evaluate(`(() => {
+        const rows = [...document.querySelectorAll('[data-testid="gaffer-message"] .chat-quote-price-row')];
+        return rows.map(row => {
+          const item = row.firstElementChild.getBoundingClientRect();
+          const amount = row.lastElementChild.getBoundingClientRect();
+          return {right:Math.round(amount.right), beside:item.right < amount.left, fits:row.scrollWidth <= row.clientWidth + 1};
+        });
+      })()`);
+      assert.equal(itemAmounts.length, 2);
+      assert(itemAmounts.every(row => row.beside && row.fits && row.right === itemAmounts[0].right), `${device.name} keeps every quote amount in a readable right column`);
+      assert(await client.evaluate(`(() => {
+        const answer = document.querySelector('[data-testid="gaffer-message"]');
+        const card = answer.querySelector('.chat-quote-card');
+        return card?.querySelectorAll('li').length === 2 &&
+          !!card.querySelector('[data-testid="chat-quote-summary"]') && !card.querySelector('a');
+      })()`), `${device.name} groups the total and gear in one card and leaves actions outside`);
+      await client.evaluate(`document.querySelector('[data-testid="quote-with-intro"]').scrollIntoView({block:'start',behavior:'instant'})`);
+      const introducedQuoteScreenshot = await client.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      fs.writeFileSync(`/tmp/dbc-gaffer-introduced-quote-${device.name}.png`, Buffer.from(introducedQuoteScreenshot.data, "base64"));
       const staffLinks = await client.evaluate(`(()=>[...document.querySelectorAll('[data-testid=admin-staff-route] a')].map(a=>({href:a.getAttribute('href'),path:new URL(a.href,location.origin).pathname,text:a.textContent.trim(),ariaLabel:a.getAttribute('aria-label')})))()`);
       const unavailableLabels = await client.evaluate(`(()=>[...document.querySelectorAll('[data-testid="gaffer-message"] span[aria-label]')].filter(span=>span.innerText.includes('unavailable')).map(span=>({visible:span.innerText,label:span.getAttribute('aria-label')})))()`);
-      assert(unavailableLabels.some(item => item.visible === 'Other site · unavailable' && item.label === item.visible), `Unavailable named links retain their context for screen readers at ${device.name}: ${JSON.stringify(unavailableLabels)}`);
+      assert.equal(unavailableLabels.length, 0, `Blocked links do not leave stale unavailable-link placeholders for screen readers at ${device.name}: ${JSON.stringify(unavailableLabels)}`);
       const numberedSteps = await client.evaluate(`(()=>[...document.querySelectorAll('[data-testid=numbered-list] ol li')].map(item=>({value:item.value,text:item.innerText})))()`);
       assert.deepEqual(numberedSteps, [{value:3,text:'Check the camera'},{value:5,text:'Return the lens'}], `Ordered instructions retain their original numbering at ${device.name}`);
       const duplicateEmail = await client.evaluate(`(()=>{const box=document.querySelector('[data-testid=duplicate-email]');const anchor=box.querySelector('a');return {text:box.innerText,links:box.querySelectorAll('a').length,href:anchor?.getAttribute('href'),accessibleName:anchor?.getAttribute('aria-label')||anchor?.innerText}})()`);

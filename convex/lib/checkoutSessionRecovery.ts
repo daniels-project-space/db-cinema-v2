@@ -20,6 +20,7 @@ export async function expireUnpaidCheckoutSession(args:{
   session:any;
   expireStripe:(sessionId:string)=>Promise<any>;
   retrieveStripe:(sessionId:string)=>Promise<any>;
+  canReleaseBooking?:(session:any)=>Promise<boolean>;
   expireBooking:(sessionId:string,sessionStatus:"expired",paymentStatus:"unpaid")=>Promise<boolean>;
 }){
   let current=args.session;
@@ -33,6 +34,8 @@ export async function expireUnpaidCheckoutSession(args:{
   const state=checkoutSessionState(current);
   if(state==="paid")return {state:"paid" as const,session:current,bookingExpired:false};
   if(state!=="expired_unpaid")return {state:"indeterminate" as const,session:current,bookingExpired:false};
+  if(args.canReleaseBooking && !await args.canReleaseBooking(current))
+    return {state:"indeterminate" as const,session:current,bookingExpired:false};
   const bookingExpired=await args.expireBooking(current.id,"expired","unpaid");
   return {state:"expired_unpaid" as const,session:current,bookingExpired};
 }

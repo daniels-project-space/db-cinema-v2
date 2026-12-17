@@ -34,9 +34,9 @@ setMock("@/lib/site", { CONTACT_EMAIL: "info@example.invalid" });
 setMock("@/lib/inboundEmail", parser);
 const route = load("src/app/api/email/inbound/route.ts");
 const gmailConnection = put("gmail_connections", { email: "info@dbcinemarentals.com", syncGeneration: 1, syncLeaseUntil: Date.now() + 600_000 });
-async function deliver(id, recipients, from = thread.email, noAutoReply = false, subject = "Re: Original") {
+async function deliver(id, recipients, from = thread.email, noAutoReply = false, subject = "Re: Original", text = "Please help") {
   await db.patch(gmailConnection._id, { syncPendingMessageIds: [id] });
-  const body = JSON.stringify({ source: "gmail", gmailLease: { generation: 1, historical: false }, message: { providerId: `gmail:${id}`, from, to: "info@example.invalid", recipients, noAutoReply, text: "Please help", subject, inReplyTo: "<original@example.invalid>", references: ["<original@example.invalid>"] } });
+  const body = JSON.stringify({ source: "gmail", gmailLease: { generation: 1, historical: false }, message: { providerId: `gmail:${id}`, from, to: "info@example.invalid", recipients, noAutoReply, text, subject, inReplyTo: "<original@example.invalid>", references: ["<original@example.invalid>"] } });
   return route.POST({ headers: new Headers({ authorization: "Bearer fixture-secret" }), text: async () => body });
 }
 (async () => {
@@ -46,6 +46,22 @@ async function deliver(id, recipients, from = thread.email, noAutoReply = false,
   assert.equal(gmailForwardingSetup.status, 200);
   assert.equal((await gmailForwardingSetup.json()).requiresAdminAction, true, "Gmail setup confirmations stay in the admin inbox without an automatic reply");
   assert.equal(gafferCalls, 0, "Gaffer must not answer Gmail forwarding setup challenges");
+  for (const [id, text, expectedText] of [
+    ["quoted-only", "On Tuesday the team wrote:\n> Earlier private message", /No new text was found\. Open Gmail/],
+    ["long-new-text", `${"x".repeat(4_000)}\nLast detail for the team.`, /Last detail for the team\.$/],
+    ["over-preview-limit", "y".repeat(52_000), /Open Gmail to read the complete message/],
+  ]) {
+    const delivery = await deliver(id, [alias], thread.email, false, "Re: Original", text);
+    assert.equal(delivery.status, 200, "the receiver acknowledges the Gmail message so history can advance");
+    assert.equal((await delivery.json()).requiresAdminAction, true);
+    const stored = [...docs.values()].find(row => row.providerId === `gmail:${id}`);
+    assert.equal(stored.threadId, thread._id);
+    assert.equal(stored.noAutoReply, true);
+    assert.match(stored.text, expectedText);
+    assert.ok(stored.text.length <= 12_000);
+    assert.doesNotMatch(stored.text, /Earlier private message/);
+  }
+  assert.equal(gafferCalls, 0, "Gaffer does not answer quoted-only or partial Gmail messages");
   const legacyKey = "c".repeat(24), legacyAlias = `gaffer+${legacyKey}@resend.example.invalid`;
   put("gaffer_follow_ups", { replyKey: legacyKey, direction: "out", email: thread.email, name: "Renter", subject: "Call", body: "Options", at: 1 });
   assert.equal((await deliver("voice-followup", [legacyAlias], thread.email, true)).status, 200);

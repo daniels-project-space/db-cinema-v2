@@ -38,14 +38,18 @@ async function makeEvidence(booking,suffix){
  await db.patch(attempt._id,{messageId:message._id});evidenceBytes.set(storageId,bytes);return attempt._id;
 }
 let emailCalls=[];
-setMock('./mailer',{sendBusinessMailTracked:async message=>{emailCalls.push(message);return {sent:true,ambiguous:false,resendEmailId:`resend-${message.deliveryKey}`};}});
+let failClaimReceipt=false;
+let assessmentReceiptOutcome="sent";
+setMock('./mailer',{sendBusinessMailTracked:async message=>{emailCalls.push(message);if(message.subject.includes('assessment payment receipt')&&assessmentReceiptOutcome!=="sent")return {sent:false,ambiguous:assessmentReceiptOutcome==="uncertain"};if(failClaimReceipt&&message.subject.includes('invoice payment received'))return {sent:false,ambiguous:false};return {sent:true,ambiguous:false,resendEmailId:`resend-${message.deliveryKey}`};}});
 setMock('./lib/mailer',{sendMail:async(...args)=>{emailCalls.push(args.at(-1));return true;}});
 const noticeQueue=[];
 const ctx={db,storage:{getUrl:async storageId=>`https://fixture.invalid/evidence/${storageId}`},scheduler:{runAfter:async(...args)=>noticeQueue.push(args)}};
 const state=load('convex/securityChargeState.ts');
 const emailInbox=load('convex/emailInbox.ts');
-let bankMode='paid',createCalls=0;
+let bankMode='paid',createCalls=0,invoiceCreateCalls=0,invoiceItemCreateCalls=0,invoiceCreateFailureMode='none';
 const intents=new Map();
+const invoices=new Map(),invoiceItems=new Map(),invoiceCreateKeys=new Map(),invoiceItemKeys=new Map();
+const claimInvoicePayments = new Map();
 class StripeFixture {
  paymentMethods={retrieve:async id=>({id,type:'card',customer:'cus_fixture'})};
  paymentIntents={
@@ -61,12 +65,46 @@ class StripeFixture {
   list:async()=>({data:[...intents.values()],has_more:false}),
   cancel:async id=>{const pi={...intents.get(id),status:'canceled'};intents.set(id,pi);return pi;},
  };
+ invoicesApi={
+  create:async(args,options)=>{
+   invoiceCreateCalls++;
+   const existingId=invoiceCreateKeys.get(options.idempotencyKey);if(existingId)return invoices.get(existingId);
+   const id=`in_${args.metadata.securityChargeId.replaceAll('-','_')}`,created=Math.floor(Date.now()/1000);
+   const invoice={id,customer:args.customer,collection_method:args.collection_method,days_until_due:args.days_until_due,auto_advance:args.auto_advance,pending_invoice_items_behavior:args.pending_invoice_items_behavior,description:args.description,metadata:args.metadata,currency:'gbp',created,status:'draft'};
+   invoices.set(id,invoice);invoiceCreateKeys.set(options.idempotencyKey,id);
+   if(invoiceCreateFailureMode==='after-create'){invoiceCreateFailureMode='none';const error=new Error('Synthetic Stripe response lost after invoice creation');error.statusCode=500;throw error;}
+   return invoice;
+  },
+  retrieve:async id=>invoices.get(id),
+  update:async(id,args)=>{const updated={...invoices.get(id),...args};invoices.set(id,updated);return updated;},
+  finalizeInvoice:async(id,args,options)=>{
+   const invoice=invoices.get(id);const items=[...invoiceItems.values()].filter(item=>item.invoice===id);const total=items.reduce((sum,item)=>sum+item.amount,0);
+   const finalizedAt=Math.floor(Date.now()/1000);
+   const open={...invoice,status:'open',amount_due:total,amount_remaining:total,amount_paid:0,hosted_invoice_url:`https://invoice.stripe.com/i/${id}`,due_date:invoice.due_date??invoice.created+invoice.days_until_due*86400,status_transitions:{finalized_at:finalizedAt}};
+   invoices.set(id,open);return open;
+  },
+ };
+ invoiceItemsApi={
+  list:async({invoice})=>({data:[...invoiceItems.values()].filter(item=>item.invoice===invoice),has_more:false}),
+  create:async(args,options)=>{
+   invoiceItemCreateCalls++;
+   const existingId=invoiceItemKeys.get(options.idempotencyKey);if(existingId)return invoiceItems.get(existingId);
+   const id=`ii_${invoiceItemCreateCalls}`,item={id,...args};invoiceItems.set(id,item);invoiceItemKeys.set(options.idempotencyKey,id);return item;
+  },
+ };
+ invoices=this.invoicesApi;
+ invoicePayments={list:async ({invoice})=>({data:claimInvoicePayments.get(invoice)??[],has_more:false})};
+ invoiceItems=this.invoiceItemsApi;
  refunds={list:async()=>({data:[],has_more:false}),create:async()=>{throw Error('No refund should be created in this test');}};
 }
 setMock('stripe',{default:StripeFixture});
 const actions=load('convex/securityCharges.ts');
 const actionCtx={
  runQuery:async(ref,args)=>{
+  if(ref==='securityChargeState.pendingPaymentReceipts')return state.pendingPaymentReceipts.handler(ctx,args);
+  if(['securityChargeState.pending','securityChargeState.pendingRefunds','securityChargeState.pendingRefundNotices'].includes(ref))return [];
+  if(ref==='securityChargeState.pendingExcessInvoices')return state.pendingExcessInvoices.handler(ctx,args);
+  if(ref==='securityChargeState.byExcessInvoice')return state.byExcessInvoice.handler(ctx,args);
   if(ref==='securityChargeState.context')return state.context.handler(ctx,args);
   if(ref==='securityChargeState.noticeEvidence')return state.noticeEvidence.handler(ctx,args);
   if(ref==='securityChargeState.byIntent')return state.byIntent.handler(ctx,args);
@@ -92,6 +130,30 @@ function rental(policyVersion,agreementVersion){
 }
 (async()=>{
  const v1=security.SETUP_INTENT_SECURITY_POLICY_VERSION;
+ {
+ const hybrid=rental(security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
+ const actualReturnedAt=hybrid.actualReturnedAt;
+ const evidence=await makeEvidence(hybrid,'historical-hold-offset');
+ const reason='Permanent casing damage and a documented repair estimate.';
+ hybrid.depositHoldCapturedForDamage=25;
+ hybrid.depositHoldRefundAmount=5;
+ hybrid.depositHoldRefundState='succeeded';
+ hybrid.depositHoldStatus='partially_refunded';
+ hybrid.returnDecision={actualReturnedAt,damageKept:120,capturedHoldDamagePence:2500,capturedHoldRefunds:[{paymentIntentId:'pi_previous_hold',amountPence:500}],claimBasis:'severe_cosmetic_damage',damageNote:reason,claimItemKey:'fixture-item',claimEvidenceIds:[evidence],chargeLate:false,ownerClaimAuthorizedAt:Date.now(),inspection:[{key:'fixture-item',title:line.title,condition:'issue',details:reason,openCase:false}]};
+ const savedCardState=load('convex/savedCardState.ts');
+ await savedCardState.markReturn.handler(ctx,{bookingId:hybrid._id,damageNote:reason});
+ assert.equal(hybrid.depositHoldCapturedForDamage,25,'Closing saved-card bookkeeping preserves finalized historical hold evidence');
+ assert.equal(hybrid.depositHoldStatus,'partially_refunded');
+ const claim={bookingId:hybrid._id,requestId:`return-${String(hybrid._id).replace(/[^A-Za-z0-9-]/g,'-').slice(-36)}-${Math.trunc(actualReturnedAt)}-combined`,kind:'damage',claimBasis:'severe_cosmetic_damage',itemKey:'fixture-item',evidenceIds:[evidence],returnAssessment:{damageAmountPence:12000,damageOffsetPence:2500,damageReason:reason,lateAmountPence:0,lateReason:''},amount:95,reason:`Damage/loss 120.00: ${reason}\nCaptured hold retained: -25.00`,immediate:true};
+ await assert.rejects(state.prepareFromFrozenReturnDecision.handler(ctx,{...claim,amount:120,returnAssessment:{...claim.returnAssessment,damageOffsetPence:0}}),/does not match the frozen/);
+ const id=await state.prepareFromFrozenReturnDecision.handler(ctx,claim);
+ const prepared=await db.get(id);
+ assert.equal(prepared.amountPence,9500);
+ assert.equal(prepared.cardAmountPence,7500,'Prior captured funds reduce the combined accepted card ceiling');
+ assert.equal(prepared.excessInvoicePence,2000);
+ assert.equal(await state.prepareFromFrozenReturnDecision.handler(ctx,claim),id);
+ assert.equal(createCalls,0,'Preparing a captured-hold residual cannot automatically charge the card');
+ }
  {
  const delayedReturn=rental(v1,'2026-11-v21'),delayedAt=delayedReturn.actualReturnedAt;
  const delayedEvidence=await makeEvidence(delayedReturn,'delayed-return-frozen');
@@ -249,6 +311,7 @@ function rental(policyVersion,agreementVersion){
  assert.equal(lateReplay.status,'paid');assert.equal(createCalls,beforeLateEvidenceFailure+1,'an exact return replay does not create a second provider attempt');
 
  const combinedReturn=rental(immediate,legal.IMMEDIATE_CLAIM_LEGAL_VERSION),combinedAt=Date.now()-1800000;
+ await db.patch(combinedReturn._id,{savedCardChargePaidPence:8000});
  const combinedEvidence=await makeEvidence(combinedReturn,'combined-return-evidence');
  const combinedDamageReason='Body seam split confirmed in the return inspection; repair quote attached.';
  const combinedLateReason='Return occurred after the agreed time; the late period is itemised.';
@@ -262,28 +325,86 @@ function rental(policyVersion,agreementVersion){
  await assert.rejects(actions.submitReturnDecisionClaim.handler(actionCtx,{...combinedClaim,evidenceIds:undefined}),/combined claim does not match the frozen owner-authorized return decision/,'combined claim cannot omit the owner-selected evidence');
  await assert.rejects(actions.submitReturnDecisionClaim.handler(actionCtx,{...combinedClaim,amount:49}),/combined claim does not match the frozen owner-authorized return decision/,'combined claim cannot alter the total after owner approval');
  assert.equal(createCalls,beforeCombined,'invalid combined-return attempts never reach the payment provider');
+ invoiceCreateFailureMode='after-create';
  const combinedResult=await actions.submitReturnDecisionClaim.handler(actionCtx,combinedClaim);
  assert.equal(combinedResult.status,'paid','one frozen combined return assessment can complete');
  assert.equal(createCalls,beforeCombined+1,'damage and late fees share exactly one card attempt');
  const combinedRow=await db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',combinedReturn._id)).first();
- assert.equal(combinedRow.amountPence,5000);assert.deepEqual(combinedRow.returnAssessment,combinedAssessment);assert.equal(combinedRow.reason,combinedReason);
- assert.equal(combinedReturn.lateFeePaidFromCard,20,'the combined paid receipt records the late-fee component separately');
+ assert.equal(combinedRow.amountPence,5000);assert.equal(combinedRow.cardAmountPence,2000);assert.equal(combinedRow.excessInvoicePence,3000);assert.equal(combinedRow.excessInvoiceDamagePence,1000);assert.equal(combinedRow.excessInvoiceLatePence,2000);assert.deepEqual(combinedRow.returnAssessment,combinedAssessment);assert.equal(combinedRow.reason,combinedReason);
+ assert.equal(combinedRow.excessInvoiceStatus,'uncertain','a lost provider response is recorded as uncertain without fabricating a receipt');
+ assert.equal(invoices.size,1,'the provider fixture created only one invoice despite the lost response');assert.equal(invoiceCreateCalls,1);
+ const delayedDraft=[...invoices.values()][0];delayedDraft.created-=2*86400;invoices.set(delayedDraft.id,delayedDraft);
+ await state.recordExcessInvoice.handler(ctx,{id:combinedRow._id,status:'creating',invoiceId:delayedDraft.id,createdAt:delayedDraft.created*1000,retryAt:Date.now()});
+ const emailCountBeforeDispute=emailCalls.length;
+ await db.patch(combinedRow._id,{disputedAt:Date.now()});
+ await actions.createExcessInvoice.handler(actionCtx,{id:combinedRow._id});
+ assert.equal(invoices.get(delayedDraft.id).status,'draft','a dispute pauses issuance of a previously created Stripe draft');
+ assert.equal(invoiceItemCreateCalls,0,'a paused claim does not add provider invoice lines');
+ assert.equal(emailCalls.length,emailCountBeforeDispute,'a paused claim does not send an invoice email');
+ await db.patch(combinedRow._id,{disputeResolvedAt:Date.now()});
+ await db.patch(combinedReturn._id,{cancellationDecision:{startedAt:Date.now()}});
+ await actions.createExcessInvoice.handler(actionCtx,{id:combinedRow._id});
+ assert.equal(invoices.get(delayedDraft.id).status,'draft','a cancellation likewise pauses a recovered Stripe draft');
+ assert.equal(invoiceItemCreateCalls,0,'a cancelled rental does not add provider invoice lines');
+ assert.equal(emailCalls.length,emailCountBeforeDispute,'a cancelled rental does not send an invoice email');
+ await db.patch(combinedReturn._id,{cancellationDecision:undefined});
+ const retryInvoiceResult=await actions.createExcessInvoice.handler(actionCtx,{id:combinedRow._id});
+ assert.equal(retryInvoiceResult.status,'open','reconciliation retries the same idempotent invoice creation');
+ const retriedCombinedRow=await db.get(combinedRow._id);
+ assert.equal(retriedCombinedRow.excessInvoiceStatus,'open');assert.match(retriedCombinedRow.excessInvoiceHostedUrl,/^https:\/\/invoice\.stripe\.com\//);assert.equal(Math.round((retriedCombinedRow.excessInvoiceDueAt-Date.now())/86400000),7,'the Stripe hosted invoice is due seven days after issue');
+ assert.equal(invoices.size,1,'invoice retry does not create a duplicate provider invoice');assert.equal(invoiceCreateCalls,1,'a persisted draft invoice ID is retrieved instead of creating another invoice');assert.equal(invoiceItemCreateCalls,2,'the invoice has separate damage and late-fee lines');
+ const combinedStripeInvoice=invoices.get(retriedCombinedRow.excessInvoiceId),combinedInvoiceLines=[...invoiceItems.values()].filter(item=>item.invoice===retriedCombinedRow.excessInvoiceId);
+ assert.equal(combinedStripeInvoice.collection_method,'send_invoice');assert.equal(combinedStripeInvoice.days_until_due,7);assert.equal(combinedStripeInvoice.auto_advance,false);assert.equal(combinedStripeInvoice.amount_due,3000);
+ assert(Math.abs(combinedStripeInvoice.due_date*1000-(combinedStripeInvoice.status_transitions.finalized_at*1000+7*86400000))<5000,'a recovered draft is due seven days after its actual issue, even when created two days earlier');
+ assert.deepEqual(combinedInvoiceLines.map(item=>[item.metadata.component,item.amount]).sort(),[['damage',1000],['late',2000]],'invoice lines preserve their damage and late allocations');
+ assert(emailCalls.some(mail=>mail.subject.includes('itemised claim invoice')&&mail.html.includes('£30.00')&&mail.html.includes(retriedCombinedRow.excessInvoiceHostedUrl)),'the renter receives the hosted excess invoice through the tracked email route');
+ assert(tables.get('messages').some(message=>message.bookingId===combinedReturn._id&&message.text.includes(retriedCombinedRow.excessInvoiceHostedUrl)),'the hosted excess invoice is also posted in the rental chat');
+ assert.equal(combinedReturn.lateFeePaidFromCard??0,0,'the card allowance is allocated to damage first; the late-fee excess stays on the invoice');
  assert(emailCalls.some(mail=>mail.html?.includes('Damage/loss: £30.00')&&mail.html.includes('Late fee: £20.00')&&mail.html.includes('Total: £50.00')),'the notice itemises damage, late fee and one combined total');
  const combinedReplay=await actions.submitReturnDecisionClaim.handler(actionCtx,combinedClaim);
- assert.equal(combinedReplay.status,'paid');assert.equal(createCalls,beforeCombined+1,'a replay with the stable combined request key does not charge again');
+ assert.equal(combinedReplay.status,'paid');assert.equal(createCalls,beforeCombined+1,'a replay with the stable combined request key does not charge again');assert.equal(invoiceCreateCalls,1,'a replay does not create another Stripe invoice');assert.equal(invoiceItemCreateCalls,2,'a replay does not duplicate invoice lines');
  await assert.rejects(actions.submitClaim.handler(actionCtx,{...args,bookingId:combinedReturn._id,requestId:'later-second-claim-attempt-01',amount:1}),/one combined, frozen itemised/,'the generic admin claim route cannot create a second assessment after return');
  assert.equal(createCalls,beforeCombined+1,'a second distinct request ID never creates a second return charge');
  emailCalls=[];
 
- highValue.returnDecision.damageKept=300;
+ const legacyHighValue=rental(immediate,legal.PREVIOUS_EXCESS_INVOICE_LEGAL_VERSION);
+ legacyHighValue.replacementValues=[{listingId:line.listingId,unitPence:450000}];legacyHighValue.savedCardLimit=250;
+ const legacyHighSnapshot=JSON.parse(legacyHighValue.agreementSnapshot);legacyHighSnapshot.particulars.savedCardLimit=250;legacyHighSnapshot.particulars.savedCardConsent=consent.immediateClaimConsentText(250,legal.PREVIOUS_EXCESS_INVOICE_LEGAL_VERSION);legacyHighValue.savedCardConsentText=legacyHighSnapshot.particulars.savedCardConsent;legacyHighValue.agreementSnapshot=JSON.stringify(legacyHighSnapshot);legacyHighValue.returnDecision.damageKept=300;
+ const legacyHighEvidence=await makeEvidence(legacyHighValue,'legacyhighcap');
+ const legacyHighClaim={token:owner,ownerClaimToken:ownerClaimFixture,confirmed:true,bookingId:legacyHighValue._id,requestId:'v35-scaled-cap-claim-001',kind:'damage',claimBasis:'severe_cosmetic_damage',itemKey:'fixture-item',evidenceIds:[legacyHighEvidence],amount:251,reason:'Documented permanent camera damage exceeds the signed £250 saved-card allowance.'};
+ const chargesBeforeLegacyHigh=createCalls;
+ await assert.rejects(actions.submitClaim.handler(actionCtx,legacyHighClaim),/combined damage and late-fee card limit/,'a v35 rental keeps its accepted £250 card cap and cannot create a new excess invoice');
+ assert.equal(createCalls,chargesBeforeLegacyHigh,'the historical v35 over-cap claim never reaches Stripe');
+
+ highValue.returnDecision.damageKept=300;await db.patch(highValue._id,{savedCardChargePaidPence:24900});
  const highValueEvidence=await makeEvidence(highValue,'highcap001');
- const highValueClaim={token:owner,ownerClaimToken:ownerClaimFixture,confirmed:true,bookingId:highValue._id,requestId:'v26-scaled-cap-claim-001',kind:'damage',claimBasis:'severe_cosmetic_damage',itemKey:'fixture-item',evidenceIds:[highValueEvidence],amount:251,reason:'Documented permanent camera damage exceeds the return inspection amount.'};
- const chargesBeforeHighValue=createCalls;
- await assert.rejects(actions.submitClaim.handler(actionCtx,highValueClaim),/combined damage and late-fee card limit/,'a £251 claim cannot exceed the £250 limit for £4,500 of equipment');
- assert.equal(createCalls,chargesBeforeHighValue,'an over-cap claim never reaches the payment provider');
- const atHighValueCap=await actions.submitClaim.handler(actionCtx,{...highValueClaim,requestId:'v26-scaled-cap-claim-002',amount:250});
- assert.equal(atHighValueCap.status,'paid','a claim at the agreed £250 ceiling for £4,500 remains payable when evidence supports it');
- assert.equal(highValue.savedCardChargePaidPence,25000,'the payment ledger records no more than the scaled equipment-value ceiling');
+ const highValueClaim={token:owner,ownerClaimToken:ownerClaimFixture,confirmed:true,bookingId:highValue._id,requestId:'v36-scaled-cap-claim-001',kind:'damage',claimBasis:'severe_cosmetic_damage',itemKey:'fixture-item',evidenceIds:[highValueEvidence],amount:251,reason:'Documented permanent camera damage exceeds the £1 remaining saved-card allowance.'};
+ const chargesBeforeHighValue=createCalls,invoiceCountBeforeHighValue=invoiceCreateCalls;
+ const highValueResult=await actions.submitClaim.handler(actionCtx,highValueClaim);
+ assert.equal(highValueResult.status,'paid','a v36 claim uses the remaining allowance then invoices the supported excess');
+ const highValueRow=await db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',highValue._id)).first();
+ assert.equal(highValueRow.cardAmountPence,100);assert.equal(highValueRow.excessInvoicePence,25000);assert.equal(highValueRow.state,'paid');
+ assert.equal(createCalls,chargesBeforeHighValue+1,'only one card attempt is made for the remaining £1 allowance');assert.equal(invoiceCreateCalls,invoiceCountBeforeHighValue+1,'the supported excess is billed separately');
+ assert.equal(highValue.savedCardChargePaidPence,25000,'the card ledger never exceeds the scaled equipment-value allowance');
+ await assert.rejects(actions.submitClaim.handler(actionCtx,{...highValueClaim,requestId:'v36-second-return-claim-must-not-charge',kind:'late',claimBasis:undefined,itemKey:undefined,amount:1,reason:'A later distinct claim must not trigger another card attempt.'}),/already has its single combined claim or saved-card attempt/,'a second return claim cannot trigger another card attempt after the first claim is paid');
+ assert.equal(createCalls,chargesBeforeHighValue+1,'a second distinct request never creates another off-session charge');assert.equal(invoiceCreateCalls,invoiceCountBeforeHighValue+1,'a second distinct request never creates another invoice');
+
+ const noAllowance=rental(immediate,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);noAllowance.returnDecision.damageKept=20;await db.patch(noAllowance._id,{savedCardChargePaidPence:10000});
+ const noAllowanceEvidence=await makeEvidence(noAllowance,'noallowance001'),noAllowanceBefore=createCalls,noAllowanceInvoicesBefore=invoiceCreateCalls;
+ const noAllowanceResult=await actions.submitClaim.handler(actionCtx,{...args,bookingId:noAllowance._id,requestId:'v36-no-allowance-invoice-only',evidenceIds:[noAllowanceEvidence],amount:20,reason:'Documented repair amount due after the saved-card allowance was used.'});
+ assert.equal(noAllowanceResult.status,'open','a documented claim with no allowance creates a payable invoice after the admin claim action');
+ assert.equal(createCalls,noAllowanceBefore,'zero remaining allowance never creates a zero-value or extra card attempt');assert.equal(invoiceCreateCalls,noAllowanceInvoicesBefore+1);
+ const noAllowanceRow=await db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',noAllowance._id)).first();
+ assert.equal(noAllowanceRow.cardAmountPence,0);assert.equal(noAllowanceRow.excessInvoicePence,2000);assert.equal(noAllowanceRow.excessInvoiceStatus,'open');
+
+ const declineWithExcess=rental(immediate,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);declineWithExcess.returnDecision.damageKept=30;await db.patch(declineWithExcess._id,{savedCardChargePaidPence:9000});
+ const declineWithExcessEvidence=await makeEvidence(declineWithExcess,'declineexcess');bankMode='decline';
+ const invoiceCountBeforeDecline=invoiceCreateCalls,chargeCountBeforeDecline=createCalls;
+ const declineWithExcessResult=await actions.submitClaim.handler(actionCtx,{...highValueClaim,bookingId:declineWithExcess._id,requestId:'v36-card-failure-no-excess-invoice',evidenceIds:[declineWithExcessEvidence],amount:30,reason:'Documented damage claim with a card attempt that the bank declines.'});
+ assert.equal(declineWithExcessResult.status,'failed','a declined card attempt leaves the claim unresolved');
+ const declineWithExcessRow=await db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',declineWithExcess._id)).first();
+ assert.equal(declineWithExcessRow.excessInvoiceStatus,'blocked');assert.equal(invoiceCreateCalls,invoiceCountBeforeDecline,'a failed capped card attempt does not issue an excess-only invoice');assert.equal(createCalls,chargeCountBeforeDecline+1);
+ bankMode='paid';
  emailCalls=[];
 
  const createsBeforePublicSubmit=createCalls;
@@ -311,10 +432,88 @@ function rental(policyVersion,agreementVersion){
  assert.equal(replay.status,'paid');assert.equal(createCalls,createsBeforePublicSubmit+1,'Replaying the same request does not make a second charge');
  const paid=await db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',clean._id)).first();
  assert.equal(paid.state,'paid');assert.equal(paid.paidPence,2000);assert.equal(paid.reason,reason);
- global.fetch=async url=>{const parsed=new URL(url);assert.equal(parsed.searchParams.get('phase'),'assessment');assert.equal(parsed.searchParams.get('assessment'),String(paid._id));return new Response('%PDF-fixture',{status:200,headers:{'content-type':'application/pdf'}});};
+ const receiptCount=()=>emailCalls.filter(mail=>mail.subject.includes('assessment payment receipt')).length;
+ const baselineReceiptCount=receiptCount();
+ const baselineAttempts=createCalls;
+ const statementFetch=async url=>{const parsed=new URL(url);assert.equal(parsed.searchParams.get('phase'),'assessment');assert.equal(parsed.searchParams.get('assessment'),String(paid._id));return new Response('%PDF-fixture',{status:200,headers:{'content-type':'application/pdf'}});};
+ global.fetch=async()=>new Response('temporarily unavailable',{status:503});
+ await actions.sendReceipt.handler(actionCtx,{id:paid._id});
+ assert.equal(receiptCount(),baselineReceiptCount,'No assessment receipt is sent without the statement');
+ let retryRow=await db.get(paid._id);
+ assert(retryRow.receiptRetryAt>Date.now(),'A temporary PDF failure persists a retry');
+ assert.equal(retryRow.receiptNoticeAt,undefined);
+ global.fetch=statementFetch;
+ assessmentReceiptOutcome="failed";
+ await db.patch(paid._id,{receiptRetryAt:Date.now()-1});
+ await actions.processPending.handler(actionCtx,{});
+ assert.equal(receiptCount(),baselineReceiptCount+1,'The sweep retries the exact receipt');
+ retryRow=await db.get(paid._id);
+ assert(retryRow.receiptRetryAt>Date.now(),'A definitive mail failure can retry');
+ assessmentReceiptOutcome="sent";
+ await db.patch(paid._id,{receiptRetryAt:Date.now()-1});
+ await actions.processPending.handler(actionCtx,{});
  await actions.sendReceipt.handler(actionCtx,{id:paid._id});
  global.fetch=originalFetch;
- const receipt=emailCalls.at(-1);assert(receipt.html.includes('£20.00'));assert(receipt.html.includes(reason));assert.equal(receipt.attachments[0].filename,`DbCinema-assessment-${String(paid._id).slice(-8)}.pdf`);
+ assert.equal(receiptCount(),baselineReceiptCount+2,'A successful receipt clears the job and suppresses a replay');
+ assert.equal(createCalls,baselineAttempts,'Receipt recovery cannot make another charge');
+ retryRow=await db.get(paid._id);
+ assert(retryRow.receiptNoticeAt);
+ assert.equal(retryRow.receiptRetryAt,undefined);
+ const interrupted=put('rental_security_charges',{
+  state:'paid',bookingId:paid.bookingId,accountId:paid.accountId,
+  receiptAttempts:4,receiptRetryAt:Date.now()-1,
+ });
+ const finalLease=await state.claimNotice.handler(ctx,{id:interrupted._id,receipt:true});
+ await state.noticeResult.handler(ctx,{id:interrupted._id,receipt:true,receiptLease:finalLease-1,sent:true});
+ assert.equal((await db.get(interrupted._id)).receiptNoticeAt,undefined,'An older worker cannot complete a newer receipt lease');
+ await db.patch(interrupted._id,{receiptLeaseUntil:Date.now()-1,receiptRetryAt:Date.now()-1});
+ assert.equal(await state.claimNotice.handler(ctx,{id:interrupted._id,receipt:true}),false,'An interrupted final attempt cannot start an unlimited retry loop');
+ assert.equal((await db.get(interrupted._id)).receiptRetryAt,undefined);
+ assert(tables.get('admin_notifications').some(row=>row.eventKey===`security-payment-receipt-review:${interrupted._id}`),'Staff receive one exact assessment alert when recovery stops');
+ const receipt=emailCalls.filter(mail=>mail.subject.includes('assessment payment receipt')).at(-1);assert(receipt.html.includes('£20.00'));assert(receipt.html.includes(reason));assert.equal(receipt.attachments[0].filename,`DbCinema-assessment-${String(paid._id).slice(-8)}.pdf`);
+ // A reconciliation worker may have read an open invoice just before the paid handler completes.
+ const settledId=combinedRow._id,settledInvoice=retriedCombinedRow.excessInvoiceId,paidAt=Date.now();
+ await db.patch(settledId,{excessInvoiceEmailSentAt:undefined,excessInvoiceEmailLeaseUntil:paidAt+120000});
+ await state.markExcessInvoicePaid.handler(ctx,{id:settledId,invoiceId:settledInvoice,paidAt});
+ const paidMessages=tables.get('messages').length;
+ const paidRetryAt=(await db.get(settledId)).excessInvoiceNextAt;
+ await state.recordExcessInvoice.handler(ctx,{id:settledId,status:'open',invoiceId:settledInvoice,hostedUrl:retriedCombinedRow.excessInvoiceHostedUrl,dueAt:retriedCombinedRow.excessInvoiceDueAt,retryAt:paidAt});
+ await state.recordExcessInvoice.handler(ctx,{id:settledId,status:'uncertain',invoiceId:settledInvoice,retryAt:paidAt,error:'Older reconciliation failed'});
+ await state.finishExcessInvoiceEmail.handler(ctx,{id:settledId,sent:true});
+ assert.equal((await db.get(settledId)).excessInvoiceStatus,'paid','Stale reconciliation may never reopen a paid excess invoice');
+ assert.equal((await db.get(settledId)).excessInvoiceNextAt,paidRetryAt,'Stale reconciliation cannot alter the separate receipt schedule');
+ await state.markExcessInvoicePaid.handler(ctx,{id:settledId,invoiceId:settledInvoice,paidAt});
+ assert.equal(tables.get('messages').length,paidMessages,'The stale read cannot produce a duplicate payment receipt');
+ const invoiceId=noAllowanceRow.excessInvoiceId;
+ const payableInvoice=invoices.get(invoiceId);
+ invoices.set(invoiceId,{...payableInvoice,status:'paid',amount_paid:2000,amount_remaining:0,status_transitions:{...payableInvoice.status_transitions,paid_at:Math.floor(paidAt/1000)}});
+ const payment={id:'inpay_claim_invoice',invoice:invoiceId,status:'paid',currency:'gbp',amount_paid:2000};
+ claimInvoicePayments.set(invoiceId,[{...payment,payment:{type:'payment_record',payment_record:'pr_external'}}]);
+ await actions.reconcileExcessInvoicePayment.handler(actionCtx,{invoiceId});
+ assert.equal((await db.get(noAllowanceRow._id)).excessInvoiceStatus,'open','Marking an invoice paid externally cannot generate a Stripe payment receipt');
+ claimInvoicePayments.set(invoiceId,[{...payment,payment:{type:'payment_intent',payment_intent:'pi_claim_invoice'}}]);
+ failClaimReceipt=true;
+ await actions.reconcileExcessInvoicePayment.handler(actionCtx,{invoiceId});
+ const paidInvoiceRow=await db.get(noAllowanceRow._id);
+ assert.equal(paidInvoiceRow.excessInvoiceStatus,'paid','A matching Stripe payment settles its bound claim invoice even when email fails');
+ assert(paidInvoiceRow.excessInvoiceNextAt>Date.now(),'Failed paid-invoice receipt email must remain scheduled');
+ const messagesAfterInvoicePayment=tables.get('messages').length;
+ failClaimReceipt=false;
+ await db.patch(noAllowanceRow._id,{excessInvoiceNextAt:Date.now()-1});
+ assert((await state.pendingExcessInvoices.handler(ctx,{})).includes(noAllowanceRow._id),'Paid invoices with a due receipt are included in scheduled recovery');
+ await actions.createExcessInvoice.handler(actionCtx,{id:noAllowanceRow._id});
+ const receiptRow=await db.get(noAllowanceRow._id);
+ assert.equal(receiptRow.excessInvoiceNextAt,undefined);
+ assert(receiptRow.excessInvoiceReceiptSentAt>0);
+ const emailsAfterInvoicePayment=emailCalls.length;
+ await actions.reconcileExcessInvoicePayment.handler(actionCtx,{invoiceId});
+ await actions.reconcileExcessInvoicePayment.handler(actionCtx,{invoiceId:'in_unbound'});
+ assert.equal(tables.get('messages').length,messagesAfterInvoicePayment);
+ assert.equal(emailCalls.length,emailsAfterInvoicePayment);
+ await db.patch(settledId,{excessInvoiceNextAt:paidAt});
+ await state.finishExcessInvoiceReceipt.handler(ctx,{id:settledId,status:'review'});
+ assert.equal((await db.get(settledId)).excessInvoiceNextAt,undefined,'An uncertain mail outcome stops retries');
+ assert.match((await db.get(settledId)).excessInvoiceError,/check receipt email delivery/i);
  const pdfSource=fs.readFileSync('src/lib/invoice/InvoiceDocument.tsx','utf8');assert(pdfSource.includes('{assessment.reason}'));assert(pdfSource.includes('Proposed itemised claim · not yet collected'));assert(pdfSource.includes('Supporting evidence attached'));assert(pdfSource.includes('does not replace the original rental invoice'));
  assert.equal((await db.get(clean._id)).savedCardChargePaidPence,2000,'successful charge is recorded on the rental ledger');
  const authentication=rental(immediate,legal.IMMEDIATE_CLAIM_LEGAL_VERSION),authEvidence=await makeEvidence(authentication,'auth001');bankMode='auth';const createsBeforeAuthentication=createCalls;
@@ -331,7 +530,7 @@ function rental(policyVersion,agreementVersion){
  await assert.rejects(actions.submitClaim.handler(actionCtx,{...args,bookingId:issueFree._id,requestId:'v22-clean-return-claim-01',amount:1}),/item-specific inspected issue/,'clean return cannot create a damage claim');
  const issueFreeEvidence=await makeEvidence(issueFree,'cleanlate001');
  await assert.rejects(actions.submitClaim.handler(actionCtx,{...args,bookingId:issueFree._id,requestId:'v22-clean-late-claim-001',kind:'late',claimBasis:undefined,itemKey:undefined,evidenceIds:[issueFreeEvidence],amount:1}),/remaining recorded assessment/,'clean return cannot create a late-fee claim');
- console.log('PASS immediate saved-card claims: v20/v21 stay seven-day; v22 exact consent only; admin auth and amount/reason checks; itemised email/chat/PDF statement; Stripe idempotency, SCA, decline, and clean-return no-claim safeguards.');
+ console.log('PASS saved-card claims: legacy v20-v35 terms remain versioned; v36 uses one capped card attempt plus a 7-day itemized Stripe invoice; invoice and payment retries are idempotent; zero allowance skips card collection; declines block excess invoicing; historical notices, SCA, refunds, and clean-return safeguards remain intact.');
 })().catch(async error=>{
  console.error(error);process.exitCode=1;
 });

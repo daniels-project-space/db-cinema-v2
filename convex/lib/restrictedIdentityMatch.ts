@@ -1,11 +1,18 @@
 import { queueOwnerNotification } from "./adminPush";
-import { verificationValidUntil } from "../../shared/verificationProgress";
+import { verificationNoticeBlocked, verificationValidUntil } from "../../shared/verificationProgress";
 import { queueCaseIdentityScan } from "./caseIdentity";
 import { reuseSourceSessionMatches } from "./verificationSourceIdentity";
 import { resolveRotatedVerificationSource } from "./verificationSourceFence";
 
+export async function restrictedIdentitySourcePending(ctx: any, booking: any) {
+  if (booking?.diditProviderPendingRevision != null) return true;
+  if (booking?.idVerificationSource !== "reused_didit" || !booking.verificationReusedFrom) return false;
+  const source = await ctx.db.get(booking.verificationReusedFrom);
+  return source?.diditProviderPendingRevision != null;
+}
+
 export async function approvedRestrictedIdentitySource(ctx:any, booking:any, sessionId?:string) {
-  if (!booking || booking.idVerifyStatus !== "verified" || !booking.renterPersonKey || !["identity","selfie","address"].every(key=>booking.verificationChecks?.[key] === "approved")) return false;
+  if (!booking || booking.diditProviderPendingRevision != null || booking.idVerifyStatus !== "verified" || !booking.renterPersonKey || !["identity","selfie","address"].every(key=>booking.verificationChecks?.[key] === "approved")) return false;
   const now = Date.now();
   const bookingValidUntil = verificationValidUntil(booking);
   const existingRental = ["confirmed", "active"].includes(booking.status);
@@ -13,6 +20,7 @@ export async function approvedRestrictedIdentitySource(ctx:any, booking:any, ses
   if (booking.idVerificationSource === "didit") return !!booking.diditSessionId && (!sessionId || booking.diditSessionId === sessionId);
   if (booking.idVerificationSource !== "reused_didit" || !booking.verificationReusedFrom || !booking.accountId) return false;
   const source = await ctx.db.get(booking.verificationReusedFrom);
+  if (source?.diditProviderPendingRevision != null) return false;
   if(source && !reuseSourceSessionMatches(booking,source)){
     const rotated=await resolveRotatedVerificationSource(ctx,booking,source);
     return !!rotated && rotated.record.personKey===booking.renterPersonKey && (!sessionId || sessionId===rotated.record.sessionId);
@@ -83,7 +91,7 @@ export async function restrictedIdentityMatches(ctx: any, booking: any, personKe
   return findRestrictedIdentityMatches(ctx, booking, personKey);
 }
 
-async function resolveObsoleteIdentityNotice(ctx: any, booking: any) {
+async function resolveObsoleteIdentityNotice(ctx: any, booking: any, keepEventKey?: string) {
   const notices = await ctx.db.query("admin_notifications")
     .withIndex("by_booking_kind_read_created", (q: any) => q
       .eq("bookingId", booking._id)
@@ -92,24 +100,27 @@ async function resolveObsoleteIdentityNotice(ctx: any, booking: any) {
     .take(50);
   const eventPrefix = `restricted-identity-match:${booking._id}:`;
   for (const notice of notices) {
-    if (notice.eventKey.startsWith(eventPrefix) && notice.title === "Possible match to a restricted account")
+    const obsoleteSetIsKnown = !keepEventKey || notice.eventKey.slice(eventPrefix.length).split("|").every((match: string) => /^[^:|]+:\d+$/.test(match));
+    if (notice.eventKey.startsWith(eventPrefix) && notice.title === "Possible match to a restricted account" && notice.eventKey !== keepEventKey && obsoleteSetIsKnown)
       await ctx.db.patch(notice._id, { read: true });
   }
 }
 
 export async function notifyRestrictedIdentityMatch(ctx: any, booking: any, personKey: string) {
-  if (!/^[a-f0-9]{64}$/.test(personKey)) return false;
+  if (!/^[a-f0-9]{64}$/.test(personKey) || verificationNoticeBlocked(booking)) return false;
   await queueCaseIdentityScan(ctx, booking._id, personKey);
   const result = await restrictedIdentityMatches(ctx, booking, personKey);
   if (!result.matches.length) {
     await resolveObsoleteIdentityNotice(ctx, booking);
     return false;
   }
+  const eventKey = `restricted-identity-match:${booking._id}:${result.matches.map((account:any)=>`${account._id}:${account.blockedAt}`).sort().join("|")}`;
+  await resolveObsoleteIdentityNotice(ctx, booking, eventKey);
   await queueOwnerNotification(ctx, {
-    eventKey: `restricted-identity-match:${booking._id}:${result.matches.map((account:any)=>`${account._id}:${account.blockedAt}`).sort().join("|")}`,
+    eventKey,
     kind: "identity_match", ...(booking.accountId ? { accountId: booking.accountId } : {}), bookingId: booking._id,
     title: "Possible match to a restricted account",
-    body: "An approved name and date of birth match a restricted account. Compare the records manually; this is not proof that they are the same person. No automatic block was applied.",
+    body: "Didit-approved name and date of birth match a restricted account. Open this rental to compare the records; this is not proof of identity, and no booking was blocked.",
   });
   return true;
 }

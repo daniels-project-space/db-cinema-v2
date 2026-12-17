@@ -1,9 +1,10 @@
 import { Document, Page, Text, View, StyleSheet } from "@react-pdf/renderer";
 import { CONTACT_EMAIL } from "../site";
 import type { AgreementSnapshot } from "../../../shared/rentalAgreement";
+import { invoiceDeliveryLineItemLabel } from "../../../shared/rentalDeliveryQuote";
 import type { InspectionInput, InspectionItem } from "../../../shared/returnInspection";
 import { isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy, isImmediateClaimSecurityPolicy } from "../../../shared/rentalSecurity";
-import { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../../../shared/pickupLocation";
+import { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../../../convex/lib/pickupLocation";
 
 export type InvoiceData = {
   number: string;
@@ -13,8 +14,11 @@ export type InvoiceData = {
   pickupDetailsVisible?: boolean;
   status: string;
   customerName: string | null;
+  customerPhone?: string | null;
+  billingAddress?: string | null;
   email: string | null;
   fulfilment: "pickup" | "delivery";
+  deliveryLegs?: "one_way" | "round_trip" | null;
   address: string | null;
   currency: string;
   lineItems: { title: string; start: number; end: number; qty: number; lineTotal: number; returnTime?: string }[];
@@ -32,11 +36,11 @@ export type InvoiceData = {
   returnStatement?: ReturnStatementData | null;
   assessmentPayments?: {id:string;kind:string;reason:string;itemTitle?:string;itemDetails?:string;amount:number;paid:number;refunded:number;state?:string;evidence?:{name:string}[]}[];
   assessmentClaims?: {id:string;kind:string;reason:string;itemTitle?:string;itemDetails?:string;amount:number;paid:number;refunded:number;state?:string;evidence?:{name:string}[]}[];
-  rentalRefunds?:{reference:string;amount:number;status:string;reason:string}[];
+  rentalRefunds?:{reference:string;amount:number;status:string;reason:string;itemTitle?:string}[];
   cancellationRefund?:number;accountCreditIssued?:number;accountCreditBonus?:number;
 };
 
-import type { ReturnStatementData } from "../../../shared/returnStatement";
+import { returnCashRetained, type ReturnStatementData } from "../../../shared/returnStatement";
 export type { ReturnStatementData } from "../../../shared/returnStatement";
 
 const gbp = (n: number) => `£${(Math.round(n * 100) / 100).toLocaleString("en-GB", { minimumFractionDigits: 2 })}`;
@@ -102,6 +106,8 @@ export function InvoiceDocument({ data }: { data: InvoiceData }) {
               <Text style={s.label}>Billed to</Text>
               {data.customerName ? <Text style={s.strong}>{data.customerName}</Text> : null}
               {data.email ? <Text>{data.email}</Text> : null}
+              {data.customerPhone ? <Text>{data.customerPhone}</Text> : null}
+              {data.billingAddress ? <Text>{data.billingAddress}</Text> : null}
             </View>
             <View style={s.col}>
               <Text style={s.label}>Supplier</Text>
@@ -143,7 +149,7 @@ export function InvoiceDocument({ data }: { data: InvoiceData }) {
             <View style={s.totRow}><Text style={{ color: C.muted }}>Store credit</Text><Text style={s.totValue}>−{gbp(data.creditApplied)}</Text></View>
           ) : null}
           {data.deliveryFee > 0 ? (
-            <View style={s.totRow}><Text style={{ color: C.muted }}>Delivery</Text><Text style={s.totValue}>{gbp(data.deliveryFee)}</Text></View>
+            <View style={s.totRow}><Text style={{ color: C.muted }}>{invoiceDeliveryLineItemLabel(data)}</Text><Text style={s.totValue}>{gbp(data.deliveryFee)}</Text></View>
           ) : null}
           {(data.sameDayFee ?? 0) > 0 ? <View style={s.totRow}><Text style={{ color: C.muted }}>Same-day booking fee</Text><Text style={s.totValue}>{gbp(data.sameDayFee!)}</Text></View> : null}
           {!!data.membershipCreditApplied && <Text style={s.note}>Store credit above includes {gbp(data.membershipCreditApplied)} from the first paid membership month. The subscription fee is itemised separately by Stripe.</Text>}
@@ -151,7 +157,14 @@ export function InvoiceDocument({ data }: { data: InvoiceData }) {
           {data.depositAmount > 0 ? (
             <Text style={s.note}>Includes {gbp(data.depositAmount)} refundable deposit, returned after the gear is back in good condition.</Text>
           ) : null}
-          {data.rentalRefunds?.map((r,i)=><View key={i} style={s.totRow}><View style={{flex:1}}><Text>{r.status === "succeeded" ? "Confirmed rental refund" : `Rental refund · ${r.status}`} · {r.reference}</Text><Text style={s.note}>Reason: {r.reason}</Text></View><Text style={s.totValue}>{r.status === "succeeded" ? "−" : ""}{gbp(r.amount)}</Text></View>)}
+          {data.rentalRefunds?.map(refund => <View key={refund.reference} style={s.totRow}>
+            <View style={{flex:1}}>
+              <Text>{refund.status === "succeeded" ? "Confirmed rental refund" : `Rental refund · ${refund.status}`} · {refund.reference}</Text>
+              {refund.itemTitle && <Text style={s.note}>Item: {refund.itemTitle}</Text>}
+              <Text style={s.note}>Reason: {refund.reason}</Text>
+            </View>
+            <Text style={s.totValue}>{refund.status === "succeeded" ? "−" : ""}{gbp(refund.amount)}</Text>
+          </View>)}
           {(data.cancellationRefund??0)>0&&<View style={s.totRow}><Text style={s.totLabel}>Cancellation card refund</Text><Text style={s.totValue}>{gbp(data.cancellationRefund!)}</Text></View>}
           {(data.accountCreditIssued??0)>0&&<View style={s.totRow}><Text style={s.totLabel}>Account credit issued · see credit receipts</Text><Text style={s.totValue}>{gbp(data.accountCreditIssued!)}</Text></View>}
           {(data.accountCreditBonus??0)>0&&<View style={s.totRow}><Text style={s.totLabel}>30% bonus included in that credit</Text><Text style={s.totValue}>{gbp(data.accountCreditBonus!)}</Text></View>}
@@ -173,7 +186,7 @@ export function AssessmentStatementDocument({ data, assessment }: { data: Invoic
   return <Document title={`DB Cinema ${paid?"assessment statement":"claim invoice"} ${data.number}`}>
     <Page size="A4" style={s.page}>
       <View style={s.topbar}/><View style={s.headRow}><View><Text style={s.brand}>DB CINEMA</Text><Text style={s.brandSub}>RENTALS · LONDON</Text></View><View><Text style={s.docTitle}>{paid?"ASSESSMENT":"CLAIM INVOICE"}</Text><Text style={s.meta}>Rental {data.number}</Text><Text style={s.meta}>Assessment {assessment.id.slice(-8).toUpperCase()}</Text></View></View>
-      <View style={s.section}><Text style={s.label}>Customer</Text>{data.customerName&&<Text style={s.strong}>{data.customerName}</Text>}<Text style={s.label}>Supplier</Text><Text style={s.strong}>{COMPANY_NAME}</Text>{data.pickupDetailsVisible?COMPANY_ADDRESS.map(line=><Text key={line}>{line}</Text>):null}<Text>{CONTACT_EMAIL}</Text></View>
+      <View style={s.section}><Text style={s.label}>Customer</Text>{data.customerName&&<Text style={s.strong}>{data.customerName}</Text>}{data.email&&<Text>{data.email}</Text>}{data.customerPhone&&<Text>{data.customerPhone}</Text>}{data.billingAddress&&<Text>{data.billingAddress}</Text>}<Text style={s.label}>Supplier</Text><Text style={s.strong}>{COMPANY_NAME}</Text>{data.pickupDetailsVisible?COMPANY_ADDRESS.map(line=><Text key={line}>{line}</Text>):null}<Text>{CONTACT_EMAIL}</Text></View>
       <View style={s.section}><Text style={s.label}>{assessment.kind === "late" ? "Late-return assessment" : "Damage or loss assessment"}</Text>{assessment.itemTitle&&<Text style={s.strong}>Affected item · {assessment.itemTitle}</Text>}{assessment.itemDetails&&<Text style={{marginTop:4,color:C.muted}}>Inspection · {assessment.itemDetails}</Text>}<Text style={{marginTop:6}}>{assessment.reason}</Text></View>
       {assessment.evidence?.length ? <View style={s.section}><Text style={s.label}>Supporting evidence attached</Text>{assessment.evidence.map((file,index)=><Text key={`${file.name}-${index}`}>{file.name}</Text>)}</View> : null}
       <View style={s.totals}><View style={s.totRow}><Text>{paid?"Separate card payment confirmed":"Proposed itemised claim · not yet collected"}</Text><Text>{gbp(amount)}</Text></View>{assessment.refunded>0&&<View style={s.totRow}><Text>Confirmed refund</Text><Text>−{gbp(assessment.refunded)}</Text></View>}<View style={s.grand}><Text style={s.grandTxt}>{paid?"Net assessment payment":"Current amount paid"}</Text><Text style={s.grandTxt}>{gbp(paid?Math.max(0,assessment.paid-assessment.refunded):0)}</Text></View><Text style={s.note}>{paid?"This is a separate assessment payment, not a deposit or card hold. It does not replace the original rental invoice.":"This statement records the proposed claim amount before any card attempt. No payment is confirmed by this document."} DB Cinema Rentals Ltd is not VAT registered.</Text></View>
@@ -188,14 +201,30 @@ export function ReturnStatementDocument({ data, draft = false }: { data: ReturnS
   const cardHoldPolicy = isCardHoldSecurityPolicy(data.securityPolicyVersion);
   const immediateClaimPolicy = isImmediateClaimSecurityPolicy(data.securityPolicyVersion);
   const rentalGross = data.subtotal - data.discount + data.deliveryFee + (data.sameDayFee ?? 0);
-  const damageFromPayment = Math.max(0, data.damageTotal - data.damageFromHold);
-  const netCardPaid = data.checkoutPaid - (draft?data.securityRefunded:data.depositRefundState?data.securityRefundedConfirmed??0:data.securityRefunded) - (data.rentalRefunded??0) + data.damageFromHold;
+  const damageFromPayment = returnCashRetained(data);
+  const holdRefund = data.holdRefundAmount ?? 0;
+  const hasCapturedHold = data.damageFromHold > 0 || holdRefund > 0;
+  const hasHoldHistory = hasCapturedHold || (data.holdAmount ?? 0) > 0 || data.holdStatus === "released";
+  const holdRefundPending = !draft && holdRefund > 0 && data.holdRefundState !== "succeeded";
+  const holdRefundLabel = draft ? "Expected captured-hold refund" :
+    data.holdRefundState === "succeeded" ? "Captured-hold refund complete" :
+    data.holdRefundState === "awaiting_approval" ? "Captured-hold refund awaiting approval" :
+    data.holdRefundState === "pending" || data.holdRefundState === "processing" ? "Captured-hold refund processing" :
+    "Captured-hold refund needs review";
+  const depositRefund = draft || !data.depositRefundState ? data.securityRefunded : data.securityRefundedConfirmed ?? 0;
+  const confirmedProviderRefund = !draft && ((data.securityRefundedConfirmed ?? 0) > 0 ||
+    (holdRefund > 0 && data.holdRefundState === "succeeded"));
+  const showCashSettlement = !cardHoldPolicy && (!setupIntentPolicy || data.securityPaid > 0);
+  const cashRefundRemaining = !draft && data.depositRefundState
+    ? Math.max(0, data.securityRefunded - (data.securityRefundedConfirmed ?? 0)) : 0;
+  const netDepositRefund = holdRefundPending ? data.securityRefunded : depositRefund;
+  const netCardPaid = data.checkoutPaid - netDepositRefund - (data.rentalRefunded ?? 0) + data.damageFromHold;
   return <Document title={`Db Cinema Return Statement ${data.number}`}>
     <Page size="A4" style={s.page}>
       <View style={s.topbar} />
       <View style={s.headRow}>
         <View><Text style={s.brand}>DB CINEMA</Text><Text style={s.brandSub}>RENTALS · LONDON</Text></View>
-        <View><Text style={s.docTitle}>{draft ? "DRAFT RETURN STATEMENT" : "RETURN STATEMENT"}</Text><Text style={s.meta}>{data.number}</Text><Text style={s.meta}>{draft ? "Prepared" : "Issued"} {d(data.issuedAt)}</Text><Text style={s.meta}>Returned {dateTime(data.actualReturnedAt)} London time</Text></View>
+        <View><Text style={s.docTitle}>{draft ? "DRAFT RETURN STATEMENT" : "RETURN STATEMENT"}</Text><Text style={s.meta}>{data.number}</Text><Text style={s.meta}>{draft ? "Prepared" : "Issued"} {d(data.issuedAt)}</Text><Text style={s.meta}>{data.returnTimeEstimate ? "Scheduled return time estimate" : "Actual return"} · {dateTime(data.actualReturnedAt)} London time</Text></View>
       </View>
       {draft ? <Text style={s.note}>DRAFT — previewing does not execute refunds, card captures or email delivery. Totals depend on successful settlement.</Text> : null}
       <View style={s.section}>
@@ -207,7 +236,7 @@ export function ReturnStatementDocument({ data, draft = false }: { data: ReturnS
           </View>
           <View style={s.col}>
             <Text style={s.label}>Renter</Text><Text style={s.strong}>{data.customerName || data.customerEmail}</Text>
-            <Text>{data.customerEmail}</Text>{data.billingAddress ? <Text>{data.billingAddress}</Text> : null}
+            {data.customerEmail ? <Text>{data.customerEmail}</Text> : null}{data.billingAddress ? <Text>{data.billingAddress}</Text> : null}
           </View>
         </View>
       </View>
@@ -223,26 +252,29 @@ export function ReturnStatementDocument({ data, draft = false }: { data: ReturnS
         {(data.sameDayFee ?? 0) > 0 ? <View style={s.totRow}><Text style={s.totLabel}>Same-day booking fee</Text><Text style={s.totValue}>{gbp(data.sameDayFee!)}</Text></View> : null}
         <View style={s.grand}><Text style={[s.grandTxt,{maxWidth:"75%",flexShrink:1}]}>Rental charges</Text><Text style={s.grandTxt}>{gbp(rentalGross)}</Text></View>
         {data.creditApplied > 0 ? <View style={s.totRow}><Text style={s.totLabel}>Store credit used</Text><Text style={s.totValue}>−{gbp(data.creditApplied)}</Text></View> : null}
-        {!setupIntentPolicy&&!cardHoldPolicy&&<View style={s.totRow}><Text style={s.totLabel}>Refundable security payment taken</Text><Text style={s.totValue}>{gbp(data.securityPaid)}</Text></View>}
-        {cardHoldPolicy&&(data.holdAmount??0)>0&&<View style={s.totRow}><Text style={s.totLabel}>Temporary card authorisation · {data.holdStatus??"status not recorded"}</Text><Text style={s.totValue}>{gbp(data.holdAmount!)}</Text></View>}
+        {showCashSettlement&&<View style={s.totRow}><Text style={s.totLabel}>Refundable security payment taken</Text><Text style={s.totValue}>{gbp(data.securityPaid)}</Text></View>}
+        {(data.holdAmount ?? 0)>0 && <View style={s.totRow}><Text style={s.totLabel}>{!hasCapturedHold && data.holdStatus === "released" ? "Card authorisation released" : "Temporary card authorisation"}</Text><Text style={s.totValue}>{gbp(data.holdAmount!)}</Text></View>}
+        {!hasCapturedHold && !(data.holdAmount ?? 0) && data.holdStatus === "released" && <Text style={s.note}>The earlier card authorisation was released. Your bank controls when the available balance updates.</Text>}
         {cardHoldPolicy&&(data.damageAssessed??0)>0&&<View style={s.totRow}><Text style={s.totLabel}>Documented damage/loss assessed</Text><Text style={s.totValue}>{gbp(data.damageAssessed!)}</Text></View>}
-        {cardHoldPolicy&&data.damageFromHold>0&&<View style={s.totRow}><Text style={s.totLabel}>Captured from card hold</Text><Text style={s.totValue}>{gbp(data.damageFromHold)}</Text></View>}
-        {data.savedCardLimit!==undefined&&<><View style={s.totRow}><Text style={s.totLabel}>{setupIntentPolicy?"Saved-card future-claim ceiling · not charged or held":"Saved-card collection limit · not charged or held"}</Text><Text style={s.totValue}>{gbp(data.savedCardLimit)}</Text></View><View style={s.totRow}><Text style={s.totLabel}>{data.securityPaid>0?"Damage/loss assessed · cash retained below":"Damage/loss assessed · not collected by this return"}</Text><Text style={s.totValue}>{gbp(data.damageAssessed??0)}</Text></View></>}
+        {hasCapturedHold && <View style={s.totRow}><Text style={s.totLabel}>{holdRefund > 0 ? "Original card hold captured" : "Captured from card hold for damage/loss"}</Text><Text style={s.totValue}>{gbp(data.damageFromHold + holdRefund)}</Text></View>}
+        {holdRefund > 0 && <View style={s.totRow}><Text style={s.totLabel}>{holdRefundLabel}</Text><Text style={s.totValue}>{draft || data.holdRefundState === "succeeded" ? "-" : ""}{gbp(holdRefund)}</Text></View>}
+        {holdRefund > 0 && data.damageFromHold > 0 && <View style={s.totRow}><Text style={s.totLabel}>Captured hold kept for damage/loss</Text><Text style={s.totValue}>{gbp(data.damageFromHold)}</Text></View>}
+        {data.savedCardLimit!==undefined&&<><View style={s.totRow}><Text style={s.totLabel}>{setupIntentPolicy?"Saved-card claim ceiling":"Saved-card collection limit"}</Text><Text style={s.totValue}>{gbp(data.savedCardLimit)}</Text></View><View style={s.totRow}><Text style={s.totLabel}>Documented damage/loss assessed</Text><Text style={s.totValue}>{gbp(data.damageAssessed??0)}</Text></View></>}
         <View style={s.totRow}><Text style={s.totLabel}>Card charged at checkout</Text><Text style={s.totValue}>{gbp(data.checkoutPaid)}</Text></View>
         {(data.rentalRefunded??0)>0&&<View style={s.totRow}><Text style={s.totLabel}>Rental payment already refunded</Text><Text style={s.totValue}>−{gbp(data.rentalRefunded!)}</Text></View>}
-        {!setupIntentPolicy&&!cardHoldPolicy&&<View style={s.totRow}><Text style={s.totLabel}>{draft?"Expected security refund at return":data.depositRefundState?"Refund processed by Stripe":"Security payment refunded at return"}</Text><Text style={s.totValue}>−{gbp(draft?data.securityRefunded:data.depositRefundState?data.securityRefundedConfirmed??0:data.securityRefunded)}</Text></View>}
-        {!setupIntentPolicy&&!cardHoldPolicy&&!draft&&data.depositRefundState&&data.securityRefunded>(data.securityRefundedConfirmed??0)&&<View style={s.totRow}><Text style={s.totLabel}>{data.depositRefundState==="pending"?"Refund processing":"Refund awaiting resolution"}</Text><Text style={s.totValue}>{gbp(data.securityRefunded-(data.securityRefundedConfirmed??0))}</Text></View>}
-        {!setupIntentPolicy&&!cardHoldPolicy&&data.damageTotal > 0 ? <View style={s.totRow}><Text style={s.totLabel}>{draft ? "Documented damage/loss to retain" : "Documented damage/loss retained"}</Text><Text style={s.totValue}>{gbp(data.damageTotal)}</Text></View> : null}
-        {!setupIntentPolicy&&!cardHoldPolicy&&data.damageTotal > 0 ? <Text style={s.note}>{draft ? "Expected damage from authorised hold" : "Damage paid from authorised hold"}: {gbp(data.damageFromHold)}. From refundable security payment: {gbp(damageFromPayment)}. These are parts of the same deduction.</Text> : null}
-        <View style={s.grand}><Text style={[s.grandTxt,{maxWidth:"75%",flexShrink:1}]}>{draft ? "Expected net card payment" : "Net card paid after return"}</Text><Text style={[s.grandTxt,{flexShrink:0,textAlign:"right"}]}>{gbp(netCardPaid)}</Text></View>
-        <Text style={s.note}>{setupIntentPolicy?"All rental card charges less confirmed rental refunds. This statement does not collect any saved-card security claim; any permitted claim follows the separately accepted agreement.":"All rental card charges, less confirmed rental and security refunds, plus any hold captured for damage."} Store credit used: {gbp(data.creditApplied)}. Separate late time is excluded and may be collected later.</Text>
+        {showCashSettlement && (depositRefund > 0 || cashRefundRemaining === 0) && <View style={s.totRow}><Text style={s.totLabel}>{draft ? "Expected security refund at return" : depositRefund === 0 ? "Security refund due" : data.depositRefundState ? "Security refund confirmed by Stripe" : "Security payment refunded at return"}</Text><Text style={s.totValue}>{depositRefund > 0 ? "-" : ""}{gbp(depositRefund)}</Text></View>}
+        {showCashSettlement && cashRefundRemaining > 0 && <View style={s.totRow}><Text style={s.totLabel}>{data.depositRefundState === "pending" ? "Refund processing" : "Refund awaiting resolution"}</Text><Text style={s.totValue}>{gbp(cashRefundRemaining)}</Text></View>}
+        {showCashSettlement && damageFromPayment > 0 && <View style={s.totRow}><Text style={s.totLabel}>{draft ? "Cash security to retain for damage/loss" : "Cash security kept for damage/loss"}</Text><Text style={s.totValue}>{gbp(damageFromPayment)}</Text></View>}
+        <View style={s.grand}><Text style={[s.grandTxt,{maxWidth:"75%",flexShrink:1}]}>{draft || holdRefundPending ? "Expected net card payment" : "Net card paid after return"}</Text><Text style={[s.grandTxt,{flexShrink:0,textAlign:"right"}]}>{gbp(netCardPaid)}</Text></View>
+        <Text style={s.note}>{hasCapturedHold ? "Net includes the captured hold amount kept for damage." : "Net includes card charges and recorded refunds."} {setupIntentPolicy ? "Further claims follow your rental agreement. " : ""}Store credit used: {gbp(data.creditApplied)}. Separate late charges are excluded.</Text>
         {data.damageNote ? <Text style={s.note}>Damage/loss detail: {data.damageNote}</Text> : null}
         {data.lateAssessed > 0 ? <Text style={s.note}>Separate late rental time assessed: {gbp(data.lateAssessed)}. {immediateClaimPolicy?"Itemised notice is sent before one immediate saved-card attempt; your bank may decline it or require authentication.":"Pending itemised notice, seven-day dispute period and later collection; it is not included in the checkout payment or damage deduction."}</Text> : null}
-        {data.agreedReturnTime ? <Text style={s.note}>Agreed return slots are shown against each item above (legacy default: {data.agreedReturnTime} London time). Actual return: {dateTime(data.actualReturnedAt)} London time.</Text> : null}
+        {data.agreedReturnTime ? <Text style={s.note}>Agreed return slots are shown against each item above (legacy default: {data.agreedReturnTime} London time). {data.returnTimeEstimate ? "Recorded estimate from the scheduled return slot" : "Actual return"}: {dateTime(data.actualReturnedAt)} London time.</Text> : null}
         {data.lateWaived > 0 ? <Text style={s.note}>Late rental time waived: {gbp(data.lateWaived)}.</Text> : null}
         {data.lateBreakdown.map((line, i) => <Text key={i} style={s.note}>{line.title}: {line.days} extra day{line.days === 1 ? "" : "s"} × {gbp(line.dailyRate)} = {gbp(line.amount)}</Text>)}
-        <Text style={s.note}>{data.securityPolicyVersion==="2026-10-refundable-assessment-v2"?`Refundable deposit paid ${gbp(data.securityPaid)}. Retained deposit ${gbp(data.damageTotal)} is deducted from the same evidenced assessment. Later card payments require an itemised notice and administrator approval. ${draft?"Unused deposit is expected to return to the original payment method.":data.depositRefundState==="succeeded"?"Any refund processed by Stripe goes to the original payment method; the bank may take 5–10 business days to show it.":data.depositRefundState==="pending"?"The refund to the original payment method is processing.":"The refund requires review; it has not been confirmed."}`:cardHoldPolicy?(data.holdAmount??0)>0?(data.damageFromHold>0?`Temporary card authorisation ${gbp(data.holdAmount!)}; ${gbp(data.damageFromHold)} was captured for documented damage/loss. The unused balance is released; the issuer controls when it becomes available.`:`Temporary card authorisation ${gbp(data.holdAmount!)}; ${data.holdStatus??"status not recorded"}. An issue-free return cancels the uncaptured hold. It is not a payment or refund; the issuer controls when released funds become available.`):"No card hold was due under the accepted quote.":data.savedCardLimit!==undefined&&data.securityPaid>0?`Refundable cash deposit paid: ${gbp(data.securityPaid)}. Retained deposit reduces the same assessed damage and combined saved-card limit; ${gbp(Math.max(0,data.savedCardLimit-data.damageTotal))} remains available for later damage/late-fee collection. No additional card hold was created. ${data.depositRefundState==="failed"?"The unresolved original-card refund requires provider review.":data.depositRefundState==="pending"?"The refund to the original payment method is processing.":""}`:data.savedCardLimit!==undefined?`No security payment or card hold was created. ${immediateClaimPolicy?"A permitted claim requires an itemised notice before one immediate attempt within 30 days after return; no amount is automatic on an issue-free on-time return.":"This return statement does not execute a damage or late-fee payment; any collection requires a separate itemised notice, seven-day dispute period and administrator approval."}`:(draft ? "Expected hold status after settlement" : "Card hold status at return")+": "+(data.holdStatus || "not recorded")+". "+(data.damageTotal > 0 ? "The damage deduction used the hold first; a separate late charge is not taken from that same hold." : "An unused active hold may be applied to a late charge after notice; the issuer controls expiry.")}</Text>
-        <Text style={s.note}>Db Cinema Rentals is not VAT registered. No VAT is charged. This return statement is not a VAT invoice.</Text>
+        <Text style={s.note}>{data.securityPolicyVersion==="2026-10-refundable-assessment-v2"?`Refundable deposit paid ${gbp(data.securityPaid)}. Retained deposit ${gbp(damageFromPayment)} is deducted from the same evidenced assessment. Later card payments require an itemised notice and administrator approval. ${draft?"Unused deposit is expected to return to the original payment method.":data.depositRefundState==="succeeded"?"":data.depositRefundState==="pending"?"The refund to the original payment method is processing.":"The refund requires review; it has not been confirmed."}`:cardHoldPolicy?(data.holdAmount??0)>0?(hasCapturedHold?`Temporary card authorisation ${gbp(data.holdAmount!)}. The captured payment and any refund are shown above.`:`Temporary card authorisation ${gbp(data.holdAmount!)}; ${data.holdStatus??"status not recorded"}. An issue-free return cancels the uncaptured hold. It is not a payment or refund; the issuer controls when released funds become available.`):"No card hold was due under the accepted quote.":data.savedCardLimit!==undefined&&data.securityPaid>0?`Refundable cash deposit paid: ${gbp(data.securityPaid)}. Any security kept on return reduces the same assessed damage and combined saved-card limit. ${hasHoldHistory ? "" : "No additional card hold was created. "}${data.depositRefundState==="failed"?"The unresolved original-card refund requires provider review.":data.depositRefundState==="pending"?"The refund to the original payment method is processing.":""}`:data.savedCardLimit!==undefined?`${hasHoldHistory ? "" : "No security payment or card hold was created. "}${immediateClaimPolicy?"A permitted claim requires an itemised notice before one immediate attempt within 30 days after return; no amount is automatic on an issue-free on-time return.":"This return statement does not execute a damage or late-fee payment; any collection requires a separate itemised notice, seven-day dispute period and administrator approval."}`:(draft ? "Expected hold status after settlement" : "Card hold status at return")+": "+(data.holdStatus || "not recorded")+". "+(data.damageTotal > 0 ? "The damage deduction used the hold first; a separate late charge is not taken from that same hold." : "An unused active hold may be applied to a late charge after notice; the issuer controls expiry.")}</Text>
+        {confirmedProviderRefund && <Text style={s.note}>Refund processed by Stripe to the original payment method. Allow 5–10 business days.</Text>}
+        <Text style={s.note}>DB Cinema Rentals is not VAT registered. No VAT is charged.</Text>
       </View>
     </Page>
   </Document>;

@@ -1,4 +1,5 @@
-import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { internalMutation as fencedInternalMutation, mutation as fencedMutation } from "./fencedMutations";
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
 import { v } from "convex/values";
@@ -22,7 +23,7 @@ import { replacementValueForLine } from "../shared/replacementValueSnapshot";
 import { cardHoldFor, cardLimitForPolicy, depositForBookingPolicy, isCardHoldSecurityPolicy, ASSESSMENT_SECURITY_POLICY_VERSION } from "../shared/rentalSecurity";
 import { assertScaledEquipmentChangeConsent } from "../shared/savedCardSecurity";
 import { weekendCapAfterSwap } from "./lib/weekendBenefitLedger";
-import { adjustedSwapCreditBalances, quoteSwapBasketFunding, quoteSwapFunding, restoreSwapCredit } from "./lib/rentalSwapFunding";
+import { adjustedSwapCreditBalances, quoteSwapBasketFunding, quoteSwapFunding, removeCheckoutAccessoryOffer, restoreSwapCredit } from "./lib/rentalSwapFunding";
 import { applySwapBasketStock, applySwapStock } from "./lib/rentalSwapStock";
 import { resolveRequestedItemIndexes } from "./lib/rentalRequestItems";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
@@ -43,6 +44,7 @@ import { depositReturnReceipt } from "./lib/depositReturnReceipt";
 import { swapAdjustmentDocumentIdentity } from "../shared/swapAdjustmentDocument";
 import { assertFreshSharedStock, CART_STOCK_SYNC_MAX_AGE_MS, readSharedStockState } from "./lib/shared_stock_sync";
 import { assertSwapAuthorityAvailable, rentalItemSwapFeatureReady, swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
+
 import { assertStockExecution, assertStockPrepared, releaseClosedClaim, queueCompensatedRelease } from "./swapStockOperations";
 import { initialInvoiceSnapshot } from "./lib/initialInvoiceSnapshot";
 import { legacyInvoiceCanUseCurrentBooking } from "./lib/legacyInvoiceEvidence";
@@ -176,7 +178,7 @@ async function calculate(ctx: any, bookingId: any, lineIndex: number, newListing
   if (!listing || !listing.active || listing.suppressed || listing.marketingOnly || !listing.components?.length) throw Error("The replacement item is unavailable.");
   const days = rentalPricingDays(oldLine.start, oldLine.end, oldLine.pickupTime, oldLine.returnTime);
   assertMinimumRentalDays(days, listing.minimumRentalDays, listing.title);
-  const newLine = { ...oldLine, listingId: listing._id, title: listing.title, lineTotal: quote(listing.pricing, days).total * oldLine.qty, dailyRate: listing.pricing.daily * oldLine.qty, lateRateBasis: "line-v1" as const };
+  const newLine = { ...removeCheckoutAccessoryOffer(oldLine), listingId: listing._id, title: listing.title, lineTotal: quote(listing.pricing, days).total * oldLine.qty, dailyRate: listing.pricing.daily * oldLine.qty, lateRateBasis: "line-v1" as const };
   const lines = bookingStockLines<any>(booking).map((line: any, index: number) => index === lineIndex ? newLine : line);
   const stockLines = exchangeTime && exchangeAt !== undefined ? lines.map((line: any, index: number) => index === lineIndex ? { ...line, start: exchangeTime.day, pickupTime: exchangeTime.time } : line) : lines;
   await assertRentalInventory(ctx, stockLines, booking._id);
@@ -230,7 +232,7 @@ async function calculateBasket(ctx: any, bookingId: any, edits: BasketEdit[], ow
     if (oldLine.physicalAllocation) throw Error("This item has a component replacement and needs a team stock check before changing it.");
     const days = rentalPricingDays(oldLine.start, oldLine.end, oldLine.pickupTime, oldLine.returnTime);
     assertMinimumRentalDays(days, listing.minimumRentalDays, listing.title);
-    const newLine = { ...oldLine, listingId: listing._id, title: listing.title, lineTotal: quote(listing.pricing, days).total * oldLine.qty, dailyRate: listing.pricing.daily * oldLine.qty, lateRateBasis: "line-v1" as const };
+    const newLine = { ...removeCheckoutAccessoryOffer(oldLine), listingId: listing._id, title: listing.title, lineTotal: quote(listing.pricing, days).total * oldLine.qty, dailyRate: listing.pricing.daily * oldLine.qty, lateRateBasis: "line-v1" as const };
     changes.push({ action, lineIndex: edit.lineIndex, oldListingId: oldLine.listingId, newListingId: listing._id, oldLine, newLine });
     pricingSnapshots.push({ listingId: listing._id, pricing: listing.pricing, components: listing.components });
   }
@@ -433,7 +435,7 @@ function equipmentChangeSummary(changes: any[]) {
     : `${change.oldLine.qty} × ${change.oldLine.title} → ${change.newLine.qty} × ${change.newLine.title}`).join("; ").slice(0, 1200);
 }
 
-export const readiness=query({args:{token:v.string()},handler:async(_ctx,args)=>checkAdminToken(args.token)&&rentalItemSwapFeatureReady()});
+export const readiness=query({args:{token:v.string(),readAttempt:v.optional(v.number())},handler:async(_ctx,args)=>checkAdminToken(args.token)&&rentalItemSwapFeatureReady()});
 
 export const preview = query({ args: { token:v.string(), bookingId:v.id("bookings"), lineIndex:v.number(), newListingId:v.id("listings") }, handler: async (ctx, args) => {
   enabled(); if (!checkAdminToken(args.token)) throw Error("unauthorized");
@@ -441,13 +443,13 @@ export const preview = query({ args: { token:v.string(), bookingId:v.id("booking
   return { oldLine:result.oldLine, newLine:result.newLine, quote:result.funding, quoteSnapshot:result.quoteSnapshot };
 } });
 
-export const previewForAdmin=query({args:{token:v.string(),bookingId:v.id("bookings"),lineIndex:v.number(),newListingId:v.id("listings")},handler:async(ctx,args)=>{
+export const previewForAdmin=query({args:{token:v.string(),bookingId:v.id("bookings"),lineIndex:v.number(),newListingId:v.id("listings"),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   if(!checkAdminToken(args.token))return null;
   try{enabled();const result=await calculate(ctx,args.bookingId,args.lineIndex,args.newListingId);return {ok:true as const,oldLine:result.oldLine,newLine:result.newLine,lineRentalTotals:rentalLineTotals([{lineIndex:args.lineIndex,action:"replace",oldLine:result.oldLine,newLine:result.newLine}]),quote:result.funding,quoteSnapshot:result.quoteSnapshot};}
   catch{return {ok:false as const,error:"This item cannot be quoted for this rental. Check availability, security and any open rental changes."};}
 }});
 
-export const previewActiveForAdmin=query({args:{token:v.string(),bookingId:v.id("bookings"),lineIndex:v.number(),newListingId:v.id("listings"),exchangeTime:v.object({day:v.number(),time:v.string()})},handler:async(ctx,args)=>{
+export const previewActiveForAdmin=query({args:{token:v.string(),bookingId:v.id("bookings"),lineIndex:v.number(),newListingId:v.id("listings"),exchangeTime:v.object({day:v.number(),time:v.string()}),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   if(!checkAdminToken(args.token))return null;
   try{enabled();const result=await calculate(ctx,args.bookingId,args.lineIndex,args.newListingId,undefined,"active",args.exchangeTime);const receipts=await ctx.db.query("rental_handover_receipts").withIndex("by_booking",q=>q.eq("bookingId",args.bookingId)).take(501);let handover:{status:"recorded"|"partial"|"unrecorded"|"needs_review";quantity?:number}={status:"needs_review"};if(receipts.length<=500&&result.oldLine.lineInstanceId){try{const totals=handoverReceiptTotals(result.booking.lineItems,receipts,result.booking),quantity=totals[result.oldLine.lineInstanceId]??0;handover={status:quantity===result.oldLine.qty?"recorded":quantity>0?"partial":"unrecorded",quantity};}catch{}}return {ok:true as const,oldLine:result.oldLine,newLine:result.newLine,lineRentalTotals:rentalLineTotals([{lineIndex:args.lineIndex,action:"replace",oldLine:result.oldLine,newLine:result.newLine}]),quote:result.funding,quoteSnapshot:result.quoteSnapshot,handover,settlementAvailable:false as const};}
   catch{return {ok:false as const,error:"This active rental cannot be quoted safely. Check availability, security and any open rental changes."};}
@@ -467,10 +469,31 @@ export const saveActiveExchangeDraft=mutation({args:{token:v.string(),bookingId:
   return await ctx.db.insert("active_exchange_proposals",{bookingId:args.bookingId,accountId:account._id,requestId:args.requestId,quoteSnapshot:args.quoteSnapshot,lineIndex:args.lineIndex,exchangeTime:args.exchangeTime,oldLine:result.oldLine,newLine:{...result.newLine,lineInstanceId:identity.lines[0].lineInstanceId},quote:result.funding,replacementLineInstanceId:identity.lines[0].lineInstanceId,status:"draft",createdAt:Date.now()});
 }});
 
-export const listActiveExchangeDrafts=query({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,args)=>{
+export const listActiveExchangeDrafts=query({args:{token:v.string(),bookingId:v.id("bookings"),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   if(!checkAdminToken(args.token))return null;
   const drafts=await ctx.db.query("active_exchange_proposals").withIndex("by_booking_created",q=>q.eq("bookingId",args.bookingId)).order("desc").take(20);
-  return drafts.map(draft=>({id:draft._id,oldTitle:draft.oldLine.title,newTitle:draft.newLine.title,quantity:draft.oldLine.qty,exchangeTime:draft.exchangeTime,evidence:draft.evidence??[],deltaPence:draft.quote.deltaPence,createdAt:draft.createdAt,status:draft.status}));
+  return await Promise.all(drafts.map(async draft=>{
+    const [consent,payment,settlement,manager,downgrade]=await Promise.all([
+      ctx.db.query("active_exchange_settlement_consents").withIndex("by_proposal",q=>q.eq("proposalId",draft._id)).unique(),
+      ctx.db.query("active_exchange_checkout_attempts").withIndex("by_proposal",q=>q.eq("proposalId",draft._id)).unique(),
+      ctx.db.query("active_exchange_settlement_operations").withIndex("by_proposal",q=>q.eq("proposalId",draft._id)).unique(),
+      ctx.db.query("active_exchange_manager_operations").withIndex("by_proposal",q=>q.eq("proposalId",draft._id)).unique(),
+      ctx.db.query("active_exchange_downgrade_operations").withIndex("by_proposal",q=>q.eq("proposalId",draft._id)).unique(),
+    ]);
+    let settlementStatus="";
+    if(draft.status==="draft")settlementStatus="Draft · not sent";
+    else if(draft.status==="sent")settlementStatus="Sent · awaiting renter";
+    else if(draft.quote.deltaPence<=0||draft.quote.restore?.some((row:any)=>row.amountPence>0))settlementStatus=downgrade?"Refund workflow staged · rental unchanged":"This adjustment cannot be settled automatically · rental unchanged";
+    else if(payment?.state==="paid")settlementStatus=settlement?.state==="applied"?settlement.managerConversionReceipt?"Rental update applied · manager confirmed":"Rental update applied · manager sync pending":"Payment received · waiting for verified handover";
+    else if(payment?.state==="created")settlementStatus=payment.expiresAt>Date.now()?"Payment link open · awaiting renter":"Payment link expired · new estimate needed";
+    else if(payment?.state==="unpaid_terminal")settlementStatus="Payment link expired or failed · new estimate needed";
+    else if(payment?.state==="prepared"||payment?.state==="creating")settlementStatus="Secure payment link preparing";
+    else if(manager?.handoverState)settlementStatus="Handover started before payment · needs team review";
+    else if(!consent)settlementStatus="Renter response recorded · price consent pending";
+    else if(manager?.state!=="confirmed")settlementStatus="Price agreed · waiting for stock confirmation";
+    else settlementStatus="Price agreed · ready for secure payment";
+    return {id:draft._id,oldTitle:draft.oldLine.title,newTitle:draft.newLine.title,quantity:draft.oldLine.qty,exchangeTime:draft.exchangeTime,evidence:draft.evidence??[],deltaPence:draft.quote.deltaPence,createdAt:draft.createdAt,status:draft.status,settlementStatus};
+  }));
 }});
 
 async function assertActiveExchangeFresh(ctx:any,draft:any){
@@ -484,6 +507,21 @@ async function assertActiveExchangeFresh(ctx:any,draft:any){
   return result;
 }
 
+export async function activeExchangeEstimateFreshUntil(ctx: Pick<QueryCtx, "db">, draft: Doc<"active_exchange_proposals">, now: number) {
+  if (draft.status !== "sent" || draft.expiresAt === undefined || !Number.isSafeInteger(draft.expiresAt) || draft.expiresAt <= now) return;
+  try {
+    enabled();
+    const result = await assertActiveExchangeFresh(ctx, draft);
+    const stock = await readSharedStockState(ctx);
+    if (!stock || result.exchangeAt === undefined) return;
+    const checkedAt = JSON.parse(stock.cursor ?? "null")?.checkedAt;
+    const freshUntil = Math.min(checkedAt + CART_STOCK_SYNC_MAX_AGE_MS, stock.lastSyncedAt + CART_STOCK_SYNC_MAX_AGE_MS, result.exchangeAt);
+    if (Number.isSafeInteger(freshUntil) && freshUntil > now) return freshUntil;
+  } catch {
+    return;
+  }
+}
+
 export const sendActiveExchangeDraft=mutation({args:{token:v.string(),id:v.id("active_exchange_proposals")},handler:async(ctx,args)=>{
   enabled();await assertAdmin(ctx,args.token,"rentalSwapState.sendActiveExchangeDraft");
   const draft=await ctx.db.get(args.id);if(!draft)throw Error("Exchange draft not found.");
@@ -494,12 +532,13 @@ export const sendActiveExchangeDraft=mutation({args:{token:v.string(),id:v.id("a
   return {sent:true,replayed:false};
 }});
 
-export const activeExchangeForRenter=query({args:{token:v.string(),bookingId:v.id("bookings"),id:v.id("active_exchange_proposals")},handler:async(ctx,args)=>{
+export const activeExchangeForRenter=query({args:{token:v.string(),bookingId:v.id("bookings"),id:v.id("active_exchange_proposals"),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   const account=await accountForToken(ctx,args.token);if(!account)return null;
   const draft=await ctx.db.get(args.id);if(!draft||draft.status==="draft"||String(draft.bookingId)!==String(args.bookingId)||String(draft.accountId)!==String(account._id))return null;
   const booking=await ctx.db.get(args.bookingId);if(!await rentalOwnedByAccount(ctx,booking,account))return null;
-  const serverNow=Date.now();let available=false,stockFreshUntil:number|undefined;
-  if(draft.status==="sent"&&draft.expiresAt!==undefined&&draft.expiresAt>serverNow){try{enabled();const result=await assertActiveExchangeFresh(ctx,draft);const stock=await readSharedStockState(ctx);const checkedAt=JSON.parse(stock?.cursor??"null")?.checkedAt;stockFreshUntil=Math.min(checkedAt+CART_STOCK_SYNC_MAX_AGE_MS,stock.lastSyncedAt+CART_STOCK_SYNC_MAX_AGE_MS,result.exchangeAt!);available=Number.isSafeInteger(stockFreshUntil)&&stockFreshUntil>serverNow;}catch{available=false;}}
+  const serverNow=Date.now();
+  const stockFreshUntil=await activeExchangeEstimateFreshUntil(ctx,draft,serverNow);
+  const available=stockFreshUntil!==undefined;
   return {oldTitle:draft.oldLine.title,newTitle:draft.newLine.title,exchangeTime:draft.exchangeTime,deltaPence:draft.quote.deltaPence,restoredPence:draft.quote.restore.reduce((sum:number,row:any)=>sum+row.amountPence,0),status:draft.status,expiresAt:draft.expiresAt,serverNow,available,...(available?{stockFreshUntil}:{})};
 }});
 
@@ -553,7 +592,7 @@ export const recordActiveExchangeEvidence=mutation({args:{token:v.string(),id:v.
 
 const basketEditValidator=v.object({lineIndex:v.number(),action:v.optional(v.union(v.literal("replace"),v.literal("remove"))),newListingId:v.optional(v.id("listings"))});
 
-export const previewBasketForAdmin=query({args:{token:v.string(),bookingId:v.id("bookings"),changes:v.array(basketEditValidator)},handler:async(ctx,args)=>{
+export const previewBasketForAdmin=query({args:{token:v.string(),bookingId:v.id("bookings"),changes:v.array(basketEditValidator),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   if(!checkAdminToken(args.token))return null;
   try{enabled();const result=await calculateBasket(ctx,args.bookingId,args.changes);return {ok:true as const,changes:result.changes,lineRentalTotals:rentalLineTotals(result.changes),quote:result.funding,quoteSnapshot:result.quoteSnapshot};}
   catch{return {ok:false as const,error:"This combined change cannot be quoted safely. Check the items, availability, account credits, security and any open rental changes."};}
@@ -595,11 +634,45 @@ export const proposeBasket = mutation({args:{token:v.string(),bookingId:v.id("bo
   await queueRmv2Sync(ctx,args.bookingId);return id;
 }});
 
+async function assertCurrentSwapQuote(ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings">, swap: Doc<"rental_item_swaps">) {
+  const indexes = swap.changes?.length ? swap.changes.map(change => change.lineIndex) : [swap.lineIndex];
+  await assertLinkedItemRequest(ctx, booking, swap.linkedChangeRequestId, indexes);
+  const result = swap.changes?.length
+    ? await calculateBasket(ctx, swap.bookingId, swap.changes.map(change => ({
+        lineIndex: change.lineIndex, action: change.action ?? "replace",
+        ...(change.action === "remove" ? {} : { newListingId: change.newListingId }),
+      })), swap._id)
+    : await calculate(ctx, swap.bookingId, swap.lineIndex, swap.newListingId, swap._id);
+  if (result.quoteSnapshot !== swap.quoteSnapshot) throw Error("The rental or equipment quote changed. Ask the team for a fresh proposal.");
+  return result;
+}
+
+export async function itemSwapOfferIsCurrent(
+  ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings">, swap: Doc<"rental_item_swaps">,
+): Promise<boolean> {
+  if (!rentalItemSwapFeatureReady() || swap.status !== "awaiting_acceptance" || swap.acceptedAt != null ||
+      booking.status !== "confirmed" || booking.activeItemSwapId !== swap._id) return false;
+  try {
+    await assertCurrentSwapQuote(ctx, booking, swap);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const accept = internalMutation({ args:{ token:v.string(), id:v.id("rental_item_swaps"), expectedDeltaPence:v.number(), confirmed:v.boolean(),useAccountCredit:v.optional(v.boolean()) }, handler:async(ctx,args)=>{
   if (!args.confirmed) throw Error("Please acknowledge the equipment change and amount before accepting.");
   const account = await accountForToken(ctx,args.token), swap = await ctx.db.get(args.id);
   if (!account || account.blockedAt != null || !swap || swap.accountId !== account._id) throw Error("This equipment proposal is not available for your account.");
   const booking = await ownedBooking(ctx,account,swap.bookingId);
+  if (swap.status === "applied" && swap.acceptedAt && booking.activeItemSwapId !== swap._id) {
+    const receipt = await ctx.db.query("swap_stock_applied_receipts").withIndex("by_swap", q => q.eq("swapId", swap._id)).unique();
+    if (receipt && receipt.bookingId === booking._id && receipt.deliveryState === "acknowledged" && receipt.stockRisk !== true) {
+      if (swap.quote.deltaPence !== args.expectedDeltaPence) throw Error("The equipment quote changed. Review it again.");
+      if (!!swap.creditOptIn !== !!args.useAccountCredit) throw Error("This equipment change was accepted with a different account-credit choice.");
+      return swap;
+    }
+  }
   if (booking.status !== "confirmed" || String(booking.activeItemSwapId) !== String(swap._id) || booking.cancellationDecision || booking.returnDecision)
     throw Error("This equipment proposal is no longer active for the rental.");
   if (swap.quote.deltaPence !== args.expectedDeltaPence) throw Error("The equipment quote changed. Review it again.");
@@ -610,16 +683,14 @@ export const accept = internalMutation({ args:{ token:v.string(), id:v.id("renta
   // the cross-app stock coordinator is unavailable.
   enabled();
   if (["accepted","awaiting_payment","refund_pending"].includes(swap.status)) {
+    if (swap.status !== "refund_pending" && !await renterRentalActionReadyWithSource(ctx, booking))
+      throw Error("Payment and current verification covering pickup are required before continuing the equipment change.");
     if(!!swap.creditOptIn!==!!args.useAccountCredit)throw Error("This equipment change was accepted with a different account-credit choice.");
     return swap;
   }
   await assertFreshSharedStock(ctx);
   if (swap.status !== "awaiting_acceptance" || swap.expiresAt <= Date.now()) throw Error("This equipment proposal has expired.");
-  await assertLinkedItemRequest(ctx, booking, swap.linkedChangeRequestId, swap.changes?.length ? swap.changes.map((change: any) => change.lineIndex) : [swap.lineIndex]);
-  const result = swap.changes?.length
-    ? await calculateBasket(ctx,swap.bookingId,swap.changes.map((change:any)=>({lineIndex:change.lineIndex,action:change.action??"replace",...(change.action==="remove"?{}:{newListingId:change.newListingId})})),swap._id)
-    : await calculate(ctx,swap.bookingId,swap.lineIndex,swap.newListingId,swap._id);
-  if (result.quoteSnapshot !== swap.quoteSnapshot) throw Error("The rental or equipment quote changed. Ask the team for a fresh proposal.");
+  const result = await assertCurrentSwapQuote(ctx, booking, swap);
   const description = swap.changes?.length ? equipmentChangeSummary(swap.changes) : `${swap.oldLine.qty} × ${swap.oldLine.title} → ${swap.newLine.qty} × ${swap.newLine.title}`;
   const acceptedAt = Date.now(),expiresAt=acceptedAt+35*60000;
   if(args.useAccountCredit&&swap.quote.deltaPence<=0)throw Error("Account credit can only be applied to an additional rental payment.");
@@ -636,22 +707,37 @@ export const accept = internalMutation({ args:{ token:v.string(), id:v.id("renta
 } });
 
 export const context = internalQuery({args:{id:v.id("rental_item_swaps")},handler:async(ctx,{id})=>{const swap=await ctx.db.get(id);return swap?{swap,booking:await ctx.db.get(swap.bookingId)}:null;}});
-export const customerProposal=query({args:{token:v.string(),id:v.id("rental_item_swaps"),bookingId:v.id("bookings")},handler:async(ctx,args)=>{
+export const customerProposal=query({args:{token:v.string(),id:v.id("rental_item_swaps"),bookingId:v.id("bookings"),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   const account=await accountForToken(ctx,args.token);if(!account)return null;
   const swap=await ctx.db.get(args.id);if(!swap||swap.accountId!==account._id||swap.bookingId!==args.bookingId)return null;
   let booking;try{booking=await ownedBooking(ctx,account,args.bookingId);}catch{return null;}
   const receipt=["applied","refund_pending"].includes(swap.status)?await ctx.db.query("swap_stock_applied_receipts").withIndex("by_swap",q=>q.eq("swapId",swap._id)).unique():null;
   const photoSources=async(listingId:any)=>listingRentalImages(listingId?await ctx.db.get(listingId):null);
   const changes=swap.changes?.length?await Promise.all(swap.changes.map(async(change:any)=>({action:change.action??"replace",oldTitle:change.oldLine.title,newTitle:change.action==="remove"?"Removed from rental":change.newLine?.title??"Replacement item",quantity:change.oldLine.qty,oldImageSources:await photoSources(change.oldListingId),newImageSources:change.action==="remove"?[]:await photoSources(change.newListingId)}))):null;
+  const returnWindows = (swap.changes?.length ? swap.changes.map(change => change.oldLine) : [swap.oldLine]).map(line => ({
+    date: Number.isSafeInteger(line.end) ? line.end : null,
+    time: typeof line.returnTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(line.returnTime) ? line.returnTime : null,
+  }));
   const lineRentalTotals=rentalLineTotals(swap.changes?.length?swap.changes:[{lineIndex:swap.lineIndex,action:"replace",oldLine:swap.oldLine,newLine:swap.newLine}]);
   const [oldImageSources,newImageSources]=changes?[[],[]]:await Promise.all([photoSources(swap.oldListingId),photoSources(swap.newListingId)]);
-  const availableAccountCreditPence=swap.status==="awaiting_acceptance"&&swap.quote.deltaPence>0?await availableRentalCreditPence(ctx,account._id):0;
-  return {id:swap._id,oldTitle:swap.oldLine?.title??"Original item",newTitle:swap.newLine?.title??"Replacement item",quantity:swap.oldLine.qty,oldImageSources,newImageSources,changes,lineRentalTotals,deltaPence:swap.quote.deltaPence,availableAccountCreditPence,creditOptIn:!!swap.creditOptIn,creditAppliedPence:swap.creditAppliedPence??0,cardDuePence:swapCardDuePence(swap),restoreCreditPence:swap.quote.restore.reduce((sum:number,item:any)=>sum+item.amountPence,0),creditsRestored:!!swap.creditsRestoredAt,status:swap.status,stockApplied:!!swap.stockAppliedAt,stockPending:receipt?.deliveryState==="pending"||receipt?.stockRisk===true||swap.status==="applied"&&booking.activeItemSwapId===swap._id,expiresAt:swap.expiresAt,serverNow:Date.now()};
+  const liveDecision = ["awaiting_acceptance", "accepted", "awaiting_payment"].includes(swap.status);
+  const actionBlocked = liveDecision && (account.blockedAt != null || booking.status !== "confirmed" ||
+    booking.activeItemSwapId !== swap._id || !!booking.cancellationDecision || !!booking.returnDecision ||
+    !await renterRentalActionReadyWithSource(ctx, booking));
+  const availableAccountCreditPence=!actionBlocked&&swap.status==="awaiting_acceptance"&&swap.quote.deltaPence>0?await availableRentalCreditPence(ctx,account._id):0;
+  const downgradeRefund=swap.status==="refund_pending"&&swap.refundJobId?await ctx.db.get(swap.refundJobId):null;
+  const refundAwaitingApproval=swap.status==="refund_compensating"
+    ? swap.compensationReceipt?.status==="awaiting_approval"
+    : !!downgradeRefund&&downgradeRefund.bookingId===swap.bookingId&&downgradeRefund.expectedAccountId===swap.accountId&&
+      downgradeRefund.requestId===`swap-${swap._id}`&&["prepared","pending"].includes(downgradeRefund.status)&&
+      !downgradeRefund.refundAmbiguity&&!downgradeRefund.refundStatusConflict&&
+      downgradeRefund.refundReceipts?.some(receipt=>receipt.status==="awaiting_approval")===true;
+  return {id:swap._id,oldTitle:swap.oldLine?.title??"Original item",newTitle:swap.newLine?.title??"Replacement item",quantity:swap.oldLine.qty,oldImageSources,newImageSources,changes,returnWindows,lineRentalTotals,deltaPence:swap.quote.deltaPence,availableAccountCreditPence,creditOptIn:!!swap.creditOptIn,creditAppliedPence:swap.creditAppliedPence??0,cardDuePence:swapCardDuePence(swap),restoreCreditPence:swap.quote.restore.reduce((sum:number,item:any)=>sum+item.amountPence,0),creditsRestored:!!swap.creditsRestoredAt,status:swap.status,actionBlocked,refundAwaitingApproval,stockApplied:!!swap.stockAppliedAt,stockPending:receipt?.deliveryState==="pending"||receipt?.stockRisk===true||swap.status==="applied"&&booking.activeItemSwapId===swap._id,expiresAt:swap.expiresAt,serverNow:Date.now()};
 }});
-export const list=query({args:{token:v.string(),bookingId:v.id("bookings"),admin:v.optional(v.boolean())},handler:async(ctx,args)=>{
-  let rows;let exposePayment=true;
+export const list=query({args:{token:v.string(),bookingId:v.id("bookings"),admin:v.optional(v.boolean()),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
+  let rows;let exposePayment=true;let activeSwapId: string | undefined;
   if(args.admin){if(!checkAdminToken(args.token))throw Error("unauthorized");rows=await ctx.db.query("rental_item_swaps").withIndex("by_booking",index=>index.eq("bookingId",args.bookingId)).order("desc").take(30);}
-  else{const account=await accountForToken(ctx,args.token);if(!account)throw Error("Please sign in.");const booking=await ownedBooking(ctx,account,args.bookingId);exposePayment=await rentalVerificationSourceAllowed(ctx,booking);rows=await ctx.db.query("rental_item_swaps").withIndex("by_booking_account",index=>index.eq("bookingId",args.bookingId).eq("accountId",account._id)).order("desc").take(30);}
+  else{const account=await accountForToken(ctx,args.token);if(!account)throw Error("Please sign in.");const booking=await ownedBooking(ctx,account,args.bookingId);activeSwapId=booking.activeItemSwapId;exposePayment=account.blockedAt==null&&booking.status==="confirmed"&&!booking.cancellationDecision&&!booking.returnDecision&&await renterRentalActionReadyWithSource(ctx,booking);rows=await ctx.db.query("rental_item_swaps").withIndex("by_booking_account",index=>index.eq("bookingId",args.bookingId).eq("accountId",account._id)).order("desc").take(30);}
   return Promise.all(rows.map(async row=>{
     const refund=args.admin&&row.refundJobId?await ctx.db.get(row.refundJobId):null;
     const paidStockReview=row.status==="review"&&!!row.paymentIntentId&&!row.compensationStartedAt&&row.quote.deltaPence>0;
@@ -660,7 +746,7 @@ export const list=query({args:{token:v.string(),bookingId:v.id("bookings"),admin
       id:row._id,oldLine:row.oldLine,newLine:row.newLine,changes:row.changes??null,
       deltaPence:row.quote.deltaPence,restoreCreditPence:row.quote.restore.reduce((sum:number,item:any)=>sum+item.amountPence,0),creditsRestored:!!row.creditsRestoredAt,
       status:row.status,expiresAt:row.expiresAt,acceptedAt:row.acceptedAt,
-      paymentUrl:exposePayment&&["accepted","awaiting_payment"].includes(row.status)?row.paymentUrl:undefined,
+      paymentUrl:exposePayment&&(args.admin||row._id===activeSwapId)&&["accepted","awaiting_payment"].includes(row.status)?row.paymentUrl:undefined,
       ...(args.admin?{
         reconcileError:row.reconcileError,paidStockReview,safeToCloseWithoutPayment,
         autoStockRetry:paidStockReview&&row.reconcileError===PAID_STOCK_RETRY_ERROR&&typeof row.reconcileAfter==="number",
@@ -688,9 +774,10 @@ export const markSessionCreationStarted=internalMutation({args:{id:v.id("rental_
   if(!swap||!swap.acceptedAt||swap.quote.deltaPence<=0||swapCardDuePence(swap)<=0||!['accepted','awaiting_payment','review'].includes(swap.status)||swap.sessionId||swap.paymentIntentId||swap.refundJobId||swap.paymentSessionState==='closed')throw Error("The equipment payment session cannot be started.");
   if(swap.paymentSessionState==='created')throw Error("The original equipment payment session is already recorded.");
   const booking=await ctx.db.get(swap.bookingId);
-  if(!booking||!await rentalVerificationSourceAllowed(ctx,booking))throw Error("Verification source needs checking before creating a payment link.");
+  if(!booking)throw Error("The rental changed before the equipment payment link could be created.");
   const account=await ctx.db.get(swap.accountId);
   if(booking.status!=="confirmed"||booking.activeItemSwapId!==id||booking.cancellationDecision||booking.returnDecision||!account||account.blockedAt!=null||!await rentalOwnedByAccount(ctx,booking,account))throw Error("The rental changed before the equipment payment link could be created.");
+  if(!await renterRentalActionReadyWithSource(ctx,booking))throw Error("Verification source needs checking before creating a payment link.");
   if(swap.paymentSessionState==='creating')return {started:true,replayed:true};
   const startedAt=Date.now();
   await ctx.db.patch(swap._id,{paymentSessionState:"creating",paymentSessionCreateStartedAt:startedAt,updatedAt:startedAt});

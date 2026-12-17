@@ -74,7 +74,8 @@ const second = put("bookings", {
 const helper = load("convex/lib/rentalChat.ts"),
   chat = load("convex/chat.ts"),
   rental = load("convex/rentalChat.ts");
-const { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_AREA, TRAFALGAR_PICKUP_INSTRUCTIONS } = load("shared/pickupLocation.ts");
+const { TRAFALGAR_PICKUP_AREA } = load("shared/pickupLocation.ts");
+const { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } = load("convex/lib/pickupLocation.ts");
 process.env.ADMIN_TOKEN = "fixture-owner-only";
 (async () => {
   const verificationBooking = put("bookings", {guestEmail:a.email, accountId:a._id, status:"pending_verification", verificationProvider:"didit", diditSessionId:"session-current", idVerifyStatus:"requires_input", verificationEvidenceRevision:12, verificationChecks:{identity:"approved",selfie:"approved",address:"requires_input",privateNote:"never disclose"}});
@@ -89,18 +90,64 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   await assert.rejects(() => rental.messages.handler(ctx,{token:"foreign",bookingId:verificationBooking._id,paginationOpts:{numItems:10,cursor:null}}),/rental|booking|access|conversation/i,"Other accounts cannot read the verification conversation");
   await db.patch(verificationBooking._id,{diditProviderPendingRevision:13});
   assert.equal((await verificationPage()).page[0].currentVerificationChecks,undefined,"A pending provider decision never exposes old checks");
+  const botUpload=put("messages",{accountId:a._id,bookingId:verificationBooking._id,sender:"bot",text:"Upload your proof of address now.",meta:{renterAction:{kind:"verification"}},at:Date.now()+1});
+  const floatingThread=()=>chat.myThread.handler(ctx,{token:"valid",bookingId:verificationBooking._id});
+  const pendingBotReply=(await floatingThread()).find(message=>message._id===botUpload._id);
+  assert.match(pendingBotReply.text,/checking the latest verification result/i);
+  assert.doesNotMatch(pendingBotReply.text,/upload your proof of address/i);
+  assert.equal(pendingBotReply.meta.renterAction.kind,"verification","The exact rental status button still opens from floating chat");
+  await db.patch(verificationBooking._id,{status:"cancelled",diditProviderPendingRevision:undefined});
+  assert.match((await floatingThread()).find(message=>message._id===botUpload._id).text,/Online verification is closed/i);
+  await db.patch(verificationBooking._id,{status:"pending_verification"});
+  await db.delete(botUpload._id);
   await db.patch(verificationBooking._id,{diditProviderPendingRevision:undefined,verificationEvidenceRevision:13,diditSessionId:"session-replacement",verificationChecks:{identity:"approved"}});
   const oldSessionMessage=(await verificationPage()).page[0];
   assert.equal(oldSessionMessage.verificationSuperseded,true,"Session replacement makes prior revision historical");
   assert.equal(oldSessionMessage.currentVerificationChecks,undefined,"A historical message cannot borrow new-session checks");
+  assert.match(oldSessionMessage.text,/Past verification update/);
+  assert.doesNotMatch(oldSessionMessage.text,/Please update a document/,"An old document instruction is unavailable in the renter projection");
+  assert.deepEqual(oldSessionMessage.meta,{kind:"verification_update",status:"requires_input"},"Only card identity survives on the historical message");
   await db.delete(verificationMessage._id);await db.delete(verificationBooking._id);
   await db.patch(a._id, { phone: "+44 20 1234 5678" });
   await db.patch(booking._id, { guestPhone: "+44 7700 900123" });
+  ctx.storage = { getUrl: async storageId => `https://storage.example.invalid/${storageId}` };
+  const consentedGooglePhoto = "https://lh3.googleusercontent.com/consented-renter-avatar";
+  const diditSelfieStorageId = "private-didit-selfie-only";
+  const avatarVerificationArchive = put("verification_archives", {
+    bookingId: booking._id,
+    accountId: a._id,
+    sessionId: "synthetic-didit-session",
+    email: a.email,
+    source: "didit",
+    status: "complete",
+    attempts: 1,
+    dueAt: Date.now(),
+    createdAt: Date.now(),
+  });
+  put("verification_documents", {
+    archiveId: avatarVerificationArchive._id,
+    bookingId: booking._id,
+    accountId: a._id,
+    sessionId: "synthetic-didit-session",
+    kind: "selfie-1-reference_image",
+    storageId: diditSelfieStorageId,
+    sha256: "a".repeat(64),
+    size: 12,
+    contentType: "image/jpeg",
+    savedAt: Date.now(),
+  });
+  await db.patch(a._id, { googleAvatarUrl: consentedGooglePhoto });
   const ownerThread = await rental.messages.handler(ctx, { token: "fixture-owner-only", admin: true, bookingId: booking._id, paginationOpts: { numItems: 10, cursor: null } });
   assert.equal(ownerThread.renter.phone, "+44 7700 900123", "the booking phone is visible to the owner");
+  assert.equal(ownerThread.renter.photo, consentedGooglePhoto, "the renter chat shares only the account's consented profile image");
+  assert.notEqual(ownerThread.renter.photo, `https://storage.example.invalid/${diditSelfieStorageId}`, "a retained Didit selfie never becomes a shared chat avatar");
   const renterThread = await rental.messages.handler(ctx, { token: "valid", bookingId: booking._id, paginationOpts: { numItems: 10, cursor: null } });
   assert.equal(renterThread.renter.phone, null, "the owner-only contact is never sent to renter clients");
+  assert.equal(renterThread.renter.photo, consentedGooglePhoto, "the renter can see their consented profile image in their own chat");
   assert.equal(renterThread.caseArchivedAt, null, "the renter chat never receives the admin case-archive marker");
+  await db.patch(a._id, { avatarStorageId: "renter-uploaded-profile-photo", avatarOwnedStorageId: "renter-uploaded-profile-photo" });
+  const uploadedAvatarThread = await rental.messages.handler(ctx, { token: "valid", bookingId: booking._id, paginationOpts: { numItems: 10, cursor: null } });
+  assert.equal(uploadedAvatarThread.renter.photo, "https://storage.example.invalid/renter-uploaded-profile-photo", "a renter-uploaded profile image takes precedence in their chat once it is account-bound");
   const archivedAt=Date.now()-1000;put("chat_threads",{accountId:a._id,bookingId:booking._id,escalated:false,updatedAt:archivedAt,caseArchivedAt:archivedAt});
   const archivedOwner=await rental.messages.handler(ctx,{token:"fixture-owner-only",admin:true,bookingId:booking._id,paginationOpts:{numItems:10,cursor:null}});
   const archivedRenter=await rental.messages.handler(ctx,{token:"valid",bookingId:booking._id,paginationOpts:{numItems:10,cursor:null}});
@@ -184,12 +231,36 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
     at: Date.now(),
   });
   assert.equal((await rental.getConversation.handler(ctx, { token: "valid", bookingId: contactBooking._id })).handoverDetails, null, "pickup address and support contact stay hidden before payment, verification, and confirmation");
+  const {rentalStageLabel}=load('shared/rentalReadiness.ts');
+  const approvedReview=put('bookings',{...contactBooking,_id:'bookings-chat-confirmation-stock-review',status:'pending_verification',checkoutPaidAt:Date.now()-2000,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:Date.now()-1000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationConfirmationIssue:'manager_capacity_conflict',lineItems:[{title:'Camera',start:Math.floor(Date.now()/86400000)*86400000+3*86400000,end:Math.floor(Date.now()/86400000)*86400000+4*86400000,pickupTime:'10:00',returnTime:'18:00',qty:1}]});
+  const blockedConfirmation=await rental.getConversation.handler(ctx,{token:'valid',bookingId:approvedReview._id});
+  assert.equal(rentalStageLabel(blockedConfirmation),'Equipment reservation needs review','The chat surfaces a paid reservation conflict rather than suggesting normal booking finalization');
+  assert.equal(blockedConfirmation.handoverDetails,null);
   const preGateGafferContext = await chat._gafferContext.handler(ctx, { accountId: a._id, focusBookingId: contactBooking._id });
   assert.equal(preGateGafferContext.pickupArea, TRAFALGAR_PICKUP_AREA, "Gaffer can share the public Trafalgar Square area before the booking passes its gates");
   assert.equal(preGateGafferContext.location, null);
+  assert.equal(preGateGafferContext.booking.verification.windowClosed, false);
+  const oldPickup = contactBooking.lineItems;
+  await db.patch(contactBooking._id, { lineItems: oldPickup.map(line => ({
+    ...line, start: line.start - 4 * 86400000, end: line.end - 4 * 86400000,
+  })) });
+  const closedGaffer = await chat._gafferContext.handler(ctx, { accountId:a._id, focusBookingId:contactBooking._id });
+  assert.equal(closedGaffer.booking.verification.windowClosed, true, "Gaffer reads the calendar cutoff without waiting for a late provider decision");
+  assert.notEqual(closedGaffer.replyEvidence, preGateGafferContext.replyEvidence);
+  await db.patch(contactBooking._id, { verificationLateOverrideAt: Date.now() });
+  assert.equal((await chat._gafferContext.handler(ctx, { accountId:a._id, focusBookingId:contactBooking._id })).booking.verification.windowClosed, false, "The existing admin override reopens the verification guidance");
+  await db.patch(contactBooking._id, { lineItems:oldPickup, verificationLateOverrideAt:undefined });
+
   assert.doesNotMatch(JSON.stringify(preGateGafferContext.messages), /The Grand Building|Waterstones|WC2N\s*5EJ|google\.com\/maps\/search/i, "historical owner chat with exact pickup details is scrubbed before reaching Gaffer");
   await db.patch(contactBooking._id, { status: "confirmed", paidConfirmedAt: Date.now() });
   assert.equal((await rental.getConversation.handler(ctx, { token: "valid", bookingId: contactBooking._id })).handoverDetails, null, "payment and confirmation alone do not disclose handover details before verification");
+  const futureCancelled=put("bookings",{...contactBooking,_id:"bookings-future-cancelled-verification",status:"cancelled",idVerifyStatus:"requires_input",verificationEvidenceRevision:4,lineItems:[{title:"Camera",start:Date.now()+86400000,end:Date.now()+2*86400000,pickupTime:"10:00"}]});
+  const oldUpload=put("messages",{bookingId:futureCancelled._id,accountId:a._id,sender:"system",text:"Upload a new document.",meta:{kind:"verification_update",status:"requires_input",verificationRevision:4},at:Date.now()});
+  assert.equal((await rental.getConversation.handler(ctx,{token:"valid",bookingId:futureCancelled._id})).verificationWindowClosed,true,"A cancelled booking hides the upload action even before the original pickup date");
+  const cancelledHistory=await rental.messages.handler(ctx,{token:"valid",bookingId:futureCancelled._id,paginationOpts:{numItems:10,cursor:null}});
+  const cancelledUpdate=cancelledHistory.page.find(row=>row._id===oldUpload._id);
+  assert.equal(cancelledUpdate.verificationSuperseded,true);
+  assert.doesNotMatch(cancelledUpdate.text,/Upload a new document/,"Only historical status reaches the original renter after cancellation");
   await db.patch(contactBooking._id, {
     status: "pending_verification",
     idVerifyStatus: "verified",
@@ -216,6 +287,54 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   assert.equal(confirmedHandover.returnAddress, confirmedHandover.pickupAddress);
   assert.match(confirmedHandover.phone, /^\+44/);
   assert.match(confirmedHandover.pickupInstructions, /Waterstones bookstore/);
+  const approvalAt = contactBooking.idVerifiedAt;
+  await db.patch(contactBooking._id, { verificationEvidenceRevision: 12 });
+  const approvalUpdate = put("messages", {
+    accountId: a._id, bookingId: contactBooking._id, sender: "system",
+    text: `Verification approved. ${TRAFALGAR_PICKUP_ADDRESS}`, at: Date.now(),
+    meta: { kind: "verification_update", status: "verified", verificationRevision: 12, supportPhone: confirmedHandover.phone,
+      pickupMapUrl: "https://www.google.com/maps/search/The+Grand+Building" },
+  });
+  const approvalFeeds = [
+    () => rental.messages.handler(ctx, { token: "valid", bookingId: contactBooking._id, paginationOpts: { numItems: 10, cursor: null } }).then(result => result.page),
+    () => chat.myThread.handler(ctx, { token: "valid", bookingId: contactBooking._id }),
+  ];
+  for (const feed of approvalFeeds) {
+    const approval = async () => (await feed()).find(row => row._id === approvalUpdate._id);
+    assert.equal((await approval()).verificationSuperseded, undefined, "A covered pickup keeps its current approval card");
+    const schedule = contactBooking.lineItems;
+    await db.patch(contactBooking._id, { lineItems: schedule.map(line => ({
+      ...line, start: line.start + 92 * 86400000, end: line.end + 92 * 86400000,
+    })) });
+    const renewal = await approval();
+    assert.equal(renewal.verificationSuperseded, undefined, "The latest approval remains actionable when the revised pickup requires renewal");
+    assert.equal(renewal.meta.pickupIssue, "expires");
+    assert.match(renewal.text, /does not cover the current pickup time/i);
+    assert.equal(renewal.meta.supportPhone, undefined);
+    assert.equal(renewal.meta.pickupMapUrl, undefined);
+    assert.doesNotMatch(renewal.text, /The Grand Building|Waterstones|WC2N\s*5EJ/i);
+    await db.patch(contactBooking._id, { verificationEvidenceRevision: 13 });
+    assert.equal((await approval()).verificationSuperseded, true, "Renewal guidance cannot revive a superseded approval");
+    await db.patch(contactBooking._id, { lineItems: schedule, verificationEvidenceRevision: 12, idVerifiedAt: undefined });
+    assert.equal((await approval()).verificationSuperseded, true, "A bare verified flag cannot show a current approval");
+    await db.patch(contactBooking._id, { idVerifiedAt: approvalAt });
+  }
+  await db.patch(approvalUpdate._id, {
+    text: `Verification approved. Collect at ${TRAFALGAR_PICKUP_ADDRESS}. Your pickup map and support contact are below.`,
+    meta: {...approvalUpdate.meta, handoverMode:"pickup"},
+  });
+  await db.patch(contactBooking._id, { fulfilment:"delivery", deliveryLegs:"one_way", address:"1 Example Street, London" });
+  for (const feed of approvalFeeds) {
+    const approval = (await feed()).find(row => row._id === approvalUpdate._id);
+    assert.equal(approval.verificationSuperseded, undefined, "Switching to one-way delivery preserves the current Didit approval");
+    assert.equal(approval.meta.pickupMapUrl, undefined, "One-way delivery must not expose the old pickup map in chat even though return is in person");
+    assert.equal(approval.meta.supportPhone, confirmedHandover.phone, "The cleared rental can still provide the team number");
+    assert.doesNotMatch(approval.text, /collect at|your pickup map|The Grand Building/i, "Current delivery must not show old collection instructions");
+  }
+  assert.equal((await rental.getConversation.handler(ctx, { token:"valid", bookingId:contactBooking._id })).handoverDetails.returnAddress, TRAFALGAR_PICKUP_ADDRESS, "The current in-person return point remains available");
+  await db.patch(contactBooking._id, { fulfilment:"pickup", deliveryLegs:undefined, address:undefined });
+  await db.delete(approvalUpdate._id);
+  await db.patch(contactBooking._id, { verificationEvidenceRevision: undefined });
   await db.patch(contactBooking._id, { fulfilment: "delivery", address: "1 Example Street, London", deliveryLegs: undefined });
   let deliveryHandover = (await rental.getConversation.handler(ctx, { token: "valid", bookingId: contactBooking._id })).handoverDetails;
   assert.equal(deliveryHandover.returnAddress, null, "an unknown delivery return leg must not invent a collection address");
@@ -241,10 +360,49 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   assert.equal((await rental.getConversation.handler(ctx, { token: "valid", bookingId: contactBooking._id })).handoverDetails, null, "the renter contact card closes if the paid-confirmation gate is absent");
   await db.patch(contactBooking._id, { paidConfirmedAt: Date.now(), status: "returned" });
   assert.equal((await rental.getConversation.handler(ctx, { token: "valid", bookingId: contactBooking._id })).handoverDetails, null, "handover details are not newly exposed after the rental is returned");
+  assert.equal((await rental.getConversation.handler(ctx, { token: "valid", bookingId: contactBooking._id })).hasReturnStatement, false, "An unissued return statement is not available in chat");
+  await db.patch(contactBooking._id, { returnStatement: { issuedAt: Date.now(), reference: "Fixture statement" } });
+  const returnedConversation = await rental.getConversation.handler(ctx, { token: "valid", bookingId: contactBooking._id });
+  assert.equal(returnedConversation.hasReturnStatement, true, "The owner can discover their issued return statement in chat");
+  assert.equal(returnedConversation.returnStatement, undefined, "The chat projection exposes no statement data");
+  assert.equal(await rental.getConversation.handler(ctx, { token: "foreign", bookingId: contactBooking._id }), null, "Another renter cannot discover the statement or chat");
+  const statementNote = put("messages", { bookingId: contactBooking._id, accountId: a._id, sender: "system", text: "Your return statement is ready.", at: Date.now(),
+    meta: { kind: "return_statement_ready", issuedAt: contactBooking.returnStatement.issuedAt } });
+  const statementMeta = statementNote.meta;
+  const statementMessages = [() => rental.messages.handler(ctx, { token: "valid", bookingId: contactBooking._id, paginationOpts: { numItems: 10, cursor: null } }).then(result => result.page),
+    () => chat.myThread.handler(ctx, { token: "valid", bookingId: contactBooking._id })];
+  for (const getMessages of statementMessages) {
+    const ready = async () => (await getMessages()).find(row => row._id === statementNote._id)?.returnStatementReady;
+    assert.equal(await ready(), true);
+    await db.patch(statementNote._id, { meta: { ...statementMeta, issuedAt: statementMeta.issuedAt - 1 } });
+    assert.equal(await ready(), undefined, "Earlier notices cannot open the latest statement");
+    await db.patch(statementNote._id, { meta: statementMeta });
+    await db.patch(contactBooking._id, { returnStatementEmailStatus: "suppressed" });
+    assert.equal(await ready(), undefined);
+    await db.patch(contactBooking._id, { returnStatementEmailStatus: undefined });
+  }
+  const returnStart = Date.now() - 1000;
+  const refundRow = { status: "succeeded", paymentIntentId: "pi_security_fixture", stripeRefundId: "re_security_fixture", amountPence: 5000 };
+  const savedStatement = contactBooking.returnStatement;
+  await db.patch(contactBooking._id, { depositAmount: 50, returnDecision: { startedAt: returnStart },
+    returnStatement: { ...savedStatement, depositRefundState: "succeeded", securityRefundedConfirmed: 50 }, depositReturnReceipts: [refundRow] });
+  const refundNote = put("messages", { bookingId: contactBooking._id, accountId: a._id, sender: "system", text: "Refund completed.", at: Date.now(),
+    meta: { kind: "security_refund_confirmed", source: "deposit", amountPence: 5000, returnStartedAt: returnStart } });
+  for (const getMessages of statementMessages) {
+    const receipt = async () => (await getMessages()).find(row => row._id === refundNote._id)?.securityRefund;
+    assert.deepEqual(await receipt(), { source: "deposit", amountPence: 5000 });
+    await db.patch(contactBooking._id, { depositReturnReceipts: [{ ...refundRow, status: "pending" }] });
+    assert.equal(await receipt(), undefined, "A past chat message cannot confirm a pending refund");
+    await db.patch(contactBooking._id, { depositReturnReceipts: [refundRow] });
+  }
+  await db.patch(contactBooking._id, { returnStatement: savedStatement, returnDecision: undefined, depositReturnReceipts: undefined });
   const generalThread = await rental.messages.handler(ctx, { token: "fixture-owner-only", admin: true, accountId: a._id, paginationOpts: { numItems: 10, cursor: null } });
   assert.equal(generalThread.renter.phone, "+44 20 1234 5678", "general conversations use the account phone");
   assert.equal(await rental.messages.handler(ctx, { token: "invalid", admin: true, bookingId: booking._id, paginationOpts: { numItems: 10, cursor: null } }), null);
   assert.equal(await rental.messages.handler(ctx, { token: "valid", admin: true, accountId: other._id, paginationOpts: { numItems: 10, cursor: null } }), null, "a renter cannot request the admin view of another account");
+  assert.equal(await rental.messages.handler(ctx, { token: "valid", admin: true, accountId: a._id, bookingId: booking._id, paginationOpts: { numItems: 10, cursor: null } }), null, "a renter cannot elevate their own conversation to the admin view by setting admin=true");
+  assert.equal(await rental.getConversation.handler(ctx, { token: "valid", bookingId: booking._id, admin: true }), null, "a renter cannot request the admin rental projection by setting admin=true");
+  assert.deepEqual((await rental.adminPage.handler(ctx, { token: "valid", paginationOpts: { numItems: 10, cursor: null } })).page, [], "a renter token cannot open the owner rental directory");
   const emailLinkPage = { numItems: 10, cursor: null };
   assert.equal(await rental.messages.handler(ctx, { token: "invalid", bookingId: booking._id, paginationOpts: emailLinkPage }), null, "an emailed rental URL is not a bearer credential");
   await assert.rejects(rental.messages.handler(ctx, { token: "foreign", bookingId: booking._id, paginationOpts: emailLinkPage }), /not available/, "a different signed-in renter cannot read the linked booking conversation");
@@ -559,6 +717,24 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
     (await helper.rentalThread(ctx, a._id, booking._id)).unreadRenter,
     1,
   );
+  const alertEmailThread = put("email_threads", { accountId: a._id, bookingId: booking._id, unreadOwner: 2 });
+  const olderEmail = put("email_messages", { threadId: alertEmailThread._id, direction: "in", bookingId: booking._id });
+  const olderMirror = await helper.postRentalMessage(ctx, {
+    accountId: a._id, bookingId: booking._id, sender: "renter", text: "Mirrored email",
+    meta: { channel: "email", emailThreadId: alertEmailThread._id, emailMessageId: olderEmail._id },
+  });
+  await db.patch(olderEmail._id, { profileMessageId: olderMirror });
+  const newerEmail = put("email_messages", { threadId: alertEmailThread._id, direction: "in", bookingId: booking._id });
+  await db.patch(alertEmailThread._id, { latestInboundMessageId: olderEmail._id, lastInboundMessageId: newerEmail._id });
+  await rental.markRead.handler(ctx, { token: process.env.ADMIN_TOKEN, admin: true, bookingId: booking._id, through: olderMirror });
+  assert.equal((await db.get(alertEmailThread._id)).unreadOwner, 2, "Reading an older rental chat mirror cannot clear an unmirrored email");
+  const newerMirror = await helper.postRentalMessage(ctx, {
+    accountId: a._id, bookingId: booking._id, sender: "renter", text: "Mirrored new email",
+    meta: { channel: "email", emailThreadId: alertEmailThread._id, emailMessageId: newerEmail._id },
+  });
+  await db.patch(newerEmail._id, { profileMessageId: newerMirror });
+  await rental.markRead.handler(ctx, { token: process.env.ADMIN_TOKEN, admin: true, bookingId: booking._id, through: newerMirror });
+  assert.equal((await db.get(alertEmailThread._id)).unreadOwner, 0, "Reading the current mirror clears the linked email");
   assert.equal(
     await chat._postBot.handler(ctx, {
       accountId: a._id,
@@ -628,6 +804,44 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   assert.equal(tieThread.unreadRenter,0,'An older same-time renter marker cannot resurrect unread messages');
   const generalContext=await chat._gafferContext.handler(scopedCtx,{accountId:a._id});assert(generalContext.messages.some(message=>message.text==='Private support message'));assert(generalContext.messages.every(message=>message.text!=='Another account message'));assert.equal(scopedIndexes.at(-1),'by_booking_account_at','Gaffer reads only the current conversation index');
   assert.equal(await chat._postBot.handler(scopedCtx,{accountId:a._id,replyTo:generalMessage,text:'I can help.'}),true);assert.equal(scopedIndexes.at(-1),'by_booking_account_at','Reply deduplication uses the same scoped history');
+  const extensionSettledAt = Date.now();
+  const extension = put("booking_change_requests", {
+    bookingId: booking._id, accountId: a._id, type: "extend", status: "applied", settledAt: extensionSettledAt,
+    approvedReturnTime: "18:00", priceDelta: 30, cardPaidPence: 2000, creditAppliedPence: 1000,
+    quoteItems: [{ listingId: booking.lineItems[0].listingId, title: "Extension fixture camera", qty: 1, end: Date.UTC(2030, 0, 4) }],
+  });
+  const extensionNote = (overrides = {}) => put("messages", {
+    accountId: a._id, bookingId: booking._id, sender: "system", text: "Extension was recorded.", at: Date.now(),
+    meta: { kind: "extension_confirmed", requestId: extension._id, settledAt: extensionSettledAt }, ...overrides,
+  });
+  const validExtension = extensionNote();
+  const wrongTimestamp = extensionNote({ meta: { ...validExtension.meta, settledAt: extensionSettledAt - 1 } });
+  const wrongSender = extensionNote({ sender: "owner" });
+  const [addedLine, ...otherLines] = booking.lineItems;
+  await db.patch(booking._id, { lineItems: [{ ...addedLine, lineInstanceId: "fixture-added-equipment" }, ...otherLines] });
+  const addition = put("rental_additions", { bookingId: booking._id, customerAccountId: a._id, listingId: addedLine.listingId,
+    status: "applied", title: "Added fixture lens", qty: 1, start: Date.UTC(2030, 0, 2), end: Date.UTC(2030, 0, 4) });
+  addition.supplementalInvoice = { bookingId: booking._id, additionId: addition._id, currency: "GBP",
+    number: load("shared/rentalAdditionInvoice.ts").rentalAdditionInvoiceNumber(addition._id), cardPaidPence: 2000,
+    accountCreditAppliedPence: 1000, securityChargePence: 500, totalDuePence: 3000 };
+  const additionMessage = extensionNote({ meta: { kind: "equipment_addition_applied", additionId: addition._id, lineInstanceId: "fixture-added-equipment" } });
+  const foreignAddition = put("rental_additions", { ...addition, _id: undefined, customerAccountId: other._id });
+  const staleAddition = extensionNote({ meta: { ...additionMessage.meta, lineInstanceId: "missing-line" } });
+  const formerOwnerAddition = extensionNote({ meta: { ...additionMessage.meta, additionId: foreignAddition._id } });
+  for (const messages of [(await rental.messages.handler(ctx, { token: "valid", bookingId: booking._id, paginationOpts: emailLinkPage })).page,
+    await chat.myThread.handler(ctx, { token: "valid", bookingId: booking._id })]) {
+    const receipt = messages.find(message => message._id === validExtension._id)?.rentalExtensionConfirmation;
+    assert.equal(receipt?.returnTime, "18:00");
+    assert.equal(receipt?.cardPaidPence, 2000);
+    assert.equal(receipt?.creditAppliedPence, 1000);
+    assert.equal(receipt?.items[0].title, "Extension fixture camera");
+    assert.equal(messages.find(message => message._id === wrongTimestamp._id)?.rentalExtensionConfirmation, undefined);
+    assert.equal(messages.find(message => message._id === wrongSender._id)?.rentalExtensionConfirmation, undefined);
+    assert.equal(messages.find(message => message._id === additionMessage._id)?.rentalAdditionConfirmation?.title, "Added fixture lens");
+    assert.equal(messages.find(message => message._id === additionMessage._id)?.rentalAdditionConfirmation?.securityChargePence, 500);
+    assert.equal(messages.find(message => message._id === staleAddition._id)?.rentalAdditionConfirmation, undefined);
+    assert.equal(messages.find(message => message._id === formerOwnerAddition._id)?.rentalAdditionConfirmation, undefined);
+  }
   console.log(
     "PASS rental chat handlers: expired/foreign sessions; legacy forged rows excluded; exact rental context; duplicate replies rejected; human handoff isolated; newer arrivals stay unread; invalid read markers rejected.",
   );

@@ -1,19 +1,44 @@
 import { internal } from "../_generated/api";
 import type { MutationCtx } from "../_generated/server";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { bookingStockLines } from "../../shared/rentalWindow";
+import { accountForRental } from "./rentalAccount";
+import { reviewInvitationEmailRows } from "./reviewInvitationState";
 
 export function pickupScheduleFingerprint(booking:{lineItems:any[];pickupTime?:string|null;returnTime?:string|null}) {
   return JSON.stringify(bookingStockLines({...booking,lineItems:booking.lineItems??[]}).map(line=>[String(line.listingId),line.qty,line.start,line.pickupTime??null]));
 }
-export function handoverScheduleFingerprint(booking:{lineItems:any[];pickupTime?:string|null;returnTime?:string|null}) {
+export function handoverScheduleFingerprint(booking:{lineItems:any[];pickupTime?:string|null;returnTime?:string|null}, leg?: "pickup" | "return") {
+  if (leg === "pickup") return pickupScheduleFingerprint(booking);
+  if (leg === "return") return JSON.stringify(bookingStockLines(booking).map(line => [String(line.listingId), line.qty, line.end, line.returnTime ?? null]));
   return JSON.stringify(bookingStockLines({...booking,lineItems:booking.lineItems??[]}).map(line=>[String(line.listingId),line.qty,line.start,line.pickupTime??null,line.end,line.returnTime??null]));
+}
+
+export function rentalItemDateFingerprint(booking: Pick<Doc<"bookings">, "lineItems">) {
+  return JSON.stringify(booking.lineItems.map(line => [line.listingId, line.qty, line.start, line.end]));
 }
 
 type ConfirmationBooking = Parameters<typeof handoverScheduleFingerprint>[0] & {
   fulfilment?: string | null;
   deliveryLegs?: string | null;
 };
+
+const timeChangeScopePrefix = "handover-method-v1:";
+
+function timeChangeScope(booking: ConfirmationBooking, schedule: string, leg: "pickup" | "return") {
+  const method = booking.fulfilment === "pickup" ? "in_person"
+    : booking.fulfilment !== "delivery" ? null
+    : leg === "pickup" || booking.deliveryLegs === "round_trip" ? "courier"
+    : booking.deliveryLegs === "one_way" ? "in_person" : null;
+  return timeChangeScopePrefix + JSON.stringify([method, schedule]);
+}
+
+export function timeChangeScheduleCurrent(booking: ConfirmationBooking, recordedSchedule: string, leg: "pickup" | "return" = "pickup") {
+  const schedules = [handoverScheduleFingerprint(booking), pickupScheduleFingerprint(booking)];
+  return recordedSchedule.startsWith(timeChangeScopePrefix)
+    ? schedules.some(schedule => timeChangeScope(booking, schedule, leg) === recordedSchedule)
+    : schedules.includes(recordedSchedule);
+}
 
 const confirmationSchedulePrefix = "fulfilment-v1:";
 export function verificationConfirmationSchedule(booking: ConfirmationBooking) {
@@ -34,7 +59,8 @@ export type RentalEmailKind = "payment" | "paid_verification" | "verification_re
  * Stable financial keys prevent webhook replays from sending twice. Each real
  * verification transition gets a new sequence so returning to a status can notify. */
 export async function queueRentalEmail(ctx: MutationCtx, bookingId: Id<"bookings">, kind: RentalEmailKind,
-  detail: {verificationStatus?: string; mode?: string; refundAmount?: number; creditAmount?: number; changeDetail?:string;changeSchedule?:string;changeKind?:"pickup"|"return";refundId?:Id<"rental_refunds">;priceAdjustmentId?:Id<"rental_price_adjustments">;recipientEmail?:string;dueAt?:number;reviewChatCompanion?:boolean;reminderDay?:string;reminderSchedule?:string} = {}) {
+  detail: {verificationStatus?: string; mode?: string; refundAmount?: number; creditAmount?: number; changeDetail?:string;changeSchedule?:string;changeKind?:"pickup"|"return";refundId?:Id<"rental_refunds">;priceAdjustmentId?:Id<"rental_price_adjustments">;recipientEmail?:string;dueAt?:number;reviewChatCompanion?:boolean;reminderDay?:string;reminderSchedule?:string} = {},
+  inheritedConfirmationRecipient?: Doc<"rental_email_deliveries">["confirmationRecipient"]) {
   if(kind==="refund_invoice"&&!detail.refundId)throw Error("A refund invoice email must be bound to its settlement.");
   if(kind==="price_adjustment_invoice"&&(!detail.priceAdjustmentId||!detail.recipientEmail))throw Error("A supplementary invoice email must be bound to its settlement and recipient.");
   const adjustmentKey = kind==="price_adjustment_invoice" ? `${bookingId}:${kind}:${detail.priceAdjustmentId}` : null;
@@ -45,23 +71,52 @@ export async function queueRentalEmail(ctx: MutationCtx, bookingId: Id<"bookings
     : detail.reminderDay ? (await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind_day",q=>q.eq("bookingId",bookingId).eq("kind",kind).eq("reminderDay",detail.reminderDay)).order("desc").take(1))[0]
     : (await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind",q=>q.eq("bookingId",bookingId).eq("kind",kind)).order("desc").take(1))[0];
   const reminderKind=kind==="pickup_reminder"||kind==="return_reminder";
-  if (kind !== "verification" && kind !== "cancellation_choice" && kind !== "time_change" && !(reminderKind&&previous?.state==="skipped") && previous) return previous._id;
-  // A schedule refresh cannot create a new send key once the existing
-  // confirmation may have reached its provider. Its original lease owns the result.
-  if (kind === "verification" && detail.verificationStatus === "verified" &&
-      previous?.verificationStatus === "verified" && previous.state === "sending" &&
-      ((previous.confirmationSendStartedGeneration ?? 0) > 0 ||
-       (previous.confirmationSendStartedGeneration === undefined && previous.payloadStorageId))) {
-    return previous._id;
+  let reviewSequence: number | undefined;
+  if(kind==="review"&&detail.reviewChatCompanion&&previous?.state==="skipped"){
+    const history=await reviewInvitationEmailRows(ctx,{_id:bookingId});
+    if(!history||history.some(row=>row.state!=="skipped"))return previous._id;
+    reviewSequence=1+Math.max(1,...history.map(row=>row.sequence??1));
   }
-  const sequence = (previous?.sequence ?? 0) + 1;
-  if ((kind === "verification" || kind === "time_change") && previous && ["pending","sending"].includes(previous.state)) {
+  const booking=kind==="verification"||kind==="time_change"?await ctx.db.get(bookingId):null;
+  const approval = kind==="verification" && booking && ["verified","manual_approved"].includes(detail.verificationStatus ?? "") ? booking : null;
+  const account = approval && !inheritedConfirmationRecipient ? await accountForRental(ctx, approval) : null;
+  const confirmationRecipient = approval ? inheritedConfirmationRecipient ?? {
+    accountId: approval.accountId ?? account?._id ?? null,
+    email: (account?.email ?? (approval.accountId ? "" : approval.guestEmail ?? "")).trim().toLowerCase(),
+  } : undefined;
+  if (kind !== "verification" && kind !== "cancellation_choice" && kind !== "time_change" && !(reminderKind&&previous?.state==="skipped") && reviewSequence===undefined && previous) return previous._id;
+  const previousConfirmationMayHaveSent = kind === "verification" && previous?.state === "sending" &&
+    (previous.verificationStatus === "verified" || previous.verificationStatus === "manual_approved") &&
+    ((previous.confirmationSendStartedGeneration ?? 0) > 0 ||
+      (previous.confirmationSendStartedGeneration === undefined && !!previous.payloadStorageId));
+  if (approval && previous && previous.verificationStatus === detail.verificationStatus) {
+    const sameCurrentSchedule = previous.verificationSchedule === verificationConfirmationSchedule(approval);
+    const sameSnapshot = previous.verificationRevision === approval.verificationEvidenceRevision &&
+      !verificationConfirmationScheduleChanged(approval, previous.verificationSchedule);
+    const sameRecipient = previous.confirmationRecipient?.accountId === confirmationRecipient?.accountId &&
+      previous.confirmationRecipient?.email === confirmationRecipient?.email;
+    // Keep the original result once a worker crosses the send boundary. A
+    // replay of the same approved snapshot also keeps its sent or uncertain row.
+    if (previousConfirmationMayHaveSent || sameSnapshot &&
+        (detail.verificationStatus === "manual_approved" || ["sent", "uncertain"].includes(previous.state) ||
+          previous.state !== "skipped" && sameRecipient && sameCurrentSchedule)) return previous._id;
+  }
+  const sequence = reviewSequence ?? (previous?.sequence ?? 0) + 1;
+  // A new decision can still queue a correction while the original worker
+  // records the result of an approval email already handed to its provider.
+  if ((kind === "verification" || kind === "time_change") && previous &&
+      ["pending","sending"].includes(previous.state) && !previousConfirmationMayHaveSent) {
     if (previous.state === "pending" && previous.payloadStorageId) await ctx.storage.delete(previous.payloadStorageId);
     await ctx.db.patch(previous._id,{state:"skipped",...(previous.state === "pending" ? {payloadStorageId:undefined} : {}),updatedAt:Date.now(),lastError:"Superseded by a newer notice"});
   }
-  const booking=kind==="verification"?await ctx.db.get(bookingId):null;
   const now=Date.now(), {dueAt,...noticeDetail}=detail, id=await ctx.db.insert("rental_email_deliveries",{
-    bookingId,kind,...noticeDetail,...(booking && Number.isSafeInteger(booking.verificationEvidenceRevision)?{verificationRevision:booking.verificationEvidenceRevision}:{}),...(booking&&detail.verificationStatus==="verified"?{verificationSchedule:verificationConfirmationSchedule(booking)}:{}),key:adjustmentKey??(kind==="refund_invoice"?`${bookingId}:refund_invoice:${detail.refundId}`:`${bookingId}:${kind}:${detail.reminderDay ? `${detail.reminderDay}:` : ""}${kind === "verification" || kind === "cancellation_choice" || kind === "time_change" || reminderKind ? sequence : 1}`),
+    bookingId,kind,...noticeDetail,
+    ...(kind==="time_change" && booking && detail.changeSchedule
+      ? {changeSchedule:timeChangeScope(booking,detail.changeSchedule,detail.changeKind??"pickup")} : {}),
+    ...(kind==="verification" && booking && Number.isSafeInteger(booking.verificationEvidenceRevision)
+      ? {verificationRevision:booking.verificationEvidenceRevision} : {}),
+    ...(approval ? {verificationSchedule:verificationConfirmationSchedule(approval),confirmationRecipient} : {}),
+    key:adjustmentKey??(kind==="refund_invoice"?`${bookingId}:refund_invoice:${detail.refundId}`:`${bookingId}:${kind}:${detail.reminderDay ? `${detail.reminderDay}:` : ""}${kind === "verification" || kind === "cancellation_choice" || kind === "time_change" || reminderKind || reviewSequence!==undefined ? sequence : 1}`),
     sequence,state:"pending",attempts:0,generation:0,dueAt:dueAt??now,createdAt:now,updatedAt:now,...(["payment","paid_verification","verification_reminder","verification"].includes(kind)?{plainTextVersion:1 as const}:{}),
   });
   await ctx.scheduler.runAfter(Math.max(0,(dueAt??now)-now),internal.rentalEmailDelivery.dispatchOne,{deliveryId:id});
@@ -69,7 +124,7 @@ export async function queueRentalEmail(ctx: MutationCtx, bookingId: Id<"bookings
 }
 export async function refreshQueuedVerificationEmail(ctx:MutationCtx,bookingId:Id<"bookings">){
   const previous=(await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind",q=>q.eq("bookingId",bookingId).eq("kind","verification")).order("desc").take(1))[0];
-  if(previous?.verificationStatus==="verified"&&["pending","sending"].includes(previous.state))await queueRentalEmail(ctx,bookingId,"verification",{verificationStatus:"verified"});
+  if((previous?.verificationStatus==="verified"||previous?.verificationStatus==="manual_approved")&&["pending","sending"].includes(previous.state))await queueRentalEmail(ctx,bookingId,"verification",{verificationStatus:previous.verificationStatus},previous.confirmationRecipient);
 }
 
 // Keep a sending row for its worker to resolve. A transport may already have
@@ -79,9 +134,9 @@ export async function refreshConfirmationAfterFulfilmentChange(ctx: MutationCtx,
   if (!booking || verificationConfirmationSchedule(booking) === previousSchedule) return;
   const previous = (await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind", q =>
     q.eq("bookingId", bookingId).eq("kind", "verification")).order("desc").take(1))[0];
-  if (previous?.verificationStatus !== "verified") return;
+  if (previous?.verificationStatus !== "verified" && previous?.verificationStatus !== "manual_approved") return;
   if (previous.state === "pending") {
-    await queueRentalEmail(ctx, bookingId, "verification", { verificationStatus: "verified" });
+    await queueRentalEmail(ctx, bookingId, "verification", { verificationStatus: previous.verificationStatus }, previous.confirmationRecipient);
   } else if (previous.state === "sending" && !previous.verificationSchedule?.startsWith(confirmationSchedulePrefix)) {
     await ctx.db.patch(previous._id, { verificationSchedule: previousSchedule });
   }

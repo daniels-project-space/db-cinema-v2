@@ -30,6 +30,16 @@ const args = { token: "component-preview-admin", listingId: listing._id, origina
   assert.equal(result.checkoutAvailable, false);
   assert.equal(result.stockAvailabilityChecked, false);
   assert.equal(result.kitStockAvailable, true);
+  const futureReservation = put("reservations", {
+    inventoryUnitId: replacement._id, source: "hygglo", status: "confirmed",
+    start: args.end + 10 * 86400000, qty: 1,
+  });
+  assert.equal((await preview.resolveForPricing.handler({db}, args)).kitStockAvailable,true,
+    "An unrelated future reservation with an unknown return cannot break pricing the earlier physical component substitution");
+  await db.patch(futureReservation._id,{start:args.start});
+  await assert.rejects(preview.resolveForPricing.handler({db}, args),/reconciliation/i,
+    "A reservation with an unknown return still blocks a potentially overlapping substitution");
+  await db.delete(futureReservation._id);
   assert.deepEqual(result.componentNames,{original:'old',replacement:'new'});
   assert.equal(result.allocation.priceAdjustmentPence, 1000);
   assert.equal(result.allocation.replacementValuePence, 1000000);
@@ -40,14 +50,58 @@ const args = { token: "component-preview-admin", listingId: listing._id, origina
   const publicPreview=await preview.basketPreview.handler({db},{items:[basketLine],sourceKey:'kit'});
   const optionId=await preview.replacementOptionId(String(listing._id),'old','new');
   assert.deepEqual(publicPreview,{status:'ready',options:[{optionId,original:'old',replacement:'new',equipmentPricePence:10500,priceAdjustmentPence:500,quantity:1}]},'public preview exposes an opaque selection and checked estimate');
+  const actualNow = Date.now;
+  const { londonRentalInstant } = load("shared/rentalWindow.ts");
+  const timedLine = { ...basketLine, pickupTime:"10:00", returnTime:"17:00" };
+  try {
+    Date.now = () => londonRentalInstant(args.start, "12:00");
+    await db.patch(state._id,{lastSyncedAt:Date.now(),cursor:JSON.stringify({checkedAt:Date.now()})});
+    assert.deepEqual(await preview.basketPreview.handler({db},{items:[timedLine],sourceKey:'kit'}),{status:'ready',options:[]},
+      'An elapsed pickup must not present a component offer that checkout cannot accept');
+    assert.equal((await preview.basketPreview.handler({db},{items:[basketLine],sourceKey:'kit'})).options.length,1,
+      'A date-only request still has time to choose a pickup later today');
+    assert.equal((await preview.basketPreview.handler({db},{items:[{...timedLine,pickupTime:'12:30'}],sourceKey:'kit'})).options.length,1,
+      'Supported legacy minute-based clocks still have their exact pickup enforced');
+    await assert.rejects(preview.resolveForPricing.handler({db},{...args,pickupTime:'10:00',returnTime:'17:00'}),/pickup time has passed/i);
+    Date.now = () => londonRentalInstant(args.start, "21:00");
+    await db.patch(state._id,{lastSyncedAt:Date.now(),cursor:JSON.stringify({checkedAt:Date.now()})});
+    assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine],sourceKey:'kit'}),{status:'ready',options:[]},
+      'The last same-day slot is elapsed, so a date-only substitution cannot continue either');
+  } finally {
+    Date.now = actualNow;
+    await db.patch(state._id,{lastSyncedAt:now,cursor:JSON.stringify({checkedAt:now})});
+  }
   const otherUnit=unit('unrelated',1000);
   const otherListing=put('listings',{title:'Separate light',active:true,components:[{inventoryUnitId:otherUnit._id,qty:1}],pricing:{daily:20},unavailableDates:[new Date(args.start).toISOString().slice(0,10)]});
   const independentLine={key:'light',listingId:otherListing._id,start:args.start,end:args.end};
   assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,independentLine],sourceKey:'kit'}),publicPreview,'an unrelated unavailable item does not hide this checked alternative');
   const sharedCandidate=put('listings',{title:'Shared replacement',active:true,components:[{inventoryUnitId:replacement._id,qty:2}],pricing:{daily:20}});
   assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,{...independentLine,listingId:sharedCandidate._id}],sourceKey:'kit'}),{status:'ready',options:[]},'retained items sharing replacement stock still prevent overselling');
+  const impossibleRetained={...independentLine,listingId:sharedCandidate._id,qty:2};
+  assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,impossibleRetained],sourceKey:'kit'}),publicPreview,'An impossible retained quantity cannot hide a valid reviewed substitute from the same pool');
+  const actualBasket=await preview.resolveForPricing.handler({db},{...args,quantity:1,otherItems:[{...impossibleRetained,key:undefined}]});
+  assert.equal(actualBasket.providedBasketStockAvailable,false,'The full replacement payment quote still checks the impossible retained line');
+  const knownOpenDates=listing.unavailableDates;
+  await db.patch(listing._id,{unavailableDates:['invalid source date']});
+  await assert.rejects(preview.resolveForPricing.handler({db},args),/availability is unconfirmed/i,'A corrupt source date block cannot certify a replacement quote');
+  assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine],sourceKey:'kit'}),{status:'refresh_required',options:[]});
+  await db.patch(listing._id,{unavailableDates:[new Date(args.start).toISOString().slice(0,10)]});
+  assert.equal((await preview.resolveForPricing.handler({db},args)).kitStockAvailable,false,'A valid block proves the substitution is unavailable for those dates');
+  await db.patch(listing._id,{unavailableDates:knownOpenDates});
+  await db.patch(sharedCandidate._id,{unavailableDates:['invalid retained date']});
+  const samePool = {...independentLine,listingId:sharedCandidate._id};
+  assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,samePool],sourceKey:'kit'}),{status:'refresh_required',options:[]},'A related item with unknown dates cannot be omitted from a verified substitute preview');
+  const laterPool = {...samePool,start:samePool.start+7*86400000,end:samePool.end+7*86400000};
+  assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,laterPool],sourceKey:'kit'}),publicPreview,'An uncertain retained date block in a disjoint window does not suppress the substitute');
+  await db.patch(otherListing._id,{unavailableDates:['invalid independent date']});
+  assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,independentLine],sourceKey:'kit'}),publicPreview,'An unrelated physical pool cannot invalidate the checked substitute');
+  await db.patch(sharedCandidate._id,{unavailableDates:[new Date(args.start).toISOString().slice(0,10)]});
+  assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,{...independentLine,listingId:sharedCandidate._id}],sourceKey:'kit'}),publicPreview,'A date-blocked alias does not hide a checked component substitution');
   const secondLine={...basketLine,key:'kit-2'};
   assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,secondLine],sourceKey:'kit'}),{status:'ready',options:[{optionId,original:'old',replacement:'new',equipmentPricePence:21000,priceAdjustmentPence:1000,quantity:2}]},'identical rows share one checked replacement and correctly scaled price');
+  const legacySecondLine={...secondLine,pickupTime:null,returnTime:''};
+  assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,legacySecondLine],sourceKey:'kit'}),{status:'ready',options:[{optionId,original:'old',replacement:'new',equipmentPricePence:21000,priceAdjustmentPence:1000,quantity:2}]},'Date-only legacy rows must quote every matching copy');
+  assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,legacySecondLine],sourceKey:'kit',scope:'single'}),{status:'ready',options:[]},'A single-line quote still counts the other required original copy');
   assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,secondLine],sourceKey:'kit',scope:'single'}),{status:'ready',options:[]},'a single replacement cannot omit the other copy when its original component is unavailable');
   await db.patch(occupied._id,{qty:1});
   assert.deepEqual(await preview.basketPreview.handler({db},{items:[basketLine,secondLine],sourceKey:'kit',scope:'single'}),publicPreview,'one changed copy and one original copy are priced and checked separately');
@@ -139,6 +193,17 @@ const args = { token: "component-preview-admin", listingId: listing._id, origina
   assert.equal(combined.providedBasketStockAvailable, false, "Overlapping lines must share the same physical stock pool");
   assert.equal(combined.stockAvailabilityChecked, false, "A caller-supplied basket cannot certify the customer's entire basket");
   const otherItem = { listingId: other._id, start: args.start, end: args.end, qty: 1 };
+  const futureSource = { ...args, quantity: 1, originalMasterItemId: "declared:lens-f4" };
+  const pastItem = { ...otherItem, start: Date.UTC(2020, 0, 1), end: Date.UTC(2020, 0, 1) };
+  for (const [invalidItem, description] of [
+    [pastItem, "a past retained pickup"],
+    [{ ...otherItem, start: otherItem.start + 1 }, "a malformed retained date label"],
+    [{ ...otherItem, pickupTime: "11:00", returnTime: "10:00" }, "a reversed retained clock"],
+  ]) {
+    const invalidBasket = await preview.resolveForPricing.handler({ db }, { ...futureSource, otherItems: [invalidItem] });
+    assert.equal(invalidBasket.kitStockAvailable, true, `The substitute still fits independently of ${description}`);
+    assert.equal(invalidBasket.providedBasketStockAvailable, false, `Replacement pricing cannot certify a basket with ${description}`);
+  }
   await db.patch(other._id, { unavailableDates: [new Date(args.start).toISOString().slice(0, 10)] });
   const blockedBasket = await preview.preview.handler({ db }, { ...args, quantity: 1, originalMasterItemId: "declared:lens-f4", otherItems: [otherItem] });
   assert.equal(blockedBasket.kitStockAvailable, true);
@@ -172,6 +237,16 @@ const args = { token: "component-preview-admin", listingId: listing._id, origina
     category: "FX3 kits", components: [sonyBodies, gmLenses, tripods].map(item => ({ inventoryUnitId: item._id, qty: 2 })), pricing: { daily: 129 },
     componentReplacementEvidence: { version: 1, checkoutAvailable: false, reviewedSubstitutions: [tripodRule] },
   });
+  const retiredTripodLine = { key: "retired-tripods", listingId: fx3Kit._id, start: args.start, end: args.end };
+  await db.patch(tripods._id, { active: false, quantityOwned: 0 });
+  const retiredPreview = await preview.basketPreview.handler({ db }, { items: [retiredTripodLine], sourceKey: retiredTripodLine.key });
+  assert.equal(retiredPreview.status, "ready", "An explicitly retired original component can trigger a reviewed substitution");
+  assert.equal(retiredPreview.options[0]?.replacement, substituteTripods.name);
+  assert.equal(retiredPreview.options[0]?.priceAdjustmentPence, 500);
+  await db.patch(tripods._id, { active: false, quantityOwned: undefined });
+  assert.deepEqual(await preview.basketPreview.handler({ db }, { items: [retiredTripodLine], sourceKey: retiredTripodLine.key }),
+    { status: "refresh_required", options: [] }, "Malformed capacity still requires a stock check");
+  await db.patch(tripods._id, { active: true, quantityOwned: 2 });
   const alternateFx3 = put("listings", {
     title: "2x Sony FX3 cinema package", active: true, stockMappingStatus: "complete", category: "FX3 kits", components: fx3Kit.components, pricing: { daily: 132 },
   });

@@ -36,6 +36,8 @@ const securityHeaders = [
   { key: "X-Permitted-Cross-Domain-Policies", value: "none" },
 ];
 
+const privateResponseHeaders = [{ key: "Referrer-Policy", value: "no-referrer" }];
+
 const nextConfig: NextConfig = {
   poweredByHeader: false, // hide "X-Powered-By: Next.js"
   productionBrowserSourceMaps: false, // don't ship source maps to the browser
@@ -47,6 +49,9 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },
+      { source: "/api/checkout-recovery/guest", headers: privateResponseHeaders },
+      { source: "/api/admin/session-attestation", headers: privateResponseHeaders },
+      { source: "/api/credits/statement", headers: privateResponseHeaders },
     ];
   },
   async redirects() {

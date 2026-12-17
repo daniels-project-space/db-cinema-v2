@@ -1,13 +1,13 @@
-import { stockRequest, validateCartStockItems } from "./lib/stockRequest";
+import { calendarStockRequest, stockRequest, validateCalendarStockRequest, validateCartStockItems } from "./lib/stockRequest";
 import { action, internalAction, internalMutation, internalQuery, mutation } from "./_generated/server";
 import { internalMutation as fencedInternalMutation, mutation as fencedMutation } from "./fencedMutations";
 import { internal, api } from "./_generated/api";
 import { v, ConvexError } from "convex/values";
 import { deriveItemType, deriveSpecs, DELIVERY_BY_TYPE, categoryFor, isGenuineBundle } from "./lib/taxonomy";
 import { assertAdmin } from "./adminAuth";
-import { automaticMarketingFields } from "./lib/marketingInventory";
+import { automaticMarketingFields, conflictsWithCurrentManagerTag } from "./lib/marketingInventory";
 import { inventoryCapacity } from "./lib/inventoryCapacity";
-import { CART_STOCK_SYNC_MAX_AGE_MS, isSharedStockSnapshotFresh, isSharedStockSyncFresh } from "./lib/shared_stock_sync";
+import { CART_STOCK_SYNC_MAX_AGE_MS, hasCurrentStockGeneration, isSharedStockSnapshotFresh, isSharedStockSyncFresh, sharedStockGenerationEnabled } from "./lib/shared_stock_sync";
 import { bumpCatalogRevision } from "./lib/catalogRevision";
 import { applyWebsitePriceFactors, websitePriceFactorsForPolicy, WEBSITE_PRICE_POLICY_VERSION } from "./lib/websitePricing";
 import { componentReplacementEvidenceValidator, validatedComponentReplacementEvidence } from "./lib/componentReplacementEvidence";
@@ -312,6 +312,7 @@ export const applyCatalog = fencedInternalMutation({
     // Once shared stock is established it owns physical capacity. A slower
     // catalogue response may update descriptions/BOM, never restore old stock.
     const sharedStock = await readSharedStockState(ctx);
+    let stockMappingChanged = false;
 
     async function ensureUnit(
       key: string,
@@ -325,21 +326,39 @@ export const applyCatalog = fencedInternalMutation({
       reviewedOnly = false,
     ): Promise<string> {
       if (unitCache.has(key)) return unitCache.get(key)!;
-      const existing = reviewedOnly && rmv2ItemId
-        ? await ctx.db.query("inventory_units").withIndex("by_rmv2ItemId", q => q.eq("rmv2ItemId", rmv2ItemId)).unique()
-        : await ctx.db.query("inventory_units").withIndex("by_sku", q => q.eq("sku", sku)).first();
+      const [managerMatches, skuMatches] = await Promise.all([
+        rmv2ItemId
+          ? ctx.db.query("inventory_units").withIndex("by_rmv2ItemId", (q: any) => q.eq("rmv2ItemId", rmv2ItemId)).take(2)
+          : Promise.resolve([]),
+        ctx.db.query("inventory_units").withIndex("by_sku", (q: any) => q.eq("sku", sku)).take(2),
+      ]);
+      if (managerMatches.length > 1) throw Error(`RMv2 item ID ${rmv2ItemId} is not unique across inventory units`);
+      if (skuMatches.length > 1) throw Error(`Inventory SKU ${sku} is not unique`);
+      const byManagerId = managerMatches[0];
+      const bySku = skuMatches[0];
+      if (byManagerId && bySku && byManagerId._id !== bySku._id)
+        throw Error(`RMv2 item ID ${rmv2ItemId} and inventory SKU ${sku} map to different physical units`);
+      if (bySku?.rmv2ItemId && rmv2ItemId && bySku.rmv2ItemId !== rmv2ItemId)
+        throw Error(`Inventory SKU ${sku} already belongs to RMv2 item ID ${bySku.rmv2ItemId}`);
+      // The manager's stable item ID is authoritative. Reuse its one existing
+      // local pool even if a legacy/custom SKU differs; never create a second
+      // physical unit for the same owner record.
+      const existing = byManagerId ?? bySku;
       let id: string;
       if (existing) {
+        const awaitingSharedCapacity = !!sharedStock && !!rmv2ItemId && existing.rmv2ItemId !== rmv2ItemId;
+        stockMappingChanged ||= awaitingSharedCapacity;
         await ctx.db.patch(existing._id, {
           name,
-          quantityOwned: sharedStock || reviewedOnly ? existing.quantityOwned : qty,
+          quantityOwned: awaitingSharedCapacity ? 0 : sharedStock || reviewedOnly ? existing.quantityOwned : qty,
           replacementCost,
           rmv2ItemId,
           ...(reviewedOnly ? {} : { hyggloProductId, reviewedSubstituteOnly: undefined }),
-          active: sharedStock || reviewedOnly ? existing.active : active,
+          active: awaitingSharedCapacity ? false : sharedStock || reviewedOnly ? existing.active : active,
         });
         id = existing._id;
       } else {
+        stockMappingChanged ||= !!sharedStock && !!rmv2ItemId;
         id = await ctx.db.insert("inventory_units", {
           sku,
           name,
@@ -363,14 +382,6 @@ export const applyCatalog = fencedInternalMutation({
       if (seenProductIds.has(it.hyggloProductId) || seenSlugs.has(it.slug)) throw Error("Duplicate source listing identity");
       seenProductIds.add(it.hyggloProductId);
       seenSlugs.add(it.slug);
-      const components: {inventoryUnitId:any;qty:number}[] = [];
-      for (const component of it.stockComponents) {
-        const unitId = await ensureUnit(component.masterItemId, `mi-${component.masterItemId}`,
-          component.name, component.quantityOwned, component.replacementCost,
-          component.masterItemId, it.hyggloProductId, component.active);
-        components.push({inventoryUnitId:unitId,qty:component.qty});
-      }
-
       const slugMatches = await ctx.db
         .query("listings")
         .withIndex("by_slug", (q) => q.eq("slug", it.slug))
@@ -384,6 +395,22 @@ export const applyCatalog = fencedInternalMutation({
       if (matching.length > 10 || activeMatches.length > 1) throw Error("Ambiguous source listing identity");
       const existing = activeMatches[0] ?? slugMatch ?? (matching.length === 1 ? matching[0] : null);
       if (!existing && matching.length > 1) throw Error("Ambiguous archived source listing identity");
+      const sourceTag = typeof it.marketingOnly === "boolean" && it.marketingOnlyMode && it.marketingOnlyUpdatedAt !== undefined
+        ? { marketingOnly: it.marketingOnly, marketingOnlyMode: it.marketingOnlyMode, marketingOnlyUpdatedAt: it.marketingOnlyUpdatedAt }
+        : undefined;
+      // A stale tag and its mapping came from the same Manager read. Keep
+      // the entire current offer until a fresh read can update both together.
+      if (existing && sourceTag && conflictsWithCurrentManagerTag(existing, sourceTag)) {
+        liveListingIds.add(String(existing._id));
+        continue;
+      }
+      const components: {inventoryUnitId:any;qty:number}[] = [];
+      for (const component of it.stockComponents) {
+        const unitId = await ensureUnit(component.masterItemId, `mi-${component.masterItemId}`,
+          component.name, component.quantityOwned, component.replacementCost,
+          component.masterItemId, it.hyggloProductId, component.active);
+        components.push({inventoryUnitId:unitId,qty:component.qty});
+      }
       const importedReview = reviewedEvidence.get(it.hyggloProductId);
       const substitutions = importedReview?.reviewedSubstitutions.filter(rule => reviewedPools.get(rule.replacementMasterItemId) !== null) ?? [];
       const componentReplacementEvidence = importedReview && substitutions.length
@@ -432,11 +459,9 @@ export const applyCatalog = fencedInternalMutation({
         components,
         componentReplacementEvidence,
         stockMappingStatus: it.stockMappingStatus,
-        ...(typeof it.marketingOnly === "boolean" && it.marketingOnlyMode && it.marketingOnlyUpdatedAt !== undefined ? {
-          marketingOnly: it.marketingOnly,
-          marketingOnlyMode: it.marketingOnlyMode,
+        ...(sourceTag ? {
+          ...sourceTag,
           marketingOnlySource: "rental_manager" as const,
-          marketingOnlyUpdatedAt: it.marketingOnlyUpdatedAt,
         } : {}),
         hyggloListingSlug: it.hyggloListingSlug,
         hyggloProductId: it.hyggloProductId,
@@ -542,6 +567,8 @@ export const applyCatalog = fencedInternalMutation({
       if (state) await ctx.db.patch(state._id, next);
       else await ctx.db.insert("rmv2_sync_state", next);
     }
+    if (sharedStock && stockMappingChanged && !sharedStock.stockMappingRefreshRequired)
+      await ctx.db.patch(sharedStock._id, { stockMappingRefreshRequired: true });
     await bumpCatalogRevision(ctx);
     return { listings: listingCount, units: unitCount, deactivated, skipped: false };
   },
@@ -575,8 +602,9 @@ export const applyManagerMarketingTags = fencedInternalMutation({
         .collect();
       if (!listings.length) { missing++; continue; }
       const managerListings = listings.filter(listing => listing.hyggloProductId === change.productId);
-      if (managerListings.some(listing => listing.marketingOnlySource === "rental_manager" &&
-          (listing.marketingOnlyUpdatedAt ?? 0) > change.updatedAt)) {
+      if (managerListings.some(listing => conflictsWithCurrentManagerTag(listing, {
+        marketingOnly: change.marketingOnly, marketingOnlyMode: change.mode, marketingOnlyUpdatedAt: change.updatedAt,
+      }))) {
         stale++;
         continue;
       }
@@ -669,12 +697,14 @@ export const sharedStockSyncFreshness = internalQuery({
     if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 1) return null;
     const state = await readSharedStockState(ctx);
     if (stockQuarantineEnabled()) return null;
-    if (!state || state.status !== "ok" || !Number.isSafeInteger(state.lastSyncedAt)) return null;
-    let sourceCheckedAt: number | undefined;
-    try { sourceCheckedAt = JSON.parse(state.cursor ?? "null")?.checkedAt; } catch { return null; }
-    if (!isSharedStockSnapshotFresh(sourceCheckedAt, Date.now(), maxAgeMs)) return null;
-    return isSharedStockSyncFresh(state.lastSyncedAt, Date.now(), maxAgeMs)
-      ? { checkedAt: state.lastSyncedAt }
+    if (!state || state.status !== "ok" || state.stockMappingRefreshRequired || !Number.isSafeInteger(state.lastSyncedAt)) return null;
+    const now = Date.now();
+    let cursor;
+    try { cursor = JSON.parse(state.cursor ?? "null"); } catch { return null; }
+    const sourceCheckedAt = cursor?.checkedAt;
+    if (!hasCurrentStockGeneration(cursor) || !isSharedStockSnapshotFresh(sourceCheckedAt, now, maxAgeMs)) return null;
+    return isSharedStockSyncFresh(state.lastSyncedAt, now, maxAgeMs)
+      ? { checkedAt: sourceCheckedAt as number }
       : null;
   },
 });
@@ -839,6 +869,28 @@ export const refreshDemandFromRmv2 = internalAction({
   },
 });
 
+function sharedStockSnapshotFingerprint(snapshot: {
+  version: number;
+  turnaroundBufferMinutes?: number;
+  units: { masterItemId: string; active: boolean; quantityOwned: number; windows: { start: number; end: number; qty: number }[] }[];
+}) {
+  return JSON.stringify({
+    version: snapshot.version,
+    turnaroundBufferMinutes: snapshot.turnaroundBufferMinutes,
+    units: [...snapshot.units].sort((a, b) => a.masterItemId < b.masterItemId ? -1 : a.masterItemId > b.masterItemId ? 1 : 0)
+      .map(({ masterItemId, active, quantityOwned, windows }) => ({
+        masterItemId, active, quantityOwned, windows: windows.map(({ start, end, qty }) => ({ start, end, qty })),
+      })),
+  });
+}
+
+function matchesSharedStockFingerprint(previous: unknown, current: string) {
+  if (previous === current) return true;
+  if (typeof previous !== "string") return false;
+  try { return sharedStockSnapshotFingerprint(JSON.parse(previous)) === current; }
+  catch { return false; }
+}
+
 /** Atomically replace shared occupancy and current capacity. Older parallel
  * responses cannot erase a newer source snapshot or release its held units. */
 export const applySharedStock = fencedInternalMutation({
@@ -846,7 +898,7 @@ export const applySharedStock = fencedInternalMutation({
   handler:async(ctx,{snapshot,checkSequence,leaseOwner})=>{
     if(leaseOwner){const lease=await readSharedStockState(ctx);if(lease?.foregroundLeaseOwner!==leaseOwner || !lease.foregroundLeaseUntil || lease.foregroundLeaseUntil<=Date.now())throw Error('Stock refresh lease expired');}
     const key="shared-stock-v1", seen=new Set<string>();
-    const generationContract = process.env.SHARED_STOCK_SNAPSHOT_GENERATION_EXPERIMENTAL === "true";
+    const generationContract = sharedStockGenerationEnabled();
     if (generationContract && (!Number.isSafeInteger(snapshot.stockGeneration) || snapshot.stockGeneration! < 1)) throw Error("Invalid shared stock generation");
     if((snapshot.version===2&&snapshot.turnaroundBufferMinutes!==60)||![1,2].includes(snapshot.version) || !isSharedStockSnapshotFresh(snapshot.checkedAt, Date.now(), CART_STOCK_SYNC_MAX_AGE_MS))
       throw Error("Invalid shared stock snapshot time");
@@ -862,7 +914,7 @@ export const applySharedStock = fencedInternalMutation({
         priorEnd=window.end;
       }
     }
-    const fingerprint=JSON.stringify({version:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,units:snapshot.units}), state=await readSharedStockState(ctx);
+    const fingerprint = sharedStockSnapshotFingerprint(snapshot), state = await readSharedStockState(ctx);
     if (stockQuarantineEnabled() && (!state || !Number.isSafeInteger(checkSequence) || checkSequence! < 1 || checkSequence! > (state.stockCheckSequence ?? 0) || checkSequence! <= (state.stockCheckFailureSequence ?? 0)))
       throw Error("A newer stock check failed; refresh availability again.");
     const quarantine = stockQuarantineEnabled() ? await readStockQuarantine(ctx) : null;
@@ -871,11 +923,19 @@ export const applySharedStock = fencedInternalMutation({
     if (quarantine && snapshot.stockReviewEpoch! < (quarantine.minimumManagerEpoch ?? 0))
       throw Error("Rental Manager stock predates the required recovery epoch.");
     const prior=state?.cursor?JSON.parse(state.cursor):null;
-    if (generationContract && prior?.stockGeneration !== undefined && (!Number.isSafeInteger(prior.stockGeneration) || prior.stockGeneration < 1 || snapshot.stockGeneration! < prior.stockGeneration)) throw Error("Stale shared stock generation");
-    if (generationContract && prior?.stockGeneration === snapshot.stockGeneration && prior?.fingerprint !== fingerprint) throw Error("Conflicting shared stock generation");
+    const sameStock = matchesSharedStockFingerprint(prior?.fingerprint, fingerprint);
+    const priorGeneration = prior?.maxStockGeneration ?? prior?.stockGeneration;
+    const priorGenerationFingerprint = prior?.maxStockGenerationFingerprint ??
+      (prior?.stockGeneration !== undefined ? prior.fingerprint : undefined);
+    if (generationContract && priorGeneration !== undefined) {
+      if (!Number.isSafeInteger(priorGeneration) || priorGeneration < 1 || snapshot.stockGeneration! < priorGeneration)
+        throw Error("Stale shared stock generation");
+      if (snapshot.stockGeneration === priorGeneration && !matchesSharedStockFingerprint(priorGenerationFingerprint, fingerprint))
+        throw Error("Conflicting shared stock generation");
+    }
     if (stockQuarantineEnabled() && checkSequence! <= (state!.stockCheckSuccessSequence ?? 0)) {
       if (checkSequence !== state!.stockCheckSuccessSequence || state!.status !== "ok" ||
-          !prior || prior.checkedAt !== snapshot.checkedAt || prior.fingerprint !== fingerprint || prior.stockReviewEpoch !== snapshot.stockReviewEpoch)
+          !prior || prior.checkedAt !== snapshot.checkedAt || !sameStock || prior.stockReviewEpoch !== snapshot.stockReviewEpoch)
         throw Error("This stock check has already been superseded.");
     }
     const priorEpoch = prior?.maxStockReviewEpoch ?? prior?.stockReviewEpoch;
@@ -883,9 +943,21 @@ export const applySharedStock = fencedInternalMutation({
       throw Error("Stale shared stock review epoch");
     if(prior && snapshot.checkedAt<prior.checkedAt)throw Error("Stale shared stock snapshot");
     if(prior && snapshot.checkedAt===prior.checkedAt) {
-      if(prior.fingerprint!==fingerprint || prior.stockReviewEpoch !== snapshot.stockReviewEpoch || (generationContract && prior.stockGeneration !== snapshot.stockGeneration))throw Error("Conflicting shared stock snapshot");
+      if(!sameStock || prior.stockReviewEpoch !== snapshot.stockReviewEpoch || (generationContract && prior.stockGeneration !== snapshot.stockGeneration))throw Error("Conflicting shared stock snapshot");
     }
-    const cursor = JSON.stringify({checkedAt:snapshot.checkedAt,version:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,fingerprint,stockReviewEpoch:snapshot.stockReviewEpoch,maxStockReviewEpoch:snapshot.stockReviewEpoch ?? priorEpoch,...(generationContract ? {stockGeneration:snapshot.stockGeneration} : {}),...(quarantine ? {quarantineGeneration:quarantine.generation} : {})});
+    const cursor = JSON.stringify({
+      checkedAt: snapshot.checkedAt,
+      version: snapshot.version,
+      turnaroundBufferMinutes: snapshot.turnaroundBufferMinutes,
+      fingerprint,
+      stockReviewEpoch: snapshot.stockReviewEpoch,
+      maxStockReviewEpoch: snapshot.stockReviewEpoch ?? priorEpoch,
+      ...(generationContract ? { stockGeneration: snapshot.stockGeneration } : {
+        maxStockGeneration: priorGeneration,
+        maxStockGenerationFingerprint: priorGenerationFingerprint,
+      }),
+      ...(quarantine ? { quarantineGeneration: quarantine.generation } : {}),
+    });
     // Collect inventory once. The previous path did one indexed document read
     // per shared pool and then read the whole table again to find removed
     // pools, duplicating every matched unit on every stock receipt.
@@ -909,27 +981,37 @@ export const applySharedStock = fencedInternalMutation({
     }
     const removed=inventory.filter(unit=>unit.rmv2ItemId&&!seen.has(unit.rmv2ItemId));
     const old=await ctx.db.query("reservations").withIndex("by_source",q=>q.eq("source","hygglo")).collect();
-    const signature=(rows:any[])=>JSON.stringify(rows.map(r=>[String(r.inventoryUnitId),r.start,r.end,r.qty,r.endExclusive===true,r.stockWindowVersion??1,r.turnaroundBufferMinutes??0,r.status]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
-    const expected=resolved.flatMap(({source,unit})=>source.windows.map(window=>({inventoryUnitId:unit._id,...window,endExclusive:true,stockWindowVersion:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,status:"confirmed"})));
+    const signature = (rows: { inventoryUnitId: unknown; start: number; end: number; qty: number; endExclusive?: boolean;
+      stockWindowVersion?: number; turnaroundBufferMinutes?: number; status: string; externalRef?: string;
+      bookingId?: unknown; extensionRequestId?: unknown }[]) => JSON.stringify(rows.map(row => JSON.stringify([
+      String(row.inventoryUnitId), row.start, row.end, row.qty, row.endExclusive === true, row.stockWindowVersion ?? 1,
+      row.turnaroundBufferMinutes ?? 0, row.status, row.externalRef, row.bookingId, row.extensionRequestId,
+    ])).sort());
+    const expected = resolved.flatMap(({ source, unit }) => source.windows.map((window, index) => ({
+      inventoryUnitId: unit._id,
+      ...window,
+      endExclusive: true,
+      stockWindowVersion: snapshot.version,
+      turnaroundBufferMinutes: snapshot.turnaroundBufferMinutes,
+      status: "confirmed" as const,
+      externalRef: `shared:${source.masterItemId}:${index}`,
+    })));
     const intact=signature(old)===signature(expected)&&resolved.every(({source,unit})=>unit.quantityOwned===source.quantityOwned&&unit.active===source.active)&&removed.every(unit=>unit.quantityOwned===0&&unit.active===false);
-    if(prior&&prior.fingerprint===fingerprint&&intact){
+    if(prior&&sameStock&&intact){
       // A fresh identical provider receipt must not churn hundreds of physical
       // reservations. Advance freshness only after verifying every stored pool
       // and window; a newly mapped pool or corrupt ledger still repairs below.
-      if(snapshot.checkedAt!==prior.checkedAt || state!.status!=="ok" || checkSequence !== undefined || (generationContract && prior.stockGeneration !== snapshot.stockGeneration))await ctx.db.patch(state!._id,{lastSyncedAt:Date.now(),status:"ok",cursor,...(checkSequence === undefined ? {} : {stockCheckSuccessSequence:Math.max(checkSequence,state!.stockCheckSuccessSequence ?? 0)})});
+      if(prior.fingerprint !== fingerprint || snapshot.checkedAt!==prior.checkedAt || state!.status!=="ok" || state!.stockMappingRefreshRequired || checkSequence !== undefined || (generationContract && prior.stockGeneration !== snapshot.stockGeneration))await ctx.db.patch(state!._id,{lastSyncedAt:Date.now(),status:"ok",cursor,stockMappingRefreshRequired:undefined,...(checkSequence === undefined ? {} : {stockCheckSuccessSequence:Math.max(checkSequence,state!.stockCheckSuccessSequence ?? 0)})});
       return {mirrored:0,rows:snapshot.units.length,alreadyApplied:true};
     }
     for(const row of old)await ctx.db.delete(row._id);
     for(const unit of removed)await ctx.db.patch(unit._id,{quantityOwned:0,active:false});
-    let mirrored=0;
-    for(const {source,unit} of resolved) {
-      await ctx.db.patch(unit._id,{quantityOwned:source.quantityOwned,active:source.active});
-      for(const [index,window] of source.windows.entries()) {
-        await ctx.db.insert("reservations",{inventoryUnitId:unit._id,...window,endExclusive:true,stockWindowVersion:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,source:"hygglo",status:"confirmed",externalRef:`shared:${source.masterItemId}:${index}`});mirrored++;
-      }
-    }
+    for (const { source, unit } of resolved)
+      await ctx.db.patch(unit._id, { quantityOwned: source.quantityOwned, active: source.active });
+    for (const row of expected) await ctx.db.insert("reservations", { ...row, source: "hygglo" });
+    const mirrored = expected.length;
     const record={key,lastSyncedAt:Date.now(),status:"ok",cursor,...(checkSequence === undefined ? {} : {stockCheckSuccessSequence:Math.max(checkSequence,state?.stockCheckSuccessSequence ?? 0)})};
-    if(state)await ctx.db.patch(state._id,record);else await ctx.db.insert("rmv2_sync_state",record);
+    if(state)await ctx.db.patch(state._id,{...record, stockMappingRefreshRequired:undefined});else await ctx.db.insert("rmv2_sync_state",record);
     return {mirrored,rows:snapshot.units.length};
   },
 });
@@ -1116,10 +1198,9 @@ export const applyKnowledge = mutation({
 
 /** One upstream refresh for a calendar scope, never one refresh per day. */
 export const refreshCalendarStock = action({
-  args:{listingId:v.id("listings"),monthStart:v.number(),rangeStart:v.optional(v.number()),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string()),items:v.array(stockRequest)},
-  handler:async(ctx,args):Promise<{checkedAt:number;days:Record<string,{ok:boolean;available:number;partial?:boolean;pickupSlots?:string[];returnSlots?:string[];precision?:boolean}>}>=>{
-    const first=new Date(args.monthStart);
-    if(!Number.isSafeInteger(args.monthStart)||first.getUTCDate()!==1||first.getUTCHours()!==0||first.getUTCMinutes()!==0||first.getUTCSeconds()!==0||first.getUTCMilliseconds()!==0||args.items.length>100||args.items.some(i=>!Number.isSafeInteger(i.start)||!Number.isSafeInteger(i.end)||i.end<i.start||i.end-i.start>365*86400000||i.start%86400000!==0||i.end%86400000!==0)||(args.rangeStart!==undefined&&(!Number.isSafeInteger(args.rangeStart)||args.rangeStart%86400000!==0||Math.abs(args.monthStart-args.rangeStart)>365*86400000)))throw Error("Invalid calendar stock request");
+  args: calendarStockRequest,
+  handler:async(ctx,args):Promise<{checkedAt:number;days:Record<string,{ok:boolean;available:number;partial?:boolean;pickupSlots?:string[];returnSlots?:string[];precision?:boolean;stockStatus?:"refresh_required"}>}>=>{
+    validateCalendarStockRequest(args);
     try{
       const stock = await ctx.runAction(internal.sync.syncHyggloReservations,{force:false});
       const days=await ctx.runQuery(api.availability.forCalendar,args);

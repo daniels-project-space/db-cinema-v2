@@ -180,6 +180,8 @@ export function AdminCheckoutBasket({
       ref={trigger}
       data-testid="admin-build-checkout-cart"
       aria-haspopup="dialog"
+      aria-label="Build a kit checkout link"
+      title="Build a kit checkout link"
       onClick={() => setOpen(true)}
       className="inline-flex min-h-9 items-center gap-2 rounded-xl border border-accent-200/25 bg-accent-200/[.09] px-3 text-xs font-medium text-accent-100 transition hover:border-accent-100/45 hover:bg-accent-200/[.14] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200"
     >

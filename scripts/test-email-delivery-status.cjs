@@ -40,6 +40,9 @@ async function testReceiptAndRace() {
   assert.equal(early.pending, true, "delivery may arrive before the send finalizer saves Resend's ID");
   const duplicateEarly = await inbox.recordResendDeliveryEvent.handler(ctx, deliveryEvent);
   assert.equal(duplicateEarly.duplicate, true, "an early webhook retry is idempotent");
+  await assert.rejects(() => inbox.recordResendDeliveryEvent.handler(ctx, {
+    ...deliveryEvent, recipients: ["different-renter@example.invalid"],
+  }), /delivery evidence changed/, "an early provider event cannot be replayed with a different recipient");
   assert.equal((tables.get("email_delivery_events") || []).length, 1, "duplicate early events create one pending receipt");
   assert.equal(scheduled.length, 1, "unmatched signed events are cleaned up if no outbox row is ever linked");
 
@@ -98,6 +101,37 @@ async function testReceiptAndRace() {
   assert.equal(byRecipient["blocked@example.invalid"].status, "suppressed");
   assert.equal(byRecipient["failed@example.invalid"].status, "failed");
   assert.equal(byRecipient["dbcinemarentals@gmail.com"].status, "delivered", "provider outcomes remain per recipient");
+
+  const mismatchedSender = await inbox.recordResendDeliveryEvent.handler(ctx, {
+    ...deliveryEvent, webhookEventId: "evt-known-id-wrong-sender", eventType: "delivered",
+    from: "Other sender <elsewhere@example.invalid>", occurredAt: deliveryEvent.occurredAt + 600,
+  });
+  assert.equal(mismatchedSender.ignored, "unmatched email", "a known provider ID is insufficient to apply an unrelated sender's receipt");
+  const missingRecipient = await inbox.recordResendDeliveryEvent.handler(ctx, {
+    ...deliveryEvent, webhookEventId: "evt-known-id-no-recipient", eventType: "delivered",
+    recipients: [], occurredAt: deliveryEvent.occurredAt + 800,
+  });
+  assert.equal(missingRecipient.ignored, "delivery recipient unavailable", "a provider receipt with no recipient cannot imply delivery to the renter");
+  assert.equal((await db.get(outbound._id)).recipientDeliveryStatuses.find(item => item.recipient === thread.email).status, "complained");
+  await inbox.recordResendDeliveryEvent.handler(ctx, {
+    ...deliveryEvent, webhookEventId: "evt-known-id-other-rcpt-rfc", eventType: "sent",
+    recipients: ["copied@example.invalid"], messageId: "<copied-recipient-rfc@example.invalid>",
+    occurredAt: deliveryEvent.occurredAt + 900,
+  });
+  assert.equal((await db.get(outbound._id)).messageId, deliveryEvent.messageId, "another recipient cannot overwrite the primary reply's RFC anchor");
+  await assert.rejects(() => inbox.recordResendDeliveryEvent.handler(ctx, {
+    ...deliveryEvent, webhookEventId: "evt-unreasonable-clock", occurredAt: Date.now() + 3600_000,
+  }), /invalid Resend delivery event/, "a future provider event cannot suppress authoritative outcomes until that future time");
+  const conflictingProviderMatch = put("email_messages", {
+    threadId: thread._id, direction: "out", state: "sent", recipient: thread.email,
+    sender: "info@dbcinemarentals.com", resendEmailId: deliveryEvent.resendEmailId,
+  });
+  const ambiguous = await inbox.recordResendDeliveryEvent.handler(ctx, {
+    ...deliveryEvent, webhookEventId: "evt-ambiguous-provider-id", occurredAt: deliveryEvent.occurredAt + 1_000,
+  });
+  assert.equal(ambiguous.ignored, "ambiguous email receipt", "duplicate stored provider identities cannot mutate either candidate");
+  assert.equal((await db.get(outbound._id)).recipientDeliveryStatuses.find(item => item.recipient === thread.email).status, "complained");
+  await db.delete(conflictingProviderMatch._id);
 
   await assert.rejects(inbox.recordResendDeliveryEvent.handler(ctx, { ...deliveryEvent, secret: "wrong" }), /unauthorized/);
   const unrelated = await inbox.recordResendDeliveryEvent.handler(ctx, {

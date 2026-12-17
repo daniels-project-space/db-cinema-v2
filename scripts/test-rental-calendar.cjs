@@ -1,17 +1,68 @@
 const assert = require('node:assert/strict'), h = require('./lib/rentalTestHarness.cjs');
 process.env.ADMIN_TOKEN = 'calendar-fixture-admin';
-const bookings = h.load('convex/bookings.ts'), {calendarLineTime,calendarMonth,groupCalendarLinesByPeriod} = h.load('src/lib/rentalCalendar.ts');
+const bookings = h.load('convex/bookings.ts'), {calendarLineTime,calendarMonth,groupCalendarLinesByListing,groupCalendarLinesByPeriod,combineOperationalCalendarRentals} = h.load('src/lib/rentalCalendar.ts');
 const day = (y,m,d) => Date.UTC(y,m-1,d), line = (start,end,title='Camera',qty=1,returnTime='16:00') => ({start,end,title,qty,returnTime});
 (async()=>{
-  for(let i=0;i<143;i++) h.put('bookings',{_id:'calendar-'+i,_creationTime:i,status:i%3?'confirmed':'returned',fulfilment:'delivery',pickupTime:'09:00',returnTime:'17:00',lineItems:[{...line(day(2026,10,20),day(2026,10,21),'Oldest camera',3),pickupTime:'11:30'}],guestEmail:'PRIVATE EMAIL',agreementSnapshot:'PRIVATE AGREEMENT',diditResultJson:'PRIVATE ID',total:123,stripeCheckoutSessionId:'cs-private'});
+  const photoListing=h.put('listings',{_id:'listing-calendar-photo',r2Images:['/catalog/camera-real.jpg']});
+  for(let i=0;i<143;i++) h.put('bookings',{_id:'calendar-'+i,_creationTime:i,status:i%3?'confirmed':'returned',fulfilment:'delivery',pickupTime:'09:00',returnTime:'17:00',lineItems:[{...line(day(2026,10,20),day(2026,10,21),'Oldest camera',3),listingId:photoListing._id,pickupTime:'11:30'}],guestEmail:'PRIVATE EMAIL',agreementSnapshot:'PRIVATE AGREEMENT',diditResultJson:'PRIVATE ID',total:123,stripeCheckoutSessionId:'cs-private'});
   let reads=0;const ctx={db:{...h.db,query(t){reads++;const q=h.db.query(t),paginate=q.paginate;q.paginate=async args=>{assert.equal(args.maximumRowsRead,50);assert(args.numItems<=50);return paginate(args)};return q}}};
   let cursor=null,seen=[];do{const r=await bookings.adminCalendarPage.handler(ctx,{token:'calendar-fixture-admin',paginationOpts:{numItems:19,cursor}});seen.push(...r.page);if(r.isDone)break;assert.notEqual(r.continueCursor,cursor);cursor=r.continueCursor;}while(true);
   assert.equal(seen.length,143);assert.equal(new Set(seen.map(x=>x._id)).size,143);assert.equal(seen.at(-1)._id,'calendar-0');assert.equal(seen.at(-1).lineItems[0].qty,3);assert.equal(seen.at(-1).lineItems[0].returnTime,'16:00');
+  assert.equal(seen.at(-1).lineItems[0].listingId,photoListing._id);assert.equal(seen.at(-1).lineItems[0].heroImage,'/catalog/camera-real.jpg');assert.deepEqual(seen.at(-1).lineItems[0].imageSources,['/catalog/camera-real.jpg'],'The protected calendar projection carries real catalogue photos for admin rental detail');
   assert.equal(seen.at(-1).fulfilment,'delivery','The admin calendar knows whether the start is a delivery');assert.equal(seen.at(-1).lineItems[0].pickupTime,'11:30','The admin calendar receives each item’s actual pickup time');
   assert(!JSON.stringify(seen).includes('PRIVATE'));assert(!JSON.stringify(seen).includes('cs-private'));assert(!('total' in seen[0]));
   const before=reads;assert.deepEqual(await bookings.adminCalendarPage.handler(ctx,{token:'denied',paginationOpts:{numItems:10,cursor:null}}),{page:[],isDone:true,continueCursor:''});assert.equal(reads,before);
   for(const n of [0,-1,0.5,Infinity])await assert.rejects(bookings.adminCalendarPage.handler(ctx,{token:'calendar-fixture-admin',paginationOpts:{numItems:n,cursor:null}}),/Invalid calendar/);
   assert.equal((await bookings.adminCalendarPage.handler(ctx,{token:'calendar-fixture-admin',paginationOpts:{numItems:500,cursor:null}})).page.length,50);
+  const paidAt=Date.now()-1_000;
+  const held=h.put('bookings',{_creationTime:1000,status:'pending_payment',checkoutPaidAt:paidAt,checkoutLocalStockStatus:"unknown",fulfilment:"delivery",deliveryLegs:"one_way",lineItems:[line(day(2026,10,20),day(2026,10,21))]});
+  const unpaid=h.put('bookings',{_creationTime:1001,status:'pending_payment',checkoutLocalStockStatus:"unknown",lineItems:held.lineItems});
+  const recent=(await bookings.adminCalendarPage.handler(ctx,{token:'calendar-fixture-admin',paginationOpts:{numItems:10,cursor:null}})).page;
+  assert.equal(recent.find(row=>row._id===held._id).stockReviewPending,true,'A paid pending stock review is flagged in the full admin calendar');
+  assert.equal(recent.find(row=>row._id===held._id).checkoutPaidAt,paidAt);
+  assert.equal(recent.find(row=>row._id===held._id).deliveryLegs,"one_way","The full calendar projects booked courier legs");
+  assert.equal(recent.find(row=>row._id===unpaid._id).stockReviewPending,false,'An unpaid basket is never marked as a paid stock review');
+  const partial=h.put('bookings',{_creationTime:1003,status:'active',pickedUpAt:paidAt,lineItems:[
+    {...line(day(2026,10,20),day(2026,10,21),'Camera',2),listingId:photoListing._id,lineInstanceId:'partial-camera'},
+    {...line(day(2026,10,20),day(2026,10,21),'Lens',1),listingId:photoListing._id,lineInstanceId:'partial-lens'},
+  ]});
+  const partialReceipt=h.put('rental_handover_receipts',{bookingId:partial._id,items:[{lineInstanceId:'partial-camera',quantity:1}],actor:'PRIVATE OPERATOR'});
+  const partialCalendar=(await bookings.adminCalendarPage.handler(ctx,{token:'calendar-fixture-admin',paginationOpts:{numItems:10,cursor:null}})).page.find(row=>row._id===partial._id);
+  const partialDays=calendarMonth([partialCalendar],2026,9);
+  assert.deepEqual(partialDays.get(day(2026,10,20))[0].pickups.map(({title,qty})=>[title,qty]),[['Camera',1],['Lens',1]]);
+  assert.deepEqual(partialDays.get(day(2026,10,21))[0].returns.map(({title,qty})=>[title,qty]),[['Camera',1]]);
+  assert(!JSON.stringify(partialCalendar).includes('PRIVATE OPERATOR'));
+  const partialReturnedAt=Date.UTC(2026,9,23,10);
+  await h.db.patch(partial._id,{status:'returned',actualReturnedAt:partialReturnedAt});
+  const partialHistory=(await bookings.adminCalendarPage.handler(ctx,{token:'calendar-fixture-admin',paginationOpts:{numItems:10,cursor:null}})).page.find(row=>row._id===partial._id);
+  const returnedDays=calendarMonth([partialHistory],2026,9);
+  assert.deepEqual(returnedDays.get(day(2026,10,21))[0].returns.map(({title,qty})=>[title,qty]),[['Camera',1]],'The scheduled historical return retains exact collected quantities.');
+  const recorded=returnedDays.get(day(2026,10,23))[0];
+  assert.deepEqual(recorded.lines.map(({title,qty})=>[title,qty]),[['Camera',1]],'The return record only includes gear that actually went out.');
+  assert.equal(recorded.returnRecorded,true);
+  const sameDayRecord=calendarMonth([{...partialHistory,returnRecord:{at:day(2026,10,21)+12*3600000,estimated:false}}],2026,9).get(day(2026,10,21))[0];
+  assert.deepEqual(sameDayRecord.recordedReturnLines.map(({title,qty})=>[title,qty]),[['Camera',1]],'A same-day actual return remains distinct from the original booked kit.');
+  assert.deepEqual(sameDayRecord.lines.map(({title,qty})=>[title,qty]),[['Camera',2],['Lens',1]],'The original booked kit remains available as historical schedule data.');
+  assert(!JSON.stringify(partialHistory).includes('PRIVATE OPERATOR'));
+  await h.db.patch(partial._id,{status:'active',actualReturnedAt:undefined});
+  await h.db.patch(partialReceipt._id,{items:[{lineInstanceId:'unrecognized-line',quantity:1}]});
+  const unrecognized=(await bookings.adminCalendarPage.handler(ctx,{token:'calendar-fixture-admin',paginationOpts:{numItems:10,cursor:null}})).page.find(row=>row._id===partial._id);
+  assert.equal(unrecognized.lineItems[0].handedOver,undefined,'An unresolved custody history preserves booked quantities');
+  const returnedAt=Date.UTC(2026,9,23,22,30);
+  const returned=h.put('bookings',{_creationTime:1002,status:'returned',actualReturnedAt:returnedAt,lineItems:held.lineItems});
+  const projected=(await bookings.adminCalendarPage.handler(ctx,{token:'calendar-fixture-admin',paginationOpts:{numItems:10,cursor:null}})).page.find(row=>row._id===returned._id);
+  assert.deepEqual(projected.returnRecord,{at:returnedAt,estimated:false},'The full calendar projects the physical return timestamp');
+  const history=calendarMonth([projected],2026,9);
+  assert.equal(history.get(day(2026,10,23))[0].rental._id,returned._id,'An actual return outside the booking appears on its London date');
+  assert.equal(history.get(day(2026,10,23))[0].returnRecorded,true);
+  assert.equal(history.get(day(2026,10,21))[0].returnRecorded,false,'The scheduled date remains historical');
+  const withEstimate={...projected,returnRecord:{at:day(2026,10,21)+12*3600000,estimated:true}};
+  const estimatedDay=calendarMonth([withEstimate],2026,9).get(day(2026,10,21));
+  assert.equal(estimatedDay.length,1,'A return recorded on its scheduled day does not duplicate the booking');
+  assert.equal(estimatedDay[0].returnRecorded,true);
+  const {rentalReturnRecord}=h.load('shared/rentalWindow.ts');
+  assert.deepEqual(rentalReturnRecord({status:'returned',returnDecision:{actualReturnedAt:returnedAt,returnTimeEstimate:{scheduledAt:returnedAt}}}),{at:returnedAt,estimated:true});
+  assert.equal(rentalReturnRecord({status:'active',actualReturnedAt:returnedAt}),null);
   const rental={_id:'separate-periods',status:'confirmed',pickupTime:'10:30',returnTime:'17:00',lineItems:[line(day(2026,10,5),day(2026,10,6),'Camera',3),line(day(2026,10,10),day(2026,10,12),'Lens',2,'12:00'),line(day(2026,10,11),day(2026,10,12),'Battery',4,null)]};
   const cover=calendarMonth([rental,...seen],2026,9);
   assert(!cover.has(day(2026,10,7)));assert(!cover.has(day(2026,10,9)));assert.equal(cover.get(day(2026,10,20)).length,143,'Oldest rentals survive history paging');
@@ -24,8 +75,26 @@ const day = (y,m,d) => Date.UTC(y,m-1,d), line = (start,end,title='Camera',qty=1
   assert.deepEqual(Array.from(calendarMonth([split],2026,9).get(day(2026,10,5))[0].pickups,item=>calendarLineTime(item.pickupTime,split.pickupTime)),['09:00','time not recorded'],'Each item keeps its own pickup time, including explicitly unknown times');
   const samePeriod=groupCalendarLinesByPeriod([line(day(2026,10,5),day(2026,10,7),'Camera'),line(day(2026,10,5),day(2026,10,7),'Lens'),line(day(2026,10,8),day(2026,10,9),'Battery')]);
   assert.equal(samePeriod.length,2,'Same-period equipment in one rental becomes one calendar bar');assert.deepEqual(samePeriod[0].lines.map(item=>item.title),['Camera','Lens'],'Grouping retains every distinct item');assert.equal(samePeriod[1].lines[0].title,'Battery','Different item periods remain separate and accurate');
+  const photoItems=groupCalendarLinesByListing([{...line(day(2026,10,5),day(2026,10,7),'Camera'),listingId:'camera',heroImage:'/camera.jpg'},{...line(day(2026,10,5),day(2026,10,7),'Camera duplicate'),listingId:'camera',heroImage:'/camera.jpg'},{...line(day(2026,10,5),day(2026,10,7),'Lens'),listingId:'lens',heroImage:'/lens.jpg'}]);
+  const sparseDuplicate = groupCalendarLinesByListing([
+    {...line(day(2026,10,5),day(2026,10,7),'Camera'), listingId:'camera'},
+    {...line(day(2026,10,5),day(2026,10,7),'Camera duplicate'), listingId:'camera',heroImage:'/camera.jpg',imageSources:['/camera-fallback.jpg']},
+  ]);
+  assert.equal(sparseDuplicate[0].heroImage,'/camera.jpg','A photo-less first row cannot hide the later photo for the identical listing');
+  assert.deepEqual(sparseDuplicate[0].imageSources,['/camera-fallback.jpg']);
+  assert.equal(photoItems.length,2,'The calendar shows one image per distinct listing');assert.deepEqual(photoItems.map(item=>item.heroImage),['/camera.jpg','/lens.jpg'],'Distinct booked listings keep their real images side by side');assert.equal(photoItems[0].qty,2,'Duplicate booking rows collapse into a visible quantity count');
+  const pendingRental={_id:'paid-pending',status:'pending_verification',calendarLines:[line(day(2026,10,5),day(2026,10,6),'Paid camera')]};
+  const confirmedRental={_id:'confirmed-rental',status:'confirmed',calendarLines:[line(day(2026,10,6),day(2026,10,7),'Confirmed lens')]};
+  const activeRental={_id:'active-rental',status:'active',calendarLines:[line(day(2026,10,7),day(2026,10,8),'Active light')]};
+  const operational=combineOperationalCalendarRentals([activeRental],[confirmedRental,pendingRental],[pendingRental]);
+  assert.deepEqual(operational.map(row=>row._id).sort(),['active-rental','confirmed-rental','paid-pending'],'The operations calendar includes paid-pending stock reservations as well as confirmed and active rentals');
+  assert.equal(operational.filter(row=>row._id==='paid-pending').length,1,'Duplicate query projections cannot spam the same rental in the calendar');
+  assert.equal(operational.find(row=>row._id==='paid-pending').status,'pending_verification','A paid pending rental remains visibly unconfirmed');
   const long={...rental,lineItems:[line(day(2024,1,1),day(2026,10,31))]};assert.equal(calendarMonth([long],2026,9).size,31,'Long rentals remain visible past old 400-day loop guard');
   const dst={...rental,lineItems:[line(Date.parse('2026-10-24T23:30:00Z'),Date.parse('2026-10-26T00:30:00Z'))]};assert.deepEqual([...calendarMonth([dst],2026,9).keys()],[day(2026,10,25),day(2026,10,26)],'London civil dates cross DST once');
+  assert.equal(calendarLineTime('01:30','09:00',day(2026,3,29)),'time not recorded','A skipped London clock must not be shown as an exact pickup');
+  assert.equal(calendarLineTime(undefined,'01:30',day(2026,10,25)),'time not recorded','A repeated London clock must not be shown as an exact return');
+  assert.equal(calendarLineTime('02:30',null,day(2026,10,25)),'02:30','Unambiguous neighbouring slots remain visible');
   assert.equal(calendarMonth([{...rental,lineItems:[line(day(2024,2,28),day(2024,3,1))]}],2024,1).size,2);
   assert.equal(calendarMonth([{...rental,lineItems:[line(day(2026,10,8),day(2026,10,6)),line(NaN,Infinity)]}],2026,9).size,0);
   console.log('PASS actual protected calendar history and month coverage: 143 records beyond old cap, bounded/denied reads and compact projection, exact disjoint/overlapping line periods, quantities and individual return times, long hires, month clipping and London DST/leap days. Synthetic database; no provider writes.');

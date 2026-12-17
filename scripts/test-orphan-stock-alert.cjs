@@ -26,6 +26,8 @@ const hold = fields => put('reservations', { inventoryUnitId: unit._id, start: n
   await releaseExpiredHolds.handler(ctx, {});
   assert.equal(await db.get(missing._id), null, 'a restored booking relationship follows the existing terminal hold rules');
   assert.equal((tables.get('admin_notifications') ?? []).filter(row => row.eventKey === `orphan-inventory-hold:${missing._id}`).length, 1);
+  assert.equal(alerts.find(row => row.eventKey === `orphan-inventory-hold:${missing._id}`).read,true,'Resolved inventory warnings leave the unread admin queue');
+  assert.equal(alerts.find(row => row.eventKey === `orphan-inventory-hold:${unbound._id}`).read,false,'An unrelated unresolved warning stays unread');
   for (let index = 0; index < 51; index++) hold({ bookingId: paid._id, holdExpiresAt: undefined });
   const noExpiry = hold({ holdExpiresAt: undefined });
   const noExpiryMissing = hold({ bookingId: 'bookings-deleted', holdExpiresAt: undefined });
@@ -42,9 +44,11 @@ const hold = fields => put('reservations', { inventoryUnitId: unit._id, start: n
   assert(await db.get(noExpiry._id));assert(await db.get(noExpiryMissing._id));
   await db.patch(noExpiry._id, { bookingId: paid._id });
   await runAudit();
+  assert.equal(laterAlerts.find(row => row.eventKey === `orphan-inventory-hold:${noExpiry._id}`).read,true,'The no-expiry audit also clears the original warning');
   await db.patch(noExpiry._id, { bookingId: 'bookings-missing-again' });
   await runAudit(); await runAudit();
   assert.equal((tables.get('admin_notifications') ?? []).filter(row => row.eventKey === `orphan-inventory-hold:${noExpiry._id}:1`).length, 1, 'an observed restored relationship that goes missing again alerts once');
+  assert.equal((tables.get('admin_notifications') ?? []).find(row => row.eventKey === `orphan-inventory-hold:${noExpiry._id}:1`).read,false);
   assert(await db.get(noExpiry._id), 're-alerting never releases the hold');
   await db.patch(unbound._id, { bookingId: paid._id });
   await releaseExpiredHolds.handler(ctx, {});

@@ -17,6 +17,7 @@ let detailIdentity = { agent_id: "sales", conversation_id: "sales-call" };
 let foreignList = false;
 let malformedList = false;
 let missingHasMore = false;
+let duplicateRows = null;
 global.fetch = async input => {
   const url = new URL(String(input));
   requests.push(url);
@@ -28,6 +29,9 @@ global.fetch = async input => {
   if (malformedList) return {ok:true,status:200,json:async()=>({has_more:false})};
   if (missingHasMore) return {ok:true,status:200,json:async()=>({conversations:[]})};
   const conversation = (id, started) => ({ agent_id: foreignList && id === "sales-call" ? "unrelated" : agent, conversation_id: id, start_time_unix_secs: started, call_duration_secs: 10, message_count: 1, status: "done", call_successful: "success", transcript_summary: malformedSummary ? { unexpected: true } : `${id} summary`, call_summary_title: malformedSummary ? ["unexpected"] : "Call title" });
+  if (duplicateRows) return { ok: true, status: 200, json: async () => ({
+    conversations: duplicateRows[agent].map(row => ({ ...conversation("shared-call", 20), ...row })), has_more: false,
+  }) };
   const data = agent === "sales" && !cursor
     ? { conversations: foreignList ? [null, conversation("sales-call", 10)] : [conversation("sales-call", 10)], has_more: true, next_cursor: missingCursor ? null : "next" }
     : agent === "sales"
@@ -48,6 +52,20 @@ global.fetch = async input => {
   assert.equal(result.body.metrics.truncated, false);
   assert.equal(requests.length, 3);
   assert(requests.every(url => url.searchParams.get("summary_mode") === "include"));
+  const completed = { status: "done", message_count: 8, transcript_summary: "The renter asked for an FX3. Gaffer checked Friday availability." };
+  const stale = { status: "in-progress", message_count: 2, transcript_summary: "The caller said hello." };
+  for (const [sales, support] of [[completed, stale], [stale, completed], [completed, { ...completed, transcript_summary: null }]]) {
+    duplicateRows = { sales: [sales], support: [support] };
+    const calls = (await route.POST(request("admin"))).body.calls;
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].status, "done");
+    assert.equal(calls[0].summary, completed.transcript_summary, "the current summary survives duplicate ordering or a sparse record");
+  }
+  duplicateRows = { sales: [completed], support: [{ ...completed, message_count: 10, transcript_summary: null }] };
+  const newer = (await route.POST(request("admin"))).body.calls[0];
+  assert.equal(newer.messageCount, 10);
+  assert.equal(newer.summary, null, "an older summary is not attached to a genuinely newer transcript");
+  duplicateRows = null;
   malformedSummary = true;
   const malformed = await route.POST(request("admin"));
   assert.equal(malformed.body.calls[0].summary, null, "invalid provider summary is not sent to React");

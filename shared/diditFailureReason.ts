@@ -6,6 +6,19 @@ export const DIDIT_FAILURE_SUPPORT = "We could not complete the verification. Yo
 export const DIDIT_RETRY_UNAVAILABLE = "Didit cannot offer another attempt for this decision. Message our team in your rental conversation for help.";
 export const DIDIT_DOCUMENT_EXPIRED = "Your photo ID has expired. Upload a current ID to continue verification.";
 
+const diditSessionRestartNotes = {
+  Expired: "The verification link expired. Start a new check before handover.",
+  Abandoned: "The verification was not completed. Start a new check before handover.",
+} as const;
+
+export function diditSessionRestartNote(status: unknown) {
+  return status === "Expired" || status === "Abandoned" ? diditSessionRestartNotes[status] : null;
+}
+
+export function needsDiditSessionRestart(note: unknown) {
+  return note === diditSessionRestartNotes.Expired || note === diditSessionRestartNotes.Abandoned;
+}
+
 export const DIDIT_EXPIRED_ID = "Your photo ID has expired. Please use a valid photo ID.";
 export const DIDIT_ADDRESS_DETAILS = "We could not read the address on your proof of address. Please use a document that clearly shows your address.";
 export const DIDIT_ADDRESS_EXPIRED = "Your proof of address is too old or has expired. Please use a recent, valid document.";
@@ -64,7 +77,12 @@ export function diditFailureReason(decision: any): string {
   const rows = Array.isArray(decision?.id_verifications) ? decision.id_verifications : [];
   const poaRows = Array.isArray(decision?.poa_verifications) ? decision.poa_verifications : [];
   const warnings = (items:any[]) => items.flatMap((row:any) => Array.isArray(row?.warnings) ? row.warnings : []);
-  const otherRows = [decision,...["liveness_checks","face_matches"].flatMap(field => Array.isArray(decision?.[field]) ? decision[field] : [])];
+  // Session-wide warning codes may be recorded only in the decision trace.
+  const otherRows = [
+    decision,
+    { warnings: decision.decision_trace?.status_warnings },
+    ...["liveness_checks", "face_matches"].flatMap(field => Array.isArray(decision?.[field]) ? decision[field] : []),
+  ];
   if (warnings([...rows,...poaRows,...otherRows]).some(warning => typeof warning?.risk === "string" && /BLOCKLIST|MANIPULAT|FRAUD/i.test(warning.risk))) return DIDIT_RETRY_UNAVAILABLE;
   const relevant = (items:any[]) => new Set<string>(warnings(items.filter(row => row?.status !== "Approved"))
     .filter(warning => String(warning?.log_type ?? "").toLowerCase() !== "information")

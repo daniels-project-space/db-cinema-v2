@@ -177,7 +177,8 @@ const ctx = {
   const notices = [];
   setMock('./lib/adminPush', { queueOwnerNotification: async (_ctx, payload) => { notices.push(payload); } });
   const recovery = load('convex/rentalDeliveryRecovery.ts');
-  const recoveryCtx = { db: { get: async () => quote, patch: async (_id, changes) => Object.assign(quote, changes) } };
+  const receiptQuery = { withIndex: () => receiptQuery, take: async () => [{bookingId:quote.bookingId,accountId:quote.accountId,deliveryLegs:quote.deliveryLegs,amountPence:1800,cardPaidPence:1800,creditAppliedPence:0,issuedAt:Date.now()}] };
+  const recoveryCtx = { db: { get: async () => quote, patch: async (_id, changes) => Object.assign(quote, changes), query: () => receiptQuery } };
   const paidEvidence = { id: quote._id, sessionId: quote.checkoutSessionId, paymentIntentId: 'pi_test', amountPence: 1800 };
   assert.equal(await recovery.flagPaidUnapplied.handler(recoveryCtx, paidEvidence), true);
   assert.equal(quote.paymentReviewRequired, true, 'unapplied captured payments suppress renter retry');
@@ -188,7 +189,7 @@ const ctx = {
   assert.match(notices[0].eventKey, /^delivery-payment-unapplied:/);
   assert.equal(await recovery.flagPaidUnapplied.handler(recoveryCtx, { ...paidEvidence, sessionId: 'cs_wrong' }), false);
   assert.equal(await recovery.flagPaidUnapplied.handler(recoveryCtx, { ...paidEvidence, amountPence: 1 }), false);
-  quote.status = 'paid';
+  quote.status = 'paid'; quote.paymentIntentId = paidEvidence.paymentIntentId;
   assert.equal(await recovery.flagPaidUnapplied.handler(recoveryCtx, paidEvidence), false, 'an already applied payment cannot create a false alert');
   assert.equal(notices.length, 2);
   console.log('PASS stale delivery Stripe expiry and paid-race reconciliation');

@@ -1,6 +1,13 @@
 const captured=[];
 const {createHash}=require('node:crypto');const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
 const {seedVerificationFiles}=require('./lib/verificationFiles.cjs');
+// Checkout account-creation fixtures represent a database after the normalized
+// email backfill. Keep every synthetic account row consistent with that
+// completed index; production intentionally blocks account creation until the
+// migration is complete.
+const rawPut=h.put;
+h.put=(table,row)=>rawPut(table,table==='accounts'&&typeof row.email==='string'?{...row,normalizedEmail:row.email.trim().toLowerCase()}:row);
+h.put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
 const sessions=new Map(),trace=[];let creates=0,retrieves=0,sourceOk=true,sessionStatus='open',sessionMismatch=false,transportError=false;
 let stripeIgnoresExclusions=false;
 class StripeFixture {
@@ -40,13 +47,13 @@ h.setMock('stripe',{default:StripeFixture});
 h.setMock('../shared/legalDocuments',{RENTAL_DRAFT_RELEASE_READY:true});
 h.setMock('../shared/rentalAgreementRelease',{RENTAL_DRAFT_RELEASE_READY:true});
 const checkout=h.load('convex/checkout.ts'),bookings=h.load('convex/bookings.ts'),catalog=h.load('convex/catalog.ts'),availability=h.load('convex/availability.ts'),sync=h.load('convex/sync.ts'),memberBenefits=h.load('convex/membershipBenefits.ts'),{agreementRequestFingerprint}=h.load('shared/rentalAgreement.ts'),{AGREEMENTS}=h.load('src/lib/legal.ts');
-Object.assign(process.env,{SHARED_STOCK_AUTHORITY_READY:'disabled',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'fixture-private-read',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'test',DIDIT_WORKFLOW_ID:'test',DIDIT_WEBHOOK_SECRET:'test',DIDIT_APPLICATION_ID:'test',DIDIT_ENVIRONMENT:'sandbox',STRIPE_WEBHOOK_SECRET:'test',STRIPE_SECRET_KEY:'test',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'test',INVOICE_SECRET:'test',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture supplier',BUSINESS_INVOICE_ADDRESS:'Fixture address',RESEND_API_KEY:'test',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>'});
+Object.assign(process.env,{SHARED_STOCK_AUTHORITY_READY:'disabled',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'fixture-private-read',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'test',DIDIT_WORKFLOW_ID:'test',DIDIT_WEBHOOK_SECRET:'test',DIDIT_APPLICATION_ID:'test',DIDIT_ENVIRONMENT:'sandbox',STRIPE_WEBHOOK_SECRET:'test',STRIPE_SECRET_KEY:'test',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'test',INVOICE_SECRET:'test',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture supplier',BUSINESS_INVOICE_ADDRESS:'Fixture address',RESEND_API_KEY:'test',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>', INBOUND_REPLY_ADDRESS: "gaffer@example.invalid"});
 const unit=h.put('inventory_units',{name:'Source camera',sku:'mi-body',rmv2ItemId:'body',quantityOwned:1,active:true,replacementCost:160}),listing=h.put('listings',{title:'Source camera',slug:'source-camera',category:'Cameras',itemType:'camera-body',active:true,stockMappingStatus:'complete',components:[{inventoryUnitId:unit._id,qty:1}],pricing:{daily:50},depositAmount:160});
 assert.equal(h.load('shared/rentalSecurity.ts').assessmentDepositFor(160),20);assert.equal(h.load('shared/rentalSecurity.ts').assessmentDepositFor(999),20);assert.equal(h.load('shared/rentalSecurity.ts').assessmentDepositFor(1000),50);assert.equal(h.load('shared/rentalSecurity.ts').assessmentDepositFor(4000),100);
 const utcDayOffset=offset=>{const date=new Date(Date.now()+offset*86400000);return Date.UTC(date.getUTCFullYear(),date.getUTCMonth(),date.getUTCDate())};
 const start=utcDayOffset(30),end=start+86400000,realFetch=global.fetch;
 global.fetch=async()=>{trace.push('source-http');if(!sourceOk)throw Error('Source unavailable');return {ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:1,windows:[]}]}]})}};
-const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runAction:async(ref,args)=>{trace.push(ref);assert.equal(ref,'sync.syncHyggloReservations');return sync.syncHyggloReservations.handler(ctx,args)},runQuery:async(ref,args)=>{trace.push(ref);if(ref==='membershipBenefits.byRequest')return memberBenefits.byRequest.handler(ctx,args);if(ref==='settings.get')return {acceptingOrders:true,rentalCheckoutEnabled:true,assessmentSecurityEnabled:true};if(ref==='accounts._byEmail')return accounts._byEmail.handler(ctx,args);if(ref==='accounts._byToken')return accounts._byToken.handler(ctx,args);if(ref==='bookings.availableCheckoutCredit')return bookings.availableCheckoutCredit.handler(ctx,args);if(ref==='referrals.offers')return referrals.offers.handler(ctx,args);if(ref==='promo.validate')return args.code.toLowerCase()==='db10off'?promo.validate.handler(ctx,args):{valid:true,code:'QA',discount:20};if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(ctx,args);if(ref==='bookings.depositWaiverEligibility')return bookings.depositWaiverEligibility.handler(ctx,args);if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(ctx,args);if(ref==='catalog.repriceLines')return catalog.repriceLines.handler(ctx,args);if(ref==='availability.forListing')return availability.forListing.handler(ctx,args);if(ref==='availability.forCart')return availability.forCart.handler(ctx,args);throw Error('Unexpected query '+ref)},runMutation:async(ref,args)=>{trace.push(ref);if(ref.startsWith('accounts.'))return accounts[ref.split('.')[1]].handler(ctx,args);if(ref==='sync.applySharedStock')return sync.applySharedStock.handler(ctx,args);if(ref.startsWith('membershipBenefits.'))return memberBenefits[ref.split('.')[1]].handler(ctx,args);assert(ref.startsWith('bookings.'));return bookings[ref.split('.')[1]].handler(ctx,args)}};
+const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runAction:async(ref,args)=>{trace.push(ref);assert.equal(ref,'sync.syncHyggloReservations');return sync.syncHyggloReservations.handler(ctx,args)},runQuery:async(ref,args)=>{trace.push(ref);if(ref==='membershipBenefits.byRequest')return memberBenefits.byRequest.handler(ctx,args);if(ref==='settings.get')return {acceptingOrders:true,rentalCheckoutEnabled:true,assessmentSecurityEnabled:true};if(ref==='accounts._byEmail')return accounts._byEmail.handler(ctx,args);if(ref==='accounts._byToken')return accounts._byToken.handler(ctx,args);if(ref==='bookings.availableCheckoutCredit')return bookings.availableCheckoutCredit.handler(ctx,args);if(ref==='referrals.offers')return referrals.offers.handler(ctx,args);if(ref==='promo.validate')return args.code.toLowerCase()==='db10off'?promo.validate.handler(ctx,args):{valid:true,code:'QA',discount:20};if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(ctx,args);if(ref==='bookings.depositWaiverEligibility')return bookings.depositWaiverEligibility.handler(ctx,args);if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(ctx,args);if(ref==='catalog.repriceLines')return catalog.repriceLines.handler(ctx,args);if(ref==='availability.forListing')return availability.forListing.handler(ctx,args);if(ref==='availability.forCartLines')return availability.forCartLines.handler(ctx,args);if(ref==='availability.forCart')return availability.forCart.handler(ctx,args);throw Error('Unexpected query '+ref)},runMutation:async(ref,args)=>{trace.push(ref);if(ref.startsWith('accounts.'))return accounts[ref.split('.')[1]].handler(ctx,args);if(ref==='sync.applySharedStock')return sync.applySharedStock.handler(ctx,args);if(ref.startsWith('membershipBenefits.'))return memberBenefits[ref.split('.')[1]].handler(ctx,args);assert(ref.startsWith('bookings.'));return bookings[ref.split('.')[1]].handler(ctx,args)}};
 const args={items:[{listingId:listing._id,title:listing.title,start,end,qty:1,total:100,deposit:160}],customer:{email:'fixture@example.invalid',name:'Fixture Renter',phone:'+447700900123',billingAddress:'123 Fixture Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:0,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Fixture Renter',requestId:'fixture-bound-payment-acceptance',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}};
 const stagedPhotos = new Map();
 async function startWithPhoto(context, input) {
@@ -89,6 +96,32 @@ Object.assign(process.env,{REFUNDABLE_DEPOSIT_POLICY_ENABLED:'true',ASSESSMENT_S
 StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve:async id=>({id,deleted:false}),update:async id=>({id})};
 StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_amount:1900,currency:'gbp',recurring:{interval:'month'}}]})};
 (async()=>{try{
+ if (process.env.DBC_ASSERT_BROWSER_CHECKOUT_HANDOFF === '1') {
+  const submitted=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+  process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED='true';
+  const items=submitted.items.map(line=>({...line,listingId:listing._id}));
+  const quote=await checkout.priceQuote.handler(ctx,{
+   items,customerEmail:submitted.customer.email,fulfilment:submitted.fulfilment,useAccountCredit:submitted.useAccountCredit,
+   pickupTime:submitted.pickupTime,returnTime:submitted.returnTime,
+  });
+  assert.equal(submitted.expectedTotalDue,quote.combinedTotalDue,'The browser and backend agree on the rental total');
+  assert.equal(submitted.expectedSavedCardLimit,quote.savedCardLimit,'The browser and backend agree on the saved-card ceiling');
+  const result=await startWithPhoto(ctx,{...submitted,items,expectedQuoteProof:quote.quoteProof});
+  const booking=h.tables.get('bookings').at(-1), session=captured.at(-1);
+  const snapshot=JSON.parse(booking.agreementSnapshot);
+  assert.equal(snapshot.signer,submitted.agreement.name);
+  assert.equal(snapshot.acceptedAt,booking.agreementSignedAt);
+  assert.deepEqual(snapshot.documents.map(({kind,version})=>({kind,version})),submitted.agreement.documents);
+  assert.equal(snapshot.particulars.billingAddress,submitted.customer.billingAddress);
+  assert.equal(snapshot.particulars.savedCardLimit,submitted.expectedSavedCardLimit);
+  assert.equal(h.load('shared/savedCardSecurity.ts').assertSavedCardConsent(booking),submitted.expectedSavedCardLimit);
+  assert.equal(booking.stripeCheckoutSessionId,result.sessionId);
+  assert.equal(session.payment_intent_data.setup_future_usage,'off_session');
+  assert.equal(session.line_items.reduce((pence,line)=>pence+line.price_data.unit_amount*line.quantity,0),Math.round(quote.combinedTotalDue*100));
+  assert.equal(session.success_url,`${process.env.APP_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`);
+  assert.equal(result.url,sessions.get(result.sessionId).url);
+  return console.log(JSON.stringify(result));
+ }
  const owner=h.put('accounts',{email:'referrer@example.invalid',emailVerifiedAt:Date.now(),referralCode:'DBC-ABCDEFGHIJKLMN'});
  h.put('promo_codes',{code:'db10off',type:'percent',value:10,active:true,usedCount:0,firstOrderOnly:true});
  for(const version of ['2026-10-v15','2026-10-v16']){
@@ -352,7 +385,11 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
  assert.equal(pickupPolicy.pickupHoldEligible({securityHoldPolicyVersion:'2026-11-checkout-hold-v1',status:'pending_verification',depositHoldAmount:50}),false,'Only the new version authorises during pending verification');
  assert(holdAgreement.some(doc=>doc.kind==='deposit-agreement'&&doc.version===legal.CARD_HOLD_LEGAL_VERSION));
  delete process.env.CARD_HOLD_SECURITY_POLICY_ENABLED;
- process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED='true';
+ delete process.env.ASSESSMENT_SECURITY_POLICY_ENABLED;
+ delete process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED;
+ delete process.env.CANCELLATION_PROTECTION_POLICY_ENABLED;
+ delete process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED;
+ assert.equal(policy.currentRentalSecurityPolicy(process.env),policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,'the full saved-card checkout flow uses v3 with the rollout flag unset');
  for(const [index,value,limit] of [[0,999,50],[1,1000,100],[2,3999.99,100],[3,4000,200],[4,4000.05,200.01],[5,4500,250],[6,5000,300]]){
   unit.replacementCost=value;listing.depositAmount=value;
   const email=`setup-intent-${index}@example.invalid`,a=structuredClone(args);a.customer.email=email;a.items[0].deposit=value;a.items[0].start+=(260+index*3)*86400000;a.items[0].end+=(260+index*3)*86400000;
@@ -366,7 +403,7 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   assert.equal(params.mode,'payment');assert.equal(params.payment_intent_data.setup_future_usage,'off_session');assert.equal(params.payment_intent_data.amount,undefined,'the claim ceiling is not sent as an authorisation amount');assert.equal(params.line_items.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),Math.round(quote.totalDue*100),'Stripe receives only the rental payment, never the saved-card claim ceiling');assert.equal(booking.securityPolicyVersion,policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);
   assert.equal(booking.depositAmount,0);assert.equal(booking.depositHoldAmount,0);assert.equal(booking.savedCardLimit,limit);assert.equal(booking.securityHoldPolicyVersion,undefined);assert.equal(h.load('shared/savedCardSecurity.ts').assertSavedCardConsent(booking),limit);
   assert(!params.line_items.some(line=>line.price_data.product_data.name.startsWith('Refundable security deposit')));assert.equal(snapshot.version,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
-  assert.match(snapshot.particulars.savedCardConsent,/no funds are reserved/i);assert(snapshot.particulars.savedCardConsent.includes(`£${limit.toFixed(2)}`));assert.match(snapshot.particulars.savedCardConsent,/final itemised claim invoice/i);assert.match(snapshot.particulars.savedCardConsent,/one off-session collection attempt/i);assert.match(snapshot.particulars.savedCardConsent,/within 30 days/i);assert.doesNotMatch(snapshot.particulars.savedCardConsent,/10% of the quoted/i);
+  assert.match(snapshot.particulars.savedCardConsent,/no money is reserved at checkout or pickup/i);assert(snapshot.particulars.savedCardConsent.includes(`£${limit.toFixed(2)}`));assert.match(snapshot.particulars.savedCardConsent,/send an itemised invoice/i);assert.match(snapshot.particulars.savedCardConsent,/no more than one saved-card attempt/i);assert.match(snapshot.particulars.savedCardConsent,/within 30 days/i);assert.doesNotMatch(snapshot.particulars.savedCardConsent,/10% of the quoted/i);
   assert.match(params.custom_text.submit.message,/No deposit or funds are held/i);assert(params.custom_text.submit.message.length<=500);
  }
  unit.replacementCost=3999.99;listing.depositAmount=3999.99;
@@ -401,12 +438,16 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
  assert(!h.tables.get('reservations').some(row=>row.bookingId===unsafeBooking._id),'Provider-confirmed expiry releases the unsafe checkout reservation');
  console.log('PASS Stripe returning Revolut Pay despite exclusions cannot expose a fresh checkout URL.');
  const setupIntentTerms=h.load('shared/legalDocuments.ts').LEGAL_ARCHIVE[legal.IMMEDIATE_CLAIM_LEGAL_VERSION]['deposit-agreement'].sections.map(section=>section.p).join(' ');
- assert.match(setupIntentTerms,/below £1,000/);assert.match(setupIntentTerms,/one off-session collection attempt using the saved card/);assert.match(setupIntentTerms,/Before any card attempt, an authorised team member records the specific permitted reason, evidence and amount, and we send a final itemised claim invoice/);assert.match(setupIntentTerms,/within 30 days after the recorded return/);assert.doesNotMatch(setupIntentTerms,/at least seven days/);assert.doesNotMatch(setupIntentTerms,/may happen immediately after notice/);assert.match(setupIntentTerms,/Insurance claims and any policy excess are separate from this saved-card permission/);assert.match(setupIntentTerms,/No amount is automatically charged for an on-time return/);
+ assert.match(setupIntentTerms,/below £1,000/);assert.match(setupIntentTerms,/may make at most one off-session card attempt within 30 days after the recorded return/);assert.match(setupIntentTerms,/Before any payment request, an authorised team member records the permitted reason, calculation, evidence and amount\. DB sends a final itemised claim invoice/);assert.match(setupIntentTerms,/within 30 days after the recorded return/);assert.doesNotMatch(setupIntentTerms,/at least seven days/);assert.doesNotMatch(setupIntentTerms,/may happen immediately after notice/);assert.match(setupIntentTerms,/Insurance claims and any policy excess are separate from this saved-card permission/);assert.match(setupIntentTerms,/No amount is charged for an on-time return without a reported issue/);
  const creditAccount=h.put('accounts',{email:'setup-intent-zero@example.invalid',emailVerifiedAt:Date.now(),stripeCustomerId:'cus_zero'}),creditToken='setup-intent-zero-token';
  h.put('sessions',{token:creditToken,accountId:creditAccount._id,expiresAt:Date.now()+86400000});h.put('credits',{accountId:creditAccount._id,amount:1000,remaining:1000,kind:'refund',createdAt:Date.now(),expiresAt:Date.now()+365*86400000,status:'active'});
  const zeroArgs=structuredClone(args);zeroArgs.token=creditToken;zeroArgs.customer.email=creditAccount.email;zeroArgs.useAccountCredit=true;zeroArgs.items[0].start+=280*86400000;zeroArgs.items[0].end+=280*86400000;zeroArgs.agreement.documents=legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);zeroArgs.agreement.requestId='fixture-immediate-claim-zero-due';
- const zeroQuote=await checkout.priceQuote.handler(ctx,{items:zeroArgs.items,token:creditToken,customerEmail:creditAccount.email,fulfilment:'pickup',pickupTime:zeroArgs.pickupTime,returnTime:zeroArgs.returnTime,useAccountCredit:true});assert.equal(zeroQuote.totalDue,0);zeroArgs.expectedTotalDue=zeroQuote.combinedTotalDue;zeroArgs.expectedSavedCardLimit=zeroQuote.savedCardLimit;zeroArgs.expectedQuoteProof=zeroQuote.quoteProof;
- await startWithPhoto(ctx,zeroArgs);const zeroParams=captured.at(-1),zeroBooking=h.tables.get('bookings').at(-1);assert.equal(zeroParams.mode,'setup');assert(zeroParams.setup_intent_data?.metadata?.securityPolicyVersion===policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);assert.equal(zeroParams.setup_intent_data?.metadata?.savedCardLimitPence,String(Math.round(zeroQuote.savedCardLimit*100)));assert.equal(zeroParams.setup_intent_data?.amount,undefined,'SetupIntent records consent metadata but has no £200 authorisation amount');assert.equal(zeroBooking.depositAmount,0);assert.equal(zeroBooking.depositHoldAmount,0);assert.equal(zeroBooking.savedCardLimit,zeroQuote.savedCardLimit);assert.equal(zeroParams.line_items,undefined);
+ // Exercise the allowance on a basket above £4,000. The SetupIntent saves a
+ // card and records the agreed limit; it does not reserve or charge that limit.
+ await ctx.db.patch(listing._id,{depositAmount:8000});
+ const zeroQuote=await checkout.priceQuote.handler(ctx,{items:zeroArgs.items,token:creditToken,customerEmail:creditAccount.email,fulfilment:'pickup',pickupTime:zeroArgs.pickupTime,returnTime:zeroArgs.returnTime,useAccountCredit:true});assert.equal(zeroQuote.replacementValue,8000);assert.equal(zeroQuote.savedCardLimit,600);assert.equal(zeroQuote.depositAmount,0);assert.equal(zeroQuote.depositHoldAmount,0);assert.equal(zeroQuote.totalDue,0);zeroArgs.expectedTotalDue=zeroQuote.combinedTotalDue;zeroArgs.expectedSavedCardLimit=zeroQuote.savedCardLimit;zeroArgs.expectedQuoteProof=zeroQuote.quoteProof;
+ await startWithPhoto(ctx,zeroArgs);const zeroParams=captured.at(-1),zeroBooking=h.tables.get('bookings').at(-1);assert.equal(zeroParams.mode,'setup');assert(zeroParams.setup_intent_data?.metadata?.securityPolicyVersion===policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);assert.equal(zeroParams.setup_intent_data?.metadata?.savedCardLimitPence,'60000','£8,000 equipment value carries a £600 saved-card allowance');assert.equal(zeroParams.setup_intent_data?.amount,undefined,'SetupIntent has no amount and reserves no money');assert.equal(zeroBooking.depositAmount,0);assert.equal(zeroBooking.depositHoldAmount,0);assert.equal(zeroBooking.savedCardLimit,600);assert.equal(zeroParams.line_items,undefined);
+ await ctx.db.patch(listing._id,{depositAmount:160});
  assertCardOnly(zeroParams,'setup');
  const trialAccount=h.put('accounts',{email:'setup-intent-trial@example.invalid',emailVerifiedAt:Date.now(),stripeCustomerId:'cus_trial'}),trialToken='setup-intent-trial-token';h.put('sessions',{token:trialToken,accountId:trialAccount._id,expiresAt:Date.now()+86400000});
  await checkout.startMembership.handler(ctx,{token:trialToken,tier:'plus',origin:'https://fixture.invalid',intro:'trial',termsVersion:h.load('shared/membership.ts').MEMBERSHIP_TERMS_VERSION,requestId:'setup-intent-trial-checkout'});
@@ -444,15 +485,29 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   assert.equal(mixedLines.reduce((total,line)=>total+line.price_data.unit_amount*line.quantity,0),Math.round(mixedQuote.totalDue*100));
   const selectionApi=h.load('convex/gafferSelection.ts'),selectionDate=today+90*86400000;
   h.put('chat_threads',{accountId:member._id,escalated:false,updatedAt:Date.now()});
-  const selectionMessage=h.put('messages',{accountId:member._id,sender:'bot',at:Date.now(),meta:{catalogueItems:[{listingId:listing._id,start:selectionDate,end:selectionDate,pickupTime:'10:00',returnTime:'18:00'}]}});
-  const selected=await selectionApi.select.handler(ctx,{token,messageId:selectionMessage._id,listingId:listing._id,qty:2,expectedRevision:0});
+  const suggestion={listingId:listing._id,start:selectionDate,end:selectionDate,pickupTime:'10:00',returnTime:'18:00'};
+  const selectionMessage=h.put('messages',{accountId:member._id,sender:'bot',at:Date.now(),meta:{catalogueItems:[suggestion]}});
+  const selectArgs={token,messageId:selectionMessage._id,listingId:listing._id,qty:2,expectedRevision:0};
+  await assert.rejects(selectionApi.select.handler(ctx,selectArgs),error=>error?.data?.code==='KIT_SUGGESTION_LIMIT','An older suggestion without checked stock cannot authorize a quantity');
+  await h.db.patch(selectionMessage._id,{meta:{catalogueItems:[{...suggestion,availability:'available',availableUnits:2}]}});
+  await assert.rejects(selectionApi.select.handler(ctx,{...selectArgs,qty:3}),error=>error?.data?.code==='KIT_SUGGESTION_LIMIT','The requested quantity cannot exceed the stock shown on the suggestion');
+  const selected=await selectionApi.select.handler(ctx,selectArgs);
   const queryBeforeSelection=ctx.runQuery,mutationBeforeSelection=ctx.runMutation,actionBeforeSelection=ctx.runAction;unit.quantityOwned=2;
+  const liveKitChecks=[];
   global.fetch=async()=>({ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:2,windows:[]}]}]})});
-  ctx.runQuery=async(ref,input)=>ref==='gafferSelection.snapshot'?selectionApi.snapshot.handler(ctx,input):ref==='availability.forCartLines'?availability.forCartLines.handler(ctx,input):ref==='sync.sharedStockSyncFreshness'?sync.sharedStockSyncFreshness.handler(ctx,input):queryBeforeSelection(ref,input);
+  ctx.runQuery=async(ref,input)=>{
+   if(ref==='gafferSelection.snapshot')return selectionApi.snapshot.handler(ctx,input);
+   if(ref==='availability.forCartLines'){liveKitChecks.push(input.items);return availability.forCartLines.handler(ctx,input);}
+   if(ref==='sync.sharedStockSyncFreshness')return sync.sharedStockSyncFreshness.handler(ctx,input);
+   if(ref==='availability.forCart')liveKitChecks.push(input.items);
+   return queryBeforeSelection(ref,input);
+  };
   ctx.runAction=async(ref,input)=>ref==='sync.refreshCartStock'?sync.refreshCartStock.handler(ctx,input):actionBeforeSelection(ref,input);
   ctx.runMutation=async(ref,input)=>ref==='gafferSelection.createCart'?selectionApi.createCart.handler(ctx,input):ref==='gafferSelection.beginQuote'?selectionApi.beginQuote.handler(ctx,input):mutationBeforeSelection(ref,input);
   try {
    const quote=await selectionApi.quote.handler(ctx,{token,expectedRevision:selected.revision});
+   const exactKit=[{listingId:listing._id,qty:2,start:selectionDate,end:selectionDate,pickupTime:'10:00',returnTime:'18:00'}];
+   assert.deepEqual(liveKitChecks,[exactKit,exactKit,exactKit],'The quote workflow checks the full selected quantity and rental clocks');
    const expected=await checkout.priceQuote.handler(ctx,{items:Array.from({length:2},()=>({listingId:listing._id,title:listing.title,start:selectionDate,end:selectionDate,pickupTime:'10:00',returnTime:'18:00',qty:1,total:0,deposit:0})),token,customerEmail:member.email,fulfilment:'pickup'});
    assert.equal(quote.total,expected.totalDue,'chat estimate uses the actual authenticated checkout price for the exact quantity');
    assert.equal(quote.discount,expected.totalReduction);

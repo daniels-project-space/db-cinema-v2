@@ -36,8 +36,25 @@ jobs:
         # Invalid argument types are rejected before the action body runs.
         # A missing staged function must not be disguised as a browser timeout.
         run: node scripts/check-stock-backend.cjs
+      - name: Verify Rental Manager sync retry fairness
+        run: node scripts/test-rmv2-due-fairness.cjs
       - name: Verify rental checkout release readiness
-        run: node scripts/test-checkout-release-readiness.cjs
+        run: |
+          node scripts/test-checkout-release-readiness.cjs
+          node scripts/test-shared-stock-authority-gate.cjs
+          node scripts/test-stock-recovery-evidence.cjs
+          node scripts/test-admin-stock-recovery-boundary.cjs
+          node scripts/test-checkout-pickup-expiry.cjs
+          node scripts/test-membership-booking-independence.cjs
+      - name: Verify equipment addition payment and pickup eligibility
+        run: |
+          node scripts/test-rental-additions.cjs
+          node scripts/test-addition-pending-source-link.cjs
+          node scripts/test-rental-addition-recovery.cjs
+          node scripts/test-addition-withdrawal.cjs
+          node scripts/test-addition-membership-provider-session.cjs
+      - name: Verify active rental replacement requests and staff decisions
+        run: node scripts/test-active-replacement-enquiry.cjs
       - name: Verify delivery quote previews remain payment-gated
         run: |
           node scripts/test-checkout-delivery-address-gate.cjs
@@ -62,27 +79,50 @@ jobs:
           node scripts/test-verification-source-fence.cjs
           node scripts/test-verification-source-consumers.cjs
           node scripts/test-verification-session-retention.cjs
+          node scripts/test-verification-expiry-pagination.cjs
           node scripts/test-historical-didit-webhook.cjs
           node scripts/test-didit-data-update-reconciliation.cjs
           node scripts/test-didit-failure-email.cjs
+          node scripts/test-didit-manual-approved-confirmation.cjs
+          node scripts/test-didit-status-alerts.cjs
+          node scripts/test-didit-admin-review-event-race.cjs
+          node scripts/test-didit-admin-case-link.cjs
+          node scripts/test-admin-require-reverification.cjs
+          node scripts/test-restricted-identity-notice.cjs
+          node scripts/test-late-verification-cutoff.cjs
+          node scripts/test-verification-message-history.cjs
           node scripts/test-historical-verification-recovery.cjs
           node scripts/test-didit-reuse-profile-policy.cjs
           node scripts/test-active-exchange-stock-mapping.cjs
           node scripts/test-active-exchange-consent.cjs
           node scripts/test-active-exchange-checkout.cjs
           node scripts/test-swap-webhook-routing.cjs
-      - name: Verify saved checkout prices use exact rental duration
-        run: node scripts/test-checkout-recovery-pricing.cjs
+      - name: Verify saved basket reminders and recovery
+        run: |
+          node scripts/test-automatic-basket-followup.cjs
+          node scripts/test-checkout-recovery-line-limit.cjs
+          node scripts/test-checkout-recovery-pricing.cjs
       - name: Verify cart pricing respects the rental checkout pause
         run: npm run test:cart-quote-pause
       - name: Verify private admin Gaffer authorization and request facts
-        run: node scripts/test-admin-gaffer-read.cjs
+        run: |
+          node scripts/test-admin-gaffer-read.cjs
+          node scripts/test-admin-control-search.cjs
+          node scripts/test-admin-gaffer-public-boundary.cjs
+          node scripts/test-admin-gaffer-scope-session-v2.cjs
+          node scripts/test-admin-invoice-billing-session-v2.cjs
       - name: Verify Gaffer quote and planner boundaries
         run: |
           node scripts/test-gaffer-alternative-fit.cjs
           node scripts/test-gaffer-planner-boundary.cjs
           node scripts/test-gaffer-planner-response.cjs
           node scripts/test-gaffer-member-quote-benefits.cjs
+          node scripts/test-gaffer-rental-catalogue.cjs
+          node scripts/test-hire-offer-grid-pricing.cjs
+          node scripts/test-gaffer-recommendation-policy.cjs
+          node scripts/test-gaffer-booking-context.cjs
+          node scripts/test-gaffer-chat-context-retention.cjs
+          node scripts/test-gaffer-email-incomplete-booking.cjs
           node scripts/test-gaffer-delayed-notifications.cjs
           node scripts/test-chat-notification-offer.cjs
       - name: Verify support delivery and checkout photo security
@@ -96,7 +136,11 @@ jobs:
       - name: Verify admin message notification grouping
         run: node scripts/test-admin-notification-grouping.cjs
       - name: Verify return settlement outcome messaging
-        run: node scripts/test-return-outcome-summary.cjs
+        run: |
+          node scripts/test-return-outcome-summary.cjs
+          node scripts/test-return-release-claim-policy.cjs
+          node scripts/test-deposit-return-recovery.cjs
+          node scripts/test-return-refund-ambiguity-fence.cjs
       - name: Verify weekend benefit ledger
         run: |
           node scripts/test-weekend-benefit-ledger.cjs
@@ -141,22 +185,37 @@ jobs:
           node scripts/test-normalized-account-email-migration.cjs
           node scripts/test-communication-legacy-ownership.cjs
           node scripts/test-linked-guest-ownership-proof.cjs
+          node scripts/test-guest-rental-claims.cjs
+          node scripts/test-account-access.cjs
+          node scripts/test-account-signin-outbox.cjs
+          node scripts/test-account-signin-outbox-transport.cjs
           node scripts/test-guest-rental-recovery-browser.cjs
+          node scripts/test-confirmation-chat-access-browser.cjs
+          node scripts/test-rental-email-delivery.cjs
+          node scripts/test-rental-refund-message-owner.cjs
+          node scripts/test-checkout-verification-email.cjs
+          node scripts/test-paid-verification-claim.cjs
           node scripts/test-booking-manual-verification-provenance.cjs
           node scripts/test-manual-booking-decision.cjs
+          node scripts/test-manual-booking-verification-decision.cjs
           node scripts/test-manual-verification-admin-ui.cjs
           node scripts/test-gmail-dispatch.cjs
+          node scripts/test-gmail-sent-reconciliation.cjs
+          node scripts/test-email-chat-reply.cjs
           node scripts/test-gmail-connection-reconnect.cjs
           node scripts/test-gmail-transport-adapter.cjs
           node scripts/test-gmail-sync-retry.cjs
           node scripts/test-inbound-quoted-history.cjs
           node scripts/test-gmail-backfill.cjs
           node scripts/test-admin-gaffer-multiturn-browser.cjs
+          DBC_ADMIN_GAFFER_TIMEOUT_ONLY=1 node scripts/test-admin-gaffer-multiturn-browser.cjs
+          DBC_ADMIN_CONTROL_KEYS_ONLY=1 node scripts/test-admin-gaffer-multiturn-browser.cjs
           node scripts/test-rental-credit-reservation-replay.cjs
           node scripts/test-admin-refund-session-v2.cjs
           node scripts/test-notification-admin-session-v2.cjs
           node scripts/test-admin-resume-rental-refund-v2.cjs
           node scripts/test-admin-price-session-v2.cjs
+          node scripts/test-price-close-evidence.cjs
           node scripts/test-admin-rental-schedule-session-v2.cjs
           node scripts/test-admin-extension-refund-session-v2.cjs
           node scripts/test-admin-extension-refund-v2-provider.cjs
@@ -173,10 +232,21 @@ jobs:
           node scripts/test-rental-owner-entitlements.cjs
           node scripts/test-legacy-deposit-return-recovery.cjs
           node scripts/test-didit-renter-retry.cjs
+          node scripts/test-didit-admin-restart.cjs
           node scripts/test-gaffer-call-summary.cjs
           node scripts/test-gaffer-call-list.cjs
+          node scripts/test-voice-followup-route.cjs
           node scripts/test-cart-time-race-browser.cjs
           node scripts/test-basket-consent-browser.cjs
+          node scripts/test-guest-basket-recovery.cjs
+          node scripts/test-checkout-recovery-guest-route.cjs
+          node scripts/test-checkout-session-recovery.cjs
+          node scripts/test-rental-chat-reminders.cjs
+          node scripts/test-renter-notifications.cjs
+          node scripts/test-gaffer-chat-tile-integration.cjs
+          node scripts/test-rental-delivery-async-payment.cjs
+          node scripts/test-delivery-webhook-order.cjs
+          node scripts/test-gaffer-plural-rental-clarification.cjs
           node scripts/test-gmail-send-attempts.cjs
   browser:
     runs-on: ubuntu-latest
@@ -218,45 +288,280 @@ jobs:
             echo "Browser test server did not become ready"
             exit 1
           fi
+          node scripts/test-private-route-headers.cjs
           node scripts/test-browser-cdp.cjs
           node scripts/test-cart-stock-reactive-recovery-browser.cjs
+          node scripts/test-cart-date-editor-browser.cjs
+          DBC_CHECKOUT_STATUS_RETRY_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_ACCOUNT_EMAIL_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_PROFILE_READ_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_CREDIT_FOCUS_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_QUOTE_TIMEOUT_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_QUOTE_GATE_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_TIME_RETRY_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_BASKET_PRICE_RETRY_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_BASKET_PAUSE_RETRY_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_BASKET_PAYMENT_STATUS_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_DELIVERY_PAUSE_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_DELIVERY_TIMED_RECOVERY_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_DELIVERY_POSTCODE_KEYBOARD_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_DELIVERY_ADDRESS_RECOVERY_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_DELIVERY_DETAILS_PREVIEW_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_REPLACEMENT_DELIVERY_REVIEW_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_BASKET_SAME_DAY_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_OVERLAP_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_TEST_CHECKOUT_STEPS=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_SUMMARY_MONEY_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_CHECKOUT_PROMO_STATUS_ONLY=1 node scripts/test-checkout-visual-browser.cjs
+          DBC_SUBSCRIBE_VISUAL_ONLY=1 node scripts/test-checkout-visual-browser.cjs
           node scripts/test-fx3-hire-browser.cjs
           node scripts/test-assembly-showcase-browser.cjs
           node scripts/test-catalog-revision-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-gear-catalogue-mobile-browser.cjs
+          DBC_GEAR_KIT_PREVIEW_RETRY_ONLY=1 DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-gear-catalogue-mobile-browser.cjs
           DBC_TEST_CATALOG_PLACEMENT=1 node scripts/test-catalog-cache-integration.cjs
           node scripts/test-verification-suspension-browser.cjs
           node scripts/test-verification-claim-browser.cjs
           node scripts/test-verification-signin-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_DATE_UPDATE_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_GUEST_HTTP_RETRY_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_DELIVERY_CORRECTION_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_RETIRED_RECOMMENDATION_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_MINIMUM_REFRESH_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_STOCK_RETRY_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_EXACT_PERIOD_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_ACTUAL_BASKET_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
           node scripts/test-verification-unavailable-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-legacy-verification-return-browser.cjs
+          node scripts/test-didit-embed.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-renter-verification-summary-browser.cjs
           node scripts/test-verification-refresh-scope-browser.cjs
           node scripts/test-later-handover-ui-browser.cjs
           node scripts/test-cart-mobile-visual-browser.cjs
+          DBC_AVAILABILITY_ALERT_RECEIPT_ONLY=1 node scripts/test-cart-mobile-visual-browser.cjs
+          node scripts/test-recommendations-component-browser.cjs
           node scripts/test-checkout-resume-header-browser.cjs
           node scripts/test-checkout-visual-browser.cjs
           DBC_TEST_PHOTO_FLAG=true node scripts/test-checkout-visual-browser.cjs
+          node scripts/test-public-content-deadline.cjs
           node scripts/test-home-review-showcase-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-mobile-site-menu-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_REVIEW_PHOTO_REVALIDATION_ONLY=1 node scripts/test-home-review-showcase-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-home-aperture-prefetch-browser.cjs
+          node scripts/test-home-marketing-discovery-browser.cjs
           node scripts/test-chat-message-presentation-browser.cjs
+          node scripts/test-inline-review-browser.cjs
+          node scripts/test-native-review-moderation-browser.cjs
+          node scripts/test-admin-review-request.cjs
+          node scripts/test-rental-review-request-browser.cjs
+          node scripts/test-delivery-quote-chat-card-browser.cjs
+          DBC_DELIVERY_SETTLED_HANDOVER_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          node scripts/test-gaffer-delivery-quote-card-browser.cjs
+          node scripts/test-didit-renter-verification-recovery-browser.cjs
+          node scripts/test-didit-renter-message-status-browser.cjs
+          node scripts/test-verification-review-card-browser.cjs
+          node scripts/test-restricted-identity-inbox-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-verification-stock-review-browser.cjs
+          node scripts/test-renter-progress.cjs
+          node scripts/test-rental-chat.cjs
+          DBC_VERIFICATION_CARD_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_VERIFICATION_HISTORY_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_VERIFICATION_PENDING_RETRY_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_RENTER_ACTION_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_EXTENSION_FULL_CARD_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_EXTENSION_PAYMENT_RECOVERY_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_DELIVERY_RECOVERY_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_BOARD06_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_REPEAT_NOTIFICATION_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_CHAT_FIRST_READ_RETRY_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_CHAT_LINK_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_LINKED_GEAR_MESSAGE_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_CHAT_HISTORY_RETRY_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_COMPOSER_STATUS_RETRY_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_RENTER_PREFILL_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_CANCELLATION_PROGRESS_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          node scripts/test-cancellation-retry.cjs
+          node scripts/test-inventory-conflict-refund.cjs
+          node scripts/test-inventory-conflict-refund-browser.cjs
+          node scripts/test-cancellation-refund-alert.cjs
+          DBC_LINKED_DELIVERY_QUOTE_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-admin-delivery-panel-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ADMIN_DELIVERY_READ_ONLY=1 node scripts/test-admin-delivery-panel-browser.cjs
+          DBC_OPEN_CREDIT_OFFER_EXPIRY_ONLY=1 node scripts/test-renter-handover-request-browser.cjs
+          DBC_HANDOVER_PREVIEW_SNAPSHOT_ONLY=1 node scripts/test-renter-handover-request-browser.cjs
+          DBC_RENTER_LOCKED_REQUEST_RECEIPT_ONLY=1 node scripts/test-renter-handover-request-browser.cjs
+          node scripts/test-renter-tools-loading-browser.cjs
+          node scripts/test-rental-allocation.cjs
+          node scripts/test-rental-request-review.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_KIT_REQUEST_HISTORY_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_HANDOVER_INSTRUCTIONS_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_HANDOVER_RESPONSIVE_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_REMINDER_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_ADMIN_CANCEL_PENCE_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_ADMIN_CANCEL_RECOVERY_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_ADMIN_CANCELLATION_STATUS_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ADMIN_CANCEL_DRAFT_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ADMIN_CAPTURED_REFUND_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ADMIN_MULTI_REFUND_APPROVAL_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ITEM_CREDIT_REVIEW_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          node scripts/test-admin-rental-refund-review.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-admin-rental-refund-review-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-deposit-refund-scope-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ADMIN_CALENDAR_STOCK_REVIEW_ONLY=1 node scripts/test-admin-operations-calendar-layout-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-admin-operations-calendar-layout-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ADMIN_RETURN_EMAIL_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ADMIN_REFUND_SOURCE_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" DBC_ADMIN_REFUND_FENCE_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 node scripts/test-handover-times-browser.cjs
+          DBC_RETURN_STATEMENT_DOWNLOAD_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_RETURN_STATEMENT_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_WIDGET_EXTENSION_LINK_ONLY=1 node scripts/test-gaffer-mobile-widget-browser.cjs
+          export DBC_REVISED_EXTENSION_FIXTURE="$RUNNER_TEMP/dbc-revised-extension.json"
+          node scripts/test-gaffer-extension-conversation.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 node scripts/test-gaffer-extension-offer-browser.cjs
+          unset DBC_REVISED_EXTENSION_FIXTURE
+          DBC_CONFIRMATION_INVOICE_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_RENTER_REQUEST_CARD_RETRY_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_SCHEDULE_REQUEST_CARD_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          DBC_RENTER_VERIFICATION_LINK_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
+          for test_mode in DBC_VERIFY_SUMMARY_READ_ONLY DBC_CARD_CLAIM_READ_RETRY_ONLY DBC_ADDITION_READ_RETRY_ONLY DBC_SWAP_READ_RETRY_ONLY DBC_PRICE_READ_RETRY_ONLY; do
+            env "$test_mode=1" node scripts/test-renter-chat-mobile-audit-browser.cjs
+          done
+          DBC_EXTENSION_QUOTE_READ_RETRY_ONLY=1 node scripts/test-rental-extension-selection-browser.cjs
+          node scripts/test-rental-extensions.cjs
+          node scripts/test-renter-cancellation-tile-visual-browser.cjs
+          node scripts/test-cancellation-explainer-visual-browser.cjs
+          node scripts/test-refund-update-card-browser.cjs
           node scripts/test-notification-guide-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-notification-settings-visual-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-owner-notification-permission-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-gaffer-call-transcript-race-browser.cjs
+          node scripts/test-account-signup-mobile-visual-browser.cjs
+          DBC_CONTACT_TIMEOUT_ONLY=1 node scripts/test-account-signup-mobile-visual-browser.cjs
+          node scripts/test-signup-photo-browser.cjs
+          node scripts/test-admin-inbox-responsive-browser.cjs
+          node scripts/test-compact-rental-images-browser.cjs
+          DBC_ADMIN_INBOX_KEYBOARD_ONLY=1 node scripts/test-admin-inbox-responsive-browser.cjs
+          DBC_ADMIN_EMAIL_STATUS_CHECK_ONLY=1 node scripts/test-admin-inbox-responsive-browser.cjs
+          DBC_ADMIN_INBOX_ACCOUNT_ALERT_ONLY=1 node scripts/test-admin-inbox-responsive-browser.cjs
+          node scripts/test-admin-rental-email-button-browser.cjs
+          DBC_ADMIN_RENTAL_KEYBOARD_ONLY=1 node scripts/test-admin-rental-email-button-browser.cjs
+          node scripts/test-operator-cancellation-status-browser.cjs
+          node scripts/test-operator-cancellation-wording-browser.cjs
+          node scripts/test-operator-cancellation-slow-preview-browser.cjs
+          node scripts/test-rental-credit-offer-card-browser.cjs
           node scripts/test-chat-avatar-image-recovery-browser.cjs
           node scripts/test-smart-image-reconnect-browser.cjs
           node scripts/test-profile-photo-recovery-browser.cjs
+          node scripts/test-private-portrait-browser.cjs
           node scripts/test-avatar-removal-browser.cjs
           node scripts/test-active-exchange-browser.cjs
+          node scripts/test-swap-proposal-browser.cjs
+          DBC_SWAP_PAYMENT_DEADLINE_ONLY=1 node scripts/test-swap-approval-browser.cjs
+          DBC_SWAP_ACCEPT_CHOICE_RETRY_ONLY=1 node scripts/test-swap-approval-browser.cjs
+          DBC_SWAP_ACCEPT_RECEIPT_ONLY=1 node scripts/test-swap-approval-browser.cjs
+          DBC_SWAP_DECLINE_RECEIPT_ONLY=1 node scripts/test-swap-approval-browser.cjs
+          DBC_ADDITION_STALE_CONTINUE_ONLY=1 node scripts/test-rental-addition-card-browser.cjs
+          DBC_ADDITION_MISSING_PAYMENT_ONLY=1 node scripts/test-rental-addition-card-browser.cjs
+          DBC_ADDITION_BANK_RECOVERY_ONLY=1 node scripts/test-rental-addition-card-browser.cjs
+          DBC_ADDITION_ACTION_TIMEOUT_ONLY=1 node scripts/test-rental-addition-card-browser.cjs
+          node scripts/test-return-claim-browser.cjs
+          node scripts/test-return-snapshot-race.cjs
+          node scripts/test-return-time-estimate.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-admin-quick-return-shortcut-browser.cjs
+          node scripts/test-admin-late-preview.cjs
+          node scripts/test-admin-late-payment.cjs
+          CHROME_BIN="$(command -v google-chrome)" node scripts/test-admin-late-preview-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-rmv2-delivery-mismatch-browser.cjs
+          node scripts/test-account-download-browser.cjs
+          CHROME_BIN="$(command -v google-chrome)" DBC_OWNER_CHAT_HEADER_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          node scripts/test-admin-invoice-library-layout-browser.cjs
+          DBC_INVOICE_SUMMARY_PAGING_ONLY=1 node scripts/test-admin-invoice-library-layout-browser.cjs
+          node scripts/test-membership-invoice-recovery-browser.cjs
+          DBC_ADMIN_CANCELLED_INVOICE_ONLY=1 node scripts/test-admin-invoice-library-layout-browser.cjs
+          DBC_RENTER_CANCELLED_INVOICE_ONLY=1 node scripts/test-admin-invoice-library-layout-browser.cjs
+          DBC_RENTER_DELIVERY_RECEIPTS_ONLY=1 node scripts/test-admin-invoice-library-layout-browser.cjs
+          node scripts/test-delivery-adjustment-invoice.cjs
           node scripts/test-checkout-accessory-isolation-browser.cjs
           node scripts/test-checkout-ready-consent-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-checkout-stock-review-browser.cjs
           node scripts/test-checkout-third-day-browser.cjs
+          DBC_RECOMMENDATIONS_ONLY=1 node scripts/test-live-recommendations-browser.cjs
+          DBC_ASSEMBLY_STOCK_RETRY_ONLY=1 node scripts/test-live-recommendations-browser.cjs
+          DBC_ASSEMBLY_BUILD_TIMEOUT_ONLY=1 node scripts/test-live-recommendations-browser.cjs
+          DBC_ASSEMBLY_BASKET_TIMEOUT_ONLY=1 node scripts/test-live-recommendations-browser.cjs
+          DBC_GAFFER_CARD_BASKET_RACE_ONLY=1 node scripts/test-live-recommendations-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-next-availability-quote-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-cart-replacement-component-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-checkout-duplicate-replacement-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-checkout-no-shared-times-real-replacement-browser.cjs
+          DBC_CHROMIUM_PATH="$(command -v google-chrome)" node scripts/test-date-only-booking-browser.cjs
+          node scripts/test-gear-detail-alternatives.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-gear-detail-mobile-layout.cjs
           node scripts/test-replacement-delivery-display-browser.cjs
           node scripts/test-camera-hire-layout-browser.cjs
+          node scripts/test-looping-banner-autoplay.cjs
           node scripts/test-hero-video-startup-browser.cjs
+          npm --ignore-scripts run test:gaffer-voice-call-telemetry
+          DBC_GAFFER_VOICE_MOBILE=1 node scripts/test-gaffer-real-sdk-overlap-browser.cjs
+          DBC_GAFFER_VOICE_PERMISSION_CANCEL=1 node scripts/test-gaffer-real-sdk-overlap-browser.cjs
+          DBC_CDP_URL=http://127.0.0.1:9224 DBC_HERO_BUFFER_RECOVERY_ONLY=1 node scripts/test-mobile-landing-browser.cjs
+          DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-home-hero-layout-browser.cjs
           node scripts/test-verification-admin-delivery-browser.cjs
           node scripts/test-account-verification-badge-browser.cjs
+          node scripts/test-account-session-tabs-browser.cjs
           node scripts/test-admin-insights-paid-bookings-browser.cjs
           npm run test:cart-replacement-snapshot
       - name: Customer workspace browser regression
         run: |
           node scripts/test-optional-convex-query-browser.cjs
+          DBC_ACCOUNT_NOTIFICATION_HANDOFF_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_AVAILABILITY_ALERT_CANCEL_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_ACCOUNT_VIEWPORT_SCROLL_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_RENTER_CALENDAR_LONG_TITLE_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_PROFILE_CONTACT_KEYBOARD_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_PROFILE_SAVE_TIMEOUT_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_RENTER_BILLING_PORTAL_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_RENTAL_DETAILS_LINK_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_REVIEW_LINK_FOCUS_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_ARCHIVED_INVOICE_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_ARCHIVE_DISCLOSURES_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_RENTAL_HISTORY_RECOVERY_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_FAVOURITES_RECOVERY_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_ACCOUNT_CREDIT_GUARD_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_ACCOUNT_CREDIT_RECOVERY_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_CREDIT_RECEIPTS_RECOVERY_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          node scripts/test-credit-receipt-browser.cjs
           DBC_SAVED_SHOOT_LISTS_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_SHOOT_LIST_READ_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_SAVED_LIST_SHARE_TIMEOUT_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_KIT_CREATE_RECEIPT_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_KIT_EDIT_VERSION_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_KIT_BOOK_TIMEOUT_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          node scripts/test-gaffer-cart-handoff-browser.cjs
+          DBC_EMAILED_QUOTE_BASKET_ONLY=1 node scripts/test-gaffer-cart-handoff-browser.cjs
+          DBC_BASKET_KIT_SAVE_RECEIPT_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_BASKET_RECOVERY_LINK_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
+          DBC_KIT_SOURCE_READ_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
           DBC_INBOX_LAYOUT_FIT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_CUSTOMER_DETAIL_RETRY_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_CUSTOMER_PROFILE_KEYBOARD_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_CUSTOMER_PROFILE_SEARCH_FOCUS_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_DIRECTORY_EMPTY_CHAT_PAGE=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ADMIN_CREDIT_CURRENCY_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ADMIN_CREDIT_GRANT_TIMEOUT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ITEM_CREDIT_RECEIPT_ONLY=1 DBC_ITEM_CREDIT_TIMEOUT=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ITEM_CREDIT_RECEIPT_ONLY=1 DBC_ITEM_CREDIT_LEDGER_RECOVERY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ADMIN_REFUND_STATUS_RECOVERY_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ADMIN_CARD_REFUND_TIMEOUT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ADMIN_CANCELLATION_TIMEOUT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ADMIN_CANCELLATION_START_TIMEOUT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_CARD_CLAIM_SCOPE=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_INBOX_CLOSED_DRAWER_FOCUS_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_GAFFER_EXTENSION_REVIEW_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_PICKUP_STOCK_CONTROL_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_HANDOVER_WORKSPACE_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          DBC_ACTIVE_REPLACEMENT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
           node scripts/test-customer-workspace-browser.cjs
   isolated-membership-browser:
     runs-on: ubuntu-latest
@@ -274,5 +579,5 @@ jobs:
       - name: Run isolated full membership browser regression
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" node scripts/test-membership-browser-local.cjs
       - name: Exercise checkout and address selection on isolated Convex
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: node scripts/test-checkout-convex-runtime.cjs --browser

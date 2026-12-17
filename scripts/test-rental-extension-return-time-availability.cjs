@@ -40,7 +40,7 @@ put("reservations", {
   source: "site",
 });
 const extraReturnDay = end + STOCK_DAY;
-put("reservations", {
+const nextReservation = put("reservations", {
   bookingId: "another-confirmed-rental",
   listingId: listing._id,
   inventoryUnitId: unit._id,
@@ -89,6 +89,13 @@ const context = { db, scheduler: { runAfter: async () => {} } };
     requestedReturnTime: "17:00",
   });
   assert.equal(early.available, true, "returning before the next confirmed pickup remains available");
+  const earlyCard = await extensions.renterAlternatives.handler(context, {
+    token: account.sessionToken, bookingId: booking._id, extraDays: 1, lineItemIndexes: [0], requestedReturnTime: "16:00",
+  });
+  assert.equal(earlyCard.items[0].originalReturnTime, "17:00", "the original deadline is retained separately");
+  assert.equal(earlyCard.items[0].proposedEnd, extraReturnDay, "the preview has the checked ending date");
+  assert.equal(earlyCard.items[0].returnTime, "16:00", "the preview carries the exact checked return clock");
+
 
   const late = await extensions.quote.handler(context, {
     token: account.sessionToken,
@@ -111,6 +118,18 @@ const context = { db, scheduler: { runAfter: async () => {} } };
     requestedReturnTime: "19:00",
   }), /reserved|unavailable|inventory capacity/i, "the authoritative renter request boundary rechecks the selected return time");
   assert.equal((await db.query("booking_change_requests").collect()).length, 0, "an unavailable selected time creates no pending request");
+  await db.patch(nextReservation._id, {
+    start: londonRentalInstant(extraReturnDay + STOCK_DAY, "18:00"),
+    end: londonRentalInstant(extraReturnDay + 2 * STOCK_DAY, "10:00"),
+  });
+  const laterReturn = { token: account.sessionToken, bookingId: booking._id, extraDays: 1, lineItemIndexes: [0], requestedReturnTime: "19:00" };
+  const laterQuote = await extensions.quote.handler(context, laterReturn);
+  assert.equal(laterQuote.available, true);
+  assert.equal(laterQuote.priceDelta, 50, "26 hours on a £25 daily rate price as two days");
+  assert.equal(laterQuote.chargeDaysByLine?.[0], 2, "the renter quote explains the chargeable duration");
+  const laterPreview = await extensions.renterAlternatives.handler(context, laterReturn);
+  assert.equal(laterPreview.items[0].days, 1, "the preview preserves the requested return date offset");
+  assert.equal(laterPreview.items[0].chargeDays, 2, "the preview also carries the priced duration");
   const realNow = Date.now;
   const now = Date.UTC(2031, 0, 2, 19);
   Date.now = () => now;

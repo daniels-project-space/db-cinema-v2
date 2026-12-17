@@ -11,11 +11,13 @@ export const PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION = "2026-11-immedia
 /** New rentals use the approved ceiling that scales above £4,000. */
 export const IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION = "2026-11-immediate-claim-v3";
 export function currentRentalSecurityPolicy(env: Record<string, string | undefined>) {
-  return env.SETUP_INTENT_SECURITY_POLICY_ENABLED === "true" ? IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION
-    : env.CARD_HOLD_SECURITY_POLICY_ENABLED === "true" ? CARD_HOLD_SECURITY_POLICY_VERSION
-    : env.ASSESSMENT_SECURITY_POLICY_ENABLED === "true" ? ASSESSMENT_SECURITY_POLICY_VERSION
-    : env.REFUNDABLE_DEPOSIT_POLICY_ENABLED === "true" ? REFUNDABLE_DEPOSIT_POLICY_VERSION
-    : SECURITY_POLICY_VERSION;
+  if (env.SETUP_INTENT_SECURITY_POLICY_ENABLED === "true") return IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
+  if (env.CARD_HOLD_SECURITY_POLICY_ENABLED === "true") return CARD_HOLD_SECURITY_POLICY_VERSION;
+  if (env.ASSESSMENT_SECURITY_POLICY_ENABLED === "true") return ASSESSMENT_SECURITY_POLICY_VERSION;
+  if (env.REFUNDABLE_DEPOSIT_POLICY_ENABLED === "true") return REFUNDABLE_DEPOSIT_POLICY_VERSION;
+  // An explicit false is an operational rollback to the original saved-card
+  // terms. With no override, new rentals use the currently approved v3 terms.
+  return env.SETUP_INTENT_SECURITY_POLICY_ENABLED === "false" ? SECURITY_POLICY_VERSION : IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
 }
 export function hasCashDepositPolicy(version?:string|null){return version===REFUNDABLE_DEPOSIT_POLICY_VERSION || version===ASSESSMENT_SECURITY_POLICY_VERSION;}
 export function isCardHoldSecurityPolicy(version?:string|null){return version===CARD_HOLD_SECURITY_POLICY_VERSION;}

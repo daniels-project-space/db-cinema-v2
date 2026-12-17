@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { load, db, put, tables } = require('./lib/rentalTestHarness.cjs');
 const reminders = load('convex/rentalChatReminders.ts');
+const notifications = load('convex/adminNotifications.ts');
 const jobs = [];
 const ctx = { db, scheduler: { runAfter: async (delay, ref, args) => jobs.push({ delay, ref, args }) } };
 const originalNow = Date.now;
@@ -50,6 +51,24 @@ Date.now = () => now;
     await reminders.executePlan.handler(ctx, { planId: delayedPlan._id });
     assert.equal(delayedPlan.state, 'done', 'late worker replay remains harmless');
     assert.equal((tables.get('messages') ?? []).length, 0);
+    const incomplete = put('bookings', {
+      status: 'confirmed', paidConfirmedAt: now - 60_000, verificationProvider: 'didit', idVerificationSource: 'didit',
+      idVerifyStatus: 'verified', idVerifiedAt: now - 60_000, verificationChecks: { identity: 'approved', selfie: 'approved', address: 'approved' },
+      lineItems: [{ listingId: 'camera', title: 'Camera', qty: 1, start: Date.UTC(2032, 8, 2), end: Date.UTC(2032, 8, 3), pickupTime: '10:00' }],
+    });
+    const alerts = () => (tables.get('admin_notifications') ?? []).filter(row => row.bookingId === incomplete._id && row.eventKey.startsWith('rental-chat-reminder-incomplete:'));
+    await reminders.scheduleRentalChatReminders(ctx, incomplete);
+    const [firstMissing] = alerts();
+    assert(firstMissing && await notifications.currentAdminNotification(ctx, firstMissing), "Current missing reminder times remain actionable");
+    await db.patch(incomplete._id, { lineItems: [{ ...incomplete.lineItems[0], pickupTime: '11:00' }] });
+    await reminders.scheduleRentalChatReminders(ctx, incomplete);
+    const [, latestMissing] = alerts();
+    assert(latestMissing && await notifications.currentAdminNotification(ctx, latestMissing), "A different missing schedule has its own current alert");
+    assert.equal(await notifications.currentAdminNotification(ctx, firstMissing), null, "A new incomplete schedule supersedes the earlier missing-details alert");
+    await db.patch(incomplete._id, { lineItems: [{ ...incomplete.lineItems[0], returnTime: '18:00' }] });
+    await reminders.scheduleRentalChatReminders(ctx, incomplete);
+    assert.equal(await notifications.currentAdminNotification(ctx, latestMissing), null, "Correcting the missing return time retires the last reminder alert");
+    assert.equal(alerts().length, 2, "Deduplicated notices remain in alert history");
     console.log('PASS independent failure injection: isolated plan, healthy peer, three retries, terminal alert and replay.');
   } finally { Date.now = originalNow; }
 })().catch(error => { console.error(error); process.exitCode = 1; });

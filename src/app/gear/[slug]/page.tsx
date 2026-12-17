@@ -14,9 +14,8 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   try {
-    const l: any = await publicListing(slug);
+    const l = await publicListing(slug);
     if (!l) return { title: "Gear not found",robots:{index:false,follow:true} };
-    const daily = l.pricing?.daily;
     const title = `Rent ${l.title} in London`;
     const description = `Rent ${l.title} in London. Check dates and current rental rates; collection and local delivery options are shown during booking.`;
     const images = l.heroImage ? [l.heroImage] : [];
@@ -45,8 +44,9 @@ export default async function Page({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const l=await publicListing(slug);
-  if(!l)notFound();
+  const l = await publicListing(slug).catch(() => undefined);
+  if (l === null) notFound();
+  if (l === undefined) return <GearDetailClient slug={slug} initialReadFailed />;
   const jsonLd = rentalProductJsonLd(l, BASE);
   return (
     <>

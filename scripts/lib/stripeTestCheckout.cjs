@@ -3,6 +3,11 @@ const browserSource=fs.readFileSync(path.join(__dirname,'../test-membership-brow
 const connect=new Function('require',browserSource.slice(0,browserSource.indexOf('const { ConvexHttpClient }'))+';return connect;')(require);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function payTestCheckout(url,stripe,sessionId){
+ const initial = await stripe.checkout.sessions.retrieve(sessionId);
+ if (initial.livemode !== false || initial.status !== 'open' || initial.url !== url ||
+     new URL(url).origin !== 'https://checkout.stripe.com') {
+  throw Error('Refusing to enter test card details outside an open Stripe sandbox checkout.');
+ }
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-stripe-test-checkout-'));
  const browser=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore',detached:true});let client, embeddedForm;
  try{
@@ -37,17 +42,28 @@ async function payTestCheckout(url,stripe,sessionId){
     await wait(500);
    }
   }
-  async function type(name,value,required=false){
+  async function type(name,value,required=false,target=form){
    const selector=`input[name="${name}"]`;
-   const found=await form.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return false;e.focus();return true})()`);
+   const found=await target.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e||!e.offsetWidth)return false;e.focus();return document.activeElement===e})()`);
    if(required&&!found)throw Error(`Stripe test checkout field not found: ${name}`);
-   if(found)await form.cmd('Input.insertText',{text:value});
+   if(found)await target.cmd('Input.insertText',{text:value});
   }
   await type(cardName,'4242424242424242',true);
   await type(embeddedForm?'expiry':'cardExpiry','1234',true);
   await type(embeddedForm?'cvc':'cardCvc','123',true);
-  await type(embeddedForm?'name':'billingName','Synthetic Renter');
   await type(embeddedForm?'postalCode':'billingPostalCode','WC2N 5EJ');
+  // Stripe can mount the cardholder name after card details or in the parent checkout.
+  for(let attempt=0;attempt<8;attempt++){
+   let nameReady=false;
+   for(const target of embeddedForm?[embeddedForm,client]:[client]){
+    const name=await target.evaluate(`(()=>{const e=[...document.querySelectorAll('input[name="name"],input[name="billingName"]')].find(input=>input.offsetWidth&&!input.disabled);return e?{field:e.name,filled:!!e.value.trim()}:null})()`);
+    if(!name)continue;
+    if(!name.filled)await type(name.field,'Synthetic Renter',false,target);
+    nameReady=await target.evaluate(`!!document.querySelector('input[name="'+${JSON.stringify(name.field)}+'"]')?.value.trim()`);
+   }
+   if(nameReady)break;
+   await wait(250);
+  }
   await form.evaluate(`(()=>{const b=document.querySelector('button[type="submit"]');if(!b)throw Error('Missing Stripe test submit');b.click()})()`);
   for(let i=0;i<90;i++){
    const session=await stripe.checkout.sessions.retrieve(sessionId);
@@ -55,7 +71,16 @@ async function payTestCheckout(url,stripe,sessionId){
    if(session.status==='complete'&&(session.payment_status==='paid'||cardSetupCompleted))return session;
    await wait(1000);
   }
-  throw Error('Stripe test checkout did not complete; no live money involved');
+  const session=await stripe.checkout.sessions.retrieve(sessionId,{expand:['payment_intent','setup_intent']});
+  const intent=session.payment_intent??session.setup_intent;
+  const browserState=await form.evaluate(`(()=>({
+   fields:Array.from(document.querySelectorAll('input')).filter(input=>input.offsetWidth).map(input=>({name:input.name,valid:input.validity.valid,empty:!input.value,invalid:input.getAttribute('aria-invalid')==='true'})),
+   submitDisabled:document.querySelector('button[type="submit"]')?.disabled??null,
+   alertCount:document.querySelectorAll('[role="alert"]').length
+  }))()`).catch(()=>null);
+  throw Error('Stripe test checkout did not complete: '+JSON.stringify({
+   status:session.status,paymentStatus:session.payment_status,intentStatus:intent?.status,errorCode:intent?.last_payment_error?.code??intent?.last_setup_error?.code,browserState,
+  }));
  }finally{embeddedForm?.close();client?.close();if(browser.pid)try{process.kill(-browser.pid,'SIGTERM')}catch(error){if(error.code!=='ESRCH')throw error}await new Promise(resolve=>browser.exitCode!==null||browser.signalCode!==null?resolve():browser.once('exit',resolve));await wait(500);fs.rmSync(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 }
 module.exports={payTestCheckout};

@@ -15,9 +15,12 @@ const { issueForCustomer, acceptForCustomer } = load('convex/componentReplacemen
   const request = { input: { items: [] }, requestId: 'request-123456789', guestCapability: guest };
   try {
     delete process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED;
-    await assert.rejects(issueForCustomer.handler(ctx, request), /not available online/i);
+    await assert.rejects(issueForCustomer.handler(ctx, request), error => error.data?.code === "COMPONENT_QUOTE_DISABLED");
+    await assert.rejects(acceptForCustomer.handler(ctx, {quoteId:"quote-1",guestCapability:guest}), error => error.data?.code === "COMPONENT_QUOTE_DISABLED");
     assert.equal(calls.length, 0);
     process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED = 'true';
+    await assert.rejects(issueForCustomer.handler({...ctx,runMutation:async()=>false}, request), error => error.data?.code === "COMPONENT_QUOTE_RATE_LIMITED");
+    assert.equal(calls.length, 0, "A rejected quote must not reach pricing");
     await assert.rejects(issueForCustomer.handler(ctx, { ...request, input: { token: 'valid' } }), /one quote ownership/i);
     await assert.rejects(issueForCustomer.handler(ctx, { ...request, guestCapability: 'invalid' }), /secure guest/i);
     await assert.rejects(issueForCustomer.handler(ctx, { ...request, guestCapability: undefined, input: { token: 'invalid' } }), /account is unavailable/i);
@@ -36,7 +39,6 @@ const { issueForCustomer, acceptForCustomer } = load('convex/componentReplacemen
     await acceptForCustomer.handler(ctx, { quoteId: 'quote-1', token: 'valid', presentedOffer: {}, accepted: true });
     assert.match(calls[0].ownerDigest, /^[a-f0-9]{64}$/);
     assert.equal(calls[1].ref, 'componentReplacementQuote.acceptOffer');
-    await assert.rejects(issueForCustomer.handler({ ...ctx, runMutation: async () => false }, request), /too many/i);
   } finally {
     if (previous === undefined) delete process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED;
     else process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED = previous;

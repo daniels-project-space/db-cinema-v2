@@ -1,16 +1,19 @@
 const assert = require("node:assert/strict");
-const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, tables, setMock, paidDiditFixture } = require("./lib/rentalTestHarness.cjs");
 process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED = "true";
 process.env.STRIPE_SECRET_KEY = "sk_test_fixture";
 const sessions = new Map(), keys = new Map();
 let creates = 0, retrieves = 0;
+let beforeCreateResponse = () => {};
 setMock("stripe", { __esModule: true, default: class {
   checkout = { sessions: {
     create: async (params, options) => {
       creates++;
       if (keys.has(options.idempotencyKey)) return keys.get(options.idempotencyKey);
       const session = { id: "cs_test_quote", url: "https://checkout.stripe.com/c/pay/cs_test_quote", mode: "payment", currency: "gbp", status: "open", payment_status: "unpaid", amount_total: params.line_items[0].price_data.unit_amount, metadata: params.metadata };
-      keys.set(options.idempotencyKey, session); sessions.set(session.id, session); return session;
+      keys.set(options.idempotencyKey, session); sessions.set(session.id, session);
+      beforeCreateResponse();
+      return session;
     },
     retrieve: async id => { retrieves++; return sessions.get(id); },
   } };
@@ -21,8 +24,9 @@ const owner = put("accounts", { email: "quote-owner@example.invalid" }), other =
 put("sessions", { accountId: owner._id, token: "owner", expiresAt: Date.now() + 60000 });
 put("sessions", { accountId: other._id, token: "other", expiresAt: Date.now() + 60000 });
 const listing = put("listings", { title: "Lens", active: true });
-const booking = put("bookings", { accountId: owner._id, status: "confirmed", guestEmail: owner.email });
-const addition = put("rental_additions", { bookingId: booking._id, requestId: "addition-request-12345", listingId: listing._id, title: "Lens", start: Date.now() + 86400000, end: Date.now() + 172800000, qty: 1, lineTotal: 20, securityCharge: 0, holdTotal: 0, status: "prepared", createdAt: Date.now() });
+const start = new Date().setUTCHours(0, 0, 0, 0) + 86400000;
+const booking = put("bookings", { ...paidDiditFixture(start), accountId: owner._id, status: "confirmed", guestEmail: owner.email });
+const addition = put("rental_additions", { bookingId: booking._id, requestId: "addition-request-12345", listingId: listing._id, title: "Lens", start, end: start + 86400000, qty: 1, lineTotal: 20, securityCharge: 0, holdTotal: 0, status: "prepared", createdAt: Date.now() });
 booking.activeAdditionId = addition._id;
 const stateCtx = { db, scheduler: { runAfter: async () => {} } };
 const ctx = {
@@ -55,9 +59,11 @@ const ctx = {
   const retry = await actions.continueAcceptedQuote.handler(ctx, args);
   assert.equal(retry.url, first.url);
   assert.ok(retrieves > 0, "retry reads the bound provider session");
+  booking.diditProviderPendingRevision = 1;
+  assert.equal((await state.customerState.handler(stateCtx, { token: "owner", bookingId: booking._id })).url, null);
+  await assert.rejects(actions.continueAcceptedQuote.handler(ctx, args), /verification must cover/i);
   const paid = sessions.get("cs_test_quote");
   paid.status = "complete"; paid.payment_status = "paid"; paid.payment_intent = "pi_test_quote";
-  addition.createdAt = Date.now() - 25 * 3600000;
   const paidResult = await actions.continueAcceptedQuote.handler(ctx, args);
   assert.equal(paidResult.status, "needs_review");
   assert.equal(addition.paymentIntentId, "pi_test_quote", "a paid provider receipt is durably recorded before review");
@@ -65,6 +71,24 @@ const ctx = {
   const paidRetry = await actions.continueAcceptedQuote.handler(ctx, args);
   assert.equal(paidRetry.status, "needs_review");
   assert.equal(addition.paymentIntentId, "pi_test_quote", "paid recovery is replay-safe");
+  assert.equal((tables.get("admin_notifications") ?? []).filter(row => row.eventKey === `addition-paid-recovery:${addition._id}`).length, 1);
+  booking.diditProviderPendingRevision = undefined;
+
+  const raced = put("rental_additions", {
+    ...addition, _id: "rental_additions-creation-race", requestId: "addition-request-creation-race",
+    status: "prepared", quoteAcceptance: undefined, sessionId: undefined, paymentUrl: undefined,
+    paymentIntentId: undefined, cardPaidPence: undefined, createdAt: Date.now(),
+  });
+  booking.activeAdditionId = raced._id;
+  const racedView = await state.customerState.handler(stateCtx, { token: "owner", bookingId: booking._id });
+  const racedArgs = { ...args, additionId: raced._id, expectedSnapshot: racedView.quoteAcceptanceSnapshot };
+  await state.acceptAdditionQuote.handler(stateCtx, { ...racedArgs, confirmed: true });
+  const publishedBefore = (tables.get("messages") ?? []).filter(row => row.meta?.kind === "paylink").length;
+  beforeCreateResponse = () => { booking.diditProviderPendingRevision = 1; };
+  await assert.rejects(actions.continueAcceptedQuote.handler(ctx, racedArgs), /verification must cover/i);
+  assert.ok(raced.sessionId, "Record the provider session for later reconciliation");
+  assert.equal((tables.get("messages") ?? []).filter(row => row.meta?.kind === "paylink").length, publishedBefore, "Revocation between request and provider response must not share a payment link in chat");
+  assert.equal((await state.customerState.handler(stateCtx, { token: "owner", bookingId: booking._id })).url, null);
   booking.activeAdditionId = undefined;
   await assert.rejects(actions.continueAcceptedQuote.handler(ctx, args), /Review|no longer/);
   console.log("PASS addition quote continuation ownership, stale/revoked quote, provider idempotency and open-session replay");

@@ -11,9 +11,9 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 (async () => {
-  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {GafferSelectionSummary,GafferSelectionControls} from './src/components/rentals/GafferSelectionControls';const root=createRoot(document.getElementById('root'));window.render=(token,bookingId,messageId='message-1')=>root.render(<><GafferSelectionSummary token={token} bookingId={bookingId}/><GafferSelectionControls token={token} bookingId={bookingId} messageId={messageId} item={{listingId:'item-1',title:'Camera'}}/></>);window.render('token-1','booking-1');`, resolveDir: root, loader: 'tsx' }, bundle: true, write: false, outdir: path.join(root, '.tmp-gaffer-scope'), platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [{ name: 'fixtures', setup(build) {
+  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {GafferSelectionSummary,GafferSelectionControls} from './src/components/rentals/GafferSelectionControls';const root=createRoot(document.getElementById('root'));window.render=(token,bookingId,messageId='message-1')=>root.render(<><GafferSelectionSummary token={token} bookingId={bookingId}/><GafferSelectionControls token={token} bookingId={bookingId} messageId={messageId} item={{listingId:'item-1',title:'Camera', availability:'available',availableUnits:2}}/></>);window.render('token-1','booking-1');`, resolveDir: root, loader: 'tsx' }, bundle: true, write: false, outdir: path.join(root, '.tmp-gaffer-scope'), platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [{ name: 'fixtures', setup(build) {
     build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
-    build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents: args.path === 'convex/react' ? `export const useQuery=()=>({revision:1,lines:[{listingId:'item-1',messageId:'message-1',qty:1}]});export const useMutation=()=>async()=>{throw {data:{code:'KIT_DATES_REQUIRED'}}};export const useAction=()=>args=>new Promise((resolve,reject)=>window.pending.push({args,resolve,reject}));` : `export const api={gafferSelection:{read:'read',select:'select',quote:'quote'}};` }));
+    build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents: args.path === 'convex/react' ? `export const useQuery=()=>({revision:1,lines:[{listingId:'item-1',messageId:'message-1',qty:1}]});export const useMutation=()=>async args=>{if(window.holdSelection)return new Promise(resolve=>window.releaseSelection=resolve);if(window.retrySelection){window.retriedSelection=args;return {revision:args.expectedRevision+1}}throw {data:{code:'KIT_DATES_REQUIRED'}}};export const useAction=()=>args=>new Promise((resolve,reject)=>window.pending.push({args,resolve,reject}));` : `export const api={gafferSelection:{read:'read',select:'select',quote:'quote'}};` }));
   } }] });
   const javascript = bundle.outputFiles.find(file => file.path.endsWith('.js')).text;
   const server = http.createServer((request, response) => {
@@ -47,6 +47,27 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     assert.equal(await client.evaluate(`document.querySelector('a[href^="/cart/quote/"]')?.getAttribute('href')`), `/cart/quote/${'B'.repeat(43)}`, 'The current rental gets its own checked quote');
     await client.evaluate(`window.render('token-2','booking-2')`); await wait(30);
     assert.equal(await client.evaluate(`!!document.querySelector('a[href^="/cart/quote/"]')`), false, 'Changing the session removes a previously completed quote');
+    await client.evaluate(`(() => {
+      const schedule=window.setTimeout;
+      window.setTimeout=(run,delay,...args)=>schedule(run,delay===45000?100:delay,...args);
+      document.querySelector('[data-testid="gaffer-selection-summary"] button').click();
+    })()`);
+    const summary = `document.querySelector('[data-testid="gaffer-selection-summary"]')`;
+    const retryReady = `${summary}.querySelector('[role="alert"]') && !${summary}.querySelector('button').disabled`;
+    for (let attempt=0; attempt<100 && !await client.evaluate(`!!(${retryReady})`); attempt++) await wait(30);
+    assert(await client.evaluate(`!!(${retryReady})`),'A timed-out check restores its retry action');
+    await client.evaluate(`window.pending[3].resolve({total:120,security:0,securityPolicyVersion:'2026-11-immediate-claim-v3',holdAmount:0,savedCardLimit:250,cartPath:'/cart/quote/'+'C'.repeat(43)})`);
+    assert.equal(await client.evaluate(`!!document.querySelector('a[href^="/cart/quote/"]')`), false, 'An answer for a timed-out check cannot show a link');
+    await client.evaluate(`(() => { ${summary}.querySelector('button').click();window.pending[4].resolve({total:120}); })()`);
+    for (let attempt=0; attempt<100 && !await client.evaluate(`!!(${retryReady})`); attempt++) await wait(30);
+    assert(await client.evaluate(`!!(${retryReady}) && !document.querySelector('a[href^="/cart/quote/"]')`),'An incomplete quote can be retried without exposing checkout');
+    const add = `document.querySelector('[aria-label="Add one Camera"]')`;
+    await client.evaluate(`window.holdSelection=true;${add}.click()`);
+    for (let attempt=0; attempt<100 && await client.evaluate(`${add}.disabled`); attempt++) await wait(30);
+    assert.equal(await client.evaluate(`${add}.disabled`),false,'A silent selection response does not lock the quantity control');
+    assert.equal(await client.evaluate(`${add}.closest('[role="group"]').querySelector('[role="status"]').textContent`),'1 selected','The quantity stays bound to the authoritative read');
+    await client.evaluate(`window.holdSelection=false;window.retrySelection=true;window.releaseSelection({revision:2});${add}.click()`);
+    assert.equal(await client.evaluate(`window.retriedSelection.expectedRevision`),1,'A quantity retry stays fenced to the current revision');
     console.log('PASS Gaffer kit scope: late and completed quotes and errors stay in their own account and rental; synthetic browser fixture.');
   } finally {
     if (client) client.close();

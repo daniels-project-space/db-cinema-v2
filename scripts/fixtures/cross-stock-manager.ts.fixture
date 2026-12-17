@@ -1,17 +1,137 @@
 import { action, mutation, query } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import { componentReplacementInventoryFingerprint } from "./lib/componentReplacementEvidence";
 
-export const seed = mutation({ args: {}, handler: async ctx => ctx.db.insert("items", { name_canonical: "Synthetic camera", name_input: "Synthetic camera", slug: `synthetic-${Date.now()}`, kind: "camera_body", qty: 1, unit_kind: "unit", is_marketing_only: false, status: "active", created_at: 1, updated_at: 1 }) });
+export const seed = mutation({ args: { name: v.optional(v.string()), image: v.optional(v.string()), quantity: v.optional(v.number()) }, handler: async (ctx, { name = "Synthetic camera", image, quantity = 1 }) => ctx.db.insert("items", { name_canonical: name, name_input: name, slug: `synthetic-${Date.now()}-${name.toLowerCase().replace(/\W+/g, "-")}`, kind: "camera_body", qty: quantity, unit_kind: "unit", is_marketing_only: false, status: "active", created_at: 1, updated_at: 1, ...(image ? { image_url: image } : {}) }) });
 export const seedRecoveryFence = mutation({ args: { bookingId: v.string(), fingerprint: v.string() }, handler: async (ctx, args) => {
   await ctx.db.insert("dbcinema_stock_review_epoch", { key: "shared-stock", epoch: 3 });
   await ctx.db.insert("dbcinema_stock_fence_qualification", { key: "shared-stock", state: "qualified", scan_epoch: 3, cursor: null, scanned: 1, certified_epoch: 3, updated_at: Date.now() });
   await ctx.db.insert("dbcinema_stock_review_fences", { booking_id: args.bookingId, revision: 2, evidence_fingerprint: args.fingerprint, updated_at: Date.now() });
 } });
 export const inspect = query({ args: {}, handler: async ctx => { const [claims,reservations]=await Promise.all([ctx.db.query("dbcinema_shared_stock_claims").collect(),ctx.db.query("reservations").collect()]); return { claims: claims.map(row=>({...row,requestId:row.request_id,state:row.status,holdsStock:row.holds_stock,items:row.items.map(item=>({...item,itemId:item.item_id,start:item.start,end:item.end,quantity:item.qty}))})), requests: claims.map(row=>({_id:row.request_id,state:row.status})), reservations }; } });
+export const inspectReturnCase = query({
+  args: { caseId: v.string() },
+  handler: async (ctx, { caseId }) => ctx.db.query("insurance_claims").withIndex("by_site_case", q => q.eq("site_case_id", caseId)).collect(),
+});
 export const debugAcquire = action({ args: { request: v.any() }, handler: async (ctx, args) => { try { return { result: await ctx.runMutation(internal.shared_stock_authority.acquire, { source: "website", ...args.request.args }) }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; } } });
 export const reorderStoredReceipt = mutation({ args: { id: v.string() }, handler: async (ctx, args) => { const row=await ctx.db.query("dbcinema_shared_stock_claims").withIndex("by_request_id",q=>q.eq("request_id",args.id)).unique(); if(!row||row.status!=="converted"||!row.evidence_hash)throw Error("Missing synthetic converted evidence."); const evidence=JSON.parse(row.evidence_hash); await ctx.db.patch(row._id,{evidence_hash:JSON.stringify(Object.fromEntries(Object.entries(evidence).reverse()))}); } });
 export const addExternal = mutation({ args: { itemId: v.id("items"), date: v.optional(v.string()) }, handler: async (ctx, args) => ctx.db.insert("reservations", { created_at: 1, status: "confirmed", account_slug: "other", hygglo_order_id: "synthetic-external-booking", start_date: args.date ?? "2031-01-01", end_date: args.date ?? "2031-01-01", resolved_items: [{ item_id: args.itemId, item_name_canonical: "Synthetic camera", confidence: 1, qty: 1 }] }) });
 export const removeExternal = mutation({ args: { reservationId: v.id("reservations") }, handler: async (ctx, args) => ctx.db.delete(args.reservationId) });
-export const seedOriginal = mutation({ args: { itemId: v.id("items"), bookingId: v.string(), start: v.number(), returnAt: v.number(), revision: v.optional(v.number()) }, handler: async (ctx, args) => ctx.db.insert("reservations", { created_at: 1, status: "confirmed", booking_status: "confirmed", account_slug: "dbcinema_web", hygglo_order_id: args.bookingId, order_step: "BOOKED_AFTER_VERIFIED", site_revision: args.revision ?? 3, start_date: "2031-01-01", end_date: "2031-01-01", site_item_windows: [{ item_id: args.itemId, qty: 1, start: args.start, end: args.returnAt + 3600000 }] }) });
+export const seedOriginal = mutation({ args: { itemId: v.id("items"), bookingId: v.string(), start: v.number(), returnAt: v.number(), revision: v.optional(v.number()) }, handler: async (ctx, args) => ctx.db.insert("reservations", { created_at: 1, status: "confirmed", booking_status: "confirmed", account_slug: "dbcinema_web", hygglo_order_id: args.bookingId, order_step: "BOOKED_AFTER_VERIFIED", site_revision: args.revision ?? 3, start_date: "2031-01-01", end_date: "2031-01-01", site_item_windows: [{ item_id: args.itemId, qty: 1, start: args.start, end: args.returnAt + 3600000, endExclusive: true, stockWindowVersion: 2, turnaroundBufferMinutes: 60 }] }) });
+export const seedExtensionOriginal = mutation({
+  args: { itemId: v.id("items"), bookingId: v.string(), start: v.number(), returnAt: v.number() },
+  handler: async (ctx, { itemId, bookingId, start, returnAt }) => ctx.db.insert("reservations", {
+    created_at: 1, status: "confirmed", booking_status: "confirmed", account_slug: "dbcinema_web", hygglo_order_id: bookingId,
+    order_step: "BOOKED_AFTER_VERIFIED", site_revision: 3, start_date: "2031-01-01", end_date: "2031-01-01",
+    renter_name: "Website customer", pickup_method: "collection", return_method: "collection", currency: "GBP", delivery_fee_gbp: 0,
+    site_item_windows: [{ item_id: itemId, qty: 1, start, end: returnAt + 3600000, endExclusive: true, stockWindowVersion: 2, turnaroundBufferMinutes: 60 }],
+  }),
+});
+import { refreshBoundWebsiteVerification } from "./websiteVerification";
+export const refreshBoundVerification = action({ args: { reservationId: v.id("reservations") },
+  handler: async (ctx, { reservationId }) => refreshBoundWebsiteVerification(ctx, reservationId) });
 export const convert = action({ args: { booking: v.any() }, handler: async (ctx, args) => ctx.runMutation(internal.sync_dbcinema_web.upsertSiteBookingsBatch, { bookings: [args.booking], reconcile: false }) });
+
+export const seedActiveSplitEvidence = mutation({
+  args: { bookingId: v.string(), original: v.id("items"), replacement: v.id("items"), exchangeAt: v.number(), withHandover: v.boolean() },
+  handler: async (ctx, args) => {
+    const start = args.exchangeAt - 3_600_000, returnAt = args.exchangeAt + 3_600_000;
+    const revision = 7, requestId = "exchange_fixture_joined";
+    let mirror = await ctx.db.query("reservations").withIndex("by_hygglo_order_id", q => q.eq("hygglo_order_id", args.bookingId)).unique();
+    if (!mirror) {
+      if (args.withHandover) throw Error("The synthetic acquisition must exist first.");
+      const date = new Date(args.exchangeAt).toISOString().slice(0, 10);
+      const id = await ctx.db.insert("reservations", {
+        created_at: start, status: "confirmed", booking_status: "active", account_slug: "dbcinema_web", hygglo_order_id: args.bookingId,
+        order_step: "DELIVERED", site_revision: revision, start_date: date, end_date: date, renter_name: "Website customer",
+        pickup_method: "collection", return_method: "collection", currency: "GBP",
+        site_item_windows: [{ item_id: args.original, qty: 1, start, end: returnAt + 3_600_000, endExclusive: true, stockWindowVersion: 2, turnaroundBufferMinutes: 60 }],
+      });
+      mirror = await ctx.db.get(id);
+    }
+    const common = {
+      booking_id: args.bookingId, booking_revision: revision, reservation_id: mirror!._id,
+      exchange_at: args.exchangeAt, condition: "serviceable" as const, recorded_at: Date.now(),
+      actor_issuer: "synthetic-owner", actor_subject: "synthetic-human",
+    };
+    if (args.withHandover) {
+      const claim = await ctx.db.query("dbcinema_shared_stock_claims").withIndex("by_request_id", q => q.eq("request_id", requestId)).unique();
+      if (!(claim as any)?.active_split || !claim?.holds_stock) throw Error("The exact synthetic stock claim is required.");
+      await (ctx.db as any).insert("dbcinema_active_exchange_observations", { ...common, occurred_at: args.exchangeAt,
+        event_id: "synthetic-return", item_id: args.original, kind: "original_returned", serial: "ORIGINAL-QA" });
+      await (ctx.db as any).insert("dbcinema_active_exchange_observations", { ...common, occurred_at: args.exchangeAt,
+        event_id: "synthetic-pickup", item_id: args.replacement, kind: "replacement_handed_over", serial: "REPLACEMENT-QA" });
+      return null;
+    }
+    const seen = args.exchangeAt - 60_000, ledger = {
+      observed_at: seen, updated_at: seen, actor_issuer: common.actor_issuer, actor_subject: common.actor_subject,
+    };
+    const original = await (ctx.db as any).insert("dbcinema_exchange_serial_inventory", {
+      ...ledger, item_id: args.original, serial: "ORIGINAL-QA", custody: "with_renter", reservation_id: mirror!._id, booking_revision: revision,
+    });
+    const replacement = await (ctx.db as any).insert("dbcinema_exchange_serial_inventory", {
+      ...ledger, item_id: args.replacement, serial: "REPLACEMENT-QA", custody: "available",
+    });
+    const originalObservation = await (ctx.db as any).insert("dbcinema_active_exchange_observations", { ...common,
+      occurred_at: seen, event_id: "synthetic-custody", item_id: args.original, kind: "original_in_custody", serial: "ORIGINAL-QA" });
+    const replacementObservation = await (ctx.db as any).insert("dbcinema_active_exchange_observations", { ...common,
+      occurred_at: seen, event_id: "synthetic-inspection", item_id: args.replacement, kind: "replacement_inspected", serial: "REPLACEMENT-QA" });
+    const assignmentId = await (ctx.db as any).insert("dbcinema_exchange_serial_assignments", {
+      request_id: requestId, reservation_id: mirror!._id, booking_revision: revision, exchange_at: args.exchangeAt,
+      original_unit_ids: [original], replacement_unit_ids: [replacement], observation_ids: [originalObservation, replacementObservation],
+      fingerprint: "test-owner-assignment", recorded_at: seen, actor_issuer: common.actor_issuer, actor_subject: common.actor_subject,
+    });
+    for (const unitId of [original, replacement]) await (ctx.db as any).insert("dbcinema_exchange_serial_locks", { unit_id: unitId, assignment_id: assignmentId });
+    const line = { itemId: String(args.original), start, returnAt, quantity: 1 };
+    return { requestId, bookingRevision: revision, oldItems: [line], newItems: [
+      { ...line, returnAt: args.exchangeAt }, { ...line, itemId: String(args.replacement), start: args.exchangeAt },
+    ] };
+  },
+});
+
+export const seedCatalogue = mutation({ args: {}, handler: async ctx => {
+  const account = "dbcinema";
+  const addItem = (name: string, slug: string, kind: string, value: number) => ctx.db.insert("items", {
+    name_canonical: name, name_input: name, slug, kind, qty: 2, unit_kind: "unit", is_marketing_only: false,
+    status: "active", replacement_cost_gbp: value, created_at: 1, updated_at: 1,
+  });
+  const bodyId = await addItem("Sony FX3", "catalogue-fixture-fx3", "camera_body", 4000);
+  const examples = [
+    { productId: 801601, original: "Sony 16–35mm f/4 lens", gm: "Sony 16–35mm f/2.8 GM", descriptor: "declared:sony-16-35-f4" },
+    { productId: 807001, original: "Sony 70–200mm f/4 lens", gm: "Sony 70–200mm f/2.8 GM", descriptor: "declared:sony-70-200-f4" },
+    { productId: 809999, original: "Sony 24–70mm f/4 lens", gm: null, descriptor: null },
+  ];
+  return Promise.all(examples.map(async ({ productId, original, gm, descriptor }) => {
+    const name = `Sony FX3 and ${original}`, sourceUrl = `https://example.invalid/listing/${productId}`;
+    const sourceExcerpt = `Includes ${original}`;
+    await ctx.db.insert("hygglo_products", {
+      accountSlug: account, productId, name, isPublished: true, isMarketingOnly: false, isMarketingOnlyOverride: false,
+      marketingOnlyUpdatedAt: 456, prices: [{ days: 1, pricePerDay: 65 }], listings: [{ publicUrl: sourceUrl }], lastSyncedAt: 1,
+    });
+    const listingId = await ctx.db.insert("online_listings", {
+      account_slug: account, product_id: productId, name, description: `${sourceExcerpt}\nPRIVATE seller notes`,
+      is_published: true, public_url: sourceUrl, updated_at: 1,
+    });
+    const replacementId = gm ? await addItem(gm, `catalogue-fixture-${productId}`, "lens", 2500) : null;
+    const body = await ctx.db.get(bodyId);
+    const replacement = replacementId ? await ctx.db.get(replacementId) : null;
+    await ctx.db.insert("listing_resolution_override", {
+      account_slug: account, product_id: productId, components: [{ item_id: bodyId, qty: 1 }], updated_at: 1,
+      ...(replacement && body && replacementId && descriptor ? { component_replacements: [{
+        missing_original: { descriptor_id: descriptor, label: original, quantity: 1, source_url: sourceUrl, source_excerpt: sourceExcerpt },
+        replacement_item_id: replacementId, qty: 1, price_adjustment_pence: 500,
+        extension_adjustment_pence: Array.from({ length: 30 }, (_, index) => (index + 1) * 125),
+        replacement_size_score: 2, weights: [{ item_id: bodyId, weight_grams: 1000 }, { item_id: replacementId, weight_grams: 900 }],
+        review_note: "PRIVATE staff workflow", reviewed_at: 123,
+        inventory_fingerprint: componentReplacementInventoryFingerprint([body, replacement]),
+      }] } : {}),
+    });
+    return { productId, original, gm, descriptor, bodyId, replacementId, listingId, sourceUrl, sourceExcerpt };
+  }));
+} });
+
+export const changeCatalogueCopy = mutation({
+  args: { listingId: v.id("online_listings") },
+  handler: async (ctx, { listingId }) => ctx.db.patch(listingId, { description: "Seller copy no longer names that lens." }),
+});

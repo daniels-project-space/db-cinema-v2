@@ -27,6 +27,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
         rentalPence:0, cashPence:0, creditPence:0, verifiedReceiptCount:0, receiptIssueCount:0,
         receivedPence:0, refundedPence:0, count:0,
       }));
+      const fixtureFx3Image='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 160 100%22%3E%3Crect width=%22160%22 height=%22100%22 fill=%22%231c1b19%22/%3E%3Crect x=%2240%22 y=%2218%22 width=%2280%22 height=%2264%22 rx=%228%22 fill=%22%23c99b67%22/%3E%3Ccircle cx=%2280%22 cy=%2250%22 r=%2224%22 fill=%22%23111214%22/%3E%3Ccircle cx=%2280%22 cy=%2250%22 r=%2215%22 fill=%22%23394b56%22/%3E%3C/svg%3E';
       const dated = [...months];
       dated[1] = {...dated[1], receivedPence:5000, refundedPence:0, cashPence:5000, count:1};
       dated[2] = {...dated[2], receivedPence:0, refundedPence:1000, cashPence:-1000, count:1};
@@ -35,12 +36,30 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       const panels = {
         authorized:true, receiptsAvailable:true, receiptUnavailableReason:undefined, receiptIssueCount:0, receiptCount:1,
         unassignedReceiptIssueCount:0, verifiedReceiptCount:1, unassignedVerifiedReceiptCount:0, unassignedVerifiedCashPence:0,
-        verifiedCashTotalPence:12000, verifiedCreditTotalPence:0,
+        verifiedCashTotalPence:12000, verifiedCreditTotalPence:13000,
         months:months.map((month,index)=>index===4?{...month,cashPence:12000,verifiedReceiptCount:1}:month),
-        totalPence:12000, cashTotalPence:12000, creditTotalPence:0, partialReceipts:false, partialCatalogue:false, categories:[],
+        totalPence:12000, cashTotalPence:12000, creditTotalPence:13000, partialReceipts:false, partialCatalogue:false, categories:[],
       };
       const summary = {
-        authorized:true, awaitingCollection:[], ongoing:[], paidPendingVerification:[], paidPendingVerificationTruncated:false,
+        authorized:true, awaitingCollection:[], ongoing:[{
+          _id:'partial-custody-rental',status:'active',customerName:'Partial collection fixture',guestEmail:'collected@example.invalid',
+          kit:[],calendarLines:[
+            {title:'Collected camera',start:Date.UTC(2027,0,2),end:Date.UTC(2027,0,3),qty:1,handedOver:1,returnTime:'18:00'},
+            {title:'Uncollected lens',start:Date.UTC(2027,0,2),end:Date.UTC(2027,0,7),qty:1,handedOver:0,returnTime:'14:30'},
+          ],
+          start:Date.UTC(2027,0,2),end:Date.UTC(2027,0,7),items:'Collected camera and uncollected lens',verification:'verified',
+          fulfilment:'pickup',pickupTime:'09:00',returnDay:Date.UTC(2027,0,3),returnTime:'18:00',overdue:true,deadlineNeedsReview:false,unrecordedPickupUnits:2,
+        }], paidPendingVerification:[{
+          _id:'paid-pending-addition',status:'pending_verification',customerName:'Fixture renter',guestEmail:'fixture@example.invalid',
+          kit:[
+            {listingId:'sony-fx3',title:'Sony FX3 body',qty:1,heroImage:fixtureFx3Image},
+            {listingId:'sony-fx3',title:'Sony FX3 body',qty:1,heroImage:fixtureFx3Image},
+            {listingId:'sony-fx3',title:'Sony FX3 body · later period',qty:1,start:Date.UTC(2027,0,10),end:Date.UTC(2027,0,11),heroImage:fixtureFx3Image},
+          ],
+          calendarLines:[{title:'Sony FX3 body',start:Date.UTC(2027,0,2),end:Date.UTC(2027,0,3),qty:2}],
+          start:Date.UTC(2027,0,2),end:Date.UTC(2027,0,3),items:'Sony FX3 body',verification:'pending',
+          fulfilment:'collection',pickupTime:'09:00',returnTime:'17:00',overdue:false,deadlineNeedsReview:false,
+        }], paidPendingVerificationTruncated:false,
         overdueCount:0, itemsOut:0, live:0, views24:0, carts24:0, checkouts24:0, purchases24:0, purchasesPartial:false,
         conversion:0, views7:0, topMisses:[],
       };
@@ -58,7 +77,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
         'analytics.insights':{authorized:true,pageViews:0,uniqueVisitors:0,searchCount:0,cartAdds:0,gaffer:0,noResults:0,interest:0,eventsPartial:false,purchasesPartial:false,pages:[],searches:[],membership:{active:0}},
         'analytics.cartDemand':{authorized:true,total:0,top:[]},
       };
-      createRoot(document.getElementById('root')).render(<main className="fixture-root"><AdminDashboard token="fixture" unread={0} alerts={0} onRental={()=>{}} onRentals={()=>{}} onCalendar={()=>{}} onMessages={()=>{}} onReports={()=>{}} onInventory={()=>{}}/></main>);
+      createRoot(document.getElementById('root')).render(<main className="fixture-root"><AdminDashboard token="fixture" unread={0} alerts={2} onRental={()=>{}} onRentals={()=>{}} onCalendar={()=>{}} onMessages={()=>{}} onReviewQueue={()=>{window.__dashboardReviewOpened=true}} onReports={()=>{}} onInventory={()=>{}}/></main>);
     `;
     const moduleCss = [];
     await esbuild.build({
@@ -72,17 +91,16 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
           const names = [...new Set([...css.matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)/g)].map(match => match[1]))];
           return { loader: "js", contents: `export default ${JSON.stringify(Object.fromEntries(names.map(name => [name, name])))};` };
         });
-        build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|@\/components\/SmartImage|\.\/OperationsCalendar|@\/components\/rentals\/RentalKit|@\/lib\/rentalPresentation|@\/lib\/pricing|@\/lib\/rentalKit)$/ }, args => ({ path: args.path, namespace: "fixture-mock" }));
+        build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|@\/components\/SmartImage|\.\/OperationsCalendar|@\/components\/rentals\/RentalKit|@\/lib\/rentalPresentation|@\/lib\/pricing)$/ }, args => ({ path: args.path, namespace: "fixture-mock" }));
         build.onLoad({ filter: /.*/, namespace: "fixture-mock" }, args => {
           const common = { loader: "jsx", resolveDir: root };
           if (args.path === "convex/react") return { ...common, contents: `export const useQuery=ref=>window.fixtureData[ref];` };
           if (args.path === "@cvx/_generated/api") return { loader: "js", contents: `export const api=new Proxy({},{get:(_,group)=>new Proxy({},{get:(_,method)=>String(group)+'.'+String(method)})});` };
-          if (args.path === "@/components/SmartImage") return { ...common, contents: `import React from 'react';export function SmartImage(){return null;}` };
+          if (args.path === "@/components/SmartImage") return { ...common, contents: `import React from 'react';export function SmartImage({src,alt,className}){return <img src={src} alt={alt} className={className}/>;}` };
           if (args.path === "./OperationsCalendar") return { ...common, contents: `import React from 'react';export function OperationsCalendar(){return <div>Rental calendar fixture</div>;}` };
           if (args.path === "@/components/rentals/RentalKit") return { ...common, contents: `import React from 'react';export function RentalKit(){return null;}` };
           if (args.path === "@/lib/rentalPresentation") return { loader: "js", contents: `export const rentalDate=()=>'';export const rentalTitle=value=>value;` };
           if (args.path === "@/lib/pricing") return { loader: "js", contents: `export const formatGbp=value=>new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'}).format(value);` };
-          if (args.path === "@/lib/rentalKit") return { loader: "js", contents: `export const groupRentalKitPhotos=()=>[];` };
           throw new Error(`Unexpected fixture import: ${args.path}`);
         });
       } }],
@@ -108,6 +126,30 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     const waitFor = async expression => { for (let attempt = 0; attempt < 100; attempt++) { if (await client.evaluate(expression)) return; await wait(50); } assert.fail(`Timed out waiting for ${expression}`); };
     await waitFor(`!!document.querySelector('[data-testid="signed-cash-series"] ol')`);
 
+    const rentalCard = await client.evaluate(`(()=>{
+      const card=document.querySelector('[aria-label="Paid · not confirmed"] .rental');
+      const images=card?.querySelectorAll('.rentalPhotos .rentalPhoto')||[];
+      return {imageCount:images.length,alt:images[0]?.querySelector('img')?.alt,badge:images[0]?.querySelector('span')?.textContent,
+        caption:card?.querySelector('.kitSummary small')?.textContent.trim(),status:card?.querySelector('.customer > span')?.textContent.trim(),
+        stripWidth:card?.querySelector('.rentalPhotos')?.scrollWidth,stripClientWidth:card?.querySelector('.rentalPhotos')?.clientWidth};
+    })()`);
+    assert.equal(rentalCard.imageCount, 1, "A paid pending rental with repeated/split-period FX3 lines shows one listing photo");
+    assert.equal(rentalCard.alt, "Sony FX3 body");
+    assert.equal(rentalCard.badge, "×2", "The strip badge reports maximum simultaneous stock, not units across separate periods");
+    assert.equal(rentalCard.caption, "2 units · 1 listing", "The summary caption agrees with the image strip");
+    assert.match(rentalCard.status, /Verification pending · not confirmed/);
+    const activeHandover = `document.querySelector('[aria-label="Current rentals"] .kitDetails')`;
+    await client.evaluate(`(${activeHandover}).open=true`);
+    const activeHandoverCopy = await client.evaluate(`(${activeHandover}).innerText`);
+    assert.match(activeHandoverCopy, /Latest return · 3 Jan · 18:00 London time/);
+    assert.doesNotMatch(activeHandoverCopy, /7 Jan|14:30/, 'The handover details use the collected item’s deadline.');
+    const activeStatus = `document.querySelector('[aria-label="Current rentals"] .customer').innerText`;
+    assert.match(await client.evaluate(activeStatus),/Return overdue/);
+    assert.match(await client.evaluate(activeStatus),/2 units without a pickup record/);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Review queue · 2 to review').click()`);
+    assert.equal(await client.evaluate('window.__dashboardReviewOpened'),true,'The dashboard operational count opens the review queue');
+    fs.writeFileSync("/tmp/dbc-admin-rental-photo-summary-desktop.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
+
     const desktop = await client.evaluate(`(()=>{
       const series=document.querySelector('[data-testid="signed-cash-series"]');
       const months=[...series.querySelectorAll('li')];
@@ -115,13 +157,20 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       const negative=months.find(row=>row.dataset.negative==='true');
       const zero=months.find(row=>row.textContent.includes('£10.00 in')&&row.textContent.includes('£10.00 back'));
       const net=series.querySelector('.signedNet strong');
-      return {bookingLabel:document.querySelector('[data-testid="booking-attributed-series"]')?.textContent.includes('Booking-attributed'),
+      const booking=document.querySelector('[data-testid="booking-attributed-series"]');
+      return {bookingLabel:booking?.textContent.includes('Booking-attributed'),
+        bookingCash:booking?.querySelector('.receiptTotal')?.textContent,
+        creditLabel:booking?.textContent.includes('Account credit · separate'),
+        creditAmount:booking?.querySelector('.receiptSummary > div:nth-child(2) strong')?.textContent,
         signedLabel:series.textContent.includes('Signed card cash'),net:net?.textContent,received:series.querySelectorAll('.signedCashSummary strong')[1]?.textContent,
         refunded:series.querySelectorAll('.signedCashSummary strong')[2]?.textContent,negative:negative?.textContent,negativeWidth:negative?.getBoundingClientRect().width,
         zero:zero?.textContent,undated:document.querySelector('[data-testid="signed-cash-undated"]')?.textContent,
         datedNet:net?.textContent,undatedIncludedInHeadline:net?.textContent.includes('60.00'),monthCount:months.length};
     })()`);
     assert.equal(desktop.bookingLabel, true, "The legacy ledger is identified as booking-attributed");
+    assert.equal(desktop.bookingCash, "£120.00", "The booking-attributed headline remains the original net cash, not cash plus credit use");
+    assert.equal(desktop.creditLabel, true, "Account-credit use is visibly labelled as a separate amount");
+    assert.equal(desktop.creditAmount, "£130.00", "Converted and redeemed credit remains visible without being added to cash revenue");
     assert.equal(desktop.signedLabel, true, "Signed provider cash has a separate labelled series");
     assert.match(await client.evaluate(`document.querySelector('[aria-label="Rental revenue"] header').textContent`), /Last 6 months/, "The shared chart heading does not imply one payment-date basis");
     assert.equal(desktop.net, "£40.00", "The dated headline sums transaction months only");
@@ -136,10 +185,29 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     fs.writeFileSync("/tmp/dbc-admin-revenue-series-desktop.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
 
     await client.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    const mobileRentalCard = await client.evaluate(`(()=>{
+      const card=document.querySelector('[aria-label="Paid · not confirmed"] .rental');
+      const strip=card?.querySelector('.rentalPhotos');
+      return {viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,caption:card?.querySelector('.kitSummary small')?.textContent.trim(),
+        imageCount:card?.querySelectorAll('.rentalPhotos .rentalPhoto').length,stripWidth:strip?.scrollWidth,stripClientWidth:strip?.clientWidth};
+    })()`);
+    assert(mobileRentalCard.scrollWidth <= mobileRentalCard.viewport, `Dashboard cards do not create mobile page overflow: ${JSON.stringify(mobileRentalCard)}`);
+    assert.equal(mobileRentalCard.caption, "2 units · 1 listing");
+    assert.equal(mobileRentalCard.imageCount, 1);
+    assert(mobileRentalCard.stripWidth <= mobileRentalCard.stripClientWidth + 1, "The single-listing image strip stays within its mobile card");
+    assert.match(await client.evaluate(`(${activeHandover}).innerText`), /Latest return · 3 Jan · 18:00 London time/);
+    assert.match(await client.evaluate(activeStatus),/2 units without a pickup record/);
+    await client.evaluate(`document.querySelector('[aria-label="Paid · not confirmed"] .rental').scrollIntoView({block:'start'})`);
+    fs.writeFileSync("/tmp/dbc-admin-rental-photo-summary-mobile.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
     const mobile = await client.evaluate(`(()=>{
       const series=document.querySelector('[data-testid="signed-cash-series"]');
+      const booking=document.querySelector('[data-testid="booking-attributed-series"]');
       const items=[...series.querySelectorAll('li')];
       return {viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,
+        bookingWidth:booking?.clientWidth,bookingScrollWidth:booking?.scrollWidth,
+        bookingCash:booking?.querySelector('.receiptTotal')?.textContent,
+        creditLabel:booking?.textContent.includes('Account credit · separate'),
+        creditAmount:booking?.querySelector('.receiptSummary > div:nth-child(2) strong')?.textContent,
         overflowingItems:items.filter(row=>row.scrollWidth>row.clientWidth+1).map(row=>({text:row.innerText,width:row.clientWidth,scroll:row.scrollWidth})),
         negative:items.find(row=>row.dataset.negative==='true')?.querySelector('strong')?.textContent,
         net:series.querySelector('.signedNet strong')?.textContent};
@@ -148,6 +216,12 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     assert.deepEqual(mobile.overflowingItems, [], `Numeric month cells remain within their cards at mobile width: ${JSON.stringify(mobile)}`);
     assert.equal(mobile.negative, "−£10.00");
     assert.equal(mobile.net, "£40.00");
+    assert(mobile.bookingScrollWidth <= mobile.bookingWidth + 1, "The booking revenue card has no horizontal overflow on mobile");
+    assert.equal(mobile.bookingCash, "£120.00", "Mobile keeps the cash headline separate from credit use");
+    assert.equal(mobile.creditLabel, true);
+    assert.equal(mobile.creditAmount, "£130.00");
+    await client.evaluate(`document.querySelector('[data-testid="booking-attributed-series"]').scrollIntoView({block:'start'})`);
+    fs.writeFileSync("/tmp/dbc-admin-revenue-credit-mobile.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
     await client.evaluate(`document.querySelector('[data-testid="signed-cash-series"]').scrollIntoView({block:'start'})`);
     fs.writeFileSync("/tmp/dbc-admin-revenue-series-mobile.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
 
@@ -164,7 +238,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await waitFor(`!!document.querySelector('[data-testid="signed-cash-series"] ol')`);
     assert.match(await client.evaluate(`document.querySelector('[data-testid="signed-cash-series"]').textContent`), /rentals need payment reconciliation/);
     assert.match(await client.evaluate(`document.querySelector('[data-testid="signed-cash-series"]').textContent`), /reporting limit reached/);
-    console.log("PASS admin revenue series: booking-attributed and signed cash remain separate; dated totals exclude undated events; refunds render below zero; offset cash shows £0 only when verified events exist; empty periods show no value; mobile cards fit; incomplete/truncated coverage is labelled.");
+    console.log("PASS admin revenue series: booking-attributed cash and account-credit use remain separate; dated totals exclude undated events; refunds render below zero; offset cash shows £0 only when verified events exist; empty periods show no value; mobile cards fit; incomplete/truncated coverage is labelled.");
   } finally {
     if (client) { client.close(); if (process.env.DBC_CDP_URL) await fetch(`${process.env.DBC_CDP_URL}/json/close/${client.tabId}`).catch(() => {}); }
     if (chrome && chrome.exitCode === null) { const finished = new Promise(resolve => chrome.once("exit", resolve)); chrome.kill(); await finished; }

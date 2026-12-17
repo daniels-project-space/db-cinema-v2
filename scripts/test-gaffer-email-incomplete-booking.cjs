@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { load, put, db, setMock } = require("./lib/rentalTestHarness.cjs");
 
 let answerFacts = "";
+let intentPrompt = "";
 let chatAccount = null;
 let accounts;
 setMock("convex/browser", {
@@ -19,9 +20,10 @@ setMock("convex/browser", {
 });
 setMock("@/lib/ai", {
   generateBotObject: async ({ prompt }) => {
-    if (prompt.startsWith("You parse")) return {
-      intent: "other", subject: "", itemTypes: [], cameraModel: "", pricePref: "any", requests: [], requirementsComplete: true,
-    };
+    if (prompt.startsWith("You parse")) {
+      intentPrompt = prompt;
+      return { intent: "other", subject: "", itemTypes: [], cameraModel: "", pricePref: "any", requests: [], requirementsComplete: true };
+    }
     answerFacts = prompt;
     return { reply: "I can help with your rental.", suggestions: [], humanRequested: false, additionalAnswer: "" };
   },
@@ -86,6 +88,50 @@ const inbound = put("email_messages", {
   assert.equal(claimed.rentalContext.booking.lineItems.length, 1, "the unrepresentable source line is omitted from the safe item projection");
   assert.equal(claimed.rentalContext.booking.lineItemsComplete, false,
     "email projection must mark a partially omitted or truncated item list incomplete");
+
+  const expiredQuestion = { role: "user", content: "My verification link has expired. Can you send a new one?" };
+  const generalThread = put("email_threads", { email: renterEmail, status: "open", replyKey: "a".repeat(24) });
+  const unboundEmail = put("email_messages", {
+    threadId: generalThread._id, sender: renterEmail, text: expiredQuestion.content,
+    direction: "in", state: "received", at: Date.now(),
+  });
+  const unbound = await inbox.claimInbound.handler({ db }, {
+    secret: process.env.INBOUND_EMAIL_SECRET, inboundId: unboundEmail._id, humanRequested: false,
+  });
+  assert.equal(unbound.rentalContext, null, "A new email from an existing renter does not authorize their booking");
+  answerFacts = "";
+  const genericRecovery = await handleChat({ channel: "email", messages: unbound.history }, unbound.rentalContext);
+  assert.match(genericRecovery.reply, /Sign in with the email you used at checkout/i);
+  assert.match(genericRecovery.reply, /\[Sign in to DB Cinema\]\(https:\/\/dbcinemarentals\.com\/account\)/);
+  assert.doesNotMatch(genericRecovery.reply, /\/verification\/|account\/access|\bconfirmed\b/i);
+  assert.equal(genericRecovery.humanRequested, undefined);
+  assert.equal(answerFacts, "", "The expired-link guidance does not depend on a model-generated address");
+
+  const boundRecovery = await handleChat({ channel: "email", messages: [expiredQuestion] }, claimed.rentalContext);
+  assert.ok(boundRecovery.reply.includes(`https://dbcinemarentals.com/account/verification/${booking._id}`), "An already capability-bound rental can point to its own authenticated verification page");
+  assert.doesNotMatch(boundRecovery.reply, /account\/access|didit\.me|didit\.id/i);
+
+  const firstExtension = put("booking_change_requests", { bookingId:booking._id, accountId:renter._id, type:"extend", status:"pending" });
+  const secondExtension = put("booking_change_requests", { bookingId:booking._id, accountId:renter._id, type:"extend", status:"approved" });
+  const ambiguousExtensionEmail = put("email_messages", {
+    threadId:emailThread._id, bookingId:booking._id, direction:"in", state:"received",
+    replyCapabilityVerified:true, sender:renterEmail, text:"Can I extend my Sony FX3 camera by two days?", at:Date.now(),
+  });
+  const extensionClaim = await inbox.claimInbound.handler({ db }, {
+    secret:process.env.INBOUND_EMAIL_SECRET, inboundId:ambiguousExtensionEmail._id, humanRequested:false,
+  });
+  assert.equal(extensionClaim.rentalContext?.booking?._id, booking._id, "an ambiguous extension cannot erase the verified rental on its email thread");
+  assert.equal(extensionClaim.rentalContext.booking.extensionNeedsReview,true);
+  answerFacts="";
+  const extensionReply = await handleChat({ channel:"email", messages:extensionClaim.history },extensionClaim.rentalContext);
+  assert.match(extensionReply.reply,/team needs to check.*follow the return times in your rental/i);
+  assert.equal(answerFacts,"","A deterministic extension reply makes no unsupported promises");
+  const verificationDuringExtensionReview = await handleChat({ channel:"email", messages:[expiredQuestion] },extensionClaim.rentalContext);
+  assert.ok(verificationDuringExtensionReview.reply.includes(`/account/verification/${booking._id}`), "unrelated verification recovery still uses the verified booking");
+  const extensionReplyArgs = { threadId:emailThread._id, inboundId:ambiguousExtensionEmail._id, text:extensionReply.reply, humanRequested:false };
+  await db.patch(secondExtension._id,{ status:"declined" });
+  assert.equal((await inbox.claimAutomaticReply.handler({db},extensionReplyArgs)).state,"regenerate","resolving extension ambiguity invalidates an unsent review reply");
+  await db.patch(firstExtension._id,{ status:"declined" });
 
   answerFacts = "";
   await handleChat({ channel: "email", messages: [{ role: "user", content: "How much did I pay for delivery?" }] }, claimed.rentalContext);
@@ -154,6 +200,22 @@ const inbound = put("email_messages", {
   assert.match(answerFacts, /delivery and collection/i,
     "email follow-ups also receive the separately quoted round-trip option");
 
+  const teamContextHistory = [
+    { role: "user", content: "Can I extend my Sony FX3 rental?" },
+    { role: "assistant", author: "owner", content: "The team confirmed the lens is included." },
+    { role: "assistant", content: "I can check the dates." },
+    { role: "user", content: "What did the team say?" },
+  ];
+  intentPrompt = "";
+  answerFacts = "";
+  await handleChat({ channel: "email", messages: teamContextHistory }, claimed.rentalContext);
+  assert.match(intentPrompt, /DB CINEMA TEAM: The team confirmed the lens is included\./,
+    "owner-authored email replies are kept distinct from Gaffer's proposals during intent parsing");
+  assert.match(answerFacts, /DB CINEMA TEAM: The team confirmed the lens is included\./,
+    "the response model sees the actual author of prior team guidance");
+  assert.doesNotMatch(answerFacts, /GAFFER: The team confirmed the lens is included\./,
+    "team guidance cannot be mistaken for an earlier Gaffer proposal");
+
   async function claimBookingWithLineCount(count, suffix) {
     const repeatedLines = Array.from({ length: count }, () => ({
       title: "Sony FX3 camera", start, end, qty: 1, pickupTime: "09:00", returnTime: "17:00",
@@ -218,7 +280,7 @@ const inbound = put("email_messages", {
     { ...legacyLine, title: "Legacy FX3", listingId: "missing-listing" },
     { ...legacyLine, title: privatePackage.title, listingId: privatePackage._id },
   ] });
-  const contentsText = "What's included in my rental kit?";
+  const contentsText = "Hi Gaffer,\r\n\r\nWhat’s included in my rental kit?\r\n\r\nThanks,\r\nAlex Morgan";
   const contentsInbound = put("email_messages", {
     threadId: emailThread._id, bookingId: booking._id, direction: "in", state: "received",
     replyCapabilityVerified: true, sender: renterEmail, text: contentsText, at: Date.now(),
@@ -237,6 +299,11 @@ const inbound = put("email_messages", {
   assert.match(formatGafferEmailReply(contentsReply.reply, [], undefined, undefined, undefined, "Renter", contentsText),
     /\[View current listing\]\(https:\/\/dbcinemarentals\.com\/gear\/fx3-body-package\)/,
     "the actual email formatter preserves the exact product link");
+  const { emailBookedKitQuestionText } = load("shared/gafferBookingContext.ts");
+  const mixedRequest = "Hi Gaffer,\nWhat’s included in my rental kit?\nCan I also change the pickup time?\nThanks,\nAlex Morgan";
+  assert.equal(emailBookedKitQuestionText(mixedRequest), mixedRequest, "a multipart email keeps all questions");
+  const unrelatedFraming = "For another rental:\nWhat’s included in my rental kit?";
+  assert.equal(emailBookedKitQuestionText(unrelatedFraming), unrelatedFraming, "the framing cannot silently retarget another rental");
   const contentsHistory = [
     { role: "user", content: "Can you check my Sony FX3 rental?" },
     { role: "assistant", content: "I found your rental." },

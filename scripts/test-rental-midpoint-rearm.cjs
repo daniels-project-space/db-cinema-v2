@@ -56,5 +56,18 @@ async function suppressed(id) {
   await db.patch(stale.rental._id, {status:'active',pickedUpAt:clock,lineItems:stale.rental.lineItems.map(line=>({...line,returnTime:'19:00'}))});
   await reminders.rearmCorrectedPickup.handler(ctx, {bookingId:stale.rental._id});
   assert.equal(stale.row.state, 'suppressed', 'superseded midpoint is not rearmed');
+  clock = pickup - 86400000;
+  const expiresAfterPickup = booking('midpoint-pass-expires-after-pickup');
+  expiresAfterPickup.idVerifiedAt = pickup - 90 * 86400000 + 1000;
+  assert.equal(load('shared/rentalChatReminders.ts').rentalChatReminderPlan(expiresAfterPickup).length, 3, 'valid London dates produce pickup, midpoint and return reminders');
+  assert.equal(load('shared/renterRentalActionGate.ts').bookingVerificationProvenance(expiresAfterPickup), 'didit');
+  await reminders.scheduleRentalChatReminders(ctx, expiresAfterPickup);
+  const postPickupExpiry = tables.get('rental_chat_reminders').find(value => value.bookingId === expiresAfterPickup._id && value.kind === 'halfway');
+  assert(postPickupExpiry, 'the pickup-valid booking schedules a midpoint reminder');
+  assert(postPickupExpiry.dueAt > pickup + 1000, 'the test pass expires after valid pickup but before the midpoint');
+  clock = postPickupExpiry.dueAt;
+  await db.patch(expiresAfterPickup._id, {status:'active', pickedUpAt:pickup});
+  await reminders.deliver.handler(ctx, {reminderId:postPickupExpiry._id});
+  assert.equal(postPickupExpiry.state, 'sent', 'a verification pass that was valid at pickup does not suppress the check-in when it expires later');
   console.log('PASS midpoint recovery: activation, replay, deduplication, grace and stale plans');
 } finally { Date.now = originalNow; } })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,17 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useConvex, useQuery } from "convex/react";
+import { useConvex } from "convex/react";
 import { api } from "@cvx/_generated/api";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 
 const expiryRetryDelays = [1000, 2000, 4000];
 
 /** A distinct refresh key bypasses the subscription cache. Expiry is still
  * decided by the server, because a reactive query alone has no ticking clock. */
-export function useCreditBalance(token: string | null) {
+export function useCreditBalance(token: string | null, refreshAt?: number) {
   const client = useConvex();
-  const live = useQuery(api.accountCredits.balance, token ? { token } : "skip");
-  const key = JSON.stringify([token, live]);
+  const { data: live, failed } = useOptionalConvexQuery(api.accountCredits.balance,
+    token ? { token, ...(refreshAt === undefined ? {} : { refreshAt }) } : "skip");
+  const key = JSON.stringify([token, refreshAt, live]);
   const [read, setRead] = useState<{ key: string; value: typeof live; retryExpiry?: number } | null>(null);
   const currentRead = read?.key === key ? read : null;
   const balance = currentRead ? currentRead.value : live;
@@ -67,5 +69,13 @@ export function useCreditBalance(token: string | null) {
     };
   }, [token, key, expiry, client]);
 
-  return balance;
+  return failed ? {
+    accountId: null,
+    status: "unavailable" as const,
+    available: null,
+    refundAvailable: null,
+    earnedAvailable: null,
+    nextExpiry: null,
+    recentIssue: null,
+  } : balance;
 }

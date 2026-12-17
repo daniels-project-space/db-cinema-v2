@@ -59,6 +59,15 @@ const service = createScannerServer({token, socketPath, tmpDir:temporary});
     assert.equal(await scannerClient.chatAttachmentScannerHealthy({...options, endpoint:'http://scanner.example.invalid/scan'}), false, 'Plain HTTP cannot make attachments available');
     await assert.rejects(checkScannerHealth({...options, fetcher:async () => new Response(JSON.stringify({ready:true,nonce:'wrong'}), {headers:{'content-type':'application/json'}})}), /could not be verified/);
     await assert.rejects(checkScannerHealth({...options, fetcher:async () => new Response('a'.repeat(4097), {headers:{'content-type':'application/json'}})}), /too large/);
+    for (const invalid of [{ engine: ['ClamAV 1.5.4'] }, { signatureVersion: 1234 }]) {
+      const fetcher = async (_url, request) => {
+        const current = await fetch(local, request);
+        return Response.json({ ...await current.json(), ...invalid });
+      };
+      assert.equal(await scannerClient.chatAttachmentScannerHealthy({ ...options, fetcher }), false);
+      await assert.rejects(checkScannerHealth({ ...options, fetcher }), /could not be verified/,
+        'The operational probe agrees with the application on scanner version field types');
+    }
     console.log('PASS authenticated scanner readiness, signature freshness, EICAR self-test and bounded client; simulated engine only.');
   } finally {
     service.closeAllConnections();

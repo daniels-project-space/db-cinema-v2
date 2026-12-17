@@ -19,6 +19,28 @@ export function returnClaimStatusMessage(status: string) {
   return "The return is saved; this claim needs attention before it can proceed.";
 }
 
+/** Short return-email state for the admin. Unknown delivery remains actionable
+ * without implying that the message reached the renter's inbox. */
+export function returnEmailDeliveryStatus(delivery: { status: string; ambiguous?: boolean } | null | undefined): { label: string; state: string } | null {
+  if (!delivery) return null;
+  if (delivery.status === "sent") return { label: "Email sent", state: "sent" };
+  if (delivery.status === "delivery_unknown") return { label: "Email status unknown · check before retrying", state: "delivery_unknown" };
+  if (delivery.status === "sending") return { label: "Sending email", state: "sending" };
+  if (delivery.status === "suppressed") return { label: "Email not sent · no equipment collected", state: "suppressed" };
+  if (delivery.status === "failed" && delivery.ambiguous) return { label: "Email status unclear · check before retrying", state: "ambiguous" };
+  if (delivery.status === "failed") return { label: "Email failed · retry queued", state: "failed" };
+  return { label: "Email queued", state: "pending" };
+}
+
+export function capturedHoldRefundStatus(state: string | undefined) {
+  if (state === "awaiting_approval") return "A separate captured hold refund is awaiting Stripe approval. Check the existing refund before taking another action.";
+  if (state === "pending") return "A separate captured hold refund is still processing. Check its status before confirming it to the renter.";
+  if (state === "failed" || state === "processing" || state === "not_started") {
+    return "A separate captured hold refund needs attention. Check its status before taking another action.";
+  }
+  return null;
+}
+
 export function returnOutcomeSummary(outcome: ReturnOutcome, policy: "cash" | "hold" | "saved-card" | "other", format: (amount: number) => string) {
   if (policy === "cash") {
     if (outcome.refundState === "pending") return "The deposit refund is processing. Check its status before promising a payment date.";
@@ -28,7 +50,7 @@ export function returnOutcomeSummary(outcome: ReturnOutcome, policy: "cash" | "h
   }
   if (policy === "hold") return "Return recorded. Check the settlement details for any card authorisation or claim.";
   if (policy === "saved-card") return outcome.claims?.length
-    ? "No cash security or card hold was taken. The claim status is shown below."
-    : "No cash security or card hold was taken. No saved-card claim was made.";
+    ? "The saved-card claim status is shown below."
+    : "No saved-card claim was made.";
   return "Return recorded. Check the settlement details for any security or claim.";
 }

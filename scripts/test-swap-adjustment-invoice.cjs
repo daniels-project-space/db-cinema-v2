@@ -18,10 +18,12 @@ assert.match(invoiceRouteSource, /x-invoice-key/);
 
 const sent=[];
 const pdfRequests=[];
+let duringPdf;
 const originalFetch=global.fetch;
 global.fetch=async(url,options={})=>{
   if(!String(url).includes("/api/invoice/"))return originalFetch(url,options);
   pdfRequests.push({url:String(url),options});
+  await duringPdf?.();
   return new Response(Buffer.from("%PDF-1.4\nsynthetic adjustment PDF\n%%EOF"),{status:200,headers:{"content-type":"application/pdf"}});
 };
 process.env.INBOUND_REPLY_ADDRESS="support@resend-inbox.example.invalid";
@@ -220,6 +222,28 @@ const ctx={db,scheduler:{runAfter:async()=>{}},runMutation:async(reference,args)
   assert.equal(staleReceipt.recipientEmail,currentEmail);
   assert.deepEqual(await invoice.swapAdjustmentEmail.handler(ctx,{receiptId:staleReceipt._id}),{sent:false,waiting:true});
   assert.equal(sent.length,beforeRecovered+1,"Recovery replay cannot send twice");
+
+  const raceReceipt=put("rental_swap_adjustment_receipts",{...receipt,_id:undefined,emailState:"pending",lastAttemptAt:0,sentAt:undefined});
+  const beforeSwapRace=sent.length;
+  duringPdf=()=>db.patch(stock._id,{stockRisk:true});
+  assert.deepEqual(await invoice.swapAdjustmentEmail.handler(ctx,{receiptId:raceReceipt._id}),{sent:false});
+  assert.equal(sent.length,beforeSwapRace,"Stock risk that reopens during PDF rendering stops the email before an outbox claim");
+  assert(!(tables.get("email_messages")??[]).some(row=>row.providerId===`rental-context:rental-return:swap-${raceReceipt._id}`));
+  duringPdf=undefined;
+  await db.patch(stock._id,{stockRisk:false});
+  await db.patch(raceReceipt._id,{lastAttemptAt:0});
+  const dispatchRace={...ctx,runQuery:async(ref,args)=>{
+    if(ref==="emailInbox.beforeRentalSwapAdjustmentEmail")await db.patch(stock._id,{stockRisk:true});
+    return ctx.runQuery(ref,args);
+  }};
+  assert.deepEqual(await invoice.swapAdjustmentEmail.handler(dispatchRace,{receiptId:raceReceipt._id}),{sent:false});
+  assert.equal(sent.length,beforeSwapRace,"A newly re-opened stock issue after the outbox claim still stops transport");
+  const suppressed=(tables.get("email_messages")??[]).find(row=>row.providerId===`rental-context:rental-return:swap-${raceReceipt._id}`);
+  assert.match(suppressed.error,/equipment change could not be confirmed/i);
+  await db.patch(stock._id,{stockRisk:false});
+  await db.patch(raceReceipt._id,{lastAttemptAt:0});
+  assert.deepEqual(await invoice.swapAdjustmentEmail.handler(ctx,{receiptId:raceReceipt._id}),{sent:true});
+  assert.equal(sent.length,beforeSwapRace+1,"The same adjustment can send once after stock is reconciled");
 
   const documentPath=path.join(__dirname,"../src/lib/invoice/SwapAdjustmentDocument.tsx");
   const compiled=ts.transpileModule(fs.readFileSync(documentPath,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;

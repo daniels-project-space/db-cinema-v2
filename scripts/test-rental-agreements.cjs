@@ -1,7 +1,12 @@
 /** Real handlers and durable document rendering. Fixtures only; no provider writes. */
 const assert=require('node:assert/strict'),fs=require('node:fs'),ts=require('typescript');
 const {load,db,put,tables,setMock}=require('./lib/rentalTestHarness.cjs');
-const {AGREEMENTS,LEGAL_VERSION}=load('src/lib/legal.ts');
+const legalTerms=load('src/lib/legal.ts');
+const {AGREEMENTS,LEGAL_VERSION}=legalTerms;
+const security=load('shared/rentalSecurity.ts');
+const activeSecurityPolicy=security.currentRentalSecurityPolicy(process.env);
+const activeAgreementDocs=legalTerms.agreementsForSecurityPolicy(activeSecurityPolicy,false);
+const activeRentalAgreementVersion=activeAgreementDocs.find(doc=>doc.kind==='rental-agreement').version;
 const {LEGAL_ARCHIVE}=load('shared/legalDocuments.ts');
 const {CURRENT_PRIVACY_NOTICE}=load('shared/currentPrivacyNotice.ts');
 const {CURRENT_PRIVACY_NOTICE_VERSION}=load('shared/legalVersioning.ts');
@@ -11,11 +16,15 @@ process.env.ADMIN_TOKEN='agreement-owner-fixture';
 const ctx={db,scheduler:{runAfter:async()=>{}}};
 const day=Math.floor(Date.now()/86400000)*86400000+30*86400000;
 const item=put('listings',{title:'Camera fixture',active:true,depositAmount:200});
+const replacementValue=item.depositAmount;
+const securityDeposit=security.isSetupIntentSecurityPolicy(activeSecurityPolicy)||security.isCardHoldSecurityPolicy(activeSecurityPolicy)?0:activeSecurityPolicy===security.ASSESSMENT_SECURITY_POLICY_VERSION?security.assessmentDepositFor(replacementValue):security.hasCashDepositPolicy(activeSecurityPolicy)?security.refundableDepositFor(replacementValue):security.depositChargeFor('verify',replacementValue);
+const securityHold=security.isCardHoldSecurityPolicy(activeSecurityPolicy)?security.cardHoldFor(replacementValue):0;
+const checkoutTotal=100+securityDeposit;
 const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},'renter@agreement.invalid').capabilityHash,customerName:'Original Renter',phone:'+447700900123',billingAddress:'Fixture billing address London, SW1A 1AA',
  fulfilment:'pickup',deliveryFee:0,lineItems:[{listingId:item._id,title:item.title,start:day,end:day+86400000,qty:1,lineTotal:100,dailyRate:50}],
- subtotal:100,depositAmount:100,depositHoldAmount:0,total:200,expectedTotalDue:200,currency:'GBP',
- agreementName:'Original Renter',agreementDocs:AGREEMENTS.map(({kind,version})=>({kind,version})),
- agreementRequestId:'agreement-fixture-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,pickupTime:'10:00',returnTime:'18:00'};
+ subtotal:100,depositAmount:securityDeposit,depositHoldAmount:securityHold,total:checkoutTotal,expectedTotalDue:checkoutTotal,currency:'GBP',securityPolicyVersion:activeSecurityPolicy,savedCardLimit:security.cardLimitForPolicy(activeSecurityPolicy,replacementValue),
+ agreementName:'Original Renter',agreementDocs:activeAgreementDocs.map(({kind,version})=>({kind,version})),
+ agreementRequestId:'agreement-fixture-attempt-0001',securityHoldConsent:true,laterChargeConsent:!security.isCardHoldSecurityPolicy(activeSecurityPolicy),pickupTime:'10:00',returnTime:'18:00'};
 (async()=>{
  assert.match(CURRENT_PRIVACY_NOTICE.sections.find(s=>s.h==='5. Retention').p,/delete the copies after 90 days/i);
  assert.match(CURRENT_PRIVACY_NOTICE.sections.find(s=>s.h==='5. Retention').p,/until it closes, then delete them after 90 days/i);
@@ -24,6 +33,12 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  assert(archivedPrivacyV2,'The prior independent privacy notice version remains addressable');
  assert.equal(require('node:crypto').createHash('sha256').update(JSON.stringify(archivedPrivacyV2)).digest('hex'),'9e06e25751f1dbb8387edee403d824b965cf645b0a7e71890ffc0d45c3f2b9d4','Privacy v2 remains an immutable exact snapshot');
  assert.equal(archivedPrivacyV2.sections.find(s=>s.h==='5. Retention').p,'We keep verification documents while any linked rental is active. After the last linked rental is returned or cancelled, we normally delete the copies after 90 days. If a related damage or insurance case is open, we keep them until it closes, then delete them after 90 days. A documented legal hold, a separate retention hold, or dates that need checking can pause deletion. Other booking records are kept only as long as needed for legal, accounting and operational purposes.','Privacy v2 preserves the exact HEAD-era retention wording');
+ const archivedPrivacy20261208=LEGAL_ARCHIVE['2026-12-08']?.privacy;
+ assert(archivedPrivacy20261208,'The notice accepted before the contact update remains addressable');
+ assert.equal(require('node:crypto').createHash('sha256').update(JSON.stringify(archivedPrivacy20261208)).digest('hex'),'13e3efb57b802fe8728e90c39924c3531b0f4db662231f88b3e8eaadb43c1f4b','Prior current privacy notice remains an immutable exact snapshot');
+ assert.match(JSON.stringify(archivedPrivacy20261208),/dbcinemarentals@gmail\.com/,'The prior accepted notice preserves its original contact details');
+ assert.equal(CURRENT_PRIVACY_NOTICE_VERSION,'2026-12-13');
+ assert.deepEqual(CURRENT_PRIVACY_NOTICE.sections,archivedPrivacy20261208.sections.map(section=>({...section,p:section.p.replace(/dbcinemarentals@gmail\.com/gi,'info@dbcinemarentals.com')})),'The new notice changes only the retired public email and preserves all other accepted wording');
  const privacyRoute=fs.readFileSync('src/app/legal/[slug]/page.tsx','utf8');
  assert.match(privacyRoute,/LEGAL_ARCHIVE\[version\]\?\.\[slug\]/,'The legal route resolves archived privacy versions through the archive map');
  assert.match(privacyRoute,/isPrivacyPage \? `Privacy notice /,'Archived privacy pages identify their own privacy notice version');
@@ -37,14 +52,14 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  assert.doesNotMatch(LEGAL_ARCHIVE['2026-10-v16'].privacy.sections.find(s=>s.h==='5. Retention').p,/90 days/,'A current privacy notice must not rewrite archived agreements');
  const count=()=>tables.get('bookings')?.length??0;
  assert.throws(()=>contract.assertCurrentAgreement(undefined,'pickup'),/sign/);
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,documents:args.agreementDocs.slice(1)},'pickup'),/current rental/);
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,documents:args.agreementDocs.map(d=>({...d,version:'stale'}))},'pickup'),/current rental/);
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,documents:[...args.agreementDocs,args.agreementDocs[0]]},'pickup'),/current rental/);
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,documents:args.agreementDocs},'delivery'),/current rental/);
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs.slice(1)},'pickup'),/current rental/);
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs.map(d=>({...d,version:'stale'}))},'pickup'),/current rental/);
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:[...args.agreementDocs,args.agreementDocs[0]]},'pickup'),/current rental/);
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs},'delivery'),/current rental/);
  const deliveryDocs=[...args.agreementDocs,{kind:'delivery-disclaimer',version:contract.DELIVERY_TERMS_VERSION}];
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,documents:deliveryDocs},'delivery'),/accept the delivery arrangements/i,
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:deliveryDocs},'delivery'),/accept the delivery arrangements/i,
   'The versioned delivery document alone cannot stand in for the delivery assent checkbox');
- assert.doesNotThrow(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,deliveryAccepted:true,documents:deliveryDocs},'delivery'));
+ assert.doesNotThrow(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:!security.isCardHoldSecurityPolicy(activeSecurityPolicy),securityPolicyVersion:activeSecurityPolicy,deliveryAccepted:true,documents:deliveryDocs},'delivery'));
  await assert.rejects(bookings.createPending.handler(ctx,{...args,agreementRequestId:undefined}),/acceptance attempt/);assert.equal(count(),0);
  const created=await bookings.createPending.handler(ctx,args),b=await db.get(created.bookingId);
  const saved=b.agreementSnapshot,signed=b.agreementSignedAt;
@@ -61,10 +76,10 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  }
  assert.equal(count(),1);const snapshot=JSON.parse(saved);
  assert.equal(snapshot.particulars.billingAddress,args.billingAddress,'The signed booking retains the complete billing address');
- assert.equal(snapshot.version,LEGAL_VERSION);assert.equal(LEGAL_VERSION,'2026-10-v13');
+ assert.equal(snapshot.version,activeRentalAgreementVersion);assert.equal(LEGAL_VERSION,'2026-10-v13');
  const current=load('shared/legalDocuments.ts').LEGAL_DOCS['deposit-agreement'];assert.match(JSON.stringify(current),/no card hold/i);assert.match(JSON.stringify(current),/10%/);assert.match(JSON.stringify(current),/£250/);assert.match(JSON.stringify(current),/seven days/);assert.match(JSON.stringify(current),/authentication/i);assert.match(JSON.stringify(load('shared/legalDocuments.ts').LEGAL_ARCHIVE['2026-10-v12']['deposit-agreement']),/automatically request.*agreed pickup/);
- const v9=load('shared/legal-history/2026-10-v9.ts').default;const legal=load('shared/legalDocuments.ts');assert.equal(legal.RENTAL_DRAFT_RELEASE_READY,true);const identity=legal.LEGAL_DOCS['rental-agreement'].sections.find(s=>s.h.startsWith('5.')).p;for(const rule of ['at least two different established sources','ID, selfie/liveness and address proof','Manual/legacy approvals do not qualify','cannot bypass acceptance'])assert(identity.includes(rule),'Required verification safeguards remain');assert(!/solicitor|review-ready|Draft notice|before launch/i.test(JSON.stringify(legal.LEGAL_DOCS)));assert.deepEqual(legal.LEGAL_ARCHIVE['2026-10-v10'],load('shared/legal-history/2026-10-v10.ts').default);assert.deepEqual(legal.LEGAL_ARCHIVE['2026-10-v9'],v9);assert.equal(snapshot.particulars.total,200);
- assert.equal(snapshot.particulars.securityHold,0);assert.equal(snapshot.particulars.timeZone,'Europe/London');
+ const v9=load('shared/legal-history/2026-10-v9.ts').default;const legal=load('shared/legalDocuments.ts');assert.equal(legal.RENTAL_DRAFT_RELEASE_READY,true);const identity=legal.LEGAL_DOCS['rental-agreement'].sections.find(s=>s.h.startsWith('5.')).p;for(const rule of ['at least two different established sources','ID, selfie/liveness and address proof','Manual/legacy approvals do not qualify','cannot bypass acceptance'])assert(identity.includes(rule),'Required verification safeguards remain');assert(!/solicitor|review-ready|Draft notice|before launch/i.test(JSON.stringify(legal.LEGAL_DOCS)));assert.deepEqual(legal.LEGAL_ARCHIVE['2026-10-v10'],load('shared/legal-history/2026-10-v10.ts').default);assert.deepEqual(legal.LEGAL_ARCHIVE['2026-10-v9'],v9);assert.equal(snapshot.particulars.total,checkoutTotal);
+ assert.equal(snapshot.particulars.securityHold,securityHold);assert.equal(snapshot.particulars.timeZone,'Europe/London');
  assert.equal(snapshot.particulars.pickupArea,'Trafalgar Square','Pre-verification rental particulars record the advertised collection area');
  assert.equal(snapshot.particulars.address,null,'The exact gated pickup address is not exposed in the signed pre-verification record');
  assert.equal(snapshot.particulars.deliveryTermsAccepted,false);
@@ -76,9 +91,16 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  assert.match(JSON.stringify(referral.text),/account credit can pay the remaining rental or delivery balance/i);
  assert.match(JSON.stringify(referralArchive['2026-11-v27'].referrals),/earned store credit/i,'Previously signed referral wording remains unchanged');
  const creditTerms=snapshot.documents.find(d=>d.kind==='credit-funding');
- assert.equal(creditTerms.version,'2026-11-credit-funding-v2');
+ assert.equal(creditTerms.version,'2026-12-credit-funding-v3');
  assert.deepEqual(creditTerms.text,LEGAL_ARCHIVE[creditTerms.version]['credit-funding']);
- assert.match(JSON.stringify(creditTerms.text),/replaces any statement/i,'Signed addendum expressly resolves the earlier no-stacking term');
+ assert.match(JSON.stringify(creditTerms.text),/approved equipment additions and extensions/i,'Current credit terms cover eligible approved equipment additions and extensions');
+ assert.match(JSON.stringify(creditTerms.text),/reserved while payment is pending/i,'Credit is reserved during pending payment');
+ assert.match(JSON.stringify(creditTerms.text),/declined, expired or failed quote releases/i,'Unused credit returns when the quote does not settle');
+ assert.match(JSON.stringify(creditTerms.text),/replaces any inconsistent credit restriction/i,'Signed addendum expressly resolves earlier inconsistent credit restrictions');
+ assert.equal(LEGAL_ARCHIVE['2026-11-credit-funding-v2']['credit-funding'].sections[0].p,'For this booking, eligible earned and refund account credit can pay the remaining rental or delivery balance after the applicable price benefit. Credit cannot pay membership fees or separately payable rental security. First-month membership credit is limited to the remaining rental charge. Existing credit expiry dates and statutory rights still apply. This term replaces any statement in the other agreements for this booking that earned or promotional account credit cannot be used with a rental discount; all other terms remain unchanged.','Prior signed credit wording remains available and immutable');
+ const membershipTermsText=fs.readFileSync(require('node:path').join(__dirname,'../src/app/legal/membership/page.tsx'),'utf8');
+ assert.match(membershipTermsText,/approved equipment additions, extensions and separately quoted delivery/i,'Public membership terms describe the same later-credit scope');
+ assert.match(membershipTermsText,/remaining original rental charge/i,'First-month checkout credit remains limited to the original rental charge');
  const deliverySnapshot=JSON.parse(contract.snapshotAgreement({...args,fulfilment:'delivery',address:'123 Delivery fixture road, London',deliveryAccepted:true,agreementDocs:deliveryDocs},Date.now(),200,0));
  assert.equal(deliverySnapshot.particulars.deliveryTermsAccepted,true);
  assert.equal(deliverySnapshot.particulars.pickupArea,null);
@@ -114,7 +136,7 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  assert.equal(count(),1,'rejecting a changed bound attempt cannot create another booking');
  assert.equal(alteredAddress.staleCheckout,true,'A tampered billing postcode invalidates the accepted booking fingerprint');
  assert.equal(JSON.parse(b.agreementSnapshot).particulars.billingAddress,args.billingAddress,'A tampered replay cannot change the signed address');
- await db.patch(b._id,{status:'confirmed',paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:Date.now()+90*86400000});
+ await db.patch(b._id,{status:'confirmed',paidConfirmedAt:Date.now(),savedCardStatus:'saved',laterChargeConsentAt:b.agreementSignedAt,verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:Date.now()+90*86400000});
  await assert.rejects(bookings.createPending.handler(ctx,args),/completed or closed/);assert.equal(count(),1);
  const release=()=>bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:b._id,status:'active'});
  assert.doesNotThrow(()=>contract.assertAgreementBeforeRelease(b),'A previously signed agreement remains valid without a new policy review');
@@ -125,11 +147,11 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  await db.patch(b._id,{agreementSnapshot:JSON.stringify(replacementAgreement),lineItems:originalLines.map((line,index)=>index?line:{...line,qty:line.qty+1,physicalAllocation:allocation})});
  await assert.rejects(release(),/substitution agreement/i,'Handover cannot release more substituted kits than the renter signed for');assert.equal(b.status,'confirmed');
  await db.patch(b._id,{agreementSnapshot:saved,lineItems:originalLines});
- await db.patch(b._id,{agreementSignedAt:undefined});await assert.rejects(release(),/Retained agreement/);
- await db.patch(b._id,{agreementSignedAt:signed,agreementSnapshot:undefined});await assert.rejects(release(),/accepted agreement copy/);
- await db.patch(b._id,{agreementSnapshot:saved,depositHoldAmount:100,depositHoldStatus:'declined'});await assert.rejects(release(),/card hold/);
- await db.patch(b._id,{depositHoldStatus:'held',depositHoldExpiresAt:Date.now()-1});await assert.rejects(release(),/card hold/);
- await db.patch(b._id,{depositHoldExpiresAt:Date.now()+600000,idVerificationSource:'manual'});await assert.rejects(release(),/Didit verification must be approved/);
+ await db.patch(b._id,{agreementSignedAt:undefined});await assert.rejects(release(),/saved-card consent is missing or inconsistent/i,'Handover is blocked when the saved-card permission no longer matches the signature');
+ await db.patch(b._id,{agreementSignedAt:signed,agreementSnapshot:undefined});await assert.rejects(release(),/saved-card consent is missing or inconsistent/i,'Handover is blocked when the signed agreement copy is missing');
+ await db.patch(b._id,{agreementSnapshot:saved,depositHoldAmount:100,depositHoldStatus:'declined'});await assert.rejects(release(),/card hold must be active/i,'A declined card hold cannot permit handover');
+ await db.patch(b._id,{depositHoldStatus:'held',depositHoldExpiresAt:Date.now()-1});await assert.rejects(release(),/card hold must be active/i,'An expired card hold cannot permit handover');
+ await db.patch(b._id,{depositHoldAmount:0,depositHoldExpiresAt:Date.now()+600000,idVerificationSource:'manual'});await assert.rejects(release(),/Didit verification must be approved/);
  await db.patch(b._id,{idVerifyStatus:'requires_input'});await assert.rejects(release(),/verification must/);
  await db.patch(b._id,{idVerifyStatus:'verified',idVerificationSource:'didit'});
  await assert.rejects(release(),/Select the items handed over/,'A paid, verified rental with retained signed terms reaches the existing item-selection step');
@@ -181,7 +203,7 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  // Render the actual invoice component and inspect its decoded PDF text separately.
  const renderer=await import('@react-pdf/renderer');
  const jsx=ts.transpileModule(fs.readFileSync('src/lib/invoice/InvoiceDocument.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
- const m={exports:{}};new Function('require','module','exports',jsx)(n=>n==='@react-pdf/renderer'?renderer:n==='../site'?load('src/lib/site.ts'):n.endsWith('shared/rentalSecurity')?load('shared/rentalSecurity.ts'):n.endsWith('shared/pickupLocation')?load('shared/pickupLocation.ts'):require(n),m,m.exports);
+ const m={exports:{}};new Function('require','module','exports',jsx)(n=>n==='@react-pdf/renderer'?renderer:n==='../site'?load('src/lib/site.ts'):n.includes('/shared/')?load(n.slice(n.indexOf('shared/'))+'.ts'):n.endsWith('convex/lib/pickupLocation')?load('convex/lib/pickupLocation.ts'):require(n),m,m.exports);
  const pdf=await renderer.renderToBuffer(require('react').createElement(m.exports.InvoiceDocument,{data:invoice}));
  fs.writeFileSync('/tmp/dbc-agreement-fixture.pdf',pdf);assert.ok(pdf.length>1000);
  console.log('PASS rental agreements: missing/stale/duplicate/delivery assent, atomic attempt reuse and changed-particular rejection, immutable snapshots/history, release review/verification/hold/manual guards, private durable download, PDF rendering and email copy despite PDF failure.');

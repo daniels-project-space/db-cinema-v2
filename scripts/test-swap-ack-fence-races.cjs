@@ -20,6 +20,11 @@ function scenario(kind){
   assert.equal(receipt.deliveryState,'acknowledged');assert.equal(booking.rmv2SyncStatus,'delivered');
   if(kind==='clear'||kind==='remove-first'){
    assert.equal(booking.activeItemSwapId,undefined);assert.equal(messages.length,beforeMessages+1);assert.equal(emails.length,beforeEmails+1);
+   const meta=messages.at(-1).meta;
+   assert.equal(meta.kind,'rental_item_swap_confirmed');
+   assert.equal(meta.swapId,swap._id);
+   assert.equal(meta.confirmationSentAt,receipt.confirmationSentAt);
+   assert.equal(meta.kitFingerprint,load('convex/lib/rentalEmailQueue.ts').rentalItemDateFingerprint(booking));
    if(kind==='remove-first'){
     assert.match(messages.at(-1).text,/1 × Camera → removed/);
     assert.match(messages.at(-1).text,/2 × Prime lens → 2 × Zoom lens/);

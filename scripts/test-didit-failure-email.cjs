@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
-const notify=h.load('convex/notify.ts'),{DIDIT_ID_PHOTO_MISSING,DIDIT_ADDRESS_UNSUPPORTED,DIDIT_ADDRESS_DATE_UNREADABLE,DIDIT_RETRY_UNAVAILABLE,diditFailureReason}=h.load('shared/diditFailureReason.ts');
+const notify=h.load('convex/notify.ts'),{DIDIT_ID_PHOTO_MISSING,DIDIT_ADDRESS_UNSUPPORTED,DIDIT_ADDRESS_DATE_UNREADABLE,DIDIT_RETRY_UNAVAILABLE,diditAddressMismatchNotes,diditFailureReason}=h.load('shared/diditFailureReason.ts');
 (async()=>{
  const b={status:'pending_verification',checkoutPaidAt:100,idVerifyStatus:'rejected',guestEmail:'test@example.invalid',verificationNote:DIDIT_ID_PHOTO_MISSING};
  const ctx={runQuery:async()=>b};
@@ -9,6 +9,15 @@ const notify=h.load('convex/notify.ts'),{DIDIT_ID_PHOTO_MISSING,DIDIT_ADDRESS_UN
  assert.equal(diditFailureReason(decision('INVALID_DOCUMENT_TYPE')),DIDIT_ADDRESS_UNSUPPORTED,'an old informational ID warning must not obscure the failed address check');
  assert.equal(diditFailureReason(decision('UNABLE_TO_VALIDATE_DOCUMENT_AGE')),DIDIT_ADDRESS_DATE_UNREADABLE);
  assert.equal(diditFailureReason({...decision('INVALID_DOCUMENT_TYPE'),id_verifications:[{status:'Declined',warnings:[{risk:'SUSPECTED_DOCUMENT_MANIPULATION',log_type:'error'}]}]}),DIDIT_RETRY_UNAVAILABLE,'a fraud signal must never suggest retrying');
+ const traceOnlyRestriction=diditFailureReason({...decision('INVALID_DOCUMENT_TYPE'),decision_trace:{
+  decided_by:'automatic',status_warnings:[{risk:'SUSPECTED_DOCUMENT_MANIPULATION',log_type:'error'}],
+ }});
+ assert.equal(traceOnlyRestriction,DIDIT_RETRY_UNAVAILABLE,'a trace-only restriction takes precedence over retryable document guidance');
+ b.verificationNote=traceOnlyRestriction;
+ const restrictedEmail=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'rejected',prepareOnly:true});
+ assert.match(restrictedEmail.text,/Message the team:/);
+ assert.doesNotMatch(restrictedEmail.text,/SUSPECTED_DOCUMENT_MANIPULATION|upload a clear/i);
+ assert.equal(restrictedEmail.text.includes('/account/verification/fixture-booking'),false);
  assert.equal(diditFailureReason({...decision('INVALID_DOCUMENT_TYPE'),decision_trace:{decided_by:'manual'}}),DIDIT_RETRY_UNAVAILABLE,'a manual decision must not suggest retrying');
  assert.equal(diditFailureReason({...decision('INVALID_DOCUMENT_TYPE'),decision_trace:undefined}),DIDIT_RETRY_UNAVAILABLE,'unknown decision authority must not suggest retrying');
  b.verificationNote=DIDIT_ADDRESS_DATE_UNREADABLE;
@@ -22,14 +31,62 @@ const notify=h.load('convex/notify.ts'),{DIDIT_ID_PHOTO_MISSING,DIDIT_ADDRESS_UN
  b.verificationNote='PRIVATE_PROVIDER_CODE';
  const safe=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'rejected',prepareOnly:true});
  assert(!safe.html.includes('PRIVATE_PROVIDER_CODE'),'unreviewed provider details are never included in renter email');
+ for(const note of [DIDIT_RETRY_UNAVAILABLE,'PRIVATE_PROVIDER_CODE',undefined]){
+  b.verificationNote=note;
+  const blocked=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'rejected',prepareOnly:true});
+  assert.match(blocked.html,/Message the team/);
+  assert.match(blocked.html,/\/account\?rental=fixture-booking#chat/);
+  assert.match(blocked.text,/Message the team: https?:\/\/[^/]+\/account\?rental=fixture-booking#chat/);
+  assert.doesNotMatch(blocked.html,/unedited image|retry the requested steps|\/account\/verification\/fixture-booking|PRIVATE_PROVIDER_CODE/);
+ }
+ b.verificationNote=DIDIT_RETRY_UNAVAILABLE;
+ b.verificationChecks={identity:'approved',selfie:'approved',address:'rejected'};
+ const manualAddressDecline=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'rejected',prepareOnly:true});
+ assert.match(manualAddressDecline.text,/Didit did not approve your proof of address/i,'A manual document decline identifies the affected check without asking for another upload');
+ assert.match(manualAddressDecline.text,/Message the team: https?:\/\/[^/]+\/account\?rental=fixture-booking#chat/);
+ assert.doesNotMatch(manualAddressDecline.text,/upload|retry the requested steps/i);
  b.idVerifyStatus='requires_input';b.verificationChecks={identity:'approved',selfie:'approved',address:'requires_input'};
  const input=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true});
  assert.match(input.html,/proof of address/i);assert.match(input.html,/full name and current address/i);
  assert.match(input.html,/\/account\/verification\/fixture-booking/);assert.match(input.html,/Update documents/i);
+ b.diditProviderPendingRevision=5;
+ const awaitingDecision=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true});
+ assert.equal(awaitingDecision,null,'An upload request is withheld until the newer Didit result is checked');
+ delete b.diditProviderPendingRevision;
+ b.verificationRetryPending=true;
+ assert.equal(await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true}),null,'Direct email preparation also withholds upload instructions while the retry is unconfirmed');
+ assert.equal(await notify.paidVerificationEmail.handler(ctx,{bookingId:'fixture-booking',prepareOnly:true,reminder:true}),null,'The unconfirmed retry also withholds reminder instructions');
+ delete b.verificationRetryPending;
+ b.verificationNote=diditAddressMismatchNotes.requires_input;
+ const mismatchRetry=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true});
+ assert.match(mismatchRetry.html,/address on your document did not match/i,'the email explains the actual actionable address mismatch');
+ for (const [providerStatus, reason] of [['Expired', /link expired/i], ['Abandoned', /was not completed/i]]) {
+   b.verificationNote=h.load('shared/diditFailureReason.ts').diditSessionRestartNote(providerStatus);
+   const restart=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true});
+   assert.equal(restart.subject,'Restart your verification');
+   assert.match(restart.html,reason);
+   assert.match(restart.html,/Restart verification/);
+   assert.doesNotMatch(restart.html,/Update documents|unedited image/i);
+ }
+ b.verificationNote='Provider diagnostic: ID AB123456, DOB 01/01/1990';
+ const privateRetry=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true});
+ assert.doesNotMatch(privateRetry.html,/AB123456|01\/01\/1990/,'unknown diagnostics remain private in resubmission email');
+ const pickupTimes=[{start:Date.now()-3*86400000,pickupTime:'10:00'}];
+ const closedBooking={...b,status:'confirmed',idVerifyStatus:'requires_input',lineItems:pickupTimes};
+ const closedRetry=await notify.verificationEmail.handler({runQuery:async()=>closedBooking},{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true});
+ assert.equal(closedRetry,null,'An expired confirmed rental cannot email a new upload instruction');
+ const reopenedRetry=await notify.verificationEmail.handler({runQuery:async()=>({...closedBooking,verificationLateOverrideAt:Date.now()-1000})},{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true});
+ assert.match(reopenedRetry.html,/Update documents/i,'The explicitly reopened verification window still sends the request');
  b.idVerifyStatus='processing';b.verificationChecks={identity:'approved',selfie:'approved',address:'review'};
  const flagged=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'processing',prepareOnly:true});
- assert.match(flagged.html,/flagged proof of address/i);assert.match(flagged.html,/see its reason and next step/i);
- assert.match(flagged.html,/\/account\/verification\/fixture-booking/);assert.match(flagged.html,/unedited image/i);
+ assert.match(flagged.html,/flagged proof of address/i);assert.match(flagged.html,/no action/i);
+ assert.match(flagged.html,/\/account\/verification\/fixture-booking/);assert.doesNotMatch(flagged.html,/unedited image|upload a new/i);
+ b.verificationChecks={identity:'approved',selfie:'approved',address:'requires_input'};
+ const flaggedInput=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'processing',prepareOnly:true});
+ assert.match(flaggedInput.html,/proof of address/i);assert.match(flaggedInput.html,/unedited image/i);
+ b.verificationChecks={identity:'approved',selfie:'approved',address:'processing'};
+ const cleared=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'processing',prepareOnly:true});
+ assert.equal(cleared,null,'A processing notice is suppressed after the last flagged check clears');
  b.idVerifyStatus='manual_review';b.diditProviderStatus='Approved';b.verificationChecks={identity:'approved',selfie:'approved',address:'waiting'};
  const reconciliation=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'manual_review',prepareOnly:true});
  assert.match(reconciliation.html,/Didit returned an approval/i);assert.match(reconciliation.html,/rental stays pending while we reconcile/i);

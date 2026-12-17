@@ -1,6 +1,7 @@
 import { peak } from "../availability";
 import { bookingStockLines, rentalWindow, STOCK_DAY } from "../../shared/rentalWindow";
 import type { InspectionItem } from "../../shared/returnInspection";
+import { projectItemHandover } from "./projectItemHandover";
 
 export function assertKnownReturnListingsCovered(booking: any, rows: any[]) {
   if (booking.returnDecision?.inspection || booking.status === "returned") return;
@@ -64,8 +65,26 @@ export async function returnInspectionSchedule(ctx: any, booking: any, reservati
   if (booking.returnDecision?.inspection) return booking.returnDecision.inspection.map(({ key, title, sku, inventoryUnitId }: any) => ({ key, title, ...(sku ? { sku } : {}), ...(inventoryUnitId ? { inventoryUnitId } : {}) }));
   const reservations = (reservationRows ?? await ctx.db.query("reservations").withIndex("by_booking", (q: any) => q.eq("bookingId", booking._id)).collect()).filter((r: any) => ["confirmed", "active", "returned"].includes(r.status));
   assertKnownReturnListingsCovered(booking, reservations);
+  const handover = await projectItemHandover(ctx, booking, true);
+  let inspectionRows = reservations;
+  if (handover?.some((item, index) => item.handedOver !== booking.lineItems[index].qty)) {
+    const custody = new Map(handover.map((item, index) => [item.lineInstanceId, {
+      handedOver: item.handedOver, booked: booking.lineItems[index].qty, listingId: booking.lineItems[index].listingId,
+    }]));
+    const seen = new Set<string>();
+    const allocationError = "Recorded pickup custody does not match the reserved inventory. Review the handover and reservations before completing inspection.";
+    inspectionRows = reservations.flatMap((row: any) => {
+      const line = custody.get(row.lineInstanceId);
+      if (!line || row.listingId !== line.listingId || !Number.isSafeInteger(row.qty) || row.qty < line.booked || row.qty % line.booked !== 0)
+        throw Error(allocationError);
+      seen.add(row.lineInstanceId);
+      const qty = row.qty / line.booked * line.handedOver;
+      return qty > 0 ? [{ ...row, qty }] : [];
+    });
+    if (!inspectionRows.length || seen.size !== custody.size) throw Error(allocationError);
+  }
   const groups = new Map<string, any[]>();
-  for (const row of reservations) groups.set(String(row.inventoryUnitId), [...(groups.get(String(row.inventoryUnitId)) ?? []), row]);
+  for (const row of inspectionRows) groups.set(String(row.inventoryUnitId), [...(groups.get(String(row.inventoryUnitId)) ?? []), row]);
   const items: { key: string; title: string; sku?: string; inventoryUnitId?: any }[] = [];
   for (const [id, rows] of groups) {
     const unit = await ctx.db.get(rows[0].inventoryUnitId);

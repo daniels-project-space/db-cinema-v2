@@ -4,6 +4,13 @@ const chat=load('convex/chat.ts');
 const scheduled=[];
 const ctx={db,scheduler:{runAfter:async(...args)=>{scheduled.push(args);return put('_scheduled_functions',{state:{kind:'failed'}})._id;}}};
 const now=Date.now();
+async function recoverAlerts() {
+  const start = scheduled.length;
+  await chat.recoverGafferAlerts.handler(ctx, {});
+  for (const [, fn, args] of scheduled.slice(start)) {
+    if (fn === "chat.recoverGafferAlertJob") await chat.recoverGafferAlertJob.handler(ctx, args);
+  }
+}
 const notifications=()=>tables.get('admin_notifications')??[];
 
 async function fixture(reason,recover){
@@ -18,7 +25,7 @@ async function fixture(reason,recover){
  if(reason==='reassigned'){const other=put('accounts',{email:`other-${recover}@example.invalid`});await db.patch(booking._id,{accountId:other._id,guestEmail:other.email});}
  if(reason==='missing-renter')await db.delete(renter._id);
  const before=notifications().length;
- if(recover)await chat.recoverGafferAlerts.handler(ctx,{});else await chat.delayedGafferInquiry.handler(ctx,{id:job._id});
+ if(recover)await recoverAlerts();else await chat.delayedGafferInquiry.handler(ctx,{id:job._id});
  return {job,created:notifications().slice(before)};
 }
 

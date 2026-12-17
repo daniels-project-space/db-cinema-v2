@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const ts = require("typescript");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
+const { load } = require("./lib/rentalTestHarness.cjs");
 
 const source = fs.readFileSync("src/components/cart/EmailedCart.tsx", "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: {
@@ -15,13 +16,21 @@ const fixtures = [
 ];
 const mocks = {
   "./CheckoutStatus": { useCheckoutStatus: () => ({ enabled: true }), CheckoutPauseNotice: () => null },
-  "convex/react": { useQuery: () => ({ items: fixtures, itemCount: fixtures.length, needsDates: false, expiresAt: Date.parse("2030-11-25T00:00:00Z"), available: true }) },
+  "@/lib/useOptionalConvexQuery": { useOptionalConvexQuery: () => ({
+    failed: false,
+    data: { items: fixtures, itemCount: fixtures.length, needsDates: false, expiresAt: Date.parse("2030-11-25T00:00:00Z"), available: true },
+  }) },
+  "../../../shared/newRentalDates": load("shared/newRentalDates.ts"),
+  "../../../shared/cartReplacementSet": load("shared/cartReplacementSet.ts"),
+  "@/lib/withActionDeadline": load("src/lib/withActionDeadline.ts"),
+  "@/lib/useChatReadTimeout": { useChatReadTimeout: () => false },
   "next/navigation": { useRouter: () => ({ push() {} }) },
   "@cvx/_generated/api": { api: { checkoutCartData: { get: "get" } } },
   "@/components/SiteHeader": { SiteHeader: () => null },
   "@/components/SmartImage": { SmartImage: () => null },
-  "./CartProvider": { useCart: () => ({ async replaceAsync() {}, setMembership() {}, setPromo() {} }) },
+  "./CartProvider": { useCart: () => ({ items: [], async replaceAsync() {} }) },
   "@/lib/pricing": { formatGbp: value => `£${value}` },
+  "@/lib/rentalPresentation": load("src/lib/rentalPresentation.ts"),
 };
 const mod = { exports: {} };
 new Function("require", "module", "exports", compiled)(name => mocks[name] ?? require(name), mod, mod.exports);
@@ -30,4 +39,4 @@ assert.match(html, /20 Nov 2030/);
 assert.match(html, /20 Nov 2030 – 21 Nov 2030/);
 assert(!html.includes("10:00") && !html.includes("18:00"), "exact pickup/return times are collected later at checkout");
 assert(!html.includes("undefined"));
-process.stdout.write("PASS emailed basket renders each item's own dates and times.\n");
+process.stdout.write("PASS emailed basket renders each item’s dates and leaves exact timing to checkout.\n");

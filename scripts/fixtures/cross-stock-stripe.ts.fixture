@@ -3,6 +3,7 @@ import RealStripe from "stripe";
 export default class SyntheticStripe {
   checkout: any;
   paymentIntents: any;
+  paymentMethodConfigurations: any;
   refunds: any;
   constructor(key: string) {
     if (key !== "sk_test_synthetic_fixture") return new RealStripe(key) as any;
@@ -13,8 +14,9 @@ export default class SyntheticStripe {
       if (!response.ok) throw Error("Synthetic payment provider rejected request.");
       return response.json();
     };
-    this.checkout = { sessions: { create: (body: any, options: any) => request("/session", { body, options }), retrieve: (id: string) => request(`/session/${id}`) } };
+    this.checkout = { sessions: { create: (body: any, options: any) => request("/session", { body, options }), retrieve: (id: string) => request(`/session/${id}`), expire: (id: string) => request(`/expire/${id}`, {}), list: (filters: any) => request("/sessions", filters) } };
     this.paymentIntents = { retrieve: (id: string) => request(`/payment/${id}`) };
+    this.paymentMethodConfigurations = { retrieve: (id: string) => request(`/payment-method-configuration/${id}`) };
     this.refunds = {
       list: (args: any) => ({ async *[Symbol.asyncIterator]() { for (const refund of await request(`/refunds/${args.payment_intent}`)) yield refund; } }),
       create: (body: any, options: any) => request("/refund", { body, options }),

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { Calendar } from "@/components/booking/Calendar";
+import { londonCalendarMonth } from "@/lib/dates";
 import { IconCheck, IconX, IconArrowRight } from "@/components/icons";
 import { clientRate } from "@/lib/collective";
 
@@ -137,7 +138,10 @@ function CrewVideo({ role }: { role: string }) {
     video.addEventListener("canplay", sync);
     return () => { observer.disconnect(); document.removeEventListener("visibilitychange", sync); motion.removeEventListener("change", sync); video.removeEventListener("canplay", sync); video.pause(); };
   }, []);
-  return <video ref={ref} className="crew-video" src={`/crew/${role}.mp4`} poster={`/crew/${role}.jpg`} muted loop playsInline preload="metadata" aria-hidden />;
+  return <video ref={ref} className="crew-video" poster={`/crew/${role}.jpg`} muted loop playsInline disablePictureInPicture preload="none" aria-hidden>
+    <source src={`/crew/${role}.webm`} type="video/webm" />
+    <source src={`/crew/${role}.mp4`} type="video/mp4" />
+  </video>;
 }
 
 function RoleTile({ g, index, onOpen }: { g: Group; index: number; onOpen: () => void }) {
@@ -280,7 +284,7 @@ function RequestModal({ op, onClose }: { op: any; onClose: () => void }) {
   const cats = useQuery(api.catalog.categories) ?? [];
   const neon = NEON[op.neon] || "var(--color-accent-400)";
 
-  const [month, setMonth] = useState(() => new Date());
+  const [month, setMonth] = useState(londonCalendarMonth);
   const [start, setStart] = useState<string | null>(null);
   const [end, setEnd] = useState<string | null>(null);
   const [callTime, setCallTime] = useState("");

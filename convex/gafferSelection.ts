@@ -4,6 +4,7 @@ import { ConvexError, v } from "convex/values";
 import { accountForToken, ownedBooking, rentalThread } from "./lib/rentalChat";
 import { calculateRentalPrice } from "./lib/rentalPrice";
 import { bump } from "./rateLimit";
+import { gafferSelectionQuantityLimit, MAX_GAFFER_SELECTION_QUANTITY } from "../shared/gafferSelectionQuantity";
 
 async function scope(ctx: any, token: string, bookingId?: any) {
   const account = await accountForToken(ctx, token, true);
@@ -26,7 +27,7 @@ export const select = mutation({
   args: { token: v.string(), bookingId: v.optional(v.id("bookings")), messageId: v.id("messages"), listingId: v.id("listings"), qty: v.number(), expectedRevision: v.number(), replaceDates: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const { account, thread } = await scope(ctx, args.token, args.bookingId);
-    if (!Number.isSafeInteger(args.qty) || args.qty < 0 || args.qty > 10) throw Error("Choose between zero and ten items.");
+    if (!Number.isSafeInteger(args.qty) || args.qty < 0 || args.qty > MAX_GAFFER_SELECTION_QUANTITY) throw Error("Choose between zero and ten items.");
     const selection = thread.gafferSelection ?? { revision: 0, lines: [] };
     if (selection.revision !== args.expectedRevision) throw new ConvexError({ code: "KIT_CHANGED", message: "Your selection changed. Refresh and try again." });
     const existing = selection.lines.find((line: any) => String(line.listingId) === String(args.listingId));
@@ -41,6 +42,10 @@ export const select = mutation({
     const item = candidates.length === 1 ? candidates[0] : null;
     if (!item || !Number.isSafeInteger(item.start) || !Number.isSafeInteger(item.end) || item.end < item.start || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.pickupTime ?? "") || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.returnTime ?? "")) throw new ConvexError({ code: "KIT_DATES_REQUIRED", message: "Choose dates and times before selecting this item." });
     if (existing && String(existing.messageId) !== String(args.messageId) && (!args.replaceDates || args.qty !== existing.qty || args.qty === 0)) throw Error("Confirm the date change for this item first.");
+    const reducesSameSelection = existing && String(existing.messageId) === String(args.messageId) && args.qty < existing.qty;
+    if (!reducesSameSelection && args.qty > gafferSelectionQuantityLimit(item)) {
+      throw new ConvexError({ code: "KIT_SUGGESTION_LIMIT", message: "This suggestion does not show enough stock for that quantity." });
+    }
     const lines = selection.lines.filter((line: any) => String(line.listingId) !== String(args.listingId));
     if (args.qty) lines.push({ listingId: args.listingId, messageId: args.messageId, qty: args.qty, start: item.start, end: item.end, pickupTime: item.pickupTime, returnTime: item.returnTime });
     if (lines.length > 12) throw new ConvexError({ code: "KIT_LISTING_LIMIT", message: "Choose at most twelve listings." });

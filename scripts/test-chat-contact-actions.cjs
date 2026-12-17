@@ -5,6 +5,7 @@ const ts = require("typescript");
 const { load: loadProjectModule } = require("./lib/rentalTestHarness.cjs");
 const chatLinks = loadProjectModule("src/lib/chatLinks.ts");
 const supportActions = loadProjectModule("shared/gafferSupportActions.ts");
+const chatMessageDiagnostics = loadProjectModule("shared/chatMessageDiagnostics.ts");
 
 for (const [path, label] of [
   ["/gear", "Browse equipment"],
@@ -50,6 +51,8 @@ const formatterMod = { exports: {} };
 const loadFormatter = (name) => {
   if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: Symbol("Fragment") };
   if (name === "@/components/EmailLink") return { EmailLink: emailLink };
+  if (name === "@/lib/chatLinks") return chatLinks;
+  if (name === "../../../shared/chatMessageDiagnostics") return chatMessageDiagnostics;
   throw new Error(`Unexpected formatter import: ${name}`);
 };
 new Function("require", "module", "exports", formatterSource)(loadFormatter, formatterMod, formatterMod.exports);
@@ -234,9 +237,9 @@ assert.equal(hasChatContactAction("You can also email dbcinemarentals@gmail.com"
 assert.equal(hasChatContactAction("The retired inbox was bookings@dbcinemarentals.com"), false);
 assert.equal(hasChatContactAction("A normal rental answer with no contact handoff"), false);
 
-assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Email](mailto:someone-else@example.com)" })).length, 0,
+assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Email](mailto:someone-else@example.com)" })).some(anchor => anchor.props.href.startsWith("mailto:")), false,
   "unapproved mailboxes never become clickable chat actions");
-assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Old inbox](mailto:bookings@dbcinemarentals.com)" })).length, 0,
+assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Old inbox](mailto:bookings@dbcinemarentals.com)" })).some(anchor => anchor.props.href.startsWith("mailto:")), false,
   "the retired bookings mailbox never becomes a clickable chat action");
 const external = anchors(ChatBubble({ role: "assistant", text: "[Continue verification](https://verify.didit.me/session/abc)" }))[0];
 assert.equal(external.props.href, "https://verify.didit.me/session/abc", "approved provider links remain available");
@@ -245,32 +248,67 @@ assert.equal(external.props.rel, "noopener noreferrer", "external provider actio
 const mapAction = anchors(ChatBubble({ role: "assistant", text: "https://www.google.com/maps/search/Trafalgar+Square" }))[0];
 assert.equal(mapAction.props.href, "https://www.google.com/maps/search/Trafalgar+Square");
 assert.equal(textOf(mapAction), "Open map", "Google Maps links are labelled as map actions instead of raw addresses");
-assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Admin](https://dbcinemarentals.com/admin) [API](https://dbcinemarentals.com/api/account)" })).length, 0,
+assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Admin](https://dbcinemarentals.com/admin) [API](https://dbcinemarentals.com/api/account)" })).every(anchor => anchor.props.href === "/contact"), true,
   "Gaffer never offers customer chat links to admin or API routes");
 for (const route of ["/%61dmin", "/admin%2Fsettings", "/%2561dmin", "/%61pi/account", "/account%2F..%2Fapi%2Faccount", "/%5cadmin", "/admin%3Fsection=customers", "/api%23fragment"]) {
   assert.equal(chatLinks.resolveRentalChatLink(route), null, `encoded restricted route ${route} is not offered to renters`);
-  assert.equal(anchors(ChatBubble({ role: "assistant", text: `[Restricted](https://dbcinemarentals.com${route})` })).length, 0, `Gaffer also rejects encoded restricted route ${route}`);
+  assert.equal(anchors(ChatBubble({ role: "assistant", text: `[Restricted](https://dbcinemarentals.com${route})` })).every(anchor => anchor.props.href === "/contact"), true, `Gaffer also rejects encoded restricted route ${route}`);
 }
 assert.equal(chatLinks.resolveRentalChatLink("/%61dmin", undefined, { allowAdminNavigation: true })?.href, "https://dbcinemarentals.com/%61dmin", "admins can still navigate to admin routes");
 assert.equal(chatLinks.resolveRentalChatLink("/%61pi/account", undefined, { allowAdminNavigation: true }), null, "API links are not offered even in admin navigation");
 for (const path of ["/admin", "/%61dmin", "/api/account"]) {
   assert.equal(chatLinks.resolveRentalChatLink(`https://dbcinemarentals.com.${path}`), null, "A trailing-dot first-party hostname cannot bypass customer route restrictions");
   assert.equal(chatLinks.resolveRentalChatLink(`https://www.dbcinemarentals.com.${path}`), null, "The www trailing-dot alias cannot bypass customer route restrictions");
-  assert.equal(anchors(ChatBubble({ role: "assistant", text: `[Restricted](https://dbcinemarentals.com.${path})` })).length, 0, "Gaffer also rejects restricted trailing-dot routes");
+  assert.equal(anchors(ChatBubble({ role: "assistant", text: `[Restricted](https://dbcinemarentals.com.${path})` })).every(anchor => anchor.props.href === "/contact"), true, "Gaffer also rejects restricted trailing-dot routes");
 }
 assert.equal(chatLinks.resolveRentalChatLink("https://dbcinemarentals.com./contact")?.openInNewTab, false, "A first-party alias remains an internal contact action");
 assert.equal(chatLinks.resolveRentalChatLink("https://dbcinemarentals.com./contact")?.href, "https://dbcinemarentals.com/contact", "The internal link uses the canonical host");
 assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Contact](https://dbcinemarentals.com/contact) [Contact again](https://www.dbcinemarentals.com./contact)" })).length, 1, "Trailing-dot contact aliases do not create duplicate actions");
 assert.ok(chatLinks.resolveRentalChatLink("/gear/caf%C3%A9"), "legitimate encoded first-party listing paths remain available");
-assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Form Seven](https://form7.net)" })).length, 0,
+assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Form Seven](https://form7.net)" })).every(anchor => anchor.props.href === "/contact"), true,
   "unapproved external destinations never become clickable chat links");
-assert.match(textOf(ChatBubble({ role: "assistant", text: "[Form Seven](https://form7.net)" })), /Form Seven · unavailable/,
-  "a rejected Markdown URL keeps its label while clearly showing it is unavailable");
-assert.match(textOf(ChatBubble({ role: "assistant", text: "https://form7.net/private/path" })), /Link unavailable/,
-  "a rejected bare URL does not leak a long raw target into the formatted conversation");
-assert.doesNotMatch(textOf(ChatBubble({ role: "assistant", text: "https://form7.net/private/path" })), /form7\.net/);
-assert.match(textOf(ChatBubble({ role: "assistant", text: "javascript:alert(1) //evil.example/path" })), /Link unavailable/,
-  "unsafe schemes and protocol-relative URLs are displayed as compact unavailable-link labels");
+assert.doesNotMatch(textOf(ChatBubble({ role: "assistant", text: "[Form Seven](https://form7.net)" })), /Form Seven|unavailable/,
+  "Gaffer omits an unsupported standalone action rather than presenting a broken control");
+assert.doesNotMatch(textOf(ChatBubble({ role: "assistant", text: "https://form7.net/private/path" })), /Link unavailable|form7\.net/,
+  "a rejected bare action does not leak a debug-like placeholder or raw target into Gaffer's message");
+assert.doesNotMatch(textOf(ChatBubble({ role: "assistant", text: "javascript:alert(1) //evil.example/path" })), /Link unavailable|javascript:|evil\.example/,
+  "unsafe schemes and protocol-relative URLs do not become debug-like Gaffer text");
+
+const renterUnavailable = formatterMod.exports.FormattedChatMessage({
+  text: "[Form Seven](https://form7.net)",
+  tone: "rental",
+  resolveLink: (raw, label) => chatLinks.resolveRentalChatLink(raw, label),
+});
+assert.doesNotMatch(textOf(renterUnavailable), /Form Seven|unavailable/,
+  "rental conversations omit unsupported standalone actions without exposing diagnostic placeholders");
+
+const routeDiagnostics = [
+  "Customer-provided path: Link unavailable",
+  "Customer-provided endpoint: Link unavailable",
+  "Admin route - unavailable",
+  "API route: Link unavailable",
+  "Other site · unavailable",
+  "Link unavailable",
+].join("\n");
+const renterRouteRecovery = formatterMod.exports.FormattedChatMessage({
+  text: routeDiagnostics,
+  tone: "rental",
+  resolveLink: (raw, label) => chatLinks.resolveRentalChatLink(raw, label),
+});
+assert.match(textOf(renterRouteRecovery), /I couldn’t open that link\. Tell me what you need here/,
+  "a diagnostics-only renter message gets a concise recovery instead of an empty bubble");
+assert.doesNotMatch(textOf(renterRouteRecovery), /Customer-provided|Admin route|API route|Other site|Link unavailable/,
+  "internal routing details stay out of renter chat copy");
+assert.equal(anchors(renterRouteRecovery).filter(anchor => anchor.props.href === "/contact").length, 1,
+  "the diagnostics recovery keeps one working contact action");
+const adminRouteDiagnostics = formatterMod.exports.FormattedChatMessage({
+  text: routeDiagnostics,
+  tone: "rental",
+  suppressInternalRouteDiagnostics: false,
+  resolveLink: (raw, label) => chatLinks.resolveRentalChatLink(raw, label),
+});
+assert.match(textOf(adminRouteDiagnostics), /Customer-provided path: Link unavailable/,
+  "the authorized admin renderer can retain the internal diagnostic for investigation");
 
 const formattedMessage = ChatBubble({ role: "assistant", text: "**Quick answer**\n\nA separate paragraph.\nSecond line.\n\n- FX3 body\n- 24–70mm lens\n\n1. Check dates\n2. Add your kit" });
 function nodesOfType(node, type, result = []) {
@@ -294,15 +332,17 @@ assert.match(textOf(priceMessage), /£1,240\.00.*£18\.50/, "Prices stay legible
 const rentalConversation = fs.readFileSync(path.join(root, "src/components/rentals/RentalConversation.tsx"), "utf8");
 assert.match(rentalConversation, /resolveRentalChatLink\(rawUrl, suppliedLabel, \{ allowAdminNavigation \}\)/,
   "rental chat links pass through the role-aware route allowlist");
-assert.match(rentalConversation, /return <FormattedChatMessage text=\{displayText\} resolveLink=\{resolveLink\} tone="rental" \/>/,
-  "Renter, admin-rental and general support chat all render through the shared formatter");
+assert.match(rentalConversation, /return <FormattedChatMessage text=\{displayText\} resolveLink=\{resolveLink\} tone="rental"(?: quoteSummary=\{quoteSummary\})? suppressInternalRouteDiagnostics=\{suppressInternalRouteDiagnostics\} suppressActionUrls=\{suppressActionUrls\} \/>/,
+  "Renter, admin-rental and general support chat all render through the shared formatter with scoped diagnostics and duplicate-action filtering");
+assert.match(rentalConversation, /suppressInternalRouteDiagnostics=\{!admin && m\.sender !== "renter"\}/,
+  "Only an authenticated admin conversation may display Gaffer routing diagnostics; renters never receive them");
 
 const gaffer = fs.readFileSync(path.join(root, "src/lib/gaffer.ts"), "utf8");
 assert.match(gaffer, /RESOLVE FIRST:[\s\S]*Do not use a contact link as a substitute for an answer or an available check/);
 assert.match(gaffer, /Only if the customer explicitly asks to email us, provide \[Email the team\]\(mailto:\$\{CONTACT_EMAIL\}\)/);
 assert.match(gaffer, /latestCustomerMessage:\s*lastUser/);
 assert.doesNotMatch(gaffer, /supportRequested/);
-assert.match(gaffer, /if \(!process\.env\.OPENROUTER_API_KEY\)[\s\S]*?The assistant isn't configured yet\.[\s\S]*?\[open the contact form\]\(\/contact\)/,
+assert.match(gaffer, /if \(!process\.env\.OPENROUTER_API_KEY[\s\S]*?The assistant isn't configured yet\.[\s\S]*?\[open the contact form\]\(\/contact\)/,
   "chat clients get an actionable contact form when Gaffer is not configured; email and voice callers retain their existing unavailable sentinel");
 const botBubble = fs.readFileSync(path.join(root, "src/components/BotBubble.tsx"), "utf8");
 assert.doesNotMatch(botBubble, /Keep chatting with Gaffer/, "the always-visible composer is not repeated as a duplicate button");

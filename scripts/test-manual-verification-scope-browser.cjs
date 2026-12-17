@@ -13,6 +13,13 @@ const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),
  await client.evaluate("window.renderRental('booking-d','admin-b');window.deferDecision=true");await wait(50);await client.evaluate(`(()=>{const field=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Evidence reviewed by the team');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);await wait(50);await client.evaluate('document.querySelector("button").click()');await wait(50);
  await client.evaluate("window.renderRental('booking-d','admin-b',false,'new-provider-event',3)");await wait(50);await client.evaluate('window.finishDecision({revision:2,superseded:false})');await wait(50);
  assert.match(await client.evaluate('document.querySelector("[role=status]").textContent'),/verification has since changed/i,'A delayed success cannot claim the saved decision is current after newer provider evidence');
+ await client.evaluate(`(()=>{const field=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Reviewed the current evidence');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+ await wait(50);
+ await client.evaluate("window.renderRental('booking-d','admin-b',false,'replacement-provider-event',4)");
+ await wait(50);
+ assert.equal(await client.evaluate('document.querySelector("textarea").value'),'','An unsubmitted reason cannot authorize an updated verification record');
+ assert.equal(await client.evaluate('document.querySelector("button").disabled'),true,'New evidence requires a fresh decision reason');
+ assert.equal(await client.evaluate('window.calls.length'),5,'Provider evidence changing never submits a decision');
  console.log('PASS manual verification scope: booking and admin-session changes clear drafts and uncertain retries without new decisions. Synthetic data only.');
  }finally{if(client)client.close();if(chrome.exitCode===null){const done=new Promise(resolve=>chrome.once('exit',resolve));chrome.kill();await done}server.close();await wait(100);await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100})}
 })().catch(error=>{console.error(error);process.exitCode=1});

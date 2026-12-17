@@ -45,3 +45,13 @@ export function groupRentalKitPhotos(items: RentalKitItem[]): RentalKitItem[] {
   }
   return [...photos.values()];
 }
+
+/** Use the same one-photo-per-listing grouping for the Active Rentals caption. */
+export function summarizeRentalKitPhotos(items: RentalKitItem[]) {
+  const photos = groupRentalKitPhotos(items);
+  return {
+    photos,
+    unitCount: photos.reduce((total, item) => total + (item.qty ?? 1), 0),
+    listingCount: photos.length,
+  };
+}

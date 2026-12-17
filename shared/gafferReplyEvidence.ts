@@ -1,4 +1,4 @@
-import { bookingVerificationExpired } from "./verificationProgress";
+import { bookingVerificationExpired, verificationNoticeBlocked, verificationWindowClosed } from "./verificationProgress";
 import { bookingVerificationProvenance, renterRentalActionReady } from "./renterRentalActionGate";
 import { gafferBookingLineItemHasOrderedDates, gafferBookingLineItemsHaveOrderedDates } from "./gafferBookingContext";
 import { cashDepositSettlementConfirmed } from "./depositRefundStatus";
@@ -9,6 +9,7 @@ export function gafferReplyEvidence(booking: any, pendingExtension?: any): strin
   const checks = booking.verificationChecks;
   return JSON.stringify({
     status: booking.status ?? null,
+    returnStatementIssuedAt: booking.status === "returned" ? booking.returnStatement?.issuedAt ?? null : null,
     payment: booking.paidConfirmedAt ?? null,
     settlement: [booking.securityPolicyVersion ?? null, booking.savedCardLimit ?? null,
       booking.depositAmount ?? null, booking.depositRefundAmount ?? null,
@@ -28,6 +29,7 @@ export function gafferReplyEvidence(booking: any, pendingExtension?: any): strin
     undated: booking.diditConfirmedUndatedApproval === true,
     lateStatus: booking.verificationLateBlockedProviderStatus ?? null,
     lateAt: booking.verificationLateBlockedAt ?? null,
+    verificationWindowClosed: verificationNoticeBlocked(booking) || verificationWindowClosed(booking),
     stock: booking.checkoutLocalStockStatus ?? null,
     lineItemsComplete: gafferBookingLineItemsHaveOrderedDates(booking.lineItems),
     items: Array.isArray(booking.lineItems) ? booking.lineItems.map((line: any) => gafferBookingLineItemHasOrderedDates(line) ? ({
@@ -46,7 +48,8 @@ export function gafferReplyEvidence(booking: any, pendingExtension?: any): strin
       pendingExtension.priceDelta ?? null, pendingExtension.requestedReturnTime ?? null,
       pendingExtension.approvedReturnTime ?? null, pendingExtension.quoteItems ?? null,
       pendingExtension.adminLateTerms ?? null, pendingExtension.adminLateAcceptedAt ?? null,
-      pendingExtension.expiresAt ?? null, pendingExtension.adminLateTerms ? Number.isSafeInteger(pendingExtension.expiresAt) && pendingExtension.expiresAt > Date.now() : null] : null,
+      pendingExtension.expiresAt ?? null, pendingExtension.adminLateTerms || pendingExtension.status === "awaiting_payment" ? Number.isSafeInteger(pendingExtension.expiresAt) && pendingExtension.expiresAt > Date.now() : null,
+      pendingExtension.paymentReviewRequired === true] : null,
     provenance: bookingVerificationProvenance(booking),
     expired: bookingVerificationExpired(booking),
     handoverReady: renterRentalActionReady(booking),

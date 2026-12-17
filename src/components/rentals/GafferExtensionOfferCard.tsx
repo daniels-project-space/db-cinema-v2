@@ -1,8 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SmartImage } from "@/components/SmartImage";
-import { ChatAperture } from "./ChatAperture";
 import { rentalTitle } from "@/lib/rentalPresentation";
 
 import { matchesExtensionItems, type ExtensionItem } from "@/lib/rentalExtensionSelection";
@@ -24,6 +23,7 @@ type OfferLine = {
   total?: number | string | null;
   dailyRate?: number | string | null;
   days?: number | null;
+  chargeDays?: number | null;
   imageSources?: string[];
   heroImage?: string | null;
   image?: string | null;
@@ -50,8 +50,8 @@ type ExtensionOffer = {
   notSelectedItems?: OfferLine[];
   alternatives?: OfferLine[];
 };
-type ExtensionRequestStatus = "checking" | "available" | "existing" | "unavailable";
-type BookedItemPhoto = { index?: number; title: string; imageSources?: string[]; heroImage?: string | null };
+type ExtensionRequestStatus = "checking" | "read_failed" | "available" | "existing" | "unavailable";
+type BookedItemPhoto = { index?: number; listingId?: string; title: string; imageSources?: string[]; heroImage?: string | null };
 
 const pounds = (value: unknown) => {
   const amount = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
@@ -78,7 +78,7 @@ const lineImage = (item: OfferLine) => {
   return typeof fallback === "string" && fallback.trim() ? [fallback] : [];
 };
 
-function OfferItem({ item, bookingId, unavailable = false, notSelected = false, unchecked = false, legacy = false, interactive = true, showPrice = false, alternatives = [] }: { item: OfferLine; bookingId?: string; unavailable?: boolean; notSelected?: boolean; unchecked?: boolean; legacy?: boolean; interactive?: boolean; showPrice?: boolean; alternatives?: OfferLine[] }) {
+function OfferItem({ item, bookingId, unavailable = false, notSelected = false, unchecked = false, legacy = false, interactive = true, showPrice = false, featured = false, alternatives = [] }: { item: OfferLine; bookingId?: string; unavailable?: boolean; notSelected?: boolean; unchecked?: boolean; legacy?: boolean; interactive?: boolean; showPrice?: boolean; featured?: boolean; alternatives?: OfferLine[] }) {
   const due = dateLabel(item.originalEnd ?? item.dueAt ?? item.end);
   const proposed = dateLabel(item.proposedEnd ?? item.extensionEnd);
   const originalTime = timeLabel(item.originalReturnTime ?? item.returnTime);
@@ -86,44 +86,67 @@ function OfferItem({ item, bookingId, unavailable = false, notSelected = false, 
   const amount = pounds(item.lineTotal ?? item.total);
   const sources = lineImage(item);
   const title = rentalTitle(item.title ?? "Rental item");
-  return <article data-testid="extension-offer-item" data-offer-status={notSelected ? "not-selected" : unavailable ? "unavailable" : unchecked ? "unchecked" : "available"} className={`min-w-0 rounded-[20px] border p-3 shadow-[inset_0_1px_rgba(255,255,255,.06)] ${unavailable ? "border-amber-200/20 bg-gradient-to-br from-amber-100/[0.07] to-white/[0.025]" : "border-white/10 bg-gradient-to-br from-white/[0.07] to-white/[0.025]"}`}>
-    <div className="flex min-w-0 items-center gap-2.5">
-      {sources.length > 0 && <SmartImage src={sources[0]} fallbackSources={sources.slice(1)} alt={`${title} listing photo`} className="aspect-square w-[clamp(2.5rem,27%,5rem)] shrink-0 rounded-xl border border-white/10 bg-black/25" />}
-      <strong className="min-w-0 text-sm font-semibold leading-snug text-white/95 [overflow-wrap:anywhere] sm:text-base">{item.qty ? `${item.qty}× ` : ""}{title}</strong>
-    </div>
-    <span className={`mt-2 inline-block max-w-full rounded-full border px-2 py-0.5 text-[11px] ${unavailable ? "border-amber-200/20 bg-amber-100/[.06] text-amber-100/90" : unchecked || notSelected ? "border-white/15 text-white/75" : "border-emerald-200/20 bg-emerald-100/[.05] text-emerald-100/90"}`}>{notSelected ? "Not selected" : unavailable ? item.stockBlocked === true ? "Unavailable when checked" : item.selectionConflict === true ? "Choose one item at a time" : "Needs checking" : unchecked ? "Choose days" : "Available when checked"}</span>
-    <div className="mt-2.5 border-t border-white/10 pt-2.5">
-        <div className="flex items-start gap-2"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="mt-0.5 h-4 w-4 shrink-0 text-[#e8c080]"><rect x="3.5" y="5.5" width="17" height="15" rx="2.5"/><path d="M7.5 3v5M16.5 3v5M4 10h16"/></svg>{unavailable || notSelected
-          ? <p className="text-xs leading-relaxed text-amber-100/80">Return as planned · {due ?? "original return date"}{originalTime ? ` · ${originalTime}` : ""}</p>
+  const photoPanel = sources.length > 0;
+  const canRequest = !unavailable && !unchecked && !notSelected;
+  const stockBlocked = unavailable && item.stockBlocked === true && item.selectionConflict !== true;
+  return <article data-testid="extension-offer-item" data-offer-status={notSelected ? "not-selected" : unavailable ? "unavailable" : unchecked ? "unchecked" : "available"} data-featured={featured && sources.length > 0 ? "true" : undefined} className={`min-w-0 overflow-hidden rounded-[20px] border p-3 shadow-[inset_0_1px_rgba(255,255,255,.06)] transition-[border-color,box-shadow,transform] duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:shadow-[inset_0_1px_rgba(255,255,255,.08),0_10px_24px_rgba(0,0,0,.2)] motion-reduce:transform-none motion-reduce:transition-none ${photoPanel ? "grid grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-2 @min-[230px]:grid-cols-[minmax(70px,33%)_minmax(0,1fr)] @min-[480px]:gap-x-5" : ""} ${unavailable ? "border-amber-200/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(221,177,106,.08),transparent_58%),linear-gradient(145deg,rgba(244,215,173,.075),rgba(255,255,255,.025))]" : "border-white/12 bg-[radial-gradient(ellipse_at_0%_0%,rgba(255,255,255,.045),transparent_60%),linear-gradient(145deg,rgba(255,255,255,.065),rgba(255,255,255,.02))]"}`}>
+    {photoPanel && <div className="min-w-0 self-start overflow-hidden rounded-[12px] border border-white/15 bg-[#15171a] shadow-[inset_0_1px_rgba(255,255,255,.1)]">
+      <SmartImage src={sources[0]} fallbackSources={sources.slice(1)} alt={`${title} listing photo`} className="block aspect-[4/3] w-full @min-[480px]:aspect-[16/10]" />
+    </div>}
+    <div className={`min-w-0 self-center ${photoPanel ? "@min-[480px]:border-l @min-[480px]:border-white/10 @min-[480px]:pl-3" : ""}`}>
+      <div className={`flex min-w-0 gap-2.5 ${featured ? "items-start" : "items-center"}`}>
+        <strong className="min-w-0 text-sm font-semibold leading-snug text-white/95 [overflow-wrap:anywhere] sm:text-base">{item.qty ? `${item.qty}× ` : ""}{title}</strong>
+      </div>
+      <span data-testid="extension-item-outcome" className={`mt-2 inline-flex max-w-full items-start gap-1.5 text-[13px] font-semibold leading-snug @min-[480px]:text-base ${unavailable ? "text-[#f6ce86]" : canRequest ? "text-[#a6e5bb]" : "text-white/75"}`}>
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0 @min-[480px]:h-5 @min-[480px]:w-5"><circle cx="10" cy="10" r="7" />{canRequest ? <path d="m6.8 10 2.2 2.2 4.1-4.1" /> : <path d="M10 6.5v4l2.2 1.4" />}</svg>
+        {notSelected ? "Not included in this request" : unavailable ? item.selectionConflict === true ? "Choose one item" : stockBlocked ? "Keep original return" : "Needs a fresh check" : unchecked ? "Choose days to check" : "Available to request"}
+      </span>
+      <div className="mt-2 border-t border-white/10 pt-2">
+        {featured && !unavailable && !unchecked && !notSelected ? <div className="grid gap-1.5">
+          {due && <p className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs leading-relaxed text-white/65"><span>Original return </span><span className="font-medium text-white/90 tabular-nums">{due}{originalTime ? ` · ${originalTime}` : ""}</span></p>}
+          {proposed && <p className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 border-t border-white/[.07] pt-1.5 text-xs leading-relaxed text-white/65"><span>Requested return </span><span className="font-medium text-amber-100 tabular-nums">{proposed}{proposedTime ? ` · ${proposedTime}` : ""}</span></p>}
+          {!due && !proposed && <p className="text-xs leading-relaxed text-white/65">Current return unchanged</p>}
+        </div> : <div className="flex items-start gap-2"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="mt-0.5 h-4 w-4 shrink-0 text-[#e8c080]"><rect x="3.5" y="5.5" width="17" height="15" rx="2.5"/><path d="M7.5 3v5M16.5 3v5M4 10h16"/></svg>{unavailable || notSelected
+          ? <p className="text-xs leading-relaxed text-amber-100/80">Due {due ?? "as scheduled"}{originalTime ? ` · ${originalTime}` : ""}</p>
           : unchecked
             ? <p className="text-xs leading-relaxed text-white/65">Original return · {due ?? "date to confirm"}{originalTime ? ` · ${originalTime}` : ""}</p>
-          : <p className="text-xs leading-relaxed text-white/65">{due ? `${legacy || item.originalEnd !== undefined ? "Original" : "Current"} return ${due}${originalTime ? ` · ${originalTime}` : ""}` : "Current return unchanged"}{proposed ? ` · proposed ${proposed}${proposedTime ? ` at ${proposedTime}` : ""}` : ""}</p>}</div>
-        {!unavailable && !unchecked && !notSelected && <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[10px] text-white/45">{item.days ? <span>{item.days} extra day{item.days === 1 ? "" : "s"}</span> : null}{showPrice && amount && <strong className="text-xs font-semibold text-white/85">{amount}</strong>}</div>}
-        {unavailable && item.reason && <p className="mt-1 text-[10px] leading-relaxed text-white/40">{item.reason}</p>}
+          : <p className="text-xs leading-relaxed text-white/65">{due ? `${legacy || item.originalEnd !== undefined ? "Original" : "Current"} return ${due}${originalTime ? ` · ${originalTime}` : ""}` : "Current return unchanged"}{proposed ? ` · proposed ${proposed}${proposedTime ? ` at ${proposedTime}` : ""}` : ""}</p>}</div>}
+        {!unavailable && !unchecked && !notSelected && <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[10px] text-white/45">{item.days && !proposed ? <span>{item.days} extra day{item.days === 1 ? "" : "s"}</span> : null}{item.chargeDays && item.chargeDays !== item.days ? <span>{item.chargeDays} chargeable days</span> : null}{showPrice && amount && <strong className="text-xs font-semibold text-white/85">{amount}</strong>}</div>}
+        {unavailable && (item.reason || stockBlocked) && <p className="mt-1 text-[11px] leading-relaxed text-white/65 [overflow-wrap:anywhere]">{stockBlocked && !item.reason ? "Unavailable for extra dates" : stockBlocked && /already booked for (?:the )?extra dates/i.test(item.reason ?? "") ? "Already booked for those dates" : item.reason}</p>}
+      </div>
     </div>
-    {alternatives.length > 0 && <div className="mt-3 border-t border-white/10 pt-3">
-          <p className="mb-2 text-[10px] font-medium uppercase tracking-[.1em] text-amber-100/70">{alternatives.slice(0, 3).every(alternative => alternative.availability === "available") ? "Available when checked · not reserved" : "Alternative options · not reserved"}</p>
-      <div className={`grid gap-1.5 ${alternatives.length > 1 ? "sm:grid-cols-2" : "grid-cols-1"}`}>{alternatives.slice(0, 3).map((alternative, index) => {
+    {alternatives.length > 0 && <div className="col-span-full min-w-0 border-t border-white/10 pt-3">
+      <p className="mb-2 text-[10px] font-medium uppercase tracking-[.1em] text-amber-100/70">Alternatives · not reserved</p>
+      <div className={`grid gap-1.5 ${alternatives.length > 1 ? "@min-[29rem]:grid-cols-2" : "grid-cols-1"}`}>{alternatives.slice(0, 3).map((alternative, index) => {
         const alternativeSources = lineImage(alternative);
         const price = alternative.availability === "available" ? pounds(alternative.total ?? alternative.lineTotal) : null;
         const alternativeTitle = rentalTitle(alternative.title ?? "Alternative item");
         return <div key={`${alternative.title ?? "alternative"}-${index}`} className="flex min-w-0 flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-white/[.035] p-2 shadow-[inset_0_1px_rgba(255,255,255,.04)]">
           {alternativeSources.length > 0 && <SmartImage src={alternativeSources[0]} fallbackSources={alternativeSources.slice(1)} alt={`${alternativeTitle} listing photo`} className="h-11 w-11 shrink-0 rounded-lg border border-white/10 bg-black/20 object-contain" />}
-              <div className="min-w-0 flex-1"><p className="text-xs font-medium leading-snug text-white/90 [overflow-wrap:anywhere]">{alternativeTitle}</p><p className="mt-1 text-[11px] leading-snug text-white/60">{alternative.availability === "available" ? price ? `${price} extension estimate · checked` : "Available when checked" : "Availability not checked · ask us"}</p></div>
-              {interactive && bookingId && <button type="button" data-testid={`extension-offer-ask-alt-${index}`} aria-label={`Write a message about using ${alternativeTitle} instead`} className="min-h-11 min-w-[44px] w-full shrink-0 rounded-lg sm:w-auto border border-[#e6be87]/25 bg-[#e6be87]/[.06] px-3 py-1.5 text-[11px] font-medium text-[#f5d5a4] transition hover:bg-[#e6be87]/[.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" onClick={() => window.dispatchEvent(new CustomEvent("dbc:prefill-rental-message", { detail: { bookingId, text: `Could you check whether ${alternativeTitle} can replace ${title} during my extension? I understand this suggestion is not reserved and my original return deadline stays in place until the change is agreed and completed.` } }))}>Write swap message</button>}
+              <div className="min-w-0 flex-1"><p className="text-xs font-medium leading-snug text-white/90 [overflow-wrap:anywhere]">{alternativeTitle}</p><p className="mt-1 text-[11px] leading-snug text-white/60">{alternative.availability === "available" ? price ? `${price} estimate · checked` : "Available · checked" : "Check availability"}</p></div>
+              {interactive && bookingId && <button type="button" data-testid={`extension-offer-ask-alt-${index}`} aria-label={`Write a message about using ${alternativeTitle} instead`} className="min-h-11 min-w-[44px] w-full shrink-0 rounded-lg sm:w-auto border border-[#e6be87]/25 bg-[#e6be87]/[.06] px-3 py-1.5 text-[11px] font-medium text-[#f5d5a4] transition hover:bg-[#e6be87]/[.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" onClick={() => window.dispatchEvent(new CustomEvent("dbc:prefill-rental-message", { detail: { bookingId, text: `Could you check whether ${alternativeTitle} can replace ${title} during my extension? I understand this suggestion is not reserved and my original return deadline stays in place until the change is agreed and completed.` } }))}>Ask to swap</button>}
         </div>;
       })}</div>
     </div>}
   </article>;
 }
 
-export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, interactive = true, bookingItems = [], requestStatus, currentItems }: { offer: ExtensionOffer; bookingId?: string; legacy?: boolean; interactive?: boolean; bookingItems?: BookedItemPhoto[]; requestStatus?: ExtensionRequestStatus; currentItems?: readonly ExtensionItem[] }) {
+export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, interactive = true, bookingItems = [], requestStatus, currentItems, onRetryRequestStatus, rentalChatHref }: { offer: ExtensionOffer; bookingId?: string; legacy?: boolean; interactive?: boolean; bookingItems?: BookedItemPhoto[]; requestStatus?: ExtensionRequestStatus; currentItems?: readonly ExtensionItem[]; onRetryRequestStatus?: () => void; rentalChatHref?: string }) {
   const [showAllItems, setShowAllItems] = useState(false);
+  const restoreStatusFocus = useRef(false);
+  const statusHeading = useRef<HTMLHeadingElement>(null);
   const resolveBookedPhoto = (item: OfferLine) => {
     if (lineImage(item).length) return item;
     const itemPosition = Number.isSafeInteger(item.lineIndex) ? item.lineIndex : Number.isSafeInteger(item.index) ? item.index : undefined;
-    const titleMatches = bookingItems.filter(row => item.title && row.title === item.title);
-    const bookedItem = itemPosition === undefined ? (titleMatches.length === 1 ? titleMatches[0] : undefined) : bookingItems.find(row => row.index === itemPosition);
+    const itemTitle = item.title ? rentalTitle(item.title) : "";
+    // Booking positions can be reused after a swap. Prefer the actual listing
+    // and use the position only to distinguish rows already matched by identity.
+    const listingMatches = item.listingId ? bookingItems.filter(row => row.listingId === item.listingId) : [];
+    const matches = listingMatches.length ? listingMatches : bookingItems.filter(row =>
+      (!item.listingId || !row.listingId) && !!itemTitle && rentalTitle(row.title) === itemTitle,
+    );
+    const bookedItem = matches.find(row => itemPosition !== undefined && row.index === itemPosition) ??
+      (matches.length === 1 ? matches[0] : undefined);
     if (!bookedItem) return item;
     return { ...item, imageSources: bookedItem.imageSources, heroImage: bookedItem.heroImage };
   };
@@ -147,7 +170,11 @@ export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, int
   const hiddenItemCount = unchecked
     ? Math.max(0, items.length - 6) + Math.max(0, notSelectedItems.length - 6)
     : Math.max(0, availableItems.length - 6) + Math.max(0, unavailableWithPhotos.length - 6) + Math.max(0, notSelectedItems.length - 6);
-  const statusLabel = offer.quoteStatus === "duration_required" || legacy ? "Choose duration to check" : offer.quoteStatus === "partial" ? "Some available when checked" : offer.quoteStatus === "unavailable" ? "Availability not confirmed" : offer.quoteStatus === "available" ? "Availability checked" : "Check unavailable";
+  const statusLabel = offer.quoteStatus === "duration_required" || legacy ? "Choose duration to check" : offer.quoteStatus === "partial" ? "Some items available" : offer.quoteStatus === "unavailable" ? "Availability not confirmed" : offer.quoteStatus === "available" ? "Availability checked" : "Check unavailable";
+  const returnConstraint = unavailableWithPhotos.length > 0 || notSelectedItems.length > 0;
+  const estimateNote = hasLiveQuote
+    ? returnConstraint ? "Original return times still apply. The team must approve any extension before payment." : "The team must approve the extension before payment."
+    : returnConstraint ? "Your original return times still apply." : null;
   const alternatives = Array.isArray(offer.alternatives) ? offer.alternatives : [];
   const quotedIndexes = hasLiveQuote
     ? Array.isArray(offer.availableIndexes) && offer.availableIndexes.length
@@ -157,41 +184,92 @@ export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, int
   const lineItemIndexes = [...new Set(quotedIndexes.filter((index): index is number => Number.isSafeInteger(index) && index! >= 0))];
   const availableItemIndexes = availableItems.map(item => item.lineIndex ?? item.index);
   const selectedOfferItems = unchecked ? items : availableItems;
+  const proposedTimes = new Set(availableItems.map(item => timeLabel(item.returnTime)));
+  const proposedTime = hasLiveQuote && proposedTimes.size === 1 ? proposedTimes.values().next().value : null;
   const expectedItems = selectedOfferItems.map(item => ({ index: item.lineIndex ?? item.index, listingId: item.listingId, qty: item.qty, end: item.originalEnd ?? item.end, returnTime: item.originalReturnTime }));
   const completeIdentity = expectedItems.every(item => Number.isSafeInteger(item.index) && typeof item.listingId === "string" && !!item.listingId && Number.isSafeInteger(item.qty) && item.qty! > 0 && typeof item.end === "number" && Number.isSafeInteger(item.end) && (item.returnTime === null || typeof item.returnTime === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.returnTime)));
   const ownOffer = !offer.bookingId || offer.bookingId === bookingId;
+  const differentRental = !!bookingId && !ownOffer;
   const canViewRequest = interactive && !!bookingId && ownOffer && requestStatus === "existing";
   const matchesCurrentItems = !currentItems || matchesExtensionItems(currentItems, lineItemIndexes, expectedItems);
+  const staleEstimate = !!bookingId && ownOffer && hasLiveQuote
+    && !!currentItems && completeIdentity && !matchesCurrentItems;
+  const canDisplayEstimate = interactive || requestStatus === undefined || !hasLiveQuote ||
+    !!currentItems && completeIdentity && (requestStatus === "available" || requestStatus === "existing");
+  const mayStartFresh = staleEstimate && requestStatus === "available";
+  const canReviewInChat = !interactive && ownOffer && !!rentalChatHref && (requestStatus === "available" || requestStatus === "existing");
+  const canStartFresh = interactive && mayStartFresh;
   const canOpenRequest = interactive && !!bookingId && ownOffer && (requestStatus === undefined || requestStatus === "available") && completeIdentity && matchesCurrentItems && (unchecked ? items.length > 0 && lineItemIndexes.length === items.length : hasLiveQuote && availableItems.length > 0 && lineItemIndexes.length === availableItems.length && new Set(availableItemIndexes).size === availableItems.length && availableItemIndexes.every(index => Number.isSafeInteger(index) && lineItemIndexes.includes(index!)));
-  return <section data-testid="gaffer-extension-card" aria-label="Extension options for your rental" className="mt-3 overflow-hidden rounded-[26px] border border-white/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(169,111,49,.2),transparent_42%),linear-gradient(145deg,rgba(43,44,48,.96),rgba(23,24,27,.97)_48%,rgba(28,27,27,.97))] p-4 shadow-[inset_0_1px_rgba(255,255,255,.12),0_16px_40px_rgba(0,0,0,.3)] backdrop-blur-xl sm:p-6">
-    <div className="text-center"><div className="mx-auto flex h-20 items-center justify-center sm:h-24"><div className="scale-[.82] sm:scale-100"><ChatAperture /></div></div><p className="mt-1 text-[10px] font-medium uppercase tracking-[.15em] text-amber-100/65">Your rental · extension</p><h4 className="mt-2 text-xl font-semibold tracking-tight text-white">{legacy ? "Check extra time" : hasLiveQuote ? "Extension estimate" : "Extension check"}</h4><span className="mt-2 inline-flex rounded-full border border-amber-100/20 bg-amber-100/[.06] px-3 py-1 text-[11px] text-amber-50/85">{statusLabel}</span></div>
-    {total && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-100/20 bg-gradient-to-r from-white/[.09] to-amber-100/[.05] px-4 py-3.5 shadow-[inset_0_1px_rgba(255,255,255,.06)]"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[.1em] text-amber-100/80">Proposed total · available items only</p>{benefit && <p className="mt-1 text-xs text-emerald-100/85">{benefit}{saving ? ` · saves ${saving}` : ""}</p>}{!benefit && saving && <p className="mt-1 text-xs text-emerald-100/85">Member saving · {saving}</p>}</div><strong className="text-2xl font-semibold tracking-tight text-amber-100">{total}</strong></div>}
-    {!total && (benefit || saving) && <p className="mt-2 text-[10px] text-emerald-100/75">{benefit ?? "Member saving"}{saving ? ` · saves ${saving}` : ""}</p>}
+  useEffect(() => {
+    if (requestStatus === "read_failed" || requestStatus === "checking" || !restoreStatusFocus.current) return;
+    restoreStatusFocus.current = false;
+    if (document.activeElement === document.body) statusHeading.current?.focus();
+  }, [requestStatus]);
+  if (differentRental) return <p data-testid="gaffer-extension-card" role="status" className="mt-3 rounded-xl border border-amber-100/20 bg-amber-100/[.05] p-3 text-xs leading-relaxed text-amber-50">
+    This estimate belongs to a different rental. Ask Gaffer or the team for a fresh extension check.
+  </p>;
+  return <section data-testid="gaffer-extension-card" aria-label="Extension options for your rental" className="@container mt-3 box-border w-full min-w-0 max-w-full overflow-hidden rounded-[24px] border border-white/[.18] bg-[radial-gradient(ellipse_at_50%_0%,rgba(232,218,196,.105),transparent_54%),radial-gradient(ellipse_at_100%_100%,rgba(211,166,107,.09),transparent_48%),linear-gradient(145deg,rgba(48,49,53,.9),rgba(22,23,27,.96)_58%,rgba(25,26,30,.97))] p-3.5 shadow-[inset_0_1px_rgba(255,255,255,.15),0_18px_42px_rgba(0,0,0,.28)] backdrop-blur-2xl sm:p-5">
+    <div data-testid="extension-offer-header" className="min-w-0">
+      <p className="mb-2 text-[10px] font-semibold uppercase tracking-[.19em] text-[#edc487] @min-[480px]:text-xs">Extension request</p>
+      <div className="flex min-w-0 items-center gap-2 @min-[250px]:gap-3 @min-[480px]:gap-4">
+        <span data-testid="extension-card-glyph" aria-hidden="true" className="relative grid h-9 w-8 shrink-0 place-items-center border-r border-[#e7c196]/35 pr-1.5 text-[#f3c987] @min-[250px]:h-11 @min-[250px]:w-11 @min-[250px]:pr-2.5 @min-[480px]:h-14 @min-[480px]:w-14 @min-[480px]:pr-3">
+          <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" className="relative h-full w-full drop-shadow-[0_0_9px_#f6b66045]"><rect x="5.5" y="8.5" width="29" height="26" rx="5" /><path d="M13 5v8m14-8v8M6 17h28m-21 7 4.5 4.5 9-9"/></svg>
+          <span className="pointer-events-none absolute right-3 top-1 h-0.5 w-0.5 rounded-full bg-[#ffe9c2] shadow-[0_0_8px_2px_#edb264] motion-safe:animate-[pulse_3.4s_ease-in-out_infinite]" data-testid="extension-calendar-glint" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h4 ref={statusHeading} tabIndex={-1} data-testid="extension-offer-title" className="min-w-0 rounded-sm text-[clamp(16px,7cqw,18px)] font-semibold leading-tight tracking-tight text-white [overflow-wrap:anywhere] focus:outline focus:outline-2 focus:outline-amber-100 @min-[250px]:text-[clamp(18px,4.4cqw,30px)]">{legacy ? "Check extra time" : hasLiveQuote ? "Extension options" : "Extension check"}</h4>
+          <span data-testid="extension-offer-status" className="mt-1 inline-flex max-w-full rounded-full border border-amber-100/25 bg-amber-100/[.06] px-2 py-0.5 text-[10px] leading-snug text-amber-50/85 [overflow-wrap:anywhere]">{staleEstimate ? "Estimate out of date" : !canDisplayEstimate ? "Estimate needs checking" : statusLabel}</span>
+        </div>
+      </div>
+    </div>
+    {staleEstimate ? <>
+      <p className="mt-3 text-center text-xs leading-relaxed text-white/75">{mayStartFresh ? "Your rental has changed. Check a new extension for the current kit and return times." : "Your rental has changed. Check your booking for the latest return times."}</p>
+    </> : canDisplayEstimate && <>
     {unchecked && items.length > 0 && <div className={`mt-3 grid gap-2 ${visibleUncheckedItems.length > 1 ? "sm:grid-cols-2" : "grid-cols-1"}`} data-testid="extension-offer-unchecked-items"><p className={`${visibleUncheckedItems.length > 1 ? "sm:col-span-2 " : ""}text-[10px] font-medium uppercase tracking-[.13em] text-white/45`}>Items in this rental · choose extra days to check</p>{visibleUncheckedItems.map((item, index) => <OfferItem key={`unchecked-${lineIndex(item, index)}`} item={item} unchecked interactive={interactive} />)}</div>}
-    {availableItems.length > 0 && <div className="mt-3 grid grid-cols-1 gap-2" data-testid="extension-offer-available-items">{visibleAvailableItems.map((item, index) => <OfferItem key={`available-${lineIndex(item, index)}`} item={item} legacy={legacy} interactive={interactive} showPrice={hasLiveQuote} />)}</div>}
-    {unavailableWithPhotos.length > 0 && <div className="mt-3 space-y-2" data-testid="extension-offer-unavailable-items"><p className="text-[10px] font-medium uppercase tracking-[.13em] text-amber-100/70">Keep these on the original schedule</p>{visibleUnavailableItems.map((item, index) => <OfferItem key={`unavailable-${lineIndex(item, index)}`} item={item} bookingId={bookingId} unavailable interactive={interactive} alternatives={item.alternatives ?? alternatives.filter(candidate => {
+    {availableItems.length > 0 && <div className="mt-3 grid grid-cols-1 gap-2" data-testid="extension-offer-available-items">{visibleAvailableItems.map((item, index) => <OfferItem key={`available-${lineIndex(item, index)}`} item={item} legacy={legacy} interactive={interactive} showPrice={hasLiveQuote && (availableItems.length > 1 || !total)} featured={availableItems.length === 1 && !unchecked} />)}</div>}
+    {unavailableWithPhotos.length > 0 && <div className="mt-2 space-y-2" data-testid="extension-offer-unavailable-items">{visibleUnavailableItems.map((item, index) => <OfferItem key={`unavailable-${lineIndex(item, index)}`} item={item} bookingId={bookingId} unavailable interactive={interactive} alternatives={item.alternatives ?? alternatives.filter(candidate => {
       const itemIndex = item.lineIndex ?? item.index;
       const candidateIndex = candidate.lineIndex ?? candidate.index;
       return Number.isSafeInteger(itemIndex) && Number.isSafeInteger(candidateIndex) && candidateIndex === itemIndex;
     })} />)}</div>}
     {notSelectedItems.length > 0 && <div className="mt-3 space-y-2" data-testid="extension-offer-not-selected-items"><p className="text-[10px] font-medium uppercase tracking-[.13em] text-white/45">Not included in this extension</p>{visibleNotSelectedItems.map((item, index) => <OfferItem key={`not-selected-${lineIndex(item, index)}`} item={item} notSelected interactive={interactive} />)}</div>}
-    {(unavailableWithPhotos.length > 0 || notSelectedItems.length > 0) && <p className="mt-2 text-[11px] text-white/50">Return dates shown are from this check. See your rental for the latest deadlines.</p>}
     {hiddenItemCount > 0 && <button type="button" data-testid="extension-offer-expand-items" aria-expanded={showAllItems} onClick={() => setShowAllItems(value => !value)} className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-white/10 px-2.5 text-[10px] font-medium text-white/65 transition hover:border-sky-100/20 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-100/50">{showAllItems ? "Show fewer items" : `Show all items · ${hiddenItemCount} more`}</button>}
+    {total && <div data-testid="extension-offer-total" className="mt-3 grid min-w-0 grid-cols-1 items-baseline gap-x-3 gap-y-1 rounded-[17px] border border-[#edbb76]/45 bg-[linear-gradient(115deg,rgba(255,255,255,.085),rgba(238,193,131,.075)_58%,rgba(255,255,255,.025))] px-3.5 py-3 shadow-[inset_0_1px_rgba(255,255,255,.08),0_8px_24px_rgba(0,0,0,.12)] @min-[260px]:grid-cols-[minmax(0,1fr)_auto] @min-[480px]:px-4">
+      <p className="min-w-0 text-[9px] font-semibold uppercase tracking-[.08em] text-amber-100/85 @min-[480px]:text-[10px] @min-[480px]:tracking-[.12em]">Estimated extension total</p>
+      <strong className="whitespace-nowrap text-xl font-semibold tabular-nums tracking-tight text-[#ffe0a6] @min-[480px]:text-2xl">{total}</strong>
+      {(benefit || saving) && <p className="col-span-full min-w-0 text-[11px] leading-snug text-emerald-100/90 [overflow-wrap:anywhere]">{benefit ?? "Member saving"}{saving && <> · <span className="whitespace-nowrap">{benefit ? `saves ${saving}` : saving}</span></>}</p>}
+    </div>}
+    {!total && (benefit || saving) && <p className="mt-2 text-[10px] text-emerald-100/75">{benefit ?? "Member saving"}{saving ? ` · saves ${saving}` : ""}</p>}
     {offer.quoteStatus === "unavailable" && unavailableItems.length === 0 && <p className="mt-3 text-[11px] text-amber-100/70">The extension could not be checked. Ask the team for help; your original return times still apply.</p>}
     {offer.quoteStatus === "duration_required" && (!interactive || canOpenRequest) && <p className="mt-3 text-[11px] text-white/55">Choose how many extra days in the request form to check current availability and price.</p>}
     {legacy && unavailableItems.length === 0 && <p className="mt-3 text-[11px] leading-relaxed text-white/55">Choose days and items to check the live total.</p>}
-    {!legacy && hasLiveQuote && <p className="mt-3 text-[11px] leading-relaxed text-white/55">Estimate only · return time may change the price. Team approval required.</p>}
-    {interactive && (hasLiveQuote && availableItems.length > 0 || unchecked && items.length > 0) && !canOpenRequest && !canViewRequest && <p className="mt-2 text-[11px] text-amber-100/70">{requestStatus === "checking" ? "Checking your rental…" : requestStatus === "unavailable" ? "An extension is currently unavailable for this rental." : "Ask Gaffer or the team for a fresh extension check."}</p>}
-    {(canOpenRequest || canViewRequest) && <button type="button" data-testid="gaffer-extension-open" onClick={() => {
+    {interactive && (hasLiveQuote && availableItems.length > 0 || unchecked && items.length > 0) && !canOpenRequest && !canViewRequest && requestStatus !== "read_failed" && requestStatus !== "checking" && <p className="mt-2 text-[11px] text-amber-100/70">{requestStatus === "unavailable" ? "An extension is currently unavailable for this rental." : "Ask Gaffer or the team for a fresh extension check."}</p>}
+    </>}
+    {bookingId && ownOffer && (requestStatus === "read_failed" || requestStatus === "checking") && <div className="mt-3 rounded-xl border border-amber-100/20 bg-amber-100/[.05] p-3 text-xs leading-relaxed text-amber-50">
+      <p role="status">{requestStatus === "checking" ? "Checking your extension status…" : "We couldn’t check your extension status."}</p>
+      {onRetryRequestStatus && <button type="button" data-testid="gaffer-extension-retry-status" aria-disabled={requestStatus === "checking"} onClick={event => {
+        if (requestStatus === "read_failed") {
+          restoreStatusFocus.current = document.activeElement === event.currentTarget;
+          onRetryRequestStatus();
+        }
+      }} className="mt-1 min-h-11 rounded-lg border border-amber-100/25 px-3 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100 aria-disabled:opacity-65">{requestStatus === "checking" ? "Checking status…" : "Retry extension status"}</button>}
+    </div>}
+    {!interactive && requestStatus === "unavailable" && <p role="status" className="mt-3 text-xs text-white/70">An extension is currently unavailable for this rental.</p>}
+    {canReviewInChat && <a href={rentalChatHref} className="mt-4 inline-flex min-h-11 items-center rounded-xl border border-amber-100/30 px-4 py-2 text-sm text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">{requestStatus === "existing" ? "View extension request" : staleEstimate ? "Check new extension" : "Review extension in rental chat"}</a>}
+    {!staleEstimate && canDisplayEstimate && estimateNote && <p data-testid="extension-offer-hold-state" className="mt-3 flex items-start gap-2 text-xs leading-relaxed text-white/75">
+      <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="mt-px h-4 w-4 shrink-0 text-amber-200"><circle cx="10" cy="10" r="7"/><path d="M10 9v4m0-7h.01"/></svg>
+      <span>{estimateNote}</span>
+    </p>}
+    {(canOpenRequest || canViewRequest || canStartFresh) && <button type="button" data-testid={canStartFresh ? "gaffer-extension-refresh" : "gaffer-extension-open"} onClick={() => {
       const extraDays = typeof offer.extraDays === "number" && Number.isSafeInteger(offer.extraDays) && offer.extraDays >= 1 && offer.extraDays <= 30
         ? offer.extraDays
         : undefined;
       window.dispatchEvent(new CustomEvent("dbc:open-rental-extension", {
         detail: {
           bookingId,
-          ...(canOpenRequest ? { ...(extraDays !== undefined ? { extraDays } : {}), lineItemIndexes, expectedItems } : {}),
+          ...(canOpenRequest ? { ...(extraDays !== undefined ? { extraDays } : {}), ...(proposedTime ? { proposedReturnTime: proposedTime } : {}), lineItemIndexes, expectedItems } : {}),
         },
       }));
-    }} className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#ffda90] to-[#c99452] px-4 py-2 text-sm font-semibold text-[#17120d] shadow-[inset_0_1px_rgba(255,255,255,.35)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">{canViewRequest ? "View extension request" : "Choose extension dates"}</button>}
+    }} className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#ffda90] to-[#c99452] px-4 py-2 text-sm font-semibold text-[#17120d] shadow-[inset_0_1px_rgba(255,255,255,.35)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">{canViewRequest ? "View extension request" : canStartFresh ? "Check new extension" : "Choose extension dates"}</button>}
   </section>;
 }

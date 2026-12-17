@@ -7,6 +7,7 @@ export async function recordGuestDiditFence(ctx:any,accountId:any,bookingId:any)
 
 export async function guestDiditConflict(ctx:any,account:any,exceptBookingId:any,prune=false,ignoreCompletedApproval=false) {
   const unresolved=async (booking:any)=>{
+    if (diditNoHandoverSourceRetired(booking)) return false;
     let archivedApproval=false;
     if (booking.idVerifyStatus==="verified" && booking.accountId===account._id &&
         Number.isSafeInteger(booking.idVerifiedAt) && booking.idVerifiedAt>0 && booking.idVerifiedAt<=Date.now() &&
@@ -44,6 +45,24 @@ export async function guestDiditConflict(ctx:any,account:any,exceptBookingId:any
 import { assertVerificationArchive } from "../verificationArchive";
 import { verificationReuseOwnerMatches, verificationReuseTargetAttested } from "./verificationReuse";
 import { verificationBookingOpen, verificationWindowClosed } from "../../shared/verificationProgress";
+import { hasValidPaidCheckoutTimestamp } from "../../shared/renterRentalActionGate";
+import { guestVerificationReuseEnabled } from "./diditRollout";
+import { noHandoverClosureBlocksRentalTransition } from "./noHandoverClosureFence";
+
+export function diditNoHandoverSourceRetired(source: Doc<"bookings"> | null, sessionId?: string) {
+  const proof = source?.noHandoverClosureFence?.evidence;
+  return !!source && !!proof && !!source.diditSessionId && source.diditSessionId === proof.providerSessionId &&
+    (sessionId === undefined || sessionId === source.diditSessionId) &&
+    !source.diditCreationUnknown && !source.diditRecoveredUnusedSessionId && !source.diditSessionClaim && !source.diditReviewClaim;
+}
+
+export async function activeDiditClaimCompetes(ctx: any, account: Doc<"accounts">, bookingId: Doc<"bookings">["_id"]) {
+  const active = account.activeDiditVerification;
+  if (!active || active.bookingId === bookingId) return false;
+  if (!active.sessionId) return true;
+  const source = await ctx.db.get(active.bookingId);
+  return source?.accountId !== account._id || !diditNoHandoverSourceRetired(source, active.sessionId);
+}
 
 export const DIDIT_SOURCE_SCAN_INCOMPLETE = Symbol("didit-source-scan-incomplete");
 export const ACTIVE_DIDIT_VERIFICATION_STATES = ["required","processing","requires_input","manual_review"] as const;
@@ -53,11 +72,11 @@ const DIDIT_SOURCE_SCAN_STATES = [...ACTIVE_DIDIT_VERIFICATION_STATES,"rejected"
 
 export function paidVerificationSourceOpen(source:any,accountId:any,now:number,attestedGuest=false) {
   return !!source && source.accountId===accountId && (source.accountAccessRequired===false || attestedGuest && source.accountAccessRequired===true) &&
-    source.verificationProvider==="didit" && verificationBookingOpen(source.status) &&
+    source.verificationProvider==="didit" && verificationBookingOpen(source.status) && !noHandoverClosureBlocksRentalTransition(source) &&
     ((["pending_verification","confirmed"].includes(source.status) && ACTIVE_DIDIT_VERIFICATION_STATES.some(status=>status===(source.idVerifyStatus??"required"))) ||
       source.idVerifyStatus==="verified" && source.idVerificationSource==="didit" ||
       source.idVerifyStatus==="rejected" && source.diditReviewClaim?.decision==="renter-resubmit" && source.diditReviewClaim.outcomeUnknown===true) &&
-    Number.isSafeInteger(source.checkoutPaidAt) && source.checkoutPaidAt>0 &&
+    hasValidPaidCheckoutTimestamp(source, now) &&
     !source.cancellationDecision && !source.returnDecision && !verificationWindowClosed(source,now) &&
     source.idVerificationSource!=="manual" && source.diditManualDecisionAt==null &&
     (!source.diditSessionId || source.verificationReuseBlockedSessionId!==source.diditSessionId);
@@ -65,7 +84,7 @@ export function paidVerificationSourceOpen(source:any,accountId:any,now:number,a
 
 /** A stored dependency may survive a source lease or session replacement. */
 export async function linkedPaidDiditSourceOpen(ctx: any, source: Doc<"bookings">, account: Doc<"accounts">, now: number) {
-  const guest = source.accountAccessRequired === true && process.env.GUEST_VERIFICATION_REUSE_ENABLED === "true";
+  const guest = source.accountAccessRequired === true && guestVerificationReuseEnabled();
   if (!paidVerificationSourceOpen(source, account._id, now, guest) ||
       guest && !await verificationReuseTargetAttested(ctx, source)) return false;
   if (guest && source.idVerifyStatus === "verified") {

@@ -1,5 +1,7 @@
 /** Category language is shared by both homepage searches. Only live departments
  * are returned; model names remain in the product query instead of being erased. */
+import { catalogueSearchTokens } from "../../shared/catalogueFocalRange";
+
 export type SearchDepartment = { name: string; count: number };
 const normalize = (value: string) => value.toLowerCase().replace(/ø/g, "o").normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
 const departments = [
@@ -33,13 +35,17 @@ function nearWord(a: string, b: string) {
 }
 
 export function gearSearchIntent(query: string, available: SearchDepartment[]) {
-  const words = normalize(query).replace(/\bfx[ -]+([369])\b/g, "fx$1").replace(/\bv[ -]+(?:mount|lock)\b/g, match => match.includes("mount") ? "vmount" : "vlock").match(/[a-z0-9]+/g)?.slice(0, 24) ?? [];
+  const words = catalogueSearchTokens(normalize(query)
+    .replace(/\b(\d{1,2})\s*(?:x\b|[×✕])/g, "$1x ")
+    .replace(/\bfx[ -]+([369])\b/g, "fx$1")
+    .replace(/\bv[ -]+(?:mount|lock)\b/g, match => match.includes("mount") ? "vmount" : "vlock")).slice(0, 24);
   const rules = departments.flatMap(rule => {
     const category = available.find(item => normalize(item.name) === normalize(rule.name));
     return category ? [{ category: category.name, words: rule.aliases.split(" ") }] : [];
   });
   const categories: string[] = [];
   const terms: string[] = [];
+  const supportTerms = new Set<string>();
   let cameraHint = false;
   const add = (name: string) => { if (!categories.includes(name)) categories.push(name); };
   for (const word of words) {
@@ -55,6 +61,7 @@ export function gearSearchIntent(query: string, available: SearchDepartment[]) {
       // instead of falling back to the department's most popular items.
       if (word === "remus") terms.push(word);
       if (rule.category === "Lenses" && /^(?:prime|primes|zoom|zooms)$/.test(word)) terms.push(word.replace(/s$/, ""));
+      if (rule.category === "Grip" && /^tripods?$/.test(word)) supportTerms.add("tripod");
       continue;
     }
     const direct = available.find(item => normalize(item.name) === word);
@@ -69,5 +76,6 @@ export function gearSearchIntent(query: string, available: SearchDepartment[]) {
     const camera = available.find(item => item.name === "Cameras");
     if (camera) add(camera.name);
   }
-  return { categories, search: terms.join(" "), categoryOnly: categories.length > 0 && terms.length === 0 };
+  const search = categories.length > 1 && terms.length ? [...terms, ...supportTerms] : terms;
+  return { categories, search: search.join(" "), categoryOnly: categories.length > 0 && search.length === 0 };
 }

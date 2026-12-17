@@ -8,11 +8,14 @@ import {
 } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
 import { bump } from "./rateLimit";
 import { dates, londonDay, requireAccount } from "./lib/kitPlanning";
 import { assertRentalInventory } from "./lib/rentalInventory";
 import { hasFreshSharedStock } from "./lib/shared_stock_sync";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { preferredBusinessMailTransport } from "./lib/mailer";
 const SAFE_SEND_RETRY_MS = 23 * 3600000;
 export const add = mutation({
   args: {
@@ -67,7 +70,7 @@ export const add = mutation({
   },
 });
 export const mine = query({
-  args: { token: v.string() },
+  args: { token: v.string(), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token }) => {
     const a = await requireAccount(ctx, token);
     return ctx.db
@@ -95,9 +98,24 @@ export const _pending = internalQuery({
       .withIndex("by_notified", (q) => q.eq("notified", false))
       .paginate(a.paginationOpts),
 });
+async function alertStockAvailable(ctx: QueryCtx, alert: Doc<"availability_waitlist">) {
+  try {
+    if (!await hasFreshSharedStock(ctx)) return false;
+    await assertRentalInventory(ctx, [{ listingId: alert.listingId, qty: 1, start: alert.start, end: alert.end }]);
+    return true;
+  } catch { return false; }
+}
+
+async function alertRecipientCurrent(ctx: QueryCtx, alert: Doc<"availability_waitlist">) {
+  if (!alert.accountId) return true;
+  const account = await ctx.db.get(alert.accountId);
+  return !!account && account.blockedAt == null && account.emailVerificationRequired !== true &&
+    account.email.trim().toLowerCase() === alert.email;
+}
+
 export const _claim = internalMutation({
-  args: { id: v.id("availability_waitlist") },
-  handler: async (ctx, { id }) => {
+  args: { id: v.id("availability_waitlist"), preferredTransport: v.optional(v.union(v.literal("gmail"),v.literal("resend"))) },
+  handler: async (ctx, { id, preferredTransport }) => {
     const w = await ctx.db.get(id);
     if (!w || w.notified || w.cancelled || (w.leaseUntil ?? 0) > Date.now())
       return null;
@@ -106,24 +124,19 @@ export const _claim = internalMutation({
       await ctx.db.patch(id, { notified: true });
       return null;
     }
+    if (!await alertRecipientCurrent(ctx, w)) return null;
     const now = Date.now();
     if ((!w.firstSendRiskAt && (w.attempts ?? 0) > 0) || (w.firstSendRiskAt != null && now - w.firstSendRiskAt >= SAFE_SEND_RETRY_MS)) {
       await ctx.db.patch(id, { notified: true, deliveryReviewAt: now, leaseUntil: undefined });
-      await queueOwnerNotification(ctx, { eventKey: `waitlist-send-review:${id}`, kind: "email_failure", accountId: w.accountId, title: "Availability alert needs checking", body: `Check the mail provider before contacting ${w.email} about ${w.listingTitle}. The alert may already have been sent.` });
+      await queueOwnerNotification(ctx, { eventKey: `waitlist-send-review:${id}`, kind: "email_failure", accountId: w.accountId, title: "Availability email needs review", body: "Check the mail provider before contacting the renter. The availability email may already have been sent." });
       return null;
     }
-    try {
-      if (!await hasFreshSharedStock(ctx)) return null;
-      await assertRentalInventory(ctx, [
-        { listingId: w.listingId, qty: 1, start: w.start, end: w.end },
-      ]);
-    } catch {
-      return null;
-    }
+    if (!await alertStockAvailable(ctx, w)) return null;
     const leaseUntil = now + 10 * 60000;
     const firstRiskLease = w.firstSendRiskAt == null;
-    await ctx.db.patch(id, { leaseUntil, attempts: (w.attempts ?? 0) + 1, firstSendRiskAt: w.firstSendRiskAt ?? now, firstRiskLease });
-    return { ...w, leaseUntil };
+    const deliveryTransport=w.deliveryTransport??((w.attempts??0)>0||w.firstSendRiskAt!=null?"resend":preferredTransport??"resend");
+    await ctx.db.patch(id, { leaseUntil, attempts: (w.attempts ?? 0) + 1, firstSendRiskAt: w.firstSendRiskAt ?? now, firstRiskLease, deliveryTransport });
+    return { ...w, leaseUntil, deliveryTransport };
   },
 });
 export const _finish = internalMutation({
@@ -144,6 +157,16 @@ export const _finish = internalMutation({
     );
   },
 });
+export const _dispatchCurrent = internalQuery({
+  args: { id: v.id("availability_waitlist"), leaseUntil: v.number() },
+  handler: async (ctx, { id, leaseUntil }) => {
+    const alert = await ctx.db.get(id);
+    if (!alert || alert.notified || alert.cancelled || alert.leaseUntil !== leaseUntil ||
+        leaseUntil <= Date.now() || alert.start < londonDay()) return null;
+    if (!await alertRecipientCurrent(ctx, alert) || !await alertStockAvailable(ctx, alert)) return null;
+    return alert;
+  },
+});
 export const checkAndNotify = internalAction({
   args: { cursor: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ checked: number; sent: number }> => {
@@ -153,19 +176,17 @@ export const checkAndNotify = internalAction({
     const pending: any[] = page.page;
     let sent = 0;
     for (const item of pending) {
+      const preferredTransport=await preferredBusinessMailTransport(ctx);
       const w: any = await ctx.runMutation(internal.waitlist._claim, {
         id: item._id,
+        preferredTransport,
       });
       if (!w) continue;
       let ok = false, ambiguous = true;
       try {
         const result = await ctx.runAction(internal.notify.waitlistEmail, {
-            email: w.email,
-            title: w.listingTitle,
-            slug: w.slug,
-            start: w.start,
-            end: w.end,
-            deliveryKey: `waitlist-availability:${w._id}`,
+            id: w._id,
+            leaseUntil: w.leaseUntil,
           });
         ok = result?.sent === true;
         ambiguous = result?.ambiguous !== false;

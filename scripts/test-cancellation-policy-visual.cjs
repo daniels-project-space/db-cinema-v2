@@ -77,7 +77,7 @@ async function main() {
         assert.equal(layout.markers.filter(marker=>marker.visible).length, 0, "Mobile cards do not show detached timeline markers");
       }
       assert(layout.text.toUpperCase().includes("SEPARATE PROTECTION") && layout.text.includes("130%"), `Company-cancellation protection remains visually distinct at ${width}px`);
-      for (const phrase of ["7+ days before first item starts", "Full refund", "or 100% account credit", "More than 48 hours before pickup", "But fewer than 7 days before the first item starts", "100% account credit", "No cash refund", "48 hours or less before pickup", "No account credit", "scheduled London pickup"]) {
+      for (const phrase of ["7+ days before the first item starts", "Full refund", "or 100% account credit", "More than 48 hours before pickup", "But fewer than 7 days before the first item starts", "100% account credit", "No cash refund", "48 hours or less before pickup", "No account credit", "scheduled London pickup"]) {
         assert(layout.text.includes(phrase), `The current policy clearly shows “${phrase}” at ${width}px`);
       }
       const screenshot = `/tmp/dbc-cancellation-policy-${width}.png`;

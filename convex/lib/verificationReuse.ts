@@ -1,13 +1,14 @@
 import { postRentalMessage } from "./rentalChat";
 import { accountForRental, belongsToRentalAccount, hasVerifiedRentalEmail } from "./rentalAccount";
-import { LEO_SUPPORT_PHONE } from "../../shared/pickupLocation";
-import { verificationPickupIssue, verificationExpired, verificationValidUntil } from "../../shared/verificationProgress";
+import { LEO_SUPPORT_PHONE } from "./pickupLocation";
+import { renterVerificationNote, verificationPickupIssue, verificationExpired, verificationValidUntil, VERIFICATION_APPROVAL_EXPIRED_NOTE } from "../../shared/verificationProgress";
 import { rentalVerificationSourceAllowed, renterRentalActionReadyWithSource } from "./renterRentalActionGate";
 import { WATERSTONES_MAP_URL } from "./pickupMap";
 import { hasValidPaidCheckoutTimestamp } from "../../shared/renterRentalActionGate";
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { SOURCE_LEVEL_FENCE_READY } from "../../shared/verificationSourceRollout";
 import { verificationSourceReady } from "./verificationSourceFence";
+import { customerDiditFailureNote, DIDIT_GENERIC_RESUBMISSION_NOTE, diditAddressMismatchNotes, needsDiditSessionRestart } from "../../shared/diditFailureReason";
 
 /** Rental risk policy, separate from a Collective membership badge. */
 export const VERIFICATION_REUSE_DAYS = 90;
@@ -102,7 +103,7 @@ export function resubmissionChecksChanged(current: any, previous: any) {
   const keys = ['identity', 'selfie', 'address'] as const;
   return keys.some(key => (current?.[key] === 'requires_input') !== (previous?.[key] === 'requires_input'));
 }
-export async function verificationUpdateMessage(ctx: any, bookingId: any, previous: string | undefined, status: string, previousResubmissionChecks?: any, previousRevision?: number) {
+export async function verificationUpdateMessage(ctx: any, bookingId: any, previous: string | undefined, status: string, previousResubmissionChecks?: any, previousRevision?: number, verificationGuidanceChanged = false) {
   const booking = await ctx.db.get(bookingId);
   if (!booking || !["pending_verification", "confirmed", "active"].includes(booking.status)) return;
   if (status === "verified" && (booking.diditProviderPendingRevision != null || !await rentalVerificationSourceAllowed(ctx, booking))) return;
@@ -113,7 +114,7 @@ export async function verificationUpdateMessage(ctx: any, bookingId: any, previo
   const concernClass = (value: unknown) => value === 'requires_input' ? 'input' : value === 'review' ? 'review' : value === 'rejected' ? 'rejected' : 'none';
   const reviewConcernChanged = ['processing', 'requires_input', 'manual_review', 'rejected'].includes(status) && (['identity', 'selfie', 'address'] as const)
     .some(key => concernClass(booking.verificationChecks?.[key]) !== concernClass(previousResubmissionChecks?.[key]));
-  if (previous === status && !reviewConcernChanged && (status !== 'requires_input' || !resubmissionChecksChanged(booking.verificationChecks, previousResubmissionChecks))) {
+  if (previous === status && !verificationGuidanceChanged && !reviewConcernChanged && (status !== 'requires_input' || !resubmissionChecksChanged(booking.verificationChecks, previousResubmissionChecks))) {
     if (Number.isSafeInteger(previousRevision) && previousRevision! > 0 && Number.isSafeInteger(booking.verificationEvidenceRevision) && booking.verificationEvidenceRevision > previousRevision!) {
       const messages = await ctx.db.query("messages").withIndex("by_booking_verification_revision", (query: any) => query.eq("bookingId", bookingId).eq("meta.verificationRevision", previousRevision)).take(2);
       if (messages.length === 1 && messages[0].sender === "system" && messages[0].meta?.kind === "verification_update" && messages[0].meta?.status === status)
@@ -159,6 +160,8 @@ export async function verificationUpdateMessage(ctx: any, bookingId: any, previo
   if (status === 'manual_review' && concerningChecks.length) {
     message = `Didit has flagged your ${concerningChecks.map(([, label]) => label).join(', ')}. Your verification is awaiting a team review. We will post the decision here; handover requires approval.`;
   }
+  if (status === "manual_review" && booking.verificationNote === diditAddressMismatchNotes.manual_review)
+    message = diditAddressMismatchNotes.manual_review;
   const rejectedChecks = concerningChecks.filter(([key]) => booking.verificationChecks?.[key] === 'rejected');
   if (status === 'rejected' && rejectedChecks.length) {
     message = `Didit did not approve your ${rejectedChecks.map(([, label]) => label).join(', ')}, so this rental is not ready for collection. Please contact the team here to discuss the outcome. If someone else will rent, they must place their own booking using their own account and identity. They must be the renter; they cannot verify or book on your behalf, and normal checks still apply.`;
@@ -190,5 +193,12 @@ export async function verificationUpdateMessage(ctx: any, bookingId: any, previo
     }
     }
   }
-  await postRentalMessage(ctx, { accountId: account._id, bookingId, sender: "system", text: message, meta: { kind: "verification_update", status, ...(Number.isSafeInteger(booking.verificationEvidenceRevision) && booking.verificationEvidenceRevision > 0 ? { verificationRevision: booking.verificationEvidenceRevision } : {}), ...(pickupIssue ? { pickupIssue } : {}), ...(pickupMapUrl ? { pickupMapUrl } : {}), ...(supportPhone ? { supportPhone } : {}), ...(handoverMode ? { handoverMode } : {}) } });
+  const restartNote = status === "requires_input" && needsDiditSessionRestart(booking.verificationNote) ? booking.verificationNote : null;
+  const renewalNote = status === "requires_input" && booking.verificationNote === VERIFICATION_APPROVAL_EXPIRED_NOTE
+    ? VERIFICATION_APPROVAL_EXPIRED_NOTE : null;
+  const resubmissionNote = status === "requires_input" ? renterVerificationNote(booking.verificationNote, status) : null;
+  const failureNote = status === "rejected" ? customerDiditFailureNote(booking.verificationNote) : resubmissionNote;
+  if (restartNote || renewalNote) message = restartNote ?? renewalNote ?? message;
+  else if (resubmissionNote && resubmissionNote !== DIDIT_GENERIC_RESUBMISSION_NOTE) message = `${resubmissionNote} ${message}`;
+  await postRentalMessage(ctx, { accountId: account._id, bookingId, sender: "system", text: message, meta: { kind: "verification_update", status, ...(failureNote ? { failureNote } : {}), ...(Number.isSafeInteger(booking.verificationEvidenceRevision) && booking.verificationEvidenceRevision > 0 ? { verificationRevision: booking.verificationEvidenceRevision } : {}), ...(pickupIssue ? { pickupIssue } : {}), ...(pickupMapUrl ? { pickupMapUrl } : {}), ...(supportPhone ? { supportPhone } : {}), ...(handoverMode ? { handoverMode } : {}) } });
 }

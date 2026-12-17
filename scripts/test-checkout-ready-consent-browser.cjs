@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const esbuild = require('esbuild');
 const source = fs.readFileSync('scripts/test-membership-browser.cjs', 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + '\nreturn connect;')(require);
@@ -17,11 +17,11 @@ function save(next){items=next;localStorage.setItem('dbc_cart_v1',JSON.stringify
 export const useCart=()=>{const value=useSyncExternalStore(subscribe,()=>items);window.changeKit=()=>save(items.map(x=>({...x,total:120})));window.markUnavailable=()=>save(items.map(x=>({...x,fixtureUnavailable:true})));window.markAvailable=()=>save(items.map(x=>({...x,fixtureUnavailable:false})));window.selectMembership=value=>{membership=value;save([...items])};return {hydrated:true,checkoutBasketIsCurrent:()=>!window.checkoutBasketChanged,checkoutScope:'guest',items:value,subtotal:100,eligibleSubtotal:100,depositTotal:value.reduce((sum,item)=>sum+item.deposit,0),membership,setMembership:value=>{membership=value;save([...items])},remove:key=>save(items.filter(x=>x.key!==key)),clear:()=>save([]),duplicateItem:noop,updateDatesAsync:async (key,start,end,total,pickupTime,returnTime)=>save(items.map(x=>x.key===key?{...x,start,end,total,pickupTime,returnTime}:x)),updateAllTimesAsync:async (pickupTime,returnTime,totals)=>save(items.map((x,index)=>({...x,pickupTime,returnTime,total:totals[index]})))}};
 export const useAccount=()=>({loading:false,me:null,token:null});
 export const useCreditBalance=()=>null;export const usePromo=()=>({applied:null});
-export const useCheckoutStatus=()=>({enabled:true,loading:false,cancellationProtection:true});
+export const useCheckoutStatus=()=>({settings:useQuery('settings',{}),enabled:true,loading:false,cancellationProtection:true,cancellationPolicyVersion:'2026-12-v35'});
 export const useBasketPrice=()=>({quote:null,recommendations:[],unavailableListingIndices:[]});
-export const useCartStockCheck=()=>({ready:true,needsTimes:items.some(item=>!item.pickupTime||!item.returnTime),availability:{fixture:{ok:true}},lineAvailability:items.map(item=>({ok:!item.fixtureUnavailable})),recheck:async()=>({availability:{fixture:{ok:true}}})});
+export const useCartStockCheck=()=>({ready:true,needsTimes:items.some(item=>!item.pickupTime||!item.returnTime),availability:{fixture:{ok:true}},lineAvailability:items.map(item=>({ok:!item.fixtureUnavailable})),recheck:async()=>{window.cartStockRefreshCount=(window.cartStockRefreshCount??0)+1;if(window.refreshStockAsUnavailable){window.refreshStockAsUnavailable=false;window.markUnavailable()}return {availability:{fixture:{ok:!items[0]?.fixtureUnavailable}}}}});
 export const useFreshVerification=()=>false;export const getSessionId=()=>null;export const getCheckoutRecoverySessionId=()=>"synthetic-checkout-session";
-const slots=Array.from({length:14},(_,i)=>String(i+9).padStart(2,'0')+':00');const pairs=slots.flatMap(pickupTime=>slots.map(returnTime=>({pickupTime,returnTime})));const availability={fixture:{ok:true,available:1}};const availabilityLines=args=>{window.lastDateAvailability=args.items;return {grouped:{fixture:{ok:args.items.length===1,available:0}},lines:args.items.map((item,index)=>({ok:index===0,available:index===0?1:0}))}};export const useQuery=(key,args)=>key==='settings'?{checkoutProfilePhotoRequired:false}:key==='slots'||key==='single-slots'?{stockStatus:'fresh',available:true,validPairs:pairs,pickupSlots:slots,returnSlots:slots}:key==='cart-stock'?availability:key==='cart-stock-lines'&&args!=='skip'?availabilityLines(args):undefined;export const useQueries=requests=>Object.fromEntries(Object.entries(requests).map(([name,{query,args}])=>[name,useQuery(query,args)]));export const useConvex=()=>({query:async(key,args)=>key==='cart-stock-lines'?availabilityLines(args):availability});const quote=async args=>{window.priceQuoteCalls=(window.priceQuoteCalls??0)+1;if(window.failCourierOrderQuote){window.failCourierOrderQuote=false;throw courierUnavailable()}if(window.holdNextPriceQuote&&args.items.every(item=>item.pickupTime==='11:00')){window.holdNextPriceQuote=false;window.heldQuoteArgs=args;await new Promise(resolve=>window.releaseHeldQuote=resolve)}if(window.holdProofRenewal)await new Promise(resolve=>window.releaseProofRenewal=resolve);if(window.failProofRenewal){window.failProofRenewal=false;throw Error('Network failed during quote renewal')}return {items:args.items,quoteProof:location.search==='?pickup-renewal'?String(Date.now()+15*60*1000)+'.'+'a'.repeat(64):'fixture-proof',quoteSemantic:sessionStorage.getItem('quote-semantic')||'fixture-a',combinedTotalDue:args.items[0].total+(args.deliveryFee??0),subtotal:args.items[0].total,quotedDeliveryFee:args.deliveryFee,replacementValue:800,securityPolicyVersion:'2026-11-setup-intent-v1',savedCardLimit:50,depositAmount:0,depositHoldAmount:0,recommendations:[],cancellationProtectionEnabled:true}};
+const slots=Array.from({length:14},(_,i)=>String(i+9).padStart(2,'0')+':00');const pairs=slots.flatMap(pickupTime=>slots.map(returnTime=>({pickupTime,returnTime})));const availability={fixture:{ok:true,available:1}};const availabilityLines=args=>{window.lastDateAvailability=args.items;return {grouped:{fixture:{ok:args.items.length===1,available:0}},lines:args.items.map((item,index)=>({ok:index===0,available:index===0?1:0}))}};export const useQuery=(key,args)=>key==='settings'?{checkoutProfilePhotoRequired:false}:(key==='slots'||key==='single-slots')?(key==='slots'&&location.search.includes('shared-slots-delayed')&&!args?.readAttempt?undefined:key==='slots'&&location.search.includes('shared-slots-delayed')&&!window.sharedStockRefreshArgs?{stockStatus:'refresh_required'}:{stockStatus:'fresh',available:true,validPairs:pairs,pickupSlots:slots,returnSlots:slots}):key==='cart-stock'?availability:key==='cart-stock-lines'&&args!=='skip'?availabilityLines(args):undefined;export const useQueries=requests=>Object.fromEntries(Object.entries(requests).map(([name,{query,args}])=>[name,useQuery(query,args)]));export const useConvex=()=>({query:async(key,args)=>key==='cart-stock-lines'?availabilityLines(args):availability});const quote=async args=>{window.priceQuoteCalls=(window.priceQuoteCalls??0)+1;if(window.failCourierOrderQuote){window.failCourierOrderQuote=false;throw courierUnavailable()}if(window.holdNextPriceQuote&&args.items.every(item=>item.pickupTime==='11:00')){window.holdNextPriceQuote=false;window.heldQuoteArgs=args;await new Promise(resolve=>window.releaseHeldQuote=resolve)}if(window.holdProofRenewal)await new Promise(resolve=>window.releaseProofRenewal=resolve);if(window.failProofRenewal){window.failProofRenewal=false;throw Error('Network failed during quote renewal')}return {items:args.items,quoteProof:location.search==='?pickup-renewal'?String(Date.now()+15*60*1000)+'.'+'a'.repeat(64):'fixture-proof',quoteSemantic:sessionStorage.getItem('quote-semantic')||'fixture-a',combinedTotalDue:args.items[0].total+(args.deliveryFee??0),subtotal:args.items[0].total,quotedDeliveryFee:args.deliveryFee,replacementValue:800,securityPolicyVersion:location.search==='?signed-handoff'?'2026-11-immediate-claim-v3':'2026-11-setup-intent-v1',savedCardLimit:50,depositAmount:0,depositHoldAmount:0,recommendations:[],cancellationProtectionEnabled:true}};
 const courierUnavailable=()=>{const error=Error('Courier temporarily unreachable');error.data={code:'DELIVERY_QUOTE_UNAVAILABLE',message:error.message,retryable:true};return error};
 const deliveryQuote=async args=>{
   if(window.holdDeliveryRefresh)await new Promise(resolve=>window.releaseDeliveryRefresh=resolve);
@@ -33,10 +33,10 @@ const deliveryQuote=async args=>{
   const fee=window.deliveryFare??12;
   return {ok:true,fee,groups:args.groups.map(group=>({...group,oneWayFee:fee/2,roundTripFee:fee,fee}))};
 };
-export const useAction=key=>key==='checkout.priceQuote'?quote:key==='start'?async args=>{window.checkoutAttempt=args;if(window.failCourierPayment){window.failCourierPayment=false;throw courierUnavailable()}if(Number(args.expectedQuoteProof?.split('.')[0])<=Date.now()){const error=Error('Quote expired');error.data={code:'CHECKOUT_TERMS_CHANGED',freshAcceptanceRequired:true,message:'Review the updated quote'};throw error}if(window.rejectNextStock){window.rejectNextStock=false;const error=Error('Equipment no longer available');error.data={code:'CHECKOUT_STOCK_REJECTED',freshAcceptanceRequired:true,message:'Equipment no longer available. Review your basket.'};throw error}if(window.expireNextQuote){window.expireNextQuote=false;const error=Error('Quote expired');error.data={code:'CHECKOUT_TERMS_CHANGED',freshAcceptanceRequired:true,message:'Review the updated quote'};throw error}throw Error('Synthetic payment stopped')}:key==='delivery'?deliveryQuote:async()=>{throw Error('Unexpected synthetic action: '+key)};const mutate=async()=>{};const analyticsTrack=async event=>{await fetch('/fixture-analytics',{method:'POST',body:JSON.stringify(event)});};export const useMutation=key=>key==='track'?analyticsTrack:mutate;
+export const useAction=key=>key==='checkout.priceQuote'?quote:key==='start'?async args=>{window.checkoutAttempt=args;if(location.search==='?signed-handoff')return fetch('/fixture-signed-handoff',{method:'POST',body:JSON.stringify(args)}).then(async response=>{if(!response.ok)throw Error(await response.text());return response.json()});if(window.rejectPaymentReadiness){const error=Error('private provider diagnostic');error.data={code:window.rejectPaymentReadiness};window.rejectPaymentReadiness=null;throw error}if(window.failCourierPayment){window.failCourierPayment=false;throw courierUnavailable()}if(Number(args.expectedQuoteProof?.split('.')[0])<=Date.now()){const error=Error('Quote expired');error.data={code:'CHECKOUT_TERMS_CHANGED',freshAcceptanceRequired:true,message:'Review the updated quote'};throw error}if(window.rejectNextStock){window.rejectNextStock=false;const error=Error('Equipment no longer available');error.data={code:'CHECKOUT_STOCK_REJECTED',freshAcceptanceRequired:true,lineIndex:0,message:'Equipment no longer available. Review your basket.'};throw error}if(window.failNextStockCheck){window.failNextStockCheck=false;const error=Error('Stock read unavailable');error.data={code:'STOCK_CHECK_UNAVAILABLE',message:'We could not check equipment availability.'};throw error}if(window.expireNextQuote){window.expireNextQuote=false;const error=Error('Quote expired');error.data={code:'CHECKOUT_TERMS_CHANGED',freshAcceptanceRequired:true,message:'Review the updated quote'};throw error}throw Error('Synthetic payment stopped')}:key==='delivery'?deliveryQuote:key==='refresh-stock'?async args=>{window.sharedStockRefreshArgs=args;return {checkedAt:Date.now(),availability:{},lines:[]}}:async()=>{throw Error('Unexpected synthetic action: '+key)};const mutate=async()=>{};const analyticsTrack=async event=>{await fetch('/fixture-analytics',{method:'POST',body:JSON.stringify(event)});};export const useMutation=key=>key==='track'?analyticsTrack:mutate;
 export const api={rentalRequests:{checkoutOverlap:'rentalRequests.checkoutOverlap'},settings:{get:'settings'},checkout:{start:'start',priceQuote:'checkout.priceQuote'},accountBasketSnapshot:{acceptMembership:'accept-membership'},accountCodes:{request:'request'},delivery:{quote:'delivery'},analytics:{track:'track'},availability:{forCheckoutTimeSlots:'slots',forTimeSlots:'single-slots',forCart:'cart-stock',forCartLines:'cart-stock-lines'},sync:{refreshCartStock:'refresh-stock'},accounts:{checkoutVerification:'verification'},bookings:{recoveryStock:'recovery'}};
 export const RENTAL_DRAFT_RELEASE_READY=true;
-export const IconLock=()=>null,IconCheck=()=>null,IconPin=()=>null,IconArrowRight=()=>null,IconX=()=>null,SiteHeader=()=>null,CheckoutMembership=()=>null,CheckoutLoopBanner=()=>null,GearLoopBanner=()=>null,CartPlanning=()=>null,KitCompatibility=()=>null,Recommendations=()=>null,CartThirdDayOffer=()=>null,BasketRecoveryStatus=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutCode=()=>null,CartStockNotice=()=>null,AvatarUpload=()=>null,SmartImage=()=>null,CheckoutAccessoryOffers=()=>null,NextAvailableRentalOptions=()=>null,CancellationPolicyQuickGuide=()=>null;
+export const IconLock=()=>null,IconCheck=()=>null,IconPin=()=>null,IconArrowRight=()=>null,IconX=()=>null,SiteHeader=({checkoutProgress})=>checkoutProgress??null,CheckoutMembership=()=>null,CheckoutLoopBanner=()=>null,GearLoopBanner=()=>null,CartPlanning=()=>null,KitCompatibility=()=>null,Recommendations=()=>null,CartThirdDayOffer=()=>null,BasketRecoveryStatus=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutCode=()=>null,CartStockNotice=()=>null,AvatarUpload=()=>null,SmartImage=()=>null,CheckoutAccessoryOffers=()=>null,NextAvailableRentalOptions=()=>null,CancellationPolicyQuickGuide=()=>null,AccountProfileReadRecovery=()=>null;
 export const ReplacementSets=({item,onReviewComponent})=><button data-testid="fixture-replacement" onClick={()=>onReviewComponent(item.key,'alternative')}>Review replacement</button>;
 export const ComponentReplacementReview=({onClose})=><button data-testid="fixture-close-replacement" onClick={()=>{onClose();window.markAvailable()}}>Close replacement</button>;
 export const CHECKOUT_PAUSED_MESSAGE='paused';`;
@@ -46,6 +46,8 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     build.onResolve({filter:/^@\/components\/cart\/CartItemDates$/},()=>({path:path.resolve('src/components/cart/CartItemDates.tsx')}));
     build.onResolve({filter:/^@\/components\/checkout\/(CheckoutAccessoryRecovery|DeliveryAddressLookup|DeliveryPostcodeSelector)$/},args=>({path:path.resolve('src',args.path.slice(2)+'.tsx')}));
     build.onResolve({filter:/^@\/components\/cart\/CancellationProtection$/},()=>({path:path.resolve('src/components/cart/CancellationProtection.tsx')}));
+    build.onResolve({filter:/^@\/lib\/convexHttpSite$/},()=>({path:'fixture-convex-site',namespace:'fixture'}));
+    build.onLoad({filter:/^fixture-convex-site$/,namespace:'fixture'},()=>({contents:'export const convexHttpSiteUrl=()=>location.origin;',loader:'js'}));
     build.onResolve({filter:/^@\/components\/cart\/useLondonRentalDay$/},()=>({path:path.resolve('src/components/cart/useLondonRentalDay.ts')}));
     build.onResolve({filter:/^@\/components\/cart\/useAsyncCartAction$/},()=>({path:path.resolve('src/components/cart/useAsyncCartAction.ts')}));
     build.onResolve({filter:/^\.\/CartProvider$/},()=>({path:'fixture',namespace:'fixture'}));
@@ -62,7 +64,28 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
   const js = bundle.outputFiles.find(file => file.path.endsWith('.js')).text;
   const css = `${globalCss.css}\n${bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? ''}`;
   const analyticsNetwork=[];
-  const server=http.createServer((req,res)=>{if(req.url==='/fixture-analytics'){let body='';req.on('data',chunk=>{body+=chunk});req.on('end',()=>{analyticsNetwork.push(JSON.parse(body));res.writeHead(204);res.end()});return;}if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(js)}if(req.url==='/bundle.css'){res.setHeader('content-type','text/css');return res.end(css)}res.setHeader('content-type','text/html');res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/bundle.css"><div id="root"></div><script src="/bundle.js"></script>')});
+  const server=http.createServer((req,res)=>{if(req.url==='/fixture-signed-handoff'&&req.method==='POST'){
+    let body='';
+    req.on('data',chunk=>{body+=chunk});
+    req.on('end',()=>{
+      try {
+        const output=execFileSync(process.execPath,[path.join(__dirname,'test-assessment-deposit-checkout.cjs')],{
+          input:body,encoding:'utf8',env:{...process.env,DBC_ASSERT_BROWSER_CHECKOUT_HANDOFF:'1'},
+        });
+        const payment=JSON.parse(output);
+        const destination=new URL(payment.url);
+        assert.equal(destination.origin,'https://fixture.invalid');
+        res.setHeader('content-type','application/json');
+        res.end(JSON.stringify({...payment,url:new URL(destination.pathname,`http://127.0.0.1:${server.address().port}`).href}));
+      } catch(error) {
+        res.statusCode=500;
+        res.end(error.stderr?.toString()||String(error));
+      }
+    });
+    return;
+  }
+  if(req.url?.startsWith('/payment/')){res.end('Synthetic payment destination');return;}
+  if(req.url==='/fixture-analytics'){let body='';req.on('data',chunk=>{body+=chunk});req.on('end',()=>{analyticsNetwork.push(JSON.parse(body));res.writeHead(204);res.end()});return;}if(req.url==='/checkout-profile-photo'&&req.method==='POST'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({capability:'a'.repeat(43)}));}if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(js)}if(req.url==='/bundle.css'){res.setHeader('content-type','text/css');return res.end(css)}res.setHeader('content-type','text/html');res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/bundle.css"><div id="root"></div><script src="/bundle.js"></script>')});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-ready-consent-'));
   const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${temporary}`],{stdio:'ignore',detached:true});
@@ -73,6 +96,7 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     client.on(event=>{if(event.method==='Runtime.exceptionThrown')console.error(event.params.exceptionDetails.exception?.description||event.params.exceptionDetails.text)});
     const until=async expr=>{for(let attempt=0;attempt<120;attempt++){if(await client.evaluate(expr))return;await wait(50)}console.error(await client.evaluate(`document.body.innerText.slice(-1800)`));throw Error('Timed out: '+expr)};
     const fill=async(id,value)=>client.evaluate(`(()=>{const e=document.getElementById(${JSON.stringify(id)}),p=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    const uploadPhoto=()=>client.evaluate(`(()=>{const input=document.getElementById('co-checkout-photo'),files=new DataTransfer();files.items.add(new File(['fixture-photo'],'profile.png',{type:'image/png'}));input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
     await client.cmd('Network.enable');
     await client.cmd('Network.setBlockedURLs',{urls:['*://*.googletagmanager.com/*','*://*.google-analytics.com/*','*://*.analytics.google.com/*']});
     await client.cmd('Network.setUserAgentOverride',{userAgent:'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36'});
@@ -80,16 +104,63 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     await fill('co-email','fixture@example.invalid');await fill('co-name','Fixture Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London');await fill('co-billing-postcode','SW1A 1AA');
+    await client.evaluate(`(() => {
+      window.originalPhotoTimeout=window.setTimeout.bind(window);
+      window.setTimeout=(callback,delay,...args)=>window.originalPhotoTimeout(callback,delay===20000?140:delay,...args);
+      window.originalBitmap=window.createImageBitmap.bind(window);
+      window.createImageBitmap=()=>new Promise(resolve=>window.releasePhotoBitmap=()=>{
+        const canvas=document.createElement('canvas');
+        canvas.width=2;canvas.height=2;
+        resolve(window.originalBitmap(canvas));
+      });
+      const input=document.getElementById('co-checkout-photo'),files=new DataTransfer();
+      files.items.add(new File(['phone-photo'],'profile.avif',{type:'image/avif'}));
+      input.files=files.files;
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await until(`!!window.releasePhotoBitmap && document.body.innerText.includes('Preparing your photo')`);
+    await until(`document.getElementById('co-checkout-photo-error')?.textContent.includes('could not prepare')`);
+    assert.equal(await client.evaluate(`document.getElementById('co-checkout-photo').value`),'','A stalled conversion can be replaced');
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').disabled`),true,'Unprepared photo stays ineligible');
+    await client.evaluate(`window.setTimeout=window.originalPhotoTimeout;window.createImageBitmap=window.originalBitmap;window.releasePhotoBitmap()`);
+    await wait(120);
+    assert.doesNotMatch(await client.evaluate(`document.body.innerText`),/Photo ready/,'A late converted photo cannot reappear');
+    await uploadPhoto();
     await until(`document.querySelector('[data-testid="checkout-progress-03"]')?.disabled===false`);
     await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
     await until(`document.querySelector('[data-testid="checkout-progress-03"]').closest('li').getAttribute('aria-current')==='step'`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked&&document.getElementById('co-sig').value==='Fixture Renter'`),true,'Ready fixture accepts terms and signature');
+    for (const width of [1440, 390]) {
+      await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+      await client.evaluate(`document.querySelector('[data-testid="checkout-progress-02"]').click()`);
+      await until(`document.querySelector('[data-testid="checkout-progress-02"]').closest('li').getAttribute('aria-current')==='step'`);
+      if(width===390){
+        const cta=await client.evaluate(`(()=>{const button=document.querySelector('[data-testid="checkout-step-continue-02"]'),full=document.querySelector('[data-testid="checkout-step-continue-full-02"]'),compact=document.querySelector('[data-testid="checkout-step-continue-compact-02"]');return{label:compact?.textContent.trim(),fullDisplay:full&&getComputedStyle(full).display,compactDisplay:compact&&getComputedStyle(compact).display,accessibleName:button?.getAttribute('aria-label'),box:button?.getBoundingClientRect().toJSON()}})()`);
+        assert.equal(cta.label,'Continue','390px checkout CTA uses the compact visible label');
+        assert.equal(cta.fullDisplay,'none','390px checkout CTA hides the wrapping full label visually');
+        assert.notEqual(cta.compactDisplay,'none','390px checkout CTA shows its compact label');
+        assert.equal(cta.accessibleName,'Continue to agreements','390px checkout CTA keeps the full accessible action name');
+        fs.writeFileSync('/tmp/dbc-checkout-cta-390.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      }
+      await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
+      await until(`document.querySelector('[data-testid="checkout-progress-03"]').closest('li').getAttribute('aria-current')==='step'`);
+      const agreements=await client.evaluate(`(()=>{const panel=document.querySelector('[data-testid="rental-consent"]');return {labels:[...panel.querySelectorAll('[data-testid="checkout-agreement-title"]')].map(e=>e.textContent.trim()),links:[...panel.querySelectorAll('[data-testid="checkout-agreement-bundle-link"]')].map(e=>e.getAttribute('href')),checkboxes:panel.querySelectorAll('input[type="checkbox"]').length}})()`);
+      assert.deepEqual(agreements.labels,['Rental terms','Cancellation & refunds','Saved card & return claims','Privacy & account terms'],`${width}px shows the four named agreement links`);
+      const linkNames = await client.evaluate(`[...document.querySelectorAll('[data-testid="checkout-agreement-bundle-link"]')].map(link=>({title:link.querySelector('[data-testid="checkout-agreement-title"]').textContent.trim(),name:link.getAttribute('aria-label'),target:link.target}))`);
+      assert(linkNames.every(link=>link.target==='_blank'&&link.name===`${link.title} (opens in a new tab)`), 'Screen readers announce each visible agreement title and the new tab');
+      assert.equal(agreements.checkboxes,1,`${width}px has one agreement checkbox and no separate claim checkbox`);
+      assert.equal(agreements.links.length,4);
+      assert(agreements.links.every(href=>href&&href.startsWith('/')),`${width}px agreement links point to site documents`);
+      assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked&&document.getElementById('co-sig').value==='Fixture Renter'`),true,`${width}px navigating between Fulfilment and Agreements does not ask for accepted terms or signature again`);
+    }
     await client.evaluate(`window.selectMembership({tier:'pro',intro:'trial',termsAccepted:true})`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false && !document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`);
     await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');await wait(450);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked&&document.getElementById('co-sig').value==='Fixture Renter'`),true,'Signing after rental and account consent does not undo acceptance for a new membership');
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'The renter can continue after accepting once and typing their signature; signing does not require a second acceptance');
     await client.evaluate(`window.selectMembership(null)`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false && !document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`);
     await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');
@@ -97,7 +168,7 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await client.evaluate(`document.querySelector('[data-testid="fixture-replacement"]').click()`);
     await until(`!!document.querySelector('[data-testid="fixture-close-replacement"]')&&document.getElementById('co-sig').value===''`);
     assert.deepEqual(await client.evaluate(`({consent:document.querySelector('[data-testid="rental-agreement-checkbox"]').checked,consentDisabled:document.querySelector('[data-testid="rental-agreement-checkbox"]').disabled,signatureDisabled:document.getElementById('co-sig').disabled,payDisabled:document.querySelector('[data-testid="checkout-pay-button"]').disabled,originalTotal:!!document.querySelector('[data-testid="checkout-due"]'),pending:!!document.querySelector('[data-testid="replacement-summary-pending"]')})`),{consent:false,consentDisabled:true,signatureDisabled:true,payDisabled:true,originalTotal:false,pending:true},'A replacement never inherits or presents the original agreement, price or security terms');
-    assert.match(await client.evaluate(`document.querySelector('[data-testid="saved-card-consent-text"]').textContent`), /updated security terms.*replacement quote/i, 'Old saved-card limit is not presented for a changed kit');
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="saved-card-consent-text"]').textContent`), /review updated security terms before confirming this kit change/i, 'Changed kits clearly require fresh security-term review without repeating the old allowance');
     await client.evaluate(`document.querySelector('[data-testid="fixture-close-replacement"]').click()`);await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false,'Removing the change still requires fresh consent');
     await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');
@@ -125,21 +196,73 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await client.evaluate(`window.applyFixtureConsent('denied')`);
     assert.equal(await client.evaluate(`sessionStorage.getItem('dbc_checkout_analytics_attempt_v1')`),null,'Revoking analytics releases the checkout attempt');
     assert.equal(await client.evaluate(`window['ga-disable-G-VX7TEF8207']`),true,'Withdrawal disables a previously loaded Google tag');
+    const basket = await client.evaluate(`JSON.parse(localStorage.getItem('dbc_cart_v1'))`) ?? [
+      {key:'fixture',listingId:'fixture',start:'2030-11-06',end:'2030-11-07',pickupTime:'10:00',returnTime:'18:00'},
+    ];
+    const { checkoutPaymentFingerprint } = require('./lib/rentalTestHarness.cjs').load('src/lib/checkoutResume.ts');
+    const paymentBinding = JSON.stringify(JSON.stringify({sessionId:'cs_fixture_existing',basket:checkoutPaymentFingerprint(basket,null,null,'guest'),savedAt:Date.now()}));
+    await client.evaluate(`sessionStorage.setItem('dbc_checkout_payment_v1',${paymentBinding});document.querySelector('[data-testid="checkout-pay-button"]').click()`);
+    await until(`document.querySelector('[data-testid="checkout-existing-payment"] a')?.getAttribute('href')==='/checkout/success?session_id=cs_fixture_existing'`);
+    assert.equal(await client.evaluate('!!window.checkoutAttempt'),false,'A saved session discovered on click blocks a second payment start');
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'A matching existing checkout disables the new payment action');
+    await client.evaluate(`sessionStorage.removeItem('dbc_checkout_payment_v1');window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
+    await until(`!document.querySelector('[data-testid="checkout-existing-payment"]')&&document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
+    if (!await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`)) await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);
+    await fill('co-sig','Fixture Renter');
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
     await client.evaluate(`window.checkoutBasketChanged=true;document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`document.body.innerText.includes('Your basket changed in another tab')`);
     assert.equal(await client.evaluate('!!window.checkoutAttempt'),false,'A basket edit in another tab blocks payment before it reaches the booking API');
-    await client.evaluate(`window.checkoutBasketChanged=false;document.querySelector('[data-testid="checkout-pay-button"]').click()`);await until(`!!window.checkoutAttempt`);
+    await client.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await client.evaluate(`{
+      window.checkoutBasketChanged=false;
+      window.rejectPaymentReadiness='RENTAL_PAYMENT_UNAVAILABLE';
+      const pay=document.querySelector('[data-testid="checkout-pay-button"]');
+      pay.focus();
+      pay.click();
+    }`);
+    await until(`document.querySelector('#checkout-payment-error')?.textContent.includes('Card checkout is temporarily unavailable')`);
+    await until(`document.activeElement?.id==='checkout-payment-error'`);
+    const alertFits = await client.evaluate(`(() => {
+      const alert=document.activeElement.getBoundingClientRect();
+      const controls=document.querySelector('[data-testid="checkout-step-actions-03"]').getBoundingClientRect();
+      return { alert:alert.toJSON(), controls:controls.toJSON(), width:innerWidth, height:innerHeight };
+    })()`);
+    fs.writeFileSync('/tmp/dbc-checkout-payment-error-focused-390.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    assert(alertFits.alert.top>=0 && alertFits.alert.bottom<=Math.min(alertFits.controls.top,alertFits.height) &&
+      alertFits.alert.left>=0 && alertFits.alert.right<=alertFits.width,
+    `Payment failure is visible above the mobile actions: ${JSON.stringify(alertFits)}`);
+    const firstProviderAttempt = await client.evaluate(`window.checkoutAttempt.agreement.requestId`);
+    assert.equal(await client.evaluate(`document.getElementById('co-sig').value`),'Fixture Renter','Provider readiness failure preserves the signed checkout draft');
+    assert.doesNotMatch(await client.evaluate(`document.querySelector('#checkout-payment-error').textContent`),/diagnostic|Server Error/);
+    await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`);
+    await client.evaluate(`window.rejectPaymentReadiness='RENTAL_CONFIRMATION_UNAVAILABLE';document.querySelector('[data-testid="checkout-pay-button"]').click()`);
+    await until(`document.querySelector('#checkout-payment-error')?.textContent.includes('can’t send rental confirmations right now')`);
+    assert.equal(await client.evaluate(`window.checkoutAttempt.agreement.requestId`),firstProviderAttempt,'Readiness recovery uses the same checkout attempt');
+
     assert.equal(await client.evaluate(`window.checkoutAttempt.customer.billingAddress`),'123 Fixture Street, London, WC2N 5EJ','Payment and signed booking receive the same complete address');
     assert.equal(await client.evaluate(`window.checkoutAttempt.expectedQuoteProof`),'fixture-proof','payment submits the displayed server quote proof');
     assert.deepEqual(analyticsNetwork.map(({type})=>type),['checkout_opened','checkout_form_ready'],'Payment remains available after withdrawal without issuing an analytics network request');
     await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
+    const refreshBeforePayment = await client.evaluate('window.cartStockRefreshCount??0');
+    await client.evaluate(`window.failNextStockCheck=true;document.querySelector('[data-testid="checkout-pay-button"]').click()`);
+    await until(`document.querySelector('#checkout-payment-error')?.textContent.includes('couldn’t verify stock before opening payment')`);
+    assert.equal(await client.evaluate('window.cartStockRefreshCount'),refreshBeforePayment+1,'An inconclusive payment stock check refreshes the exact basket');
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked && document.querySelector('#co-sig').value === 'Fixture Renter'`),true,'An inconclusive check retains the existing review and signature');
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-step="03"]:not([hidden])')`),true);
+    assert.equal(await client.evaluate(`window.checkoutAttempt.agreement.requestId`),firstProviderAttempt);
     await client.evaluate(`window.expireNextQuote=true;document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.checked===false&&document.getElementById('co-sig').value===''`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');
     await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
-    await client.evaluate(`window.rejectNextStock=true;document.querySelector('[data-testid="checkout-pay-button"]').click()`);
+    await client.evaluate(`window.refreshStockAsUnavailable=true;window.rejectNextStock=true;document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`!!document.querySelector('[data-step="02"]:not([hidden])')&&document.querySelector('[data-testid="rental-agreement-checkbox"]')?.checked===false&&document.getElementById('co-sig').value===''&&document.body.innerText.includes('Equipment no longer available')`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Stale stock requires a fresh review and signature before payment');
+    await until(`!!document.querySelector('[data-testid="checkout-item-replacements"] [data-testid="fixture-replacement"]')`);
+    assert.equal(await client.evaluate(`window.checkoutAttempt.items.length===1`),true,'Checkout offers a same-page alternative without removing and re-adding the item');
+    assert.equal(await client.evaluate(`document.activeElement?.matches('[id^="checkout-schedule-item-"]') && document.activeElement.contains(document.querySelector('[data-testid="checkout-item-replacements"]'))`),true,'The payment-time shortage focuses the affected schedule row and its alternatives');
+    fs.writeFileSync('/tmp/dbc-checkout-payment-stock-focus-390.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await client.evaluate(`window.markAvailable()`);
     await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');
@@ -161,14 +284,22 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
       const link = document.querySelector('[data-testid="checkout-free-cancellation"] a');
       return { href: link.getAttribute('href'), target: link.target };
     })()`);
-    assert.deepEqual(cancellationLink, { href: '/legal/cancellation?version=2026-11-v21', target: '_blank' });
+    assert.deepEqual(cancellationLink, { href: '/legal/cancellation?version=2026-11-v21', target: '_blank' }, 'The rundown links to the quoted agreement, even when site settings advertise a different version');
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Viewing the cancellation link leaves the signed checkout available');
     await client.evaluate(`window.changeKit()`);await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.checked===false&&document.getElementById('co-sig').value===''`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');
     await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
     await until(`document.querySelector('[data-testid="checkout-progress-03"]').closest('li').getAttribute('aria-current')==='step'`);
-    await wait(200);await client.cmd('Page.reload');await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
+    await wait(200);await client.cmd('Page.reload');await until(`!!document.querySelector('[data-testid="checkout-step-continue-01"]')`);
+    // The local upload capability is intentionally session-scoped, so a reload
+    // returns to Details and asks for the private photo again before payment.
+    await until(`!!document.getElementById('co-checkout-photo')`);
+    await uploadPhoto();await until(`!document.querySelector('[data-testid="checkout-step-continue-01"]').disabled`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    await until(`document.querySelector('[data-testid="checkout-progress-03"]')?.disabled===false`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
     await until(`document.querySelector('[data-testid="checkout-progress-03"]')?.closest('li').getAttribute('aria-current')==='step'`);
+    await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Current terms consent restores after reload');
     assert.equal(await client.evaluate(`document.getElementById('co-sig').value`),'','Signature never restores after reload');
     await fill('co-sig','Fixture Renter');await fill('co-phone','07111111111');
@@ -187,8 +318,14 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.checked===false`);
     for(const width of [1440,390]){
       await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
-      await until(`!document.getElementById(${JSON.stringify(pickup)}).disabled`);
-      await client.evaluate(`document.getElementById(${JSON.stringify(pickup)}).scrollIntoView({block:'center'});document.getElementById(${JSON.stringify(pickup)}).focus();document.getElementById(${JSON.stringify(pickup)}).click()`);
+      // Selecting a valid pickup/return pair intentionally collapses the time
+      // editor. Reopen it at each viewport and query the fresh control instead
+      // of retaining a DOM id for an element that has been unmounted.
+      await client.evaluate(`document.querySelector('[data-checkout-item-times]>button[aria-expanded="false"]')?.click()`);
+      await until(`!!document.querySelector('[role="combobox"][aria-haspopup="listbox"]')`);
+      const currentPickup=await client.evaluate(`document.querySelector('[role="combobox"][aria-haspopup="listbox"]').id`);
+      await until(`!!document.getElementById(${JSON.stringify(currentPickup)})&&!document.getElementById(${JSON.stringify(currentPickup)}).disabled`);
+      await client.evaluate(`document.getElementById(${JSON.stringify(currentPickup)}).scrollIntoView({block:'center'});document.getElementById(${JSON.stringify(currentPickup)}).focus();document.getElementById(${JSON.stringify(currentPickup)}).click()`);
       await until(`!!document.querySelector('[role="listbox"]')`);
       const geometry=await client.evaluate(`(()=>{const r=document.querySelector('[role="listbox"]').parentElement.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,w:innerWidth,h:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth}})()`);
       assert.equal(geometry.w,width,'The checkout fixture uses the intended viewport width');
@@ -211,6 +348,8 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await client.evaluate(`document.querySelector('[data-testid="checkout-progress-02"]').click();document.querySelectorAll('[data-checkout-item-times]>button[aria-expanded="false"]').forEach(button=>button.click())`);
     await until(`document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]').length>=2`);
     for(const [index,time] of [[0,'10:00'],[1,'18:00']]){
+      await client.evaluate(`document.querySelector('[data-checkout-item-times]>button[aria-expanded="false"]')?.click()`);
+      await until(`document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]').length>=2`);
       const id=await client.evaluate(`document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]')[${index}].id`);await until(`!document.getElementById(${JSON.stringify(id)}).disabled`);
       await client.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);await until(`!!document.querySelector('[role="listbox"]')`);await client.evaluate(`[...document.querySelectorAll('[role="option"]')].find(option=>option.innerText===${JSON.stringify(time)}).click()`);
       await until(`JSON.parse(localStorage.getItem('dbc_cart_v1'))[0].${index===0?'pickupTime':'returnTime'}===${JSON.stringify(time)}`);
@@ -218,7 +357,7 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false);
     assert.deepEqual(await client.evaluate(`JSON.parse(localStorage.getItem('dbc_cart_v1')).map(({pickupTime,returnTime})=>({pickupTime,returnTime}))`),[{pickupTime:'10:00',returnTime:'18:00'}]);
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="refundable-security"]')`),false,'No duplicate saved-card tile accompanies consent');
-    assert.match(await client.evaluate(`document.querySelector('[data-testid="saved-card-consent-text"]').textContent`),/No funds are held upfront/,'The agreement retains the saved-card disclosure');
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="saved-card-consent-text"]').textContent`),'I agree to all terms and conditions above. I have read them.','One checkbox accepts the concise linked agreement set');assert.equal(await client.evaluate(`(()=>{const link=document.querySelector('[data-testid="checkout-agreement-bundle-link"][data-agreement-group="equipment"]');return new URL(link.href,location.origin).searchParams.get('documents').split(',').some(entry=>entry.startsWith('deposit-agreement@'))})()`),true,'The equipment bundle links the detailed saved-card terms');
     await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');await wait(200);await client.cmd('Page.reload');
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Updated quote consent restores after reload');
@@ -236,13 +375,39 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await until(`!document.querySelector('[data-cart-dates="early"] [data-cart-date-save]')`);
     assert.equal(await client.evaluate(`JSON.parse(localStorage.getItem('dbc_cart_v1'))[0].pickupTime`),'10:00','An unavailable later copy does not block saving the available earlier copy');
     await client.evaluate(`(()=>{const lines=JSON.parse(localStorage.getItem('dbc_cart_v1'));lines[1]={...lines[1],start:lines[0].start,end:lines[0].end};localStorage.setItem('dbc_cart_v1',JSON.stringify(lines))})()`);
-    await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout`});
+    await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?shared-slots-delayed`});
+    // A fresh checkout page requires the session-scoped profile photo again;
+    // do not try to open Fulfilment until the Details gate is actually ready.
+    await until(`!!document.getElementById('co-checkout-photo')`);await uploadPhoto();
+    await until(`!document.querySelector('[data-testid="checkout-step-continue-01"]').disabled`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    await until(`document.querySelector('[data-testid="checkout-progress-02"]')?.disabled===false`);
     await until(`!!document.querySelector('[data-testid="checkout-shared-times"]')`);
     await wait(200);
     await client.evaluate(`if(!document.querySelector('[data-testid="checkout-shared-times"]').checked)document.querySelector('[data-testid="checkout-shared-times"]').click()`);
     await until(`document.querySelector('[data-testid="checkout-shared-times"]')?.checked===true`);
     await client.evaluate(`document.querySelector('[data-testid="checkout-progress-02"]').click();document.querySelector('[data-checkout-item-times]>button[aria-expanded="false"]')?.click()`);
+    await client.evaluate(`(() => {
+      const nativeTimeout=window.setTimeout.bind(window);
+      window.setTimeout=(callback,delay,...args)=>nativeTimeout(callback,delay===20000?300:delay,...args);
+      const setting=document.querySelector('[data-testid="checkout-shared-times"]');
+      setting.click();
+    })()`);
+    await until(`document.querySelector('[data-testid="checkout-shared-times"]').checked===false`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-shared-times"]').click()`);
+    const retryShared = `[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry shared times')`;
+    await until(`!!(${retryShared})`);
+    assert.match(await client.evaluate('document.body.innerText'),/Couldn’t load shared pickup and return times/);
+    await client.evaluate(`(${retryShared}).click()`);
+    await until(`!!(${retryShared})&&document.body.innerText.includes('Check stock before choosing shared times')`);
+    assert.equal(await client.evaluate('window.sharedStockRefreshArgs ?? null'),null,'A stalled read retries the subscription before requesting shared stock');
+    await client.evaluate(`(${retryShared}).click()`);
     await until(`!!document.querySelector('[data-checkout-item-times] [role="combobox"]:not(:disabled)')`);
+    const sharedRefresh = await client.evaluate(`({request:window.sharedStockRefreshArgs,cart:JSON.parse(localStorage.getItem('dbc_cart_v1'))})`);
+    assert.equal(Object.hasOwn(sharedRefresh.request,'lineIndex'),false);
+    assert.deepEqual(sharedRefresh.request.items.map(({listingId,start,end,qty})=>[listingId,start,end,qty]),
+      sharedRefresh.cart.map(({listingId,start,end})=>[listingId,Date.parse(start),Date.parse(end),1]),
+      'A stale shared schedule refreshes all exact basket windows without editing the basket');
     await wait(500);
     await client.evaluate(`window.holdNextPriceQuote=true;document.querySelector('[data-checkout-item-times] [role="combobox"]').click()`);
     await until(`!!document.querySelector('[role="listbox"]')`);
@@ -268,10 +433,20 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
           return schedule(callback,delay,...args);
         };
       }
+      if (location.search === '?pickup-renewal') {
+        let now=Date.parse('2030-11-06T09:00:00Z');
+        Date.now=()=>now;
+        window.advancePickupQuote=()=>{
+          window.holdProofRenewal=true;
+          window.releaseProofRenewal=undefined;
+          now+=14*60*1000;
+        };
+      }
     `});
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?expiry-on-agreements`});
     await until(`!!window.runPickupExpiry&&document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     await fill('co-email','fixture@example.invalid');await fill('co-name','Fixture Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London');await fill('co-billing-postcode','SW1A 1AA');
+    await until(`!!document.getElementById('co-checkout-photo')`);await uploadPhoto();
     await until(`!document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled`);
     await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
     await until(`!!document.querySelector('[data-step="03"]:not([hidden])')&&document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
@@ -293,13 +468,23 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?delivery-renewal`});
     await until(`!!document.getElementById('co-email')`);
     await fill('co-email','fixture@example.invalid');await fill('co-name','Fixture Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London');await fill('co-billing-postcode','SW1A 1AA');
+    await until(`!!document.getElementById('co-checkout-photo')`);await uploadPhoto();
     await until(`document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled===false`);
     await client.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
     await client.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
-    await fill('co-delivery-postcode','SW1A 1AA');
+    await until(`document.querySelector('[data-testid="checkout-delivery-postcode-source"]')?.innerText.includes('SW1A 1AA')`);
+    assert.equal(await client.evaluate(`document.getElementById('co-billing-postcode').value`),'SW1A 1AA','Delivery reuses the supplied Details postcode');
     await until(`!!document.getElementById('co-delivery-address')`);
     await fill('co-delivery-address','55 Fixture Street, London SW1A 1AA');
     await until(`document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
+    await client.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);
+    await until(`document.querySelector('[data-testid="fulfilment-pickup"]').getAttribute('aria-pressed')==='true' && !document.getElementById('co-delivery-address')`);
+    assert.equal(await client.evaluate(`document.getElementById('co-billing-address').value`), '123 Fixture Street, London');
+    assert.equal(await client.evaluate(`document.getElementById('co-billing-postcode').value`), 'SW1A 1AA');
+    await client.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
+    await until(`document.getElementById('co-delivery-address')?.value==='55 Fixture Street, London SW1A 1AA' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked`), false, 'Changing fulfilment retains details but requires fresh delivery consent');
     await client.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
     await until(`document.querySelector('[data-testid="checkout-step-continue-02"]')?.disabled===false`);
     await client.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
@@ -376,6 +561,7 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?pickup-renewal`});
     await until(`!!document.getElementById('co-email')`);
     await fill('co-email','fixture@example.invalid');await fill('co-name','Fixture Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London');await fill('co-billing-postcode','SW1A 1AA');
+    await until(`!!document.getElementById('co-checkout-photo')`);await uploadPhoto();
     await until(`document.querySelector('[data-testid="checkout-progress-03"]')?.disabled===false`);
     await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
     await until(`document.querySelector('[data-testid="checkout-progress-03"]').closest('li').getAttribute('aria-current')==='step'`);
@@ -384,14 +570,8 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await fill('co-sig','Fixture Renter');
     await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
     await client.evaluate(`(() => {
-      const wallClock = Date.now.bind(Date);
-      let offset = 0;
-      Date.now = () => wallClock() + offset;
-      window.advancePickupQuote = () => {
-        window.holdProofRenewal = true;
-        window.releaseProofRenewal = undefined;
-        offset += 14*60*1000;
-      };
+      const nativeTimeout=window.setTimeout.bind(window);
+      window.setTimeout=(callback,delay,...args)=>nativeTimeout(callback,delay===45000?700:delay,...args);
       window.advancePickupQuote();
       // A suspended tab may reach a click before its overdue timeout runs.
       document.querySelector('[data-testid="checkout-pay-button"]').click();
@@ -399,7 +579,7 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await until(`!!window.releaseProofRenewal&&document.querySelector('[data-testid="checkout-pay-button"]').disabled`);
     assert.equal(await client.evaluate(`!!window.checkoutAttempt`),false,'A click before timer renewal cannot submit the expiring proof');
     assert.equal(await client.evaluate(`document.getElementById('co-sig').value`),'Fixture Renter','Pickup proof renewal retains the signature while payment waits');
-    await client.evaluate(`window.failProofRenewal=true;window.holdProofRenewal=false;window.releaseProofRenewal()`);
+    await client.evaluate(`window.releaseExpiredProofRenewal=window.releaseProofRenewal`);
     const retryRentalPrice = `[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry rental price')`;
     await until(`!!(${retryRentalPrice})`);
     assert.equal(await client.evaluate(`document.getElementById('co-sig').value`),'Fixture Renter','A transient price error preserves the current signature');
@@ -410,6 +590,8 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     assert.equal(await client.evaluate(`window.priceQuoteCalls`),failedQuoteCalls,'Focus does not repeatedly retry a failed price');
     await client.evaluate(`window.holdProofRenewal=true;window.releaseProofRenewal=undefined;(${retryRentalPrice}).click()`);
     await until(`!!window.releaseProofRenewal`);
+    await client.evaluate(`window.releaseExpiredProofRenewal()`);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Late price cannot enable payment during the new request');
     assert.equal(await client.evaluate(`!!window.checkoutAttempt`),false,'Retrying only requests a price, and never starts payment');
     await client.evaluate(`window.holdProofRenewal=false;window.releaseProofRenewal()`);
     await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
@@ -421,5 +603,162 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false,'A changed authoritative quote invalidates pickup consent even at the same total');
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'The changed pickup terms require fresh acceptance and signature');
     console.log('PASS pickup proof renewal gates a suspended-tab click, supports a manual retry, preserves identical consent, and invalidates changed terms.');
+
+    await client.evaluate(`sessionStorage.removeItem('dbc_checkout_draft_v1:guest');localStorage.removeItem('dbc_cart_v1')`);
+    await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?signed-handoff`});
+    await until(`location.search==='?signed-handoff'&&!!document.getElementById('co-checkout-photo')`);
+    await fill('co-email','fixture@example.invalid');
+    await fill('co-name','Fixture Renter');
+    await fill('co-phone','07000000000');
+    await fill('co-billing-address','123 Fixture Street, London');
+    await fill('co-billing-postcode','SW1A 1AA');
+    await uploadPhoto();
+    await until(`document.querySelector('[data-testid="checkout-progress-03"]')?.disabled===false`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
+    await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false);
+    await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);
+    await fill('co-sig','Fixture Renter');
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true);
+    await client.evaluate(`(() => {
+      const originalSetTimeout = window.setTimeout;
+      const originalFetch = window.fetch;
+      window.setTimeout = (callback, delay, ...args) =>
+        originalSetTimeout(callback, delay === 20000 || (delay === 45000 && window.shortenPaymentWait) ? 500 : delay, ...args);
+      window.fetch = (url, options) => {
+        if (!String(url).endsWith('/checkout-profile-photo')) return originalFetch(url, options);
+        window.fetch = originalFetch;
+        return Promise.resolve({
+          ok: true,
+          json: () => new Promise(resolve => {
+            window.completeLatePhoto = () => resolve({capability:'b'.repeat(43)});
+            options.signal.addEventListener('abort', () => { window.photoUploadAborted = true; });
+          }),
+        });
+      };
+      document.querySelector('[data-testid="checkout-pay-button"]').click();
+    })()`);
+    await until(`window.photoUploadAborted && document.querySelector('#checkout-payment-error')?.textContent.includes('photo upload is taking too long')`);
+    assert.equal(await client.evaluate(`!!window.checkoutAttempt`),false,'A stalled upload cannot start payment');
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked && document.querySelector('#co-sig').value === 'Fixture Renter'`),true,'The retry preserves the signed checkout and photo selection');
+    await client.evaluate(`window.completeLatePhoto()`);
+    await client.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (url, options) => {
+        if (!String(url).endsWith('/checkout-profile-photo')) return originalFetch(url, options);
+        window.fetch = originalFetch;
+        return Promise.resolve(new Response('private rate limit detail', { status: 429 }));
+      };
+      document.querySelector('[data-testid="checkout-pay-button"]').click();
+    })()`);
+    await until(`document.querySelector('#checkout-payment-error')?.textContent.includes('Too many photo uploads')`);
+    assert.doesNotMatch(await client.evaluate(`document.querySelector('#checkout-payment-error').textContent`),/private rate limit detail/);
+    await client.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (url, options) => {
+        if (!String(url).endsWith('/checkout-profile-photo')) return originalFetch(url, options);
+        window.fetch = originalFetch;
+        return new Promise(resolve => {
+          window.finishPhotoAfterExistingPayment = () => resolve(Response.json({capability:'a'.repeat(43)}));
+        });
+      };
+      document.querySelector('[data-testid="checkout-pay-button"]').click();
+    })()`);
+    await until(`!!window.finishPhotoAfterExistingPayment`);
+    await client.evaluate(`sessionStorage.setItem('dbc_checkout_payment_v1',${paymentBinding});window.finishPhotoAfterExistingPayment()`);
+    await until(`!!document.querySelector('[data-testid="checkout-existing-payment"]')`);
+    assert.equal(await client.evaluate(`!!window.checkoutAttempt`),false,'A saved checkout discovered after photo preparation still blocks a new Stripe request');
+    await client.evaluate(`sessionStorage.removeItem('dbc_checkout_payment_v1');document.dispatchEvent(new Event('visibilitychange'))`);
+    await until(`!document.querySelector('[data-testid="checkout-existing-payment"]')&&document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
+    if (!await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`)) await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);
+    await fill('co-sig','Fixture Renter');
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
+    await client.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (url, options) => {
+        if (url !== '/fixture-signed-handoff') return originalFetch(url, options);
+        window.fetch = originalFetch;
+        return new Promise(resolve => {
+          window.completeChangedBasketPayment = () => resolve(Response.json({sessionId:'cs_fixture_changed',url:'/payment/old-basket'}));
+        });
+      };
+      document.querySelector('[data-testid="checkout-pay-button"]').click();
+    })()`);
+    await until(`!!window.completeChangedBasketPayment`);
+    await client.evaluate(`window.checkoutBasketChanged=true;window.completeChangedBasketPayment()`);
+    await until(`document.querySelector('#checkout-payment-error')?.textContent.includes('Your checkout changed while payment was being prepared')`);
+    assert.equal(await client.evaluate(`sessionStorage.getItem('dbc_checkout_payment_v1')`),null,'A session for a changed basket cannot bind or redirect the current checkout');
+    await client.evaluate(`window.checkoutBasketChanged=false`);
+    await client.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (url, options) => {
+        if (url !== '/fixture-signed-handoff') return originalFetch(url, options);
+        window.fetch = originalFetch;
+        window.unknownPaymentAttempt = JSON.parse(options.body);
+        return new Promise((_,reject) => {
+          window.failUnknownPayment=()=>reject(Error('[CONVEX A(checkout:start)] [Request ID: opaque-fixture] Server Error Called by client'));
+        });
+      };
+      const pay=document.querySelector('[data-testid="checkout-pay-button"]');
+      pay.focus();
+      pay.click();
+    })()`);
+    await until(`!!window.failUnknownPayment`);
+    const movedFocus = `[...document.querySelectorAll('[data-testid="checkout-step-back-03"],[data-testid="checkout-summary-back-03"]')].find(button=>button.getClientRects().length)`;
+    await client.evaluate(`(${movedFocus}).focus()`);
+    assert.equal(await client.evaluate(`document.activeElement===(${movedFocus})`),true,'The renter can move focus while payment is being checked');
+    await client.evaluate('window.failUnknownPayment()');
+    await until(`!!window.unknownPaymentAttempt && !document.querySelector('[data-testid="checkout-pay-button"]').disabled && !!document.querySelector('#checkout-payment-error')`);
+    assert.equal(await client.evaluate(`document.activeElement===(${movedFocus})`),true,'A late payment failure leaves focus where the renter moved it');
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').textContent`),/Check payment attempt/,'An unconfirmed write offers recovery of the same payment attempt');
+    assert.doesNotMatch(await client.evaluate(`document.querySelector('#checkout-payment-error').textContent`),/opaque-fixture|Server Error/);
+    const disconnectedAction = JSON.stringify('[CONVEX A(checkout:start)] Connection lost while action was in flight\n  Called by client');
+    await client.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (url, options) => {
+        if (url !== '/fixture-signed-handoff') return originalFetch(url, options);
+        window.fetch = originalFetch;
+        window.disconnectedPaymentAttempt = JSON.parse(options.body);
+        return Promise.reject(Error(${disconnectedAction}));
+      };
+      document.querySelector('[data-testid="checkout-pay-button"]').click();
+    })()`);
+    await until(`document.querySelector('#checkout-payment-error')?.textContent.includes('Check the same payment attempt')`);
+    assert.equal(await client.evaluate(`JSON.stringify(window.unknownPaymentAttempt) === JSON.stringify(window.disconnectedPaymentAttempt)`),true,'Retrying an opaque error reuses the exact signed payload');
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').textContent`),/Check payment attempt/);
+    assert.doesNotMatch(await client.evaluate(`document.querySelector('#checkout-payment-error').textContent`),/CONVEX|Called by client/);
+    assert.equal(await client.evaluate(`sessionStorage.getItem('dbc_checkout_payment_v1')`),null,'A disconnected response cannot bind a payment destination');
+    await client.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.shortenPaymentWait = true;
+      window.fetch = (url, options) => {
+        if (url !== '/fixture-signed-handoff') return originalFetch(url, options);
+        window.fetch = originalFetch;
+        window.stalledPaymentAttempt = JSON.parse(options.body);
+        return new Promise(resolve => {
+          window.completeLatePayment = () => resolve(Response.json({sessionId:'cs_fixture_stale',url:'/payment/late'}));
+        });
+      };
+      document.querySelector('[data-testid="checkout-pay-button"]').click();
+    })()`);
+    await until(`document.querySelector('#checkout-payment-error')?.textContent.includes('Retry to check the same attempt')`);
+    assert.equal(await client.evaluate(`JSON.stringify(window.disconnectedPaymentAttempt) === JSON.stringify(window.stalledPaymentAttempt)`),true,'Retry after reconnect uses the exact signed payment request');
+    assert.equal(await client.evaluate(`document.querySelector('#co-sig').value`),'Fixture Renter');
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').textContent`),/Check payment attempt/);
+    await client.evaluate(`(() => {
+      const originalFetch = window.fetch;
+      window.fetch = (url, options) => {
+        if (url === '/fixture-signed-handoff' && JSON.stringify(JSON.parse(options.body)) !== JSON.stringify(window.stalledPaymentAttempt)) {
+          throw Error('Retry changed the signed payment attempt');
+        }
+        return originalFetch(url, options);
+      };
+      window.shortenPaymentWait = false;
+      window.completeLatePayment();
+      document.querySelector('[data-testid="checkout-pay-button"]').click();
+    })()`);
+    await until(`location.pathname==='/payment/1'&&document.body.innerText==='Synthetic payment destination'`);
+    console.log('PASS accepting once and signing persists the exact signed documents and saved-card consent through booking creation, then opens the synthetic payment destination.');
   } finally {if(client)client.close();if(chrome.exitCode===null&&chrome.signalCode===null){process.kill(-chrome.pid,'SIGTERM');await new Promise(resolve=>chrome.once('exit',resolve))}server.close();await fs.promises.rm(temporary,{recursive:true,force:true,maxRetries:30,retryDelay:200})}
 })().catch(error=>{console.error(error);process.exitCode=1});

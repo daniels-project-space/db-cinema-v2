@@ -1,13 +1,30 @@
 const assert = require("node:assert/strict");
-const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, setMock, tables } = require("./lib/rentalTestHarness.cjs");
 const receipts = new Map();
+const expiredCheckoutSessions = new Set();
+const completionRaces = new Set();
+const checkoutEvidence = new Map(), checkoutIntents = new Map();
+const lostExpiryResponses = new Set();
 let created = 0,
   refundListCalls = 0;
 class Stripe {
   constructor() {
-    this.checkout = {sessions:{retrieve:async id=>({id,status:"open",payment_status:"unpaid"}),expire:async id=>({id,status:"expired",payment_status:"unpaid"})}};
+    const session = (id, status, paymentStatus = "unpaid", intent) => ({
+      id, status, payment_status: paymentStatus, ...(intent ? {payment_intent:intent} : {}),
+      ...checkoutEvidence.get(id),
+    });
+    this.checkout = {sessions:{
+      retrieve:async id=>id==="cs_paid_pending"?session(id,"complete","paid","pi_paid_pending"):
+        session(id,expiredCheckoutSessions.has(id)?"expired":"open"),
+      expire:async id=>{
+        if(completionRaces.has(id))return session(id,"complete","paid","pi_paid_pending");
+        expiredCheckoutSessions.add(id);
+        if(lostExpiryResponses.has(id))throw Error("Connection dropped after expiry");
+        return session(id,"expired");
+      },
+    }};
     this.paymentIntents = {
-      retrieve: async (id) => ({ id, status:"succeeded", currency:"gbp", amount_received: id === "pi_didit_declined" ? 10000 : 12000, ...(id === "pi_wrong_owner" ? {metadata:{bookingId:"another-rental"}} : {}) }),
+      retrieve: async (id) => checkoutIntents.get(id) ?? ({ id, status:"succeeded", currency:"gbp", amount_received: id === "pi_didit_declined" ? 10000 : 12000, ...(id === "pi_wrong_owner" ? {metadata:{bookingId:"another-rental"}} : {}) }),
     };
     this.refunds = {
       retrieve: async id => [...receipts.values()].find(r => r.id === id),
@@ -59,6 +76,7 @@ const b = put("bookings", {
   verificationProvider: "didit",
   idVerifyStatus: "requires_input",
   checkoutPaidAt: Date.now(),
+  stripeCheckoutSessionId: "cs_test_fixture_paid_pending",
   checkoutPaymentStatus: "paid",
   agreementDocs: [{ kind: "cancellation", version: "2026-11-v25" }],
   pickupTime: "10:00",
@@ -90,21 +108,35 @@ const pendingReservation = put("reservations", {
 });
 const requests = load("convex/rentalRequests.ts");
 const accounts = load("convex/accounts.ts");
+const accountCredits = load("convex/accountCredits.ts");
 let failFinalize = true;
 let beforeCancellationFreeze;
+let failUnpaidQuote=false;
+let failAdminFreeze=false;
+const cancellationSchedules=[];
 const ctx = {
   db,
-  scheduler: { runAfter: async () => {} },
+  scheduler: { runAfter: async (delay,ref,args) => {if(ref==="checkout.recoverUnpaidCheckoutCancellation")cancellationSchedules.push({delay,args});} },
   runQuery: async (ref, args) => {
+    if(ref==="cancellationRecovery.adminSettlementById")return recovery.adminSettlementById.handler(ctx,args);
     if (ref === "rentalCreditOffers.byId") return creditOffers.byId.handler(ctx, args);
-    if (ref === "bookings.getForCancel")
-      return bookings.getForCancel.handler(ctx, args);
+    if (ref === "bookings.getForCancel" || ref === "bookings.unpaidCheckoutCancellationReceipt")
+      return bookings[ref.split(".")[1]].handler(ctx, args);
+    if(ref==="cancellationRecovery.due")return recovery.due.handler(ctx,args);
     if (ref === "rentalRequests.blockingActionsInternal")
       return requests.blockingActionsInternal.handler(ctx, args);
+    if (ref === "accountCredits.rentalItemCreditsForBooking")
+      return accountCredits.rentalItemCreditsForBooking.handler(ctx, args);
     if (ref.startsWith("accounts.")) return accounts[ref.split(".")[1]].handler(ctx, args);
     throw Error(ref);
   },
+  runAction: async ref => {
+    if(ref==="operatorCancellation.reconcile")throw Error("Simulated independent operator reconciliation outage");
+    throw Error(ref);
+  },
   runMutation: async (ref, args) => {
+    if(ref==="bookings.recordCancellationQuote"&&failUnpaidQuote){failUnpaidQuote=false;throw Error("Interruption before saving the quote");}
+    if(ref==="cancellationRecovery.freezeAdminSettlement"&&failAdminFreeze){failAdminFreeze=false;throw Error("Interruption before freezing admin settlement");}
     if (ref === "bookings.prepareCancellation" && beforeCancellationFreeze) {
       const inject=beforeCancellationFreeze;beforeCancellationFreeze=undefined;await inject();
     }
@@ -121,6 +153,17 @@ const ctx = {
   },
 };
 (async () => {
+  const migrationFlag="ADMIN_SESSION_CREDIT_V2";
+  const previousFlag=process.env[migrationFlag];
+  process.env[migrationFlag]="enabled";
+  const protectedContext={...ctx,runQuery:async()=>{throw Error("Read before finance authorization");}};
+  try{
+    await assert.rejects(checkout.cancelByAdmin.handler(protectedContext,{token:process.env.ADMIN_TOKEN,bookingId:"bookings-fixture"}),/Admin session migration is not ready/);
+    await assert.rejects(checkout.retryAdminCancellation.handler(protectedContext,{token:process.env.ADMIN_TOKEN,bookingId:"bookings-fixture",confirmed:true}),/Admin session migration is not ready/);
+  }finally{
+    if(previousFlag===undefined)delete process.env[migrationFlag];
+    else process.env[migrationFlag]=previousFlag;
+  }
   const cancellationBoundaryClock=Date.now;
   try {
     const start=Date.UTC(2030,10,10), pickup=Date.UTC(2030,10,10,10);
@@ -194,6 +237,188 @@ const ctx = {
   assert.equal(b.status, "cancelled");
   assert.equal(await db.get(pendingReservation._id), null, "Finalized cancellation deletes the pending-verification stock hold");
   assert.equal(b.refundAmount, 120);assert.equal(linked.execution.status,"applied");
+  const cancellationMessages=tables.get("messages").filter(message=>message.bookingId===b._id&&message.meta?.kind==="rental_cancellation_complete");
+  assert.equal(cancellationMessages.length,1,"The guarded cancellation replay sends one confirmation");
+  const [cancellationMessage]=cancellationMessages;
+  assert.deepEqual(cancellationMessage.meta,{kind:"rental_cancellation_complete",cancelledAt:b.cancelledAt,type:"rental_change_applied",changeRequestId:linked._id});
+  const cancellationPush=tables.get("renter_notifications").find(row=>row.messageId===cancellationMessage._id);
+  assert.equal(cancellationPush.notice,"rental_cancelled");
+  const expectedAllocation = { paymentIntentId: "pi_original_cancellation", amountPence: 12000 };
+  const repairable = put("bookings", {
+    status: "confirmed", siteOnly: true, accountId: account._id, guestEmail: account.email,
+    paidConfirmedAt: Date.now(), pickupTime: "10:00", stripePaymentIntentId: expectedAllocation.paymentIntentId,
+    total: 120, depositAmount: 0, currency: "GBP", lineItems: b.lineItems,
+    cancellationDecision: { kind: "full_refund", createdAt: Date.now(), quote: {
+      mode: "refund", sourceVersion: 2, refundAmount: 120, creditAmount: 0, allocations: [expectedAllocation],
+    } },
+  });
+  const receipt = { ...expectedAllocation, attemptedAt: Date.now(), status: "unknown" };
+  const inconsistentJob = put("rental_cancellations", {
+    bookingId: repairable._id, accountId: account._id, legacy: false, status: "processing",
+    generation: 1, leaseUntil: 0, retryAt: Date.now() - 1, receipts: [{ ...receipt, paymentIntentId: "pi_different_rental" }],
+  });
+  const previousProviderCalls = { created, refundListCalls };
+  const mismatchArgs = { ...args, bookingId: repairable._id, changeRequestId: undefined };
+  const ownerNotice = () => (tables.get("admin_notifications") ?? []).filter(row => row.eventKey === `cancellation-receipt-mismatch:${inconsistentJob._id}`);
+  await checkout.reconcileCancellations.handler(ctx, {});
+  assert.equal(inconsistentJob.status, "attention", "the worker stops a retry that targets a different payment");
+  assert.equal(inconsistentJob.retryAt, undefined);
+  assert.equal(ownerNotice().length, 1);
+  for (const invalidReceipts of [[{ ...receipt, amountPence: 11999 }], [receipt, receipt], []]) {
+    await db.patch(inconsistentJob._id, { receipts: invalidReceipts });
+    await assert.rejects(checkout.cancelByAdmin.handler(ctx, mismatchArgs), error => error.data?.code === "CANCELLATION_REVIEW");
+  }
+  await db.patch(inconsistentJob._id, { receipts: [receipt], accountId: undefined });
+  await assert.rejects(checkout.cancelByAdmin.handler(ctx, mismatchArgs), error => error.data?.code === "CANCELLATION_REVIEW");
+  assert.deepEqual({ created, refundListCalls }, previousProviderCalls, "no mismatched receipt reaches Stripe lookup or creation");
+  assert.equal(inconsistentJob.generation, 1, "invalid retries never receive a processing lease");
+  assert.equal(repairable.status, "confirmed");
+  assert.equal(ownerNotice().length, 1, "repeated recovery attempts keep one owner notification");
+  const noRefundBooking = put("bookings", {
+    status: "confirmed", siteOnly: true, accountId: account._id, guestEmail: account.email,
+    checkoutPaidAt: Date.now(), checkoutPaymentStatus: "paid", paidConfirmedAt: Date.now(),
+    verificationProvider: "didit", idVerifyStatus: "verified", idVerificationSource: "didit", idVerifiedAt: Date.now(),
+    verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },
+    agreementDocs: [{ kind: "cancellation", version: "2026-11-v25" }], pickupTime: "10:00",
+    stripePaymentIntentId: "pi_admin_no_refund", total: 120, depositAmount: 20, currency: "GBP",
+    lineItems: [{ listingId: "fixture-listing", title: "Camera", qty: 1, lineTotal: 100,
+      start: Date.UTC(2030, 10, 1), end: Date.UTC(2030, 10, 2) }],
+  });
+  const noRefundReservation = put("reservations", { bookingId: noRefundBooking._id, listingId: "fixture-listing",
+    source: "site", status: "confirmed", qty: 1, start: Date.UTC(2030, 10, 1), end: Date.UTC(2030, 10, 2) });
+  const beforeNoRefundCreates = created;
+  const noRefundArgs = {
+    token: process.env.ADMIN_TOKEN, bookingId: noRefundBooking._id,
+    reason: "Cancel without refunding the rental charge.",
+    adminSettlement: { requestId: "admin-no-refund-settlement-01", choice: "no_refund" },
+  };
+  const { rentalControlsSnapshot } = load("convex/lib/rentalControlsSnapshot.ts");
+  const reviewedSnapshot = rentalControlsSnapshot(noRefundBooking, []);
+  await db.patch(noRefundBooking._id, { returnTime: "19:00" });
+  await assert.rejects(checkout.cancelByAdmin.handler(ctx, { ...noRefundArgs, expectedSnapshot: reviewedSnapshot }), /rental changed.*review cancellation again/i);
+  assert.equal(noRefundBooking.cancellationDecision, undefined, "A stale reviewed snapshot cannot start cancellation");
+  assert.equal(created, beforeNoRefundCreates, "A stale reviewed snapshot never starts a Stripe refund");
+  failAdminFreeze = true;
+  await assert.rejects(checkout.cancelByAdmin.handler(ctx, noRefundArgs), /Interruption before freezing admin settlement/);
+  const pendingFreeze = await db.get(noRefundBooking.cancellationDecision.adminSettlementId);
+  assert.equal(pendingFreeze.state, "quoting");
+  assert.equal(noRefundBooking.cancellationDecision.quote, undefined, "Unfrozen admin settlement has no partial quote");
+  assert.equal(created, beforeNoRefundCreates, "An unfrozen settlement cannot create a Stripe refund");
+  await assert.rejects(checkout.retryAdminCancellation.handler(ctx, {
+    token: process.env.ADMIN_TOKEN, bookingId: noRefundBooking._id, confirmed: true, expectedSettlementId: "admin_cancellation_settlements-stale",
+  }), /saved cancellation changed/i);
+  const savedNoRefundRetryArgs = {
+    token: process.env.ADMIN_TOKEN, bookingId: noRefundBooking._id, confirmed: true, expectedSettlementId: pendingFreeze._id,
+  };
+  await db.patch(noRefundBooking._id, { cancellationDecision: { ...noRefundBooking.cancellationDecision, quote: {
+    mode: "refund", sourceVersion: 2, refundAmount: 20, creditAmount: 0, paymentIntentId: "pi_admin_no_refund",
+    allocations: [{ paymentIntentId: "pi_wrong_rental", amountPence: 2000 }],
+  } } });
+  await assert.rejects(checkout.retryAdminCancellation.handler(ctx, savedNoRefundRetryArgs), /different cancellation quote/);
+  assert.equal(created, beforeNoRefundCreates, "An inconsistent partial quote cannot create a Stripe refund");
+  await db.patch(noRefundBooking._id, { cancellationDecision: { ...noRefundBooking.cancellationDecision, quote: {
+    ...noRefundBooking.cancellationDecision.quote, allocations: [{ paymentIntentId: "pi_admin_no_refund", amountPence: 2000 }],
+  } } });
+  const noRentalRefundResult = await checkout.retryAdminCancellation.handler(ctx, savedNoRefundRetryArgs);
+  assert.equal(noRentalRefundResult.refundAmount, 20, "Only the captured refundable security returns to the card");
+  assert.equal(noRentalRefundResult.creditAmount, 0, "No new account credit is issued by the no-refund choice");
+  assert.equal(created, beforeNoRefundCreates + 1, "A captured refundable security amount is returned separately");
+  const noRefundSettlement = await db.query("admin_cancellation_settlements").withIndex("by_booking", q => q.eq("bookingId", noRefundBooking._id)).unique();
+  assert.equal(noRefundSettlement.choice, "no_refund");
+  assert.equal(noRefundSettlement.rentalRefundPence, 0, "The rental charge itself receives no refund");
+  assert.equal(noRefundSettlement.creditPence, 0, "No new credit is issued");
+  assert.equal(noRefundBooking.status, "cancelled");
+  const adminAlert=tables.get("admin_notifications").find(row=>row.eventKey===`cancelled:${noRefundBooking._id}`);
+  const {currentAdminNotification}=load("convex/adminNotifications.ts");
+  assert.equal((await currentAdminNotification(ctx,adminAlert)).title,"Rental cancelled");
+  assert.equal((await db.get(noRefundReservation._id)).status, "cancelled", "Cancellation marks the confirmed reservation as released from inventory");
+  const renterNoRefundStatus = { token: "request-renter", bookingId: noRefundBooking._id };
+  assert.equal((await recovery.renterStatus.handler(ctx, renterNoRefundStatus)).settlement.refundPence, 2000, "Renter sees only the completed security refund");
+  assert.deepEqual((await recovery.renterStatus.handler(ctx, renterNoRefundStatus)).settlement.refundBreakdown, { rentalRefundPence: 0, securityRefundPence: 2000 });
+  await db.patch(noRefundSettlement._id, { securityRefundPence: 1900 });
+  assert.equal((await recovery.renterStatus.handler(ctx, renterNoRefundStatus)).settlement.refundBreakdown, undefined, "An inconsistent breakdown cannot replace the verified total");
+  await db.patch(noRefundSettlement._id, { securityRefundPence: 2000 });
+  await db.patch(noRefundSettlement._id, { state: "attention", holdStatus: "attention" });
+  assert.equal((await currentAdminNotification(ctx,adminAlert)).title,"Cancelled rental · card hold needs review");
+  assert.deepEqual(await recovery.renterStatus.handler(ctx, renterNoRefundStatus), { status: "attention", settledBooking: {
+    refundPence: 2000, creditPence: 0, refundState: "sent", holdState: "review", refundBreakdown: { rentalRefundPence: 0, securityRefundPence: 2000 },
+  } }, "A completed security refund stays visible while the card hold needs review");
+  await db.patch(noRefundSettlement._id, { state: "refund_pending", holdStatus: "pending" });
+  assert.deepEqual(await recovery.renterStatus.handler(ctx, renterNoRefundStatus), { status: "processing", settledBooking: {
+    refundPence: 2000, creditPence: 0, refundState: "sent", holdState: "processing", refundBreakdown: { rentalRefundPence: 0, securityRefundPence: 2000 },
+  } }, "The closed rental and completed refund remain visible while the hold release is processing");
+  const resumeAdminDecision = () => bookings.prepareCancellation.handler(ctx, {bookingId:noRefundBooking._id,expectedAccountId:account._id});
+  assert.equal((await resumeAdminDecision()).adminSettlementId,noRefundSettlement._id,"The cancelled booking can resume its exact frozen admin settlement");
+  await db.patch(noRefundSettlement._id,{state:"quoting"});
+  await assert.rejects(resumeAdminDecision(),/Only an unstarted rental/,"An unfinished quote cannot re-enter cancellation for a terminal booking");
+  await db.patch(noRefundSettlement._id,{state:"refund_pending",bookingId:b._id});
+  await assert.rejects(resumeAdminDecision(),/Only an unstarted rental/,"A different booking's settlement cannot reopen a terminal booking");
+  await db.patch(noRefundSettlement._id,{bookingId:noRefundBooking._id,accountId:undefined});
+  await assert.rejects(resumeAdminDecision(),/Only an unstarted rental/,"A settlement without the booking owner's account cannot be resumed");
+  await db.patch(noRefundSettlement._id,{accountId:account._id});
+  await db.patch(noRefundSettlement._id, { providerStatus:"awaiting_approval" });
+  assert.equal((await currentAdminNotification(ctx,adminAlert)).title,"Cancelled rental · refund awaits approval");
+  await db.patch(noRefundSettlement._id, { providerStatus:"attention" });
+  assert.equal((await currentAdminNotification(ctx,adminAlert)).title,"Cancelled rental · refund needs review");
+  await db.patch(noRefundSettlement._id, { providerStatus:"pending" });
+  assert.equal((await currentAdminNotification(ctx,adminAlert)).title,"Cancelled rental · refund processing");
+  await db.patch(noRefundSettlement._id, { state: "settled", holdStatus: "released", providerStatus: "succeeded" });
+  assert.equal((await currentAdminNotification(ctx,adminAlert)).title,"Rental cancelled");
+  const foreignSettlementOwner = put("accounts", { email: "foreign-settlement@example.invalid" });
+  await db.patch(noRefundSettlement._id, { accountId: foreignSettlementOwner._id });
+  assert.equal(await currentAdminNotification(ctx,adminAlert),null,'A cancellation for another settlement owner is not shown');
+  assert.equal(await recovery.renterStatus.handler(ctx, renterNoRefundStatus), null, "A foreign settlement is never disclosed");
+  await db.patch(noRefundSettlement._id, { accountId: undefined });
+  assert.equal((await recovery.renterStatus.handler(ctx, renterNoRefundStatus)).settlement.refundPence, 2000, "A legacy settlement without an owner field uses the exact owned booking and refund job");
+  await db.patch(noRefundSettlement._id, { accountId: account._id });
+  const noRefundJob = await db.query("rental_cancellations").withIndex("by_booking", q => q.eq("bookingId", noRefundBooking._id)).unique();
+  const ownerNoRefundStatus = { token: process.env.ADMIN_TOKEN, bookingId: noRefundBooking._id };
+  const completedRefundReceipts = noRefundJob.receipts;
+  const capturedNoRefundDecision = noRefundBooking.cancellationDecision;
+  await db.patch(noRefundBooking._id, {
+    cancellationDecision: {...capturedNoRefundDecision,quote:{...capturedNoRefundDecision.quote,creditAmount:50}},
+    cancellationCreditSettlement:{issuedPence:5000,offsetPence:0},
+  });
+  const issuedCredit = put("credit_issues",{requestId:`rental-cancellation-${noRefundBooking._id}`,bookingId:noRefundBooking._id,accountId:account._id,creditId:"credits-existing-split-credit",amountPence:5000});
+  await db.patch(noRefundBooking._id,{creditIssuedId:issuedCredit.creditId});
+  await db.patch(noRefundSettlement._id,{state:"refund_pending",providerStatus:"awaiting_approval",creditPence:5000});
+  await db.patch(noRefundJob._id,{status:"processing",receipts:completedRefundReceipts.map(row=>({...row,status:"awaiting_approval",approvalUrl:"https://dashboard.stripe.com/private"}))});
+  const awaitingApproval=await recovery.renterStatus.handler(ctx,renterNoRefundStatus);
+  assert.equal(awaitingApproval.settledBooking.refundState,"approval");
+  assert.equal(awaitingApproval.settledBooking.creditPence,5000,"already-issued credit remains visible while Stripe approval is pending");
+  assert.doesNotMatch(JSON.stringify(awaitingApproval),/dashboard\.stripe\.com|pi_/);
+  await db.patch(issuedCredit._id,{accountId:foreignSettlementOwner._id});
+  assert.equal((await recovery.renterStatus.handler(ctx,renterNoRefundStatus)).settledBooking.creditPence,null,"a foreign credit issue is never reported as available");
+  await db.patch(noRefundJob._id,{receipts:completedRefundReceipts.map(row=>({...row,paymentIntentId:"pi_other_cancellation"}))});
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,renterNoRefundStatus),{status:"attention"},"a different Stripe source cannot publish split amounts");
+  await db.delete(issuedCredit._id);
+  await db.patch(noRefundJob._id,{status:"succeeded",receipts:completedRefundReceipts});
+  await db.patch(noRefundBooking._id,{cancellationDecision:capturedNoRefundDecision,cancellationCreditSettlement:{issuedPence:0,offsetPence:0},creditIssuedId:undefined});
+  await db.patch(noRefundSettlement._id,{state:"settled",providerStatus:"succeeded",creditPence:0});
+  await db.patch(noRefundBooking._id, { status: "confirmed" });
+  assert.deepEqual(await recovery.renterStatus.handler(ctx, renterNoRefundStatus), { status: "processing" }, "A completed Stripe job cannot hide the cancellation timeline before the booking closes");
+  assert.equal((await recovery.ownerStatus.handler(ctx, ownerNoRefundStatus)).status, "processing", "The admin timeline also waits for booking closure");
+  await db.patch(noRefundBooking._id, { status: "cancelled" });
+  const savedNoRefundDecision = noRefundBooking.cancellationDecision;
+  await db.patch(noRefundBooking._id, { cancellationDecision: { ...savedNoRefundDecision, quote: undefined } });
+  assert.deepEqual(await recovery.renterStatus.handler(ctx, renterNoRefundStatus), { status: "attention" }, "A cancelled booking with incomplete financial evidence stays visible");
+  assert.equal((await recovery.ownerStatus.handler(ctx, ownerNoRefundStatus)).status, "attention");
+  await db.patch(noRefundBooking._id, { cancellationDecision: savedNoRefundDecision });
+  const originalNoRefundReceipts = noRefundJob.receipts;
+  await db.patch(noRefundJob._id, { receipts: [] });
+  assert.deepEqual(await recovery.renterStatus.handler(ctx, renterNoRefundStatus), { status: "attention" }, "Missing refund evidence does not silently remove the renter's status");
+  await db.patch(noRefundJob._id, { receipts: originalNoRefundReceipts });
+
+  const zeroValueBooking = put("bookings", { status: "confirmed", siteOnly: true, accountId: account._id,
+    guestEmail: account.email, agreementDocs: [{ kind: "cancellation", version: "2026-11-v25" }],
+    pickupTime: "10:00", currency: "GBP", total: 0, depositAmount: 0, lineItems: [{ listingId: "fixture-listing", title: "Camera",
+      qty: 1, lineTotal: 0, start: Date.UTC(2030, 10, 1), end: Date.UTC(2030, 10, 2) }] });
+  const zeroValueResult = await checkout.cancelByAdmin.handler(ctx, { token: process.env.ADMIN_TOKEN,
+    bookingId: zeroValueBooking._id, reason: "Cancel the zero-value rental without settlement.",
+    adminSettlement: { requestId: "admin-zero-no-refund-0001", choice: "no_refund" } });
+  assert.equal(zeroValueResult.refundAmount, 0);
+  assert.equal(zeroValueResult.creditAmount, 0);
+  assert.equal(zeroValueBooking.status, "cancelled", "No-payment rentals can complete the explicit no-refund cancellation");
   const member = put("accounts", {email:"credit-only@rental-test.invalid"});
   const originalCredit=put('credits',{accountId:member._id,kind:'earned',currency:'GBP',amount:53,remaining:0,status:'used',createdAt:Date.now()-1000,expiresAt:Date.now()+86400000});
   const checkoutCreditAllocation=[{creditId:originalCredit._id,kind:'earned',amount:53}];
@@ -204,7 +429,7 @@ const ctx = {
   const restored=await checkout.cancelByAdmin.handler(ctx,{...args,changeRequestId:undefined,bookingId:creditOnly._id});
   assert.equal(restored.refundAmount,0);
   assert.equal(restored.creditAmount,53,"setup-only booking restores tender despite having no payment intent");
-  assert.equal(created,1,"credit-only cancellation does not create a cash refund");
+  assert.equal(created,beforeNoRefundCreates+1,"credit-only cancellation does not create an additional cash refund");
   assert.equal(creditOnly.status,"cancelled");
   const restoredCredits=await db.query("credits").collect();
   assert.equal(restoredCredits.filter(c=>c.bookingId===creditOnly._id).length,1);
@@ -277,11 +502,121 @@ const ctx = {
     "A standard cancellation cannot refund a provider payment attributed to a different rental");
   assert.equal(created,beforeRaceRetry,"Foreign provider metadata never triggers a refund");
   const originalCustomerActions=process.env.CUSTOMER_BOOKING_ACTIONS;process.env.CUSTOMER_BOOKING_ACTIONS="true";
-  const makeLegacyCheckout=()=>put("bookings",{guestEmail:account.email,status:"pending_payment",siteOnly:true,currency:"GBP",total:0,depositAmount:0,stripeCheckoutSessionId:`cs_guest_${Math.random()}`,
+  const makeLegacyCheckout=()=>{ const booking=put("bookings",{guestEmail:account.email,status:"pending_payment",siteOnly:true,currency:"GBP",total:0,depositAmount:0,stripeCheckoutSessionId:`cs_guest_${Math.random()}`,
     lineItems:[{listingId:"fixture-listing",title:"Camera",qty:1,lineTotal:0,start:Date.UTC(2030,10,1),end:Date.UTC(2030,10,2)}]});
+    checkoutEvidence.set(booking.stripeCheckoutSessionId,{metadata:{bookingId:booking._id}}); return booking; };
+  const replayable=makeLegacyCheckout();
+  const cancelInput={token:"request-renter",bookingId:replayable._id};
+  const unpaidReceipt=await checkout.cancelUnpaidByCustomer.handler(ctx,cancelInput);
+  const processingCheckout=makeLegacyCheckout();
+  const processingSession=processingCheckout.stripeCheckoutSessionId;
+  expiredCheckoutSessions.add(processingSession);
+  Object.assign(checkoutEvidence.get(processingSession),{payment_intent:'pi_self_cancel',amount_total:12000,currency:'gbp'});
+  const processingIntent={id:'pi_self_cancel',status:'processing',amount:12000,amount_received:0,currency:'gbp',metadata:{bookingId:processingCheckout._id}};
+  checkoutIntents.set(processingIntent.id,processingIntent);
+  const processingArgs={...cancelInput,bookingId:processingCheckout._id};
+  await assert.rejects(checkout.cancelUnpaidByCustomer.handler(ctx,processingArgs),/payment changed while cancelling/i);
+  assert.equal(processingCheckout.cancellationDecision,undefined);
+  processingIntent.status='canceled';
+  processingIntent.metadata.bookingId='foreign-booking';
+  await assert.rejects(checkout.cancelUnpaidByCustomer.handler(ctx,processingArgs),/payment changed while cancelling/i);
+  processingIntent.metadata.bookingId=processingCheckout._id;
+  assert.deepEqual(await checkout.cancelUnpaidByCustomer.handler(ctx,processingArgs),unpaidReceipt);
+  assert.equal(processingCheckout.status,'cancelled');
+  const interruptedExpiry=makeLegacyCheckout();lostExpiryResponses.add(interruptedExpiry.stripeCheckoutSessionId);
+  assert.deepEqual(await checkout.cancelUnpaidByCustomer.handler(ctx,{...cancelInput,bookingId:interruptedExpiry._id}),unpaidReceipt,"confirmed unpaid expiry survives a lost provider response");
+  assert.equal(interruptedExpiry.status,"cancelled");
+  assert.deepEqual(unpaidReceipt,{ok:true,mode:"none",refundAmount:0,creditAmount:0});
+  assert.deepEqual(await checkout.cancelUnpaidByCustomer.handler(ctx,cancelInput),unpaidReceipt,"a lost response can recover the same completed receipt");
+  assert.deepEqual(await bookings.renterUnpaidCheckoutCancellationReceipt.handler(ctx,cancelInput),unpaidReceipt,"the renter can check the exact receipt without attempting another cancellation");
+  const unrelatedAccount=put("accounts",{email:"unrelated-cancellation@rental-test.invalid"});
+  put("sessions",{token:"unrelated-cancellation",accountId:unrelatedAccount._id,expiresAt:Date.now()+60_000});
+  await assert.rejects(bookings.renterUnpaidCheckoutCancellationReceipt.handler(ctx,{...cancelInput,token:"unrelated-cancellation"}),/not available to your account/i);
+  put("sessions",{token:"expired-cancellation",accountId:account._id,expiresAt:Date.now()-1});
+  assert.equal(await bookings.renterUnpaidCheckoutCancellationReceipt.handler(ctx,{...cancelInput,token:"expired-cancellation"}),null);
+  assert.equal(await bookings.renterUnpaidCheckoutCancellationReceipt.handler(ctx,{...cancelInput,bookingId:b._id}),null,"a cancellation without the exact unpaid checkout evidence yields no receipt");
+  assert.equal(await bookings.unpaidCheckoutCancellationReceipt.handler(ctx,{bookingId:replayable._id,accountId:"unrelated"}),null);
+  const settlement=(tables.get("rental_cancellations")??[]).find(job=>job.bookingId===replayable._id);
+  await db.patch(settlement._id,{status:"attention"});
+  assert.equal(await bookings.unpaidCheckoutCancellationReceipt.handler(ctx,{bookingId:replayable._id,accountId:account._id}),null,"a cancellation requiring review does not produce a final receipt");
+  assert.equal(await bookings.renterUnpaidCheckoutCancellationReceipt.handler(ctx,cancelInput),null);
+  await db.patch(settlement._id,{status:"processing",retryAt:Date.now()-1,leaseUntil:Date.now()-1});
+  const beforeRecoveredCancellation=created;
+  const interruptedSweep=await checkout.reconcileCancellations.handler(ctx,{});
+  assert(interruptedSweep.checked>0);
+  assert.equal(interruptedSweep.operatorRetryFailed,true);
+  assert.deepEqual(await checkout.cancelUnpaidByCustomer.handler(ctx,cancelInput),unpaidReceipt,"the worker recovers a cancelled booking after the final receipt write was interrupted");
+  assert.equal(created,beforeRecoveredCancellation,"receipt recovery issues no refund");
+  const interruptedDraft=makeLegacyCheckout();
+  failUnpaidQuote=true;
+  await assert.rejects(checkout.cancelUnpaidByCustomer.handler(ctx,{...cancelInput,bookingId:interruptedDraft._id}),/Interruption before saving the quote/);
+  assert.equal(interruptedDraft.status,"pending_payment");
+  assert.equal(interruptedDraft.cancellationDecision.quote,undefined);
+  const scheduledDraft=cancellationSchedules.find(job=>job.args.bookingId===interruptedDraft._id);
+  assert(scheduledDraft,"preparing cancellation schedules recovery in the same mutation");
+  await checkout.recoverUnpaidCheckoutCancellation.handler(ctx,{...scheduledDraft.args,preparedAt:scheduledDraft.args.preparedAt-1});
+  assert.equal(interruptedDraft.status,"pending_payment","a stale recovery cannot change the booking");
+  await checkout.recoverUnpaidCheckoutCancellation.handler(ctx,scheduledDraft.args);
+  assert.equal(interruptedDraft.status,"cancelled");
+  assert.equal(created,beforeRecoveredCancellation);
+  const paidDuringRecovery=makeLegacyCheckout();
+  failUnpaidQuote=true;
+  await assert.rejects(checkout.cancelUnpaidByCustomer.handler(ctx,{...cancelInput,bookingId:paidDuringRecovery._id}),/Interruption before saving the quote/);
+  await db.patch(paidDuringRecovery._id,{checkoutPaidAt:Date.now()});
+  const scheduledPaid=cancellationSchedules.find(job=>job.args.bookingId===paidDuringRecovery._id);
+  await checkout.recoverUnpaidCheckoutCancellation.handler(ctx,scheduledPaid.args);
+  assert.equal(paidDuringRecovery.status,"pending_payment");
+  assert.equal(paidDuringRecovery.cancellationDecision.unpaidCheckoutRecoveryNeedsReview,true);
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,{...cancelInput,bookingId:paidDuringRecovery._id}),{status:"attention"});
+  const orphanedCancellation=put("rental_cancellations",{bookingId:"missing-cancellation-booking",accountId:account._id,legacy:false,status:"processing",generation:1,leaseUntil:0,retryAt:Date.now()-1,receipts:[]});
+  const activeRetry=put("rental_cancellations",{bookingId:"leased-cancellation-booking",legacy:false,status:"processing",generation:2,leaseUntil:Date.now()+60_000,retryAt:Date.now()-1,receipts:[]});
+  const activeRetryAt=activeRetry.retryAt;
+  await checkout.reconcileCancellations.handler(ctx,{});
+  assert(orphanedCancellation.retryAt>Date.now()+5*60_000,"an orphaned job no longer consumes the oldest due slot on each sweep");
+  assert.equal(activeRetry.retryAt,activeRetryAt,"the sweep cannot reschedule a leased retry");
+  await db.patch(activeRetry._id,{leaseUntil:0});
+  await recovery.deferUnclaimedRetry.handler(ctx,{id:activeRetry._id,generation:1});
+  assert.equal(activeRetry.retryAt,activeRetryAt,"an outdated sweep cannot reschedule a newer generation");
+  const teamPending=makeLegacyCheckout();
+  await bookings.prepareCancellation.handler(ctx,{bookingId:teamPending._id,expectedAccountId:account._id});
+  await assert.rejects(checkout.cancelUnpaidByCustomer.handler(ctx,{token:"request-renter",bookingId:teamPending._id}),/Another cancellation is already processing/);
   for(const handler of [checkout.cancelUnpaidByCustomer.handler,checkout.cancelByCustomer.handler]){
     const guest=makeLegacyCheckout();
     assert.equal((await handler(ctx,{token:"request-renter",bookingId:guest._id})).ok,true,"Unique verified legacy guest can abandon their own checkout");
+    assert.equal(expiredCheckoutSessions.has(guest.stripeCheckoutSessionId),true,"An open unpaid checkout is expired before the cancellation decision is frozen");
+    const checkoutRace=makeLegacyCheckout();completionRaces.add(checkoutRace.stripeCheckoutSessionId);
+    const refundsBeforeCheckoutRace=created;
+    await assert.rejects(handler(ctx,{token:"request-renter",bookingId:checkoutRace._id}),/payment changed while cancelling.*team can review/i,
+      "If payment completes while Stripe expires the session, self-cancellation is stopped for team review");
+    assert.equal(checkoutRace.status,"pending_payment");
+    assert.equal(checkoutRace.cancellationDecision,undefined,"A payment race does not freeze a refund or release reservation");
+    assert.equal(created,refundsBeforeCheckoutRace,"A payment race triggers no refund");
+    const committed=makeLegacyCheckout(),committedRow=put("reservations",{bookingId:committed._id,source:"site",status:"confirmed",listingId:"fixture-listing",qty:1,start:Date.UTC(2030,10,1),end:Date.UTC(2030,10,2)});
+    const refundsBeforeCommittedCancel=created;
+    await assert.rejects(handler(ctx,{token:"request-renter",bookingId:committed._id}),/committed stock.*team review/i,
+      "Unpaid self-cancellation cannot release inventory already committed to the Rental Manager");
+    assert.equal(committed.status,"pending_payment");
+    assert.equal((await db.get(committedRow._id)).status,"confirmed","Committed rental inventory stays reserved after a rejected self-cancel");
+    assert.equal(committed.cancellationDecision,undefined,"Rejected self-cancellation does not freeze a refund or cancellation decision");
+    assert.equal(created,refundsBeforeCommittedCancel,"A booking with committed inventory creates no refund");
+    const commitRace=makeLegacyCheckout();let racedReservation;
+    beforeCancellationFreeze=async()=>{racedReservation=put("reservations",{bookingId:commitRace._id,source:"site",status:"active",listingId:"fixture-listing",qty:1,start:Date.UTC(2030,10,1),end:Date.UTC(2030,10,2)});};
+    const refundsBeforeReservationRace=created;
+    await assert.rejects(handler(ctx,{token:"request-renter",bookingId:commitRace._id}),/committed stock.*team review/i,
+      "The transactional cancellation freeze rechecks committed stock after its initial read");
+    assert.equal(commitRace.status,"pending_payment","A committed-stock race leaves the checkout pending and unchanged");
+    assert.equal((await db.get(racedReservation._id)).status,"active","A concurrent committed reservation remains active");
+    assert.equal(commitRace.cancellationDecision,undefined,"A committed-stock race never freezes a cancellation");
+    assert.equal(created,refundsBeforeReservationRace,"A committed-stock race issues no Stripe refund");
+    for(const paymentEvidence of [{stripePaymentIntentId:"pi_paid_pending"},{stripeCheckoutSessionId:"cs_paid_pending"}]){
+      const paidButStale=makeLegacyCheckout();Object.assign(paidButStale,paymentEvidence);
+      const refundsBeforePaidSelfCancel=created;
+      await assert.rejects(handler(ctx,{token:"request-renter",bookingId:paidButStale._id}),/Payment has already completed|Checkout has already completed/,
+        "A paid Stripe payment cannot use the unpaid-checkout self-cancel path");
+      assert.equal(paidButStale.status,"pending_payment","A paid stale checkout remains unchanged until team review");
+      assert.equal(paidButStale.cancellationDecision,undefined,"Paid self-cancellation does not freeze a refund settlement");
+      assert.equal(created,refundsBeforePaidSelfCancel,"Paid self-cancellation issues no Stripe refund");
+    }
     const transferred=makeLegacyCheckout(),other=put("accounts",{email:`transfer-${transferred._id}@example.invalid`});
     beforeCancellationFreeze=async()=>{transferred.accountId=other._id;};
     await assert.rejects(handler(ctx,{token:"request-renter",bookingId:transferred._id}),/ownership changed/);

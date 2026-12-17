@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
 let now=Date.UTC(2030,0,1),refunds=[],hold={status:'canceled',amount_received:0},providerFails=false,mailOk=true;
 Date.now=()=>now;const mails=[];
-class Stripe {constructor(){this.refunds={list:()=>({async *[Symbol.asyncIterator](){if(providerFails)throw Error('offline');for(const r of refunds)yield r}})};this.paymentIntents={retrieve:async id=>({id,...hold})};}}
+class Stripe {constructor(){this.refunds={list:({payment_intent})=>({async *[Symbol.asyncIterator](){if(providerFails)throw Error('offline');for(const [i,r] of refunds.entries())yield {id:'re_fixture_'+i,payment_intent,...r}}})};this.paymentIntents={retrieve:async id=>({id,...hold})};}}
 h.setMock('stripe',{default:Stripe});h.setMock('./referralMail',{unsubscribeToken:()=> 'signed-opt-out'});h.setMock('./lib/mailer',{sendMail:async(...args)=>{mails.push(args.at(-1));return mailOk},sendBusinessMailTracked:async m=>{mails.push(m);return{sent:mailOk,ambiguous:false,...(mailOk?{resendEmailId:`resend-${m.deliveryKey}`}:{})}}});const ownerPushes=[];h.setMock('./lib/adminPush',{queueOwnerNotification:async(...args)=>ownerPushes.push(args)});
 const rules=h.load('convex/lib/reviewEligibility.ts'),reviewContext=h.load('convex/lib/reviewContext.ts').reviewContext,state=h.load('convex/reviewFollowUpState.ts'),actions=h.load('convex/reviewFollowUp.ts'),invitations=h.load('convex/reviewInvitations.ts'),delivery=h.load('convex/rentalEmailDelivery.ts'),worker=h.load('convex/rentalEmailMail.ts'),emailInbox=h.load('convex/emailInbox.ts');
 const renterReviewActions=h.load('convex/reviewActions.ts');
@@ -84,6 +84,11 @@ async function send(b){const row=h.tables.get('rental_email_deliveries').find(r=
  const lateApproval=put({verificationLateBlockedAt:now,verificationLateBlockedEventId:'late-event',verificationLateBlockedProviderStatus:'Approved'});
  const lateApprovalFingerprint=rules.reviewFingerprint(lateApproval);
  assert.notEqual(rules.reviewFingerprint({...lateApproval,verificationLateBlockedAt:undefined,verificationLateBlockedEventId:undefined,verificationLateBlockedProviderStatus:undefined}),lateApprovalFingerprint,'A late Didit block invalidates any previously cached review eligibility fingerprint');
+ const duplicateRefund={id:'re_duplicate',amount:5000,currency:'gbp',status:'succeeded'};
+ refunds=[duplicateRefund,duplicateRefund];
+ assert.equal(await actions.providerReviewGate(base(),new Stripe()),'refund_pending_or_failed','The same provider refund cannot prove settlement twice');
+ refunds=[{id:'re_wrong_intent',payment_intent:'pi_other',amount:10000,currency:'gbp',status:'succeeded'}];
+ assert.equal(await actions.providerReviewGate(base(),new Stripe()),'refund_pending_or_failed','A refund assigned to another payment cannot prove the deposit settled');
  refunds=[{id:'re_rental',amount:10000,currency:'gbp',status:'succeeded'}];assert.equal(await actions.providerReviewGate({...base(),rentalRefundIds:['re_rental']},new Stripe()),'refund_pending_or_failed');
  refunds=[{id:'re_partial',amount:5000,currency:'gbp',status:'succeeded'}];
  assert.equal(await actions.providerReviewGate({...base(),paymentSources:[{paymentIntentId:'pi_same',securityPence:5000},{paymentIntentId:'pi_same',securityPence:5000}]},new Stripe()),'refund_pending_or_failed','a single refund cannot settle duplicated payment-source entries twice');
@@ -96,14 +101,14 @@ async function send(b){const row=h.tables.get('rental_email_deliveries').find(r=
  const proposed={...base(),unappliedSecurityPayments:['pi_proposal']};
  const provider={
   paymentIntents:{retrieve:async id=>id==='pi_proposal'?{id,amount_received:12000,currency:'gbp',status:'succeeded'}:{id,...hold}},
-  refunds:{list:({payment_intent:id})=>({async *[Symbol.asyncIterator](){yield {amount:id==='pi_proposal'?12000:10000,currency:'gbp',status:id==='pi_proposal'?'pending':'succeeded'};}})},
+  refunds:{list:({payment_intent:id})=>({async *[Symbol.asyncIterator](){yield {id:'re_'+id,payment_intent:id,amount:id==='pi_proposal'?12000:10000,currency:'gbp',status:id==='pi_proposal'?'pending':'succeeded'};}})},
  };
  assert.equal(await actions.providerReviewGate(proposed,provider),'addition_refund_pending_or_failed');
- provider.refunds.list=()=>({async *[Symbol.asyncIterator](){yield {amount:12000,currency:'gbp',status:'succeeded'};}});
+ provider.refunds.list=({payment_intent:id})=>({async *[Symbol.asyncIterator](){yield {id:'re_'+id,payment_intent:id,amount:id==='pi_proposal'?12000:10000,currency:'gbp',status:'succeeded'};}});
  assert.equal(await actions.providerReviewGate(proposed,provider),null);
  const otherIntent={...provider,paymentIntents:{retrieve:async id=>id==='pi_proposal'?{id:'pi_other',amount_received:12000,currency:'gbp',status:'succeeded'}:{id,...hold}}};
  assert.equal(await actions.providerReviewGate(proposed,otherIntent),'addition_refund_pending_or_failed','a different payment cannot prove the proposed payment was refunded');
- const wrongCurrency={...provider,refunds:{list:({payment_intent:id})=>({async *[Symbol.asyncIterator](){yield {amount:12000,currency:id==='pi_proposal'?'usd':'gbp',status:'succeeded'};}})}};
+ const wrongCurrency={...provider,refunds:{list:({payment_intent:id})=>({async *[Symbol.asyncIterator](){yield {id:'re_'+id,payment_intent:id,amount:12000,currency:id==='pi_proposal'?'usd':'gbp',status:'succeeded'};}})}};
  assert.equal(await actions.providerReviewGate(proposed,wrongCurrency),'addition_refund_pending_or_failed','a foreign-currency refund cannot settle GBP');
  const otherHold={...provider,paymentIntents:{retrieve:async()=>({id:'pi_other',status:'canceled',amount_received:0})}};
  assert.equal(await actions.providerReviewGate(base(),otherHold),'hold_release_unverified','a different canceled hold cannot prove this hold was released');
@@ -171,7 +176,7 @@ async function send(b){const row=h.tables.get('rental_email_deliveries').find(r=
  assert.equal(await invitations.recordEligibility.handler(ctx,{bookingId:returnedWithoutPickup._id,fingerprint:returnedNoPickupFingerprint,eligible:true}),false,'The shared chat/push eligibility mutation rejects a stale positive result');
  assert.equal((await invitations.adminStatus.handler(ctx,{token:'review-admin-test',bookingId:returnedWithoutPickup._id})).state,'not_settled','Admin review controls use the same collection-evidence gate');
  await assert.rejects(invitations.sendByAdmin.handler(ctx,{token:'review-admin-test',bookingId:returnedWithoutPickup._id}),/settlement/,'Manual chat send cannot bypass missing pickup evidence');
- assert.deepEqual(await invitations.eligibility.handler(ctx,{token:'review-owner-session',bookingId:returnedWithoutPickup._id}),{reviewed:false,reviewStatus:null,rejectedReview:null,encoreEligible:false,eligible:false,canCheck:false,suppressed:false},'The renter review form cannot expose an uncollected booking');
+ assert.deepEqual(await invitations.eligibility.handler(ctx,{token:'review-owner-session',bookingId:returnedWithoutPickup._id}),{reviewed:false,reviewStatus:null,rejectedReview:null,encoreEligible:false,eligible:false,canCheck:false,suppressed:false,photoPublic:false,profilePhotoAvailable:false,profilePhotoId:null,profilePhotoUrl:null},'The renter review form cannot expose an uncollected booking or opt into public photo sharing');
  assert.deepEqual(await renterReviewActions.checkEligibility.handler(ctx,{token:'review-owner-session',bookingId:returnedWithoutPickup._id}),{eligible:false},'The renter action shares the collection-evidence gate');
  await assert.rejects(renterReviews.submitNative.handler(ctx,{token:'review-owner-session',bookingId:returnedWithoutPickup._id,rating:5,text:'This should not be accepted before a collected rental.'}),/available after the rental is returned and its refundable security is fully settled/,'Direct review submission cannot bypass missing pickup evidence');
  assert.equal(await state.recordCheck.handler(ctx,{bookingId:returnedWithoutPickup._id,fingerprint:rules.reviewFingerprint(returnedWithoutPickup),settlementFingerprint:rules.reviewSettlementFingerprint(await reviewContext(ctx,returnedWithoutPickup)),claim:true}),false,'The scheduled email claim boundary rejects an uncollected returned booking');
@@ -338,10 +343,64 @@ async function send(b){const row=h.tables.get('rental_email_deliveries').find(r=
  const deliveryCountBeforeClaim=h.tables.get('rental_email_deliveries').length;
  assert.equal(await state.recordCheck.handler(ctx,{bookingId:crossChannel._id,fingerprint:rules.reviewFingerprint(crossChannel),settlementFingerprint:rules.reviewSettlementFingerprint(await reviewContext(ctx,crossChannel)),claim:true}),false,'The shared email-claim boundary rejects a rental that already has a chat invitation');
  assert.equal(h.tables.get('rental_email_deliveries').length,deliveryCountBeforeClaim,'A stale/direct claim cannot create a cross-channel duplicate');
+ // Legacy duplicate review rows must converge on one canonical delivery. The
+ // older pending row is suppressed; the newest row sends exactly once.
+ const legacyDuplicate=put({accountId:undefined,guestEmail:'legacy-duplicate-review@example.invalid',reviewFollowUpDueAt:now-1,reviewFollowUpStatus:'sending'});
+ legacyDuplicate.reviewEligibilityFingerprint=rules.reviewSettlementFingerprint(await reviewContext(ctx,legacyDuplicate));
+ const legacyOld=h.put('rental_email_deliveries',{bookingId:legacyDuplicate._id,kind:'review',state:'pending',generation:0,attempts:0,dueAt:now,key:`${legacyDuplicate._id}:review:legacy-old`,createdAt:now-2000,updatedAt:now-2000});
+ const legacyCanonical=h.put('rental_email_deliveries',{bookingId:legacyDuplicate._id,kind:'review',state:'pending',generation:0,attempts:0,dueAt:now,key:`${legacyDuplicate._id}:review:legacy-new`,createdAt:now-1000,updatedAt:now-1000});
+ const beforeLegacyDuplicateMail=mails.length;
+ await delivery.dispatchOne.handler(ctx,{deliveryId:legacyOld._id});
+ assert.equal(legacyOld.state,'skipped','A stale older review outbox row cannot send when a newer row is canonical');
+ assert.equal(legacyDuplicate.reviewFollowUpStatus,'sending','Skipping a stale duplicate preserves the canonical email.');
+ assert.notEqual(legacyDuplicate.remindedReview,true,'Skipping a duplicate does not mark the real invitation as sent.');
+ assert.equal(mails.length,beforeLegacyDuplicateMail);
+ await delivery.dispatchOne.handler(ctx,{deliveryId:legacyCanonical._id});
+ const legacyCanonicalLease=scheduled.findLast(item=>item.ref==='rentalEmailMail.deliver'&&item.args.deliveryId===legacyCanonical._id);
+ await worker.deliver.handler(ctx,legacyCanonicalLease.args);
+ assert.equal(legacyCanonical.state,'sent','The canonical legacy review row remains deliverable');
+ assert.equal(mails.length,beforeLegacyDuplicateMail+1,'Duplicate legacy rows produce only one renter email');
+ await delivery.dispatchOne.handler(ctx,{deliveryId:legacyOld._id});
+ assert.equal(mails.length,beforeLegacyDuplicateMail+1,'A sent canonical row keeps old delivery replays closed');
+
+ // A newer skipped row cannot hide an older successful guest email and let
+ // an account-link or return-webhook replay create a second chat request.
+ const sentHistory=put({accountId:account._id,guestEmail:account.email,reviewFollowUpDueAt:now-1});
+ sentHistory.reviewEligibilityFingerprint=rules.reviewSettlementFingerprint(await reviewContext(ctx,sentHistory));
+ h.put('rental_email_deliveries',{bookingId:sentHistory._id,kind:'review',state:'sent',generation:1,attempts:1,dueAt:now,sentAt:now-2000,createdAt:now-2000,updatedAt:now-2000});
+ const historyPending=h.put('rental_email_deliveries',{bookingId:sentHistory._id,kind:'review',state:'pending',generation:2,attempts:0,dueAt:now,key:`${sentHistory._id}:review:legacy-pending`,createdAt:now-1500,updatedAt:now-1500});
+ h.put('rental_email_deliveries',{bookingId:sentHistory._id,kind:'review',state:'skipped',generation:3,attempts:0,dueAt:now,createdAt:now-1000,updatedAt:now-1000});
+ const beforeHistoryReplayMail=mails.length;
+ await delivery.dispatchOne.handler(ctx,{deliveryId:historyPending._id});
+ assert.equal(historyPending.state,'skipped','A stale pending row cannot resend after an earlier review email was accepted');
+ assert.equal(mails.length,beforeHistoryReplayMail);
+ assert.equal((await invitations.adminStatus.handler(ctx,{token:'review-admin-test',bookingId:sentHistory._id})).state,'sent','Any prior successful email remains authoritative across a later skipped outbox row');
+ assert.equal(await invitations.recordEligibility.handler(ctx,{bookingId:sentHistory._id,fingerprint:sentHistory.reviewEligibilityFingerprint,eligible:true}),true);
+ assert.equal((h.tables.get('messages')??[]).filter(item=>item.bookingId===sentHistory._id&&item.meta?.kind==='review_invitation').length,0,'Historical successful email prevents a second chat request');
+ assert.equal(sentHistory.reviewFollowUpStatus,'sent');
+
+ const repairedCompanionBooking=put({accountId:account._id,guestEmail:account.email,reviewFollowUpDueAt:now-1});
+ repairedCompanionBooking.reviewEligibilityFingerprint=rules.reviewSettlementFingerprint(await reviewContext(ctx,repairedCompanionBooking));
+ const skippedLegacyCompanion=h.put('rental_email_deliveries',{bookingId:repairedCompanionBooking._id,kind:'review',state:'skipped',sequence:1,generation:1,attempts:0,dueAt:now,key:`${repairedCompanionBooking._id}:review:1`,updatedAt:now});
+ const repairedCompanionAdmin={token:'review-admin-test',bookingId:repairedCompanionBooking._id};
+ const mailBeforeCompanionRepair=mails.length;
+ assert.equal((await invitations.sendByAdmin.handler(ctx,repairedCompanionAdmin)).state,'sent');
+ const repairedCompanion=h.tables.get('rental_email_deliveries').find(item=>item.bookingId===repairedCompanionBooking._id&&item.reviewChatCompanion);
+ assert(repairedCompanion,'A definitively skipped legacy email leaves room for one chat companion');
+ await delivery.dispatchOne.handler(ctx,{deliveryId:repairedCompanion._id});
+ const repairedCompanionLease=scheduled.findLast(item=>item.ref==='rentalEmailMail.deliver'&&item.args.deliveryId===repairedCompanion._id);
+ await worker.deliver.handler(ctx,repairedCompanionLease.args);
+ await delivery.dispatchOne.handler(ctx,{deliveryId:skippedLegacyCompanion._id});
+ await invitations.sendByAdmin.handler(ctx,repairedCompanionAdmin);
+ assert.equal(repairedCompanion.state,'sent');
+ assert.equal(mails.length,mailBeforeCompanionRepair+1,'The recovered companion sends once even when both entry points replay');
+
  const linkedGuestEmail='later-linked-review@example.invalid';const linkedGuest=put({accountId:undefined,guestEmail:linkedGuestEmail});await actions.processDue.handler(ctx,{});
  assert.equal(linkedGuest.reviewFollowUpStatus,'sending','The scheduled worker atomically claims the guest email follow-up');
  const linkedOutbox=h.tables.get('rental_email_deliveries').find(row=>row.bookingId===linkedGuest._id&&row.kind==='review');assert(linkedOutbox);assert.equal(linkedGuest.reviewFollowUpStatus,'sending');
- const linkedAccount=h.put('accounts',{email:linkedGuestEmail});const linkedMessageCount=h.tables.get('messages').length,linkedPushCount=h.tables.get('renter_notifications').length,linkedMailCount=mails.length;
+ const linkedAccount=h.put('accounts',{email:linkedGuestEmail.toUpperCase()});await h.db.patch(linkedGuest._id,{accountId:linkedAccount._id});
+ assert.equal(linkedOutbox.recipientEmail,linkedGuestEmail,'The guest review address is pinned before the first send.');
+ const linkedMessageCount=h.tables.get('messages').length,linkedPushCount=h.tables.get('renter_notifications').length,linkedMailCount=mails.length;
  assert.equal((await invitations.adminStatus.handler(ctx,{token:'review-admin-test',bookingId:linkedGuest._id})).state,'sending','A later matching-account link does not reopen a guest email already in flight');
  assert.equal((await invitations.sendByAdmin.handler(ctx,{token:'review-admin-test',bookingId:linkedGuest._id})).state,'sending','The manual path respects the same cross-channel claim after account linking');
  assert.equal((h.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===linkedGuest._id&&row.kind==='review').length,1,'Account linking preserves the single claimed outbox job');
@@ -349,8 +408,32 @@ async function send(b){const row=h.tables.get('rental_email_deliveries').find(r=
  assert.equal(h.tables.get('messages').length,linkedMessageCount,'Account linking does not add a second review chat request');assert.equal(h.tables.get('renter_notifications').length,linkedPushCount,'Account linking does not create a duplicate renter push');
  const linkedStaleRetry=h.put('rental_email_deliveries',{bookingId:linkedGuest._id,kind:'review',state:'pending',generation:0,attempts:0,dueAt:now,key:'review-link-stale-retry',updatedAt:now});
  await delivery.dispatchOne.handler(ctx,{deliveryId:linkedStaleRetry._id});assert.equal(linkedStaleRetry.state,'skipped','A replayed email job cannot resend after the canonical outbox is sent');assert.equal(mails.length,linkedMailCount+1,'The stale account-linked replay causes no second email');
+ const reassignedGuest=put({guestEmail:'review-original@example.invalid'});
+ await actions.processDue.handler(ctx,{});
+ const reassignedOutbox=h.tables.get('rental_email_deliveries').find(message=>message.bookingId===reassignedGuest._id&&message.kind==='review');
+ assert.equal(reassignedOutbox?.recipientEmail,reassignedGuest.guestEmail);
+ const newRenter=h.put('accounts',{email:'review-new-owner@example.invalid'});
+ await h.db.patch(reassignedGuest._id,{accountId:newRenter._id,guestEmail:newRenter.email});
+ await h.db.patch(reassignedGuest._id,{reviewEligibilityFingerprint:rules.reviewSettlementFingerprint(await reviewContext(ctx,reassignedGuest))});
+ const beforeReassigned=mails.length;
+ await delivery.dispatchOne.handler(ctx,{deliveryId:reassignedOutbox._id});
+ assert.equal(reassignedOutbox.state,'skipped','A first-attempt guest review email cannot follow a reassigned booking.');
+ const reassignedAdmin={token:'review-admin-test',bookingId:reassignedGuest._id};
+ assert.equal((await invitations.adminStatus.handler(ctx,reassignedAdmin)).state,'closed','A skipped invitation must never appear sent.');
+ assert.equal((await invitations.sendByAdmin.handler(ctx,reassignedAdmin)).state,'closed','A stale manual send cannot reopen the closed invitation.');
+ await actions.processDue.handler(ctx,{});
+ assert.equal(mails.length,beforeReassigned);
+ assert.equal(h.tables.get('rental_email_deliveries').filter(message=>message.bookingId===reassignedGuest._id&&message.kind==='review').length,1);
+ const reassignedWhileChecking=put({accountId:account._id,guestEmail:account.email});
+ const observed=await invitations.ownedContext.handler(ctx,{token:'review-owner-session',bookingId:reassignedWhileChecking._id});
+ await h.db.patch(reassignedWhileChecking._id,{accountId:newRenter._id});
+ await assert.rejects(invitations.recordEligibility.handler(ctx,{token:'review-owner-session',bookingId:reassignedWhileChecking._id,
+  fingerprint:rules.reviewSettlementFingerprint(observed),eligible:true}),/rental|booking/i,'A former renter cannot commit a provider check and trigger a new owner invitation after a transfer.');
+ assert.equal(await invitations.recordEligibility.handler(ctx,{expectedRecipient:observed.reviewRecipient,bookingId:reassignedWhileChecking._id,
+  fingerprint:rules.reviewSettlementFingerprint(observed),eligible:true}),false,'A scheduled observation cannot trigger an invitation after its recipient changed.');
+ assert.equal(reassignedWhileChecking.reviewInvitationMessageId,undefined);
  const pending=put({reviewFollowUpDueAt:now-1});providerFails=true;await actions.processDue.handler(ctx,{});assert.equal(pending.reviewFollowUpReason,'provider_unavailable');providerFails=false;
- mailOk=false;await actions.processDue.handler(ctx,{});row=await send(pending);assert.equal(row.state,'pending');assert.equal(pending.reviewFollowUpStatus,'sending');assert.equal(pending.remindedReview,false);const frozen=mails.at(-1).html;now=row.dueAt;mailOk=true;row=await send(pending);assert.equal(row.state,'sent');assert.equal(mails.at(-1).html,frozen);assert.equal(pending.remindedReview,true,'Retry marks completion only after transport accepts');
+ mailOk=false;await actions.processDue.handler(ctx,{});row=await send(pending);assert.equal(row.state,'pending');assert.equal(pending.reviewFollowUpStatus,'sending');assert.equal(pending.remindedReview,false);const retryOutboxes=()=>h.tables.get('rental_email_deliveries').filter(item=>item.bookingId===pending._id&&item.kind==='review');assert.equal(retryOutboxes().length,1,'A failed first attempt stays on one durable review outbox row');await actions.processDue.handler(ctx,{});assert.equal(retryOutboxes().length,1,'The scheduled retry does not enqueue a second invitation');const frozen=mails.at(-1).html;now=row.dueAt;mailOk=true;row=await send(pending);assert.equal(row.state,'sent');assert.equal(retryOutboxes().length,1,'The retry completes the same outbox row');assert.equal(mails.at(-1).html,frozen);assert.equal(pending.remindedReview,true,'Retry marks completion only after transport accepts');
  await h.db.patch(account._id,{marketingEmails:true});const promo=put({accountId:account._id,guestEmail:account.email,reviewFollowUpDueAt:now-1});await Promise.all([actions.processDue.handler(ctx,{}),actions.processDue.handler(ctx,{})]);assert(promo.reviewInvitationMessageId,'An account receives the single interactive rental-chat request');assert.equal(h.tables.get('messages').filter(r=>r.bookingId===promo._id&&r.meta?.kind==='review_invitation').length,1,'Concurrent cron/repeat eligibility checks create exactly one review invitation');assert.equal((h.tables.get('rental_email_deliveries')??[]).filter(r=>r.bookingId===promo._id&&r.kind==='review').length,1,'An account gets one companion email as well as its chat invitation');assert.equal((h.tables.get('renter_notifications')??[]).filter(r=>r.bookingId===promo._id&&r.notice==='review_invitation').length,1,'The single chat invitation creates exactly one renter push event');const invite=h.tables.get('messages').find(r=>r._id===promo.reviewInvitationMessageId);assert.match(invite.text,/Leave an honest review to count this rental toward Encore/);assert.match(invite.text,/every rating counts/);assert.doesNotMatch(invite.text,/counts toward Encore automatically|reviews are optional and do not affect your level/,'The invitation no longer contradicts review-based Encore progress');assert.equal(invite.meta.kind,'review_invitation');assert.equal(ownerPushes.length,0,'A system review invitation does not create an admin push notification');
  assert.doesNotMatch(invite.text,/security|deposit|hold|refund/i,'An Encore review invitation does not imply money was held or refunded');
  await h.db.patch(account._id,{marketingEmails:false});const nonMarketing=put({accountId:account._id,guestEmail:account.email,reviewFollowUpDueAt:now-1});await actions.processDue.handler(ctx,{});const nonMarketingInvite=h.tables.get('messages').find(item=>item._id===nonMarketing.reviewInvitationMessageId);assert(nonMarketingInvite,'A non-marketing account receives its transactional review invitation');assert.doesNotMatch(nonMarketingInvite.text,/security|deposit|hold|refund/i,'A review invitation never implies a cash deposit existed');await h.db.patch(account._id,{marketingEmails:true});
@@ -369,6 +452,7 @@ const companionRows=h.tables.get('rental_email_deliveries').filter(item=>item.bo
  }
  await h.db.patch(account._id,{marketingEmails:false});const optout=put({accountId:account._id,guestEmail:account.email,reviewFollowUpDueAt:now-1});await actions.processDue.handler(ctx,{});const optoutInvite=h.tables.get('messages').find(r=>r._id===optout.reviewInvitationMessageId);assert(optoutInvite);assert(!optoutInvite.text.includes('Encore'),'Opted-out accounts receive the transactional review request without marketing');
  const restrictedAccount=h.put('accounts',{email:'restricted-review@example.invalid',blockedAt:now,restrictionClass:'access_only'});const restrictedRental=put({accountId:restrictedAccount._id,guestEmail:restrictedAccount.email,reviewFollowUpDueAt:now-1});const restrictedFingerprint=rules.reviewSettlementFingerprint(await reviewContext(ctx,restrictedRental));assert.equal(rules.reviewGate(await reviewContext(ctx,restrictedRental)),'account_restricted','A restricted account is excluded by the shared review eligibility boundary');assert.equal(await invitations.recordEligibility.handler(ctx,{bookingId:restrictedRental._id,fingerprint:restrictedFingerprint,eligible:true}),false,'The scheduled eligibility handler cannot create review invitations for a restricted account');assert.equal(await invitations.adminStatus.handler(ctx,{token:'review-admin-test',bookingId:restrictedRental._id}).then(row=>row.state),'not_settled','Admin status does not offer a restricted renter a review request');await assert.rejects(invitations.sendByAdmin.handler(ctx,{token:'review-admin-test',bookingId:restrictedRental._id}),/cannot be sent/i,'The manual send path applies the same restriction gate');const restrictedEmail=h.put('rental_email_deliveries',{bookingId:restrictedRental._id,kind:'review',state:'pending',generation:1,attempts:0,dueAt:now,key:'restricted-review-retry',updatedAt:now});const restrictedMailCount=mails.length;await delivery.dispatchOne.handler(ctx,{deliveryId:restrictedEmail._id});assert.equal(restrictedEmail.state,'skipped','A queued/replayed review email is stopped after an account restriction');assert.equal(mails.length,restrictedMailCount,'A restriction never emits a review email');assert.equal((h.tables.get('messages')??[]).filter(row=>row.bookingId===restrictedRental._id&&row.meta?.kind==='review_invitation').length,0,'A restriction never emits a review chat invitation');assert.equal((h.tables.get('renter_notifications')??[]).filter(row=>row.bookingId===restrictedRental._id&&row.notice==='review_invitation').length,0,'A restriction never emits a review push notification');
+ const cancelledRental=put({accountId:account._id,guestEmail:account.email,status:'cancelled',cancellationDecision:{reason:'fixture cancellation'},reviewFollowUpDueAt:now-1});const cancelledContext=await reviewContext(ctx,cancelledRental),cancelledFingerprint=rules.reviewSettlementFingerprint(cancelledContext);assert.equal(rules.reviewGate(cancelledContext),'not_returned','A cancelled rental is not eligible for a review follow-up');assert(!(await state.candidates.handler(ctx,{})).some(candidate=>candidate._id===cancelledRental._id),'Cancelled rentals never enter the scheduled review queue');assert.equal(await invitations.recordEligibility.handler(ctx,{bookingId:cancelledRental._id,fingerprint:cancelledFingerprint,eligible:true}),false,'The shared eligibility mutation cannot create a cancelled-rental invitation');assert.equal((await invitations.adminStatus.handler(ctx,{token:'review-admin-test',bookingId:cancelledRental._id})).state,'not_settled','The admin action is unavailable for a cancelled rental');await assert.rejects(invitations.sendByAdmin.handler(ctx,{token:'review-admin-test',bookingId:cancelledRental._id}),/cannot be sent/i,'Manual admin send cannot bypass cancellation');assert.deepEqual(await renterReviewActions.checkEligibility.handler(ctx,{token:'review-owner-session',bookingId:cancelledRental._id}),{eligible:false},'The renter review form is unavailable after cancellation');const cancelledEmail=h.put('rental_email_deliveries',{bookingId:cancelledRental._id,kind:'review',state:'pending',generation:1,attempts:0,dueAt:now,key:'cancelled-review-retry',updatedAt:now});const cancelledMailCount=mails.length;await delivery.dispatchOne.handler(ctx,{deliveryId:cancelledEmail._id});assert.equal(cancelledEmail.state,'skipped','A queued/replayed email is stopped after cancellation');assert.equal(mails.length,cancelledMailCount,'Cancellation does not send review email');assert.equal((h.tables.get('messages')??[]).filter(row=>row.bookingId===cancelledRental._id&&row.meta?.kind==='review_invitation').length,0,'Cancellation does not post a chat invitation');assert.equal((h.tables.get('renter_notifications')??[]).filter(row=>row.bookingId===cancelledRental._id&&row.notice==='review_invitation').length,0,'Cancellation does not create a renter push notification');
  const reviewed=put({accountId:account._id,guestEmail:account.email,reviewFollowUpDueAt:now-1});await actions.processDue.handler(ctx,{});assert(reviewed.reviewInvitationMessageId);h.put('reviews',{verifiedBookingId:reviewed._id,source:'native',authorAccountId:account._id});assert.equal((await invitations.adminStatus.handler(ctx,{token:'review-admin-test',bookingId:reviewed._id})).state,'reviewed','Already reviewed rental cannot be re-invited');
  const existingReviewRental=put({accountId:account._id,guestEmail:account.email,reviewFollowUpDueAt:now-1});const existingReview=h.put('reviews',{verifiedBookingId:existingReviewRental._id,source:'native',authorAccountId:account._id});const existingMessageCount=(h.tables.get('messages')??[]).length,existingPushCount=(h.tables.get('renter_notifications')??[]).length,existingMailCount=mails.length;
  await actions.processDue.handler(ctx,{});assert.equal(existingReviewRental.reviewInvitationMessageId,undefined,'A review that predates the scheduled invitation remains authoritative');
@@ -379,5 +463,33 @@ const companionRows=h.tables.get('rental_email_deliveries').filter(item=>item.bo
  assert.equal((h.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===existingReviewRental._id&&row.kind==='review').length,0,'A reopened reviewed rental never queues a second review email');
  assert.equal((h.tables.get('messages')??[]).length,existingMessageCount,'Pre-existing review and reopening checks emit no extra chat messages');assert.equal((h.tables.get('renter_notifications')??[]).length,existingPushCount,'Pre-existing review and reopening checks emit no extra renter notifications');assert.equal(mails.length,existingMailCount,'Pre-existing review and reopening checks emit no email');
  const dry=put();const length=h.tables.get('rental_email_deliveries').length;await actions.processDue.handler(ctx,{dryRun:true});assert.equal(dry.reviewFollowUpStatus,undefined);assert.equal(h.tables.get('rental_email_deliveries').length,length);
- console.log('PASS actual durable review invitation: provider refund/hold gates, delayed atomic enqueue, concurrent chat/push dedup, no-pickup and unverified suppression, frozen retry/completion, offer/opt-out rules, reviewed skip and read-only dry run. No customer SMTP or financial writes.');
+ const unavailable=put({guestEmail:'interrupted-context@example.invalid',depositAmount:0});
+ const mutationFailure=put({depositAmount:0});
+ const healthy=put({depositAmount:0});
+ const originalGet=ctx.db.get,originalMutation=ctx.runMutation;
+ const inaccessibleAccount=h.put('accounts',{email:unavailable.guestEmail});
+ await h.db.patch(unavailable._id,{accountId:inaccessibleAccount._id});
+ ctx.db.get=async id=>{if(id===inaccessibleAccount._id)throw Error('Synthetic context outage');return originalGet(id);};
+ ctx.runMutation=(ref,args)=>{
+  if(ref==='reviewInvitations.recordEligibility'&&args.bookingId===mutationFailure._id)throw Error('Synthetic invitation-write outage');
+  return originalMutation(ref,args);
+ };
+ try{
+  const dryResult=await actions.processDue.handler(ctx,{dryRun:true});
+  assert.equal(dryResult.reasons.check_interrupted,1);
+  assert.equal(unavailable.reviewFollowUpCheckedAt,undefined,'An interrupted dry run does not rotate dates');
+  const result=await actions.processDue.handler(ctx,{});
+  assert.equal(result.reasons.check_interrupted,2);
+  assert.equal(unavailable.reviewFollowUpCheckedAt,now,'An unreadable booking rotates out of the oldest batch');
+  assert.equal(mutationFailure.reviewFollowUpCheckedAt,now,'A failed eligibility write also rotates without authorizing delivery');
+  assert.equal(healthy.reviewFollowUpStatus,'sending','The same sweep queues an eligible booking after both failures');
+  assert(!unavailable.reviewEligibilityFingerprint&&!mutationFailure.reviewEligibilityFingerprint);
+ } finally {ctx.db.get=originalGet;ctx.runMutation=originalMutation;}
+ await h.db.patch(unavailable._id,{accountId:undefined});
+ now++;
+ await actions.processDue.handler(ctx,{});
+ assert.equal(unavailable.reviewFollowUpStatus,'sending','A later sweep recovers when the context is readable again');
+ assert.equal(mutationFailure.reviewFollowUpStatus,'sending','A later sweep recovers after the invitation write resumes');
+ assert.equal((h.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===healthy._id&&row.kind==='review').length,1,'Recovery does not duplicate the healthy booking invitation');
+ console.log('PASS actual durable review invitation: settlement gates, delayed atomic enqueue, deduplication, interrupted-row isolation, retries and read-only dry run.');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,10 +1,15 @@
 const assert = require('node:assert/strict');
 const { load, db, tables, put, setMock } = require('./lib/rentalTestHarness.cjs');
+put('normalized_account_email_migrations', { key: 'accounts-v1', complete: true });
 let resendCount = 0;
-setMock('./lib/mailer', { sendMail: async () => { resendCount++; return true; } });
+let resendResult = { sent: true }, resendPayload;
+setMock('./lib/mailer', {
+  sendMail: async () => { throw new Error('Account codes must not route a Resend delivery through Gmail.'); },
+  sendBusinessMailTracked: async mail => { resendCount++; resendPayload = mail; return resendResult; },
+});
 const claims = load('convex/accountCodeClaims.ts');
 const codes = load('convex/accountCodes.ts');
-put('gmail_connections', { email: 'info@dbcinemarentals.com' });
+put('gmail_connections', { email: 'info@dbcinemarentals.com', encryptedRefreshToken: 'cipher', senderAliasEmail: 'info@dbcinemarentals.com', senderAliasVerifiedAt: Date.now() });
 let release, payload, sends = 0, mode = 'pending';
 const ctx = {
   db,
@@ -23,6 +28,10 @@ const request = email => codes.request.handler(ctx, { email, name: 'Fixture', ph
 
 (async () => {
   process.env.GMAIL_DELIVERY_FINGERPRINT_KEY = Buffer.alloc(32, 9).toString('base64');
+  process.env.GMAIL_OUTBOUND_ENABLED = 'true';
+  process.env.GOOGLE_OAUTH_CLIENT_ID = 'fixture-client';
+  process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'fixture-secret';
+  process.env.GMAIL_TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 8).toString('base64');
   process.env.GMAIL_TRANSACTIONAL_ENABLED = 'true';
   const first = request('concurrent@example.invalid');
   while (!release) await new Promise(resolve => setImmediate(resolve));
@@ -47,12 +56,38 @@ const request = email => codes.request.handler(ctx, { email, name: 'Fixture', ph
   put('gmail_send_attempts', { keyDigest: uncertain.gmailAttemptKey, privacyClass: 'account_security', state: 'accepted', providerMessageId: 'late-accepted' });
   await request('unknown@example.invalid');
   assert.equal(uncertain.deliveryState, 'sent', 'only authoritative accepted Gmail evidence resolves uncertainty');
-  assert.equal(resendCount, 1, 'a new challenge can be issued after the previous provider is terminal');
+  assert.equal(resendCount, 1, 'a new challenge can be issued through the selected Resend transport after Gmail is terminal');
+  assert.match(resendPayload.deliveryKey, /^account-code:[a-f0-9]{64}$/);
   mode = 'failed_before_dispatch'; process.env.GMAIL_TRANSACTIONAL_ENABLED = 'true';
-  await assert.rejects(request('failed@example.invalid'), /could not confirm/i);
-  assert.equal(tables.get('account_codes').find(code => code.email === 'failed@example.invalid').deliveryState, 'failed');
+  const beforeGmailFallback=resendCount;
   await request('failed@example.invalid');
-  assert.equal(resendCount, 2, 'a definite pre-dispatch failure permits a fresh challenge');
+  const failedBeforeDispatch=tables.get('account_codes').find(code => code.email === 'failed@example.invalid');
+  assert.equal(failedBeforeDispatch.deliveryState, 'sent', 'a definite Gmail pre-dispatch failure safely falls back to Resend');
+  assert.equal(failedBeforeDispatch.deliveryTransport,'resend');
+  assert.equal(resendCount,beforeGmailFallback+1);
+  const beforeFreshRetry=resendCount;
+  await request('failed@example.invalid');
+  assert.equal(resendCount,beforeFreshRetry+1,'a fresh request after a delivered fallback replaces the prior code and sends a new message');
+
+  process.env.GMAIL_TRANSACTIONAL_ENABLED = 'false';
+  resendResult = { sent: false, ambiguous: true };
+  await assert.rejects(request('resend-uncertain@example.invalid'), /could not confirm/i);
+  const oldResend = tables.get('account_codes').find(code => code.email === 'resend-uncertain@example.invalid');
+  assert.equal(oldResend.deliveryState, 'uncertain');
+  const oldDeliveryKey = resendPayload.deliveryKey;
+  resendResult = { sent: true, ambiguous: false };
+  await request('resend-uncertain@example.invalid');
+  const currentResend = tables.get('account_codes').filter(code => code.email === 'resend-uncertain@example.invalid' && code.expiresAt > Date.now());
+  assert.equal(currentResend.length, 1, 'an explicit new request supersedes an uncertain Resend code');
+  assert.notEqual(resendPayload.deliveryKey, oldDeliveryKey, 'a replacement code uses a new idempotency key and payload');
+  assert(oldResend.expiresAt <= Date.now(), 'an older possibly-delivered code is immediately invalidated');
+
+  resendResult = { sent: false, ambiguous: false };
+  await assert.rejects(request('resend-failed@example.invalid'), /could not confirm/i);
+  assert.equal(tables.get('account_codes').find(code => code.email === 'resend-failed@example.invalid').deliveryState, 'failed');
+  resendResult = { sent: true, ambiguous: false };
+  await request('resend-failed@example.invalid');
+  assert.equal(tables.get('account_codes').filter(code => code.email === 'resend-failed@example.invalid' && code.expiresAt > Date.now()).length, 1, 'a definite Resend failure permits a fresh request');
   const ledger = load('convex/gmailSendAttempts.ts');
   const keyDigest = 'a'.repeat(64), payloadDigest = 'b'.repeat(64), owner = 'c'.repeat(64);
   const identity = await ledger.claim.handler({ db }, { keyDigest, payloadDigest, owner, privacyClass: 'account_security' });
@@ -69,5 +104,5 @@ const request = email => codes.request.handler(ctx, { email, name: 'Fixture', ph
   assert.equal(abandonedCode.deliveryState, 'failed');
   assert.equal(await ledger.beginDispatch.handler({ db }, { id: abandoned.id, generation: abandoned.generation, owner: abandonedOwner }), false, 'a stale worker cannot dispatch after recovery');
   assert.equal((await ledger.claim.handler({ db }, { keyDigest: abandonedKey, payloadDigest, owner: abandonedOwner, privacyClass: 'account_security' })).status, 'failed_before_dispatch', 'a later replay cannot restart the old attempt');
-  console.log('PASS account-code provider pinning, concurrent and expired in-flight fences, uncertain outcome and safe pre-dispatch retry.');
+  console.log('PASS account-code provider pinning, concurrent and expired fences, Resend routing/idempotency and safe replacement after uncertain or failed delivery.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

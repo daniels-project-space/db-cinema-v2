@@ -46,6 +46,15 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
   await run(`fixture.items=[{listingId:'camera',start:'2026-12-01',end:'2026-12-02'}];fixture.path='/checkout';renderFixture()`);
   await run(`sessionStorage.setItem('dbc_checkout_draft_v1:guest',JSON.stringify({version:1,savedAt:Date.now(),fields:{email:'test@example.invalid'}}));fixture.path='/gear';renderFixture()`);
   assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.getAttribute('href')`),'/checkout');
+  await run(`sessionStorage.setItem('dbc_checkout_payment_v1',JSON.stringify({sessionId:'cs_fixture_header',savedAt:Date.now(),basket:JSON.stringify({basket:JSON.stringify([['','camera','2026-12-01','2026-12-02','','','']]),membership:null,promo:null,scope:'guest'})}));window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
+  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.getAttribute('href')`),'/checkout/success?session_id=cs_fixture_header');
+  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.textContent.trim()`),'Check payment');
+  await run(`const nearExpiry=JSON.parse(sessionStorage.getItem('dbc_checkout_payment_v1'));nearExpiry.savedAt=Date.now()-86400000+700;sessionStorage.setItem('dbc_checkout_payment_v1',JSON.stringify(nearExpiry));window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
+  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.textContent.trim()`),'Check payment');
+  await wait(750);
+  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.getAttribute('href')`),'/checkout','An idle, expired payment link falls back to checkout without a page wake or navigation');
+  await run(`sessionStorage.removeItem('dbc_checkout_payment_v1');window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
+  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.getAttribute('href')`),'/checkout');
   await run(`window.resumeBeforePending=sessionStorage.getItem('dbc_checkout_resume_v1');fixture.pendingToken=true;renderFixture()`);
   assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'an unresolved token cannot expose a guest resume');
   await run(`fixture.path='/checkout';renderFixture()`);
@@ -102,12 +111,18 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
   assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'the indicator expires on wake without a route or basket change');
   await run(`Date.now=window.originalNow;document.dispatchEvent(new Event('visibilitychange'))`);
   assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),true,'a valid resumed checkout becomes visible again when rechecked');
+  await run(`window.savedGuestDraft=sessionStorage.getItem('dbc_checkout_draft_v1:guest');sessionStorage.removeItem('dbc_checkout_draft_v1:guest');window.dispatchEvent(new Event('focus'))`);
+  assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'Window focus rechecks a cleared draft even when page visibility and route did not change');
+  await run(`sessionStorage.setItem('dbc_checkout_draft_v1:guest',window.savedGuestDraft);window.dispatchEvent(new Event('focus'))`);
+  assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),true,'Window focus can also show the exact restored draft');
   await run(`fixture.items=[{listingId:'different',start:'2026-12-01',end:'2026-12-02'}];renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false);
   await run(`fixture.items=[];renderFixture()`);await run(`fixture.items=[{listingId:'camera',start:'2026-12-01',end:'2026-12-02'}];renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false);
   await run(`fixture.path='/checkout';renderFixture()`);await run(`fixture.path='/checkout/success';sessionStorage.removeItem('dbc_checkout_resume_v1');fixture.items=[];renderFixture()`);await run(`fixture.path='/gear';fixture.items=[{listingId:'camera',start:'2026-12-01',end:'2026-12-02'}];renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'successful cleanup does not revive an old checkout for the next basket');
   await run(`fixture.account={_id:'renter-one',name:'Fixture Renter'};fixture.path='/checkout';renderFixture()`);
   await run(`sessionStorage.setItem('dbc_checkout_draft_v1:account:renter-one',JSON.stringify({version:1,savedAt:Date.now(),fields:{email:'test@example.invalid'}}));fixture.path='/account';fixture.role='renter';renderFixture()`);
-  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.getAttribute('href')`),'/checkout','the authenticated renter shell offers resume');
+  for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`);attempt++)await wait(50);
+  const renterResumeState = await browser.evaluate(`({path:window.fixture.path,role:window.fixture.role,items:window.fixture.items,marker:sessionStorage.getItem('dbc_checkout_resume_v1'),draft:sessionStorage.getItem('dbc_checkout_draft_v1:account:renter-one'),link:document.querySelector('[data-testid="continue-checkout"]')?.getAttribute('href')})`);
+  assert.equal(renterResumeState.link,'/checkout',`the authenticated renter shell offers resume: ${JSON.stringify(renterResumeState)}`);
   await run(`fixture.avatar='/avatar-retry.png';renderFixture()`);await wait(1900);
   assert(await browser.evaluate(`document.querySelector('[data-testid="account-header-avatar"]')?.naturalWidth>0`),'The renter header retries a temporary photo failure');
   assert.equal(photoRequests['/avatar-retry.png'],2);
@@ -117,6 +132,39 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
   await run(`fixture.avatar='/avatar-fail.png';renderFixture()`);await wait(1800);
   assert.equal(photoRequests['/avatar-fail.png'],4,'A→B→A starts a fresh retry lifecycle');
   for(const width of [320,390,1440]){await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await wait(100);const geometry=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="continue-checkout"]').getBoundingClientRect(),header=document.querySelector('header').getBoundingClientRect();return{left:button.left,right:button.right,top:button.top,headerBottom:header.bottom,pageWidth:document.documentElement.scrollWidth}})()`);assert(geometry.left>=0&&geometry.right<=width&&geometry.top>=geometry.headerBottom&&geometry.pageWidth<=width,JSON.stringify({width,geometry}));const image=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-resume-account-${width}.png`,Buffer.from(image.data,'base64'));}
+  for (const width of [320, 640, 641, 1440]) {
+    await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:700,deviceScaleFactor:1,mobile:width<641});
+    const result = await browser.evaluate(`new Promise(resolve => {
+      const trigger=document.querySelector('[data-testid="account-profile-menu-trigger"]');
+      trigger.focus();
+      trigger.click();
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const profile=document.querySelector('#renter-profile-menu');
+        const action=profile?.querySelector('[data-testid="account-profile-menu"]');
+        action?.focus();
+        action?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',isComposing:true,bubbles:true}));
+        const stillOpen=trigger.getAttribute('aria-expanded')==='true';
+        const bounds=profile?.getBoundingClientRect();
+        const outside=document.querySelector('[aria-label="DB Cinema Rentals home"]');
+        outside.focus();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+          stillOpen, insideViewport:bounds?.left>=0&&bounds?.right<=innerWidth&&bounds?.bottom<=innerHeight,
+          closed:trigger.getAttribute('aria-expanded')==='false', focusKept:document.activeElement===outside
+        })));
+      }));
+    })`);
+    assert.deepEqual(result,{stillOpen:true,insideViewport:true,closed:true,focusKept:true},`Account profile keyboard and layout at ${width}px`);
+  }
+  await run(`document.querySelector('[data-testid="management-navigation-toggle"]').click()`);
+  const desktopExit = await browser.evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const menu=document.querySelector('#renter-site-links-menu');
+    const link=menu?.querySelector('a');
+    link?.focus();
+    const outside=document.querySelector('[aria-label="DB Cinema Rentals home"]');
+    outside.focus();
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(!!link&&!document.querySelector('#renter-site-links-menu')&&document.activeElement===outside)));
+  })))`);
+  assert.equal(desktopExit,true,'Desktop site navigation dismisses when focus leaves without stealing focus');
   await run(`fixture.path='/admin';fixture.role='admin';fixture.avatar='/avatar-private.png';renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'admin management never exposes renter resume');assert.equal(photoRequests['/avatar-private.png'],undefined,'The admin shell never fetches the supplied renter image');
   await run(`fixture.role=null;renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'admin login using the public header also hides renter resume');
   console.log('PASS real SiteHeader fixture: resume visibility, changed and empty cart, geometry, focus and reduced motion.');

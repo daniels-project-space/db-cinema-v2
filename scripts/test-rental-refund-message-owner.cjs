@@ -8,6 +8,8 @@ setMock("./lib/mailer", { sendMail: async (_ctx, message) => mail.push(message),
 const operations = load("convex/rentalOperations.ts");
 const notify = load("convex/notify.ts");
 const delivery = load("convex/rentalEmailDelivery.ts");
+const { currentAdminNotification } = load("convex/adminNotifications.ts");
+const inbox = load("convex/emailInbox.ts");
 process.env.ADMIN_TOKEN = "fixture-owner";
 const owner = put("accounts", { email: "new-address@example.invalid" });
 const previousMailbox = put("accounts", { email: "old-address@example.invalid", normalizedEmail: "old-address@example.invalid", emailVerifiedAt: 1 });
@@ -78,7 +80,33 @@ async function complete(booking) {
   assert.equal(await delivery.ready.handler(ctx, { deliveryId: delayedNotice.deliveryId, generation }), null, "a changed mailbox cannot receive the prepared refund invoice");
   await delivery.finish.handler(ctx, { deliveryId: delayedNotice.deliveryId, generation, result: "skipped" });
   assert.equal(mail.length, 0, "the updated invoice queue does not send through the generic untracked path");
-  assert.equal((await db.query("admin_notifications").collect()).filter(row => row.eventKey === `refund-email-contact-changed:${stable._id}`).length, 1, "a skipped deferred refund email alerts the team exactly once");
+  const contactAlerts=(await db.query("admin_notifications").collect()).filter(row => row.eventKey === `refund-email-contact-changed:${stable._id}`);
+  assert.equal(contactAlerts.length, 1, "a skipped deferred refund email alerts the team exactly once");
+  const contactAlert=contactAlerts[0];
+  assert(await currentAdminNotification(ctx,contactAlert));
+  assert.equal(await currentAdminNotification(ctx,{...contactAlert,bookingId:guest._id}),null,"A refund email warning cannot route to a different booking");
+  const retry=put("rental_email_deliveries",{refundId:stable._id,kind:"refund_invoice",bookingId:stableBooking._id,state:"sent",recipientEmail:owner.email,providerDeliveryStatus:"delivered"});
+  assert(await currentAdminNotification(ctx,contactAlert),"Receipt to a different address cannot clear the original warning");
+  await db.patch(retry._id,{recipientEmail:stable.expectedRecipientEmail,providerDeliveryStatus:"accepted"});
+  assert(await currentAdminNotification(ctx,contactAlert),"A merely accepted email does not clear staff follow-up");
+  await db.patch(retry._id,{providerDeliveryStatus:"delivered"});
+  assert.equal(await currentAdminNotification(ctx,contactAlert),null,"Confirmed delivery to the original refund recipient clears the alert");
+  await db.patch(owner._id, { email: stable.expectedRecipientEmail });
+  const unsentBooking = put("bookings", { accountId: owner._id, guestEmail: stable.expectedRecipientEmail, status: "confirmed", stripePaymentIntentId: "pi_unsent", total: 20, depositAmount: 0 });
+  const unsent = await operations.prepareRefund.handler(ctx, { token: process.env.ADMIN_TOKEN, bookingId: unsentBooking._id, requestId: "fixture-unsent-refund-001", amountPence: 500, reason: "Rental refund" });
+  await operations.bindRefundAllocations.handler(ctx, { id: unsent._id, allocations: [{ paymentIntentId: "pi_unsent", amountPence: 500 }] });
+  await operations.recordRefundPart.handler(ctx, { id: unsent._id, paymentIntentId: "pi_unsent", stripeRefundId: "re_unsent", status: "succeeded" });
+  const unsentNotice = scheduled.at(-1)[2];
+  assert.equal((await db.get(unsentNotice.deliveryId)).refundId, unsent._id);
+  await db.patch(owner._id, { email: "changed-owner@example.invalid" });
+  assert.equal(await delivery.dispatchOne.handler(ctx, unsentNotice), false);
+  assert.equal((await db.get(unsentNotice.deliveryId)).state, "skipped");
+  assert.equal(await delivery.dispatchOne.handler(ctx, unsentNotice), false);
+  const unsentAlerts = (await db.query("admin_notifications").collect()).filter(row => row.eventKey === `refund-email-contact-changed:${unsent._id}`);
+  assert.equal(unsentAlerts.length, 1, "A recipient change before the first attempt also alerts the team exactly once");
+  assert.equal(unsentAlerts[0].bookingId, unsentBooking._id);
+  assert(await currentAdminNotification(ctx, unsentAlerts[0]), "The contact change reaches the admin review queue");
+  assert.equal((await db.get(unsentNotice.deliveryId)).attempts, 0, "A recipient mismatch never starts the email worker");
   await assert.rejects(operations.alertRefundContactChange.handler(ctx, { bookingId: guest._id, refundId: stable._id }), /binding unavailable/, "a refund cannot create an alert for another booking");
   await assert.rejects(operations.alertRefundContactChange.handler(ctx, { bookingId: linked._id, refundId: first._id }), /binding unavailable/, "unbound legacy refunds cannot claim a protected notice");
   const single = put("rental_refunds", { bookingId: linked._id, amountPence: 500, reason: "Rental refund", status: "prepared" });
@@ -90,5 +118,29 @@ async function complete(booking) {
   await operations.recordRefund.handler(ctx, { id: single._id, stripeRefundId: "re_single_owner", status: "succeeded" });
   assert.equal((await db.get(single._id)).status, "succeeded", "a later successful receipt can reconcile the same refund");
   await assert.rejects(operations.recordRefund.handler(ctx, { id: single._id, stripeRefundId: "re_other_owner", status: "succeeded" }), /Refund identity mismatch/, "a second refund identity cannot hide behind a terminal success");
+
+  await db.patch(owner._id, { email: "refund-notice@example.invalid", normalizedEmail: "refund-notice@example.invalid", emailVerifiedAt: 1 });
+  const noticeRental = put("bookings", { accountId: owner._id, guestEmail: owner.email });
+  const noticeRefund = put("rental_refunds", { bookingId: noticeRental._id, expectedAccountId: owner._id, expectedRecipientEmail: owner.email, amountPence: 500, reason: "Rental refund", status: "prepared" });
+  await operations.recordRefund.handler(ctx, { id: noticeRefund._id, stripeRefundId: "re_notice", status: "pending" });
+  const pendingNotice = changeEmailJobs().at(-1)[2];
+  assert.equal(pendingNotice.refundId, noticeRefund._id);
+  assert.equal(pendingNotice.expectedRefundStatus, "pending");
+  let claims = 0;
+  const emailCtx = {
+    ...ctx,
+    runQuery: (ref, args) => operations[ref.split(".").at(-1)].handler(ctx, args),
+    runMutation: async (ref, args) => {
+      assert.equal(ref, "emailInbox.prepareRentalContextEmail");
+      claims++;
+      await db.patch(noticeRefund._id, { status: "succeeded" });
+      return inbox.prepareRentalContextEmail.handler(ctx, args);
+    },
+  };
+  await notify.changeEmail.handler(emailCtx, pendingNotice);
+  assert.equal(claims, 1, "A notice current at lookup reaches the outbox fence");
+  assert.equal((await db.query("email_messages").collect()).length, 0, "Settlement before outbox reservation suppresses pending email");
+  await notify.changeEmail.handler(emailCtx, pendingNotice);
+  assert.equal(claims, 1, "An already stale notice never reserves an outbox message");
   console.log("PASS refund notices: linked owner, legacy booking, missing owner and duplicate-event isolation.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

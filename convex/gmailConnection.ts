@@ -3,7 +3,29 @@ import { action, internalMutation, internalQuery, mutation, query } from "./_gen
 import { internal } from "./_generated/api";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { queueOwnerNotification } from "./lib/adminPush";
-import { BUSINESS_GMAIL_ADDRESS } from "../shared/businessGmailAddress";
+import { BUSINESS_GMAIL_ADDRESS, isBusinessGmailAccountEmail } from "../shared/businessGmailAddress";
+
+export function valid32ByteKey(value?: string) {
+  try { const decoded = atob(value ?? ""); return decoded.length === 32 && btoa(decoded) === value; }
+  catch { return false; }
+}
+
+function validGmailWorkerUrl() {
+  try {
+    const url = new URL(process.env.APP_URL ?? "");
+    const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return (url.protocol === "https:" || localHttp) && !url.username && !url.password;
+  } catch { return false; }
+}
+
+export function canUseGmailTransactional(connection: any) {
+  return process.env.GMAIL_TRANSACTIONAL_ENABLED === "true" && process.env.GMAIL_OUTBOUND_ENABLED === "true" &&
+    !!process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() && !!process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() &&
+    valid32ByteKey(process.env.GMAIL_TOKEN_ENCRYPTION_KEY) && valid32ByteKey(process.env.GMAIL_DELIVERY_FINGERPRINT_KEY) &&
+    !!connection && isBusinessGmailAccountEmail(connection.email) && !!connection.encryptedRefreshToken &&
+    connection.disconnectGeneration === undefined && connection.senderAliasEmail === BUSINESS_GMAIL_ADDRESS &&
+    Number.isSafeInteger(connection.senderAliasVerifiedAt) && connection.senderAliasVerifiedAt > 0;
+}
 
 function assertWorkerSecret(secret: string) {
   const expected = process.env.INBOUND_EMAIL_SECRET;
@@ -15,20 +37,58 @@ function assertWorkerSecret(secret: string) {
   if (difference) throw new Error("unauthorized");
 }
 
+async function setMailboxSyncGeneration(ctx: any, mailbox: string, generation: number) {
+  const previous = await ctx.db.query("gmail_sync_generations").withIndex("by_mailbox", (q: any) => q.eq("mailbox", mailbox)).unique();
+  if (previous) await ctx.db.patch(previous._id, { generation: Math.max(previous.generation, generation) });
+  else await ctx.db.insert("gmail_sync_generations", { mailbox, generation });
+}
+
+async function parkMailboxState(ctx: any, row: any) {
+  const previous = await ctx.db.query("gmail_sent_replay_debts").withIndex("by_mailbox", (q: any) => q.eq("mailbox", row.email)).unique();
+  // Never overwrite an earlier checkpoint. The active row and parked debt
+  // should not normally coexist; if they do, keep both intact for recovery.
+  if (previous) throw new Error("This Gmail mailbox already has saved sync history that needs recovery before switching accounts");
+  await ctx.db.insert("gmail_sent_replay_debts", {
+    mailbox: row.email, historyId: row.historyId, start: row.sentDeferredStart,
+    active: row.sentReplayActive, dirty: row.sentReplayDirty, loaded: row.sentReplayLoaded,
+    pageToken: row.sentReplayPageToken, pendingIds: row.sentReplayPendingIds, gap: row.sentReplayGap,
+    inboundHistoryGap: row.inboundHistoryGap, syncStartHistoryId: row.syncStartHistoryId,
+    syncPageToken: row.syncPageToken, syncPendingMessageIds: row.syncPendingMessageIds,
+    syncTargetHistoryId: row.syncTargetHistoryId, backfillRequired: row.backfillRequired,
+    backfillHistoryId: row.backfillHistoryId, backfillPageToken: row.backfillPageToken,
+    backfillPendingMessageIds: row.backfillPendingMessageIds,
+  });
+  await setMailboxSyncGeneration(ctx, row.email, row.syncGeneration ?? 0);
+}
+
 export const status = query({
-  args: { token: v.string() },
+  args: { token: v.string(), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token }) => {
-    if (!checkAdminToken(token)) return { authorized: false as const, connected: false as const, email: undefined, connectedAt: undefined, lastSyncAt: undefined, lastSyncError: undefined, oauthConfigured: false };
+    if (!checkAdminToken(token)) return { authorized: false as const, connected: false as const, email: undefined, connectedAt: undefined, lastSyncAt: undefined, lastCompletedInboundSyncAt: undefined, lastSyncError: undefined, senderAliasEmail: undefined, senderAliasVerified: false, oauthConfigured: false, inboundSyncConfigured: false, inboundWorkerConfigured: false, outboundConfigured: false, gmailSendReady: false };
     const row = await ctx.db.query("gmail_connections").first();
+    const oauthConfigured = Boolean(
+      process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() &&
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() &&
+      process.env.INBOUND_EMAIL_SECRET?.trim() &&
+      valid32ByteKey(process.env.GMAIL_TOKEN_ENCRYPTION_KEY),
+    );
     return {
       authorized: true as const,
-      connected: Boolean(row),
+      connected: Boolean(row && row.disconnectGeneration === undefined),
       email: row?.email,
       connectedAt: row?.connectedAt,
       lastSyncAt: row?.lastSyncAt,
+      lastCompletedInboundSyncAt: row?.lastCompletedInboundSyncAt,
       lastSyncError: row?.lastSyncError,
       sentReplayGap: row?.sentReplayGap,
-      oauthConfigured: Boolean(process.env.GOOGLE_OAUTH_CLIENT_ID && process.env.GOOGLE_OAUTH_CLIENT_SECRET && process.env.GMAIL_TOKEN_ENCRYPTION_KEY),
+      senderAliasEmail: row?.senderAliasEmail,
+      senderAliasVerified: row?.senderAliasEmail === BUSINESS_GMAIL_ADDRESS && typeof row.senderAliasVerifiedAt === "number" && Number.isSafeInteger(row.senderAliasVerifiedAt) && row.senderAliasVerifiedAt > 0,
+      oauthConfigured,
+      inboundSyncConfigured: process.env.GMAIL_INBOUND_ENABLED === "true",
+      outboundConfigured: process.env.GMAIL_TRANSACTIONAL_ENABLED === "true" && process.env.GMAIL_OUTBOUND_ENABLED === "true",
+      gmailSendReady: canUseGmailTransactional(row),
+      inboundWorkerConfigured: oauthConfigured && validGmailWorkerUrl() &&
+        Boolean(row && row.disconnectGeneration === undefined && isBusinessGmailAccountEmail(row.email) && row.encryptedRefreshToken),
     };
   },
 });
@@ -40,22 +100,71 @@ export const completeOAuth = mutation({
     email: v.string(),
     encryptedRefreshToken: v.string(),
     historyId: v.string(),
+    senderAliasEmail: v.string(),
+    senderAliasVerifiedAt: v.number(),
   },
   handler: async (ctx, args) => {
     assertWorkerSecret(args.secret);
     const email = args.email.trim().toLowerCase();
-    if (email !== BUSINESS_GMAIL_ADDRESS) throw new Error("Only the DB Cinema business Gmail account can be connected");
+    if (!isBusinessGmailAccountEmail(email)) throw new Error("Only the DB Cinema business Gmail account can be connected");
+    if (args.senderAliasEmail.trim().toLowerCase() !== BUSINESS_GMAIL_ADDRESS || !Number.isSafeInteger(args.senderAliasVerifiedAt) || args.senderAliasVerifiedAt <= 0 || args.senderAliasVerifiedAt > Date.now() + 60_000)
+      throw new Error("Verify the info@dbcinemarentals.com Gmail send-as alias before connecting.");
     if (!/^v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{20,4096}$/.test(args.encryptedRefreshToken)) throw new Error("Invalid encrypted Gmail credential");
     if (!/^\d{1,30}$/.test(args.historyId)) throw new Error("Invalid Gmail history checkpoint");
     const now = Date.now();
     const existing = await ctx.db.query("gmail_connections").first();
     if (existing) {
       if (existing.disconnectGeneration !== undefined) throw new Error("Gmail disconnect is still in progress");
-      await ctx.db.patch(existing._id, { email, encryptedRefreshToken: args.encryptedRefreshToken, credentialGeneration: (existing.credentialGeneration ?? 0) + 1, syncGeneration: (existing.syncGeneration ?? 0) + 1, syncLeaseUntil: undefined, updatedAt: now });
+      const credentialGeneration = (existing.credentialGeneration ?? 0) + 1;
+      if (existing.email === email) {
+        // Same-account reauthorization only rotates credentials and fences
+        // old workers. Its valid history checkpoint and in-progress page are
+        // still for this mailbox, so keep them for continuity.
+        await ctx.db.patch(existing._id, {
+          email,
+          encryptedRefreshToken: args.encryptedRefreshToken,
+          senderAliasEmail: BUSINESS_GMAIL_ADDRESS,
+          senderAliasVerifiedAt: args.senderAliasVerifiedAt,
+          credentialGeneration,
+          syncGeneration: (existing.syncGeneration ?? 0) + 1,
+          syncLeaseUntil: undefined,
+          syncFailures: undefined,
+          syncRetryAt: undefined,
+          updatedAt: now,
+        });
+      } else {
+        const targetDebt = await ctx.db.query("gmail_sent_replay_debts").withIndex("by_mailbox", q => q.eq("mailbox", email)).unique();
+        await parkMailboxState(ctx, existing);
+        const targetGeneration = await ctx.db.query("gmail_sync_generations").withIndex("by_mailbox", q => q.eq("mailbox", email)).unique();
+        const syncGeneration = Math.max(existing.syncGeneration ?? 0, targetGeneration?.generation ?? 0) + 1;
+        await setMailboxSyncGeneration(ctx, email, syncGeneration);
+        await ctx.db.patch(existing._id, {
+          email, encryptedRefreshToken: args.encryptedRefreshToken, senderAliasEmail: BUSINESS_GMAIL_ADDRESS,
+          senderAliasVerifiedAt: args.senderAliasVerifiedAt, connectedAt: now, updatedAt: now,
+          credentialGeneration, syncGeneration,
+          // A first connection to this mailbox starts from Google's OAuth
+          // checkpoint. If this mailbox was connected before, resume its own
+          // parked checkpoint/debt rather than losing partially processed
+          // mail. State from the mailbox being left is never copied across.
+          historyId: targetDebt?.historyId ?? args.historyId,
+          backfillRequired: targetDebt?.backfillRequired ?? true,
+          lastSyncAt: undefined, lastCompletedInboundSyncAt: undefined, lastSyncError: undefined, syncLeaseUntil: undefined,
+          syncStartHistoryId: targetDebt?.syncStartHistoryId, syncPageToken: targetDebt?.syncPageToken,
+          syncPendingMessageIds: targetDebt?.syncPendingMessageIds, syncTargetHistoryId: targetDebt?.syncTargetHistoryId,
+          syncFailures: undefined, syncRetryAt: undefined,
+          backfillHistoryId: targetDebt?.backfillHistoryId, backfillPageToken: targetDebt?.backfillPageToken,
+          backfillPendingMessageIds: targetDebt?.backfillPendingMessageIds,
+          sentDeferredStart: targetDebt?.start, sentReplayActive: targetDebt?.active, sentReplayDirty: targetDebt?.dirty,
+          sentReplayLoaded: targetDebt?.loaded, sentReplayPageToken: targetDebt?.pageToken,
+          sentReplayPendingIds: targetDebt?.pendingIds, sentReplayGap: targetDebt?.gap,
+          inboundHistoryGap: targetDebt?.inboundHistoryGap, disconnectLeaseUntil: undefined,
+        });
+        if (targetDebt) await ctx.db.delete(targetDebt._id);
+      }
     } else {
       const previous = await ctx.db.query("gmail_sync_generations").withIndex("by_mailbox", q => q.eq("mailbox", email)).unique();
       const debt = await ctx.db.query("gmail_sent_replay_debts").withIndex("by_mailbox", q => q.eq("mailbox", email)).unique();
-      await ctx.db.insert("gmail_connections", { email, encryptedRefreshToken: args.encryptedRefreshToken, historyId: debt?.historyId ?? args.historyId, syncGeneration: previous?.generation ?? 0, backfillRequired: debt ? debt.backfillRequired : true, connectedAt: now, updatedAt: now, ...(debt ? { sentDeferredStart: debt.start, sentReplayActive: debt.active, sentReplayDirty: debt.dirty, sentReplayLoaded: debt.loaded, sentReplayPageToken: debt.pageToken, sentReplayPendingIds: debt.pendingIds, sentReplayGap: debt.gap, inboundHistoryGap: debt.inboundHistoryGap, syncStartHistoryId: debt.syncStartHistoryId, syncPageToken: debt.syncPageToken, syncPendingMessageIds: debt.syncPendingMessageIds, syncTargetHistoryId: debt.syncTargetHistoryId, backfillHistoryId: debt.backfillHistoryId, backfillPageToken: debt.backfillPageToken, backfillPendingMessageIds: debt.backfillPendingMessageIds } : {}) });
+      await ctx.db.insert("gmail_connections", { email, encryptedRefreshToken: args.encryptedRefreshToken, historyId: debt?.historyId ?? args.historyId, senderAliasEmail: BUSINESS_GMAIL_ADDRESS, senderAliasVerifiedAt: args.senderAliasVerifiedAt, syncGeneration: previous?.generation ?? 0, backfillRequired: debt ? debt.backfillRequired : true, connectedAt: now, updatedAt: now, ...(debt ? { sentDeferredStart: debt.start, sentReplayActive: debt.active, sentReplayDirty: debt.dirty, sentReplayLoaded: debt.loaded, sentReplayPageToken: debt.pageToken, sentReplayPendingIds: debt.pendingIds, sentReplayGap: debt.gap, inboundHistoryGap: debt.inboundHistoryGap, syncStartHistoryId: debt.syncStartHistoryId, syncPageToken: debt.syncPageToken, syncPendingMessageIds: debt.syncPendingMessageIds, syncTargetHistoryId: debt.syncTargetHistoryId, backfillHistoryId: debt.backfillHistoryId, backfillPageToken: debt.backfillPageToken, backfillPendingMessageIds: debt.backfillPendingMessageIds } : {}) });
       if (debt) await ctx.db.delete(debt._id);
     }
     return { ok: true };
@@ -70,6 +179,12 @@ export const getForWorker = internalQuery({
 export const hasConnectedMailbox = internalQuery({
   args: {},
   handler: async (ctx) => Boolean(await ctx.db.query("gmail_connections").first()),
+});
+
+/** A Gmail row alone is not proof that paid-rental notices can be sent from info@. */
+export const canSendTransactional = internalQuery({
+  args: {},
+  handler: async (ctx) => canUseGmailTransactional(await ctx.db.query("gmail_connections").first()),
 });
 
 export const assertNoPendingSentReplay = internalQuery({
@@ -165,7 +280,8 @@ export const finishBackfill = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.query("gmail_connections").first();
     if (!row || row.syncGeneration !== args.generation || (row.syncLeaseUntil ?? 0) <= Date.now() || row.backfillHistoryId !== args.historyId || (row.backfillPendingMessageIds ?? []).length || row.backfillPageToken) return false;
-    await ctx.db.patch(row._id, { historyId: args.historyId, backfillRequired: undefined, backfillHistoryId: undefined, backfillPageToken: undefined, backfillPendingMessageIds: undefined, syncStartHistoryId: undefined, syncPageToken: undefined, syncPendingMessageIds: undefined, syncTargetHistoryId: undefined, lastSyncError: undefined, syncRetryAt: undefined, syncFailures: undefined, syncLeaseUntil: undefined, lastSyncAt: Date.now() });
+    const now = Date.now();
+    await ctx.db.patch(row._id, { historyId: args.historyId, backfillRequired: undefined, backfillHistoryId: undefined, backfillPageToken: undefined, backfillPendingMessageIds: undefined, syncStartHistoryId: undefined, syncPageToken: undefined, syncPendingMessageIds: undefined, syncTargetHistoryId: undefined, lastSyncError: undefined, syncRetryAt: undefined, syncFailures: undefined, syncLeaseUntil: undefined, lastSyncAt: now, lastCompletedInboundSyncAt: now });
     return true;
   },
 });
@@ -244,7 +360,7 @@ export const recordMissingGmailMessage = internalMutation({
 });
 
 export const quarantineInboundMessage = internalMutation({
-  args: { generation: v.number(), messageId: v.string(), threadId: v.optional(v.string()), historical: v.boolean(), reason: v.union(v.literal("invalid_sender"), v.literal("missing_recipient")) },
+  args: { generation: v.number(), messageId: v.string(), threadId: v.optional(v.string()), historical: v.boolean(), reason: v.union(v.literal("invalid_sender"), v.literal("missing_recipient"), v.literal("invalid_thread_headers"), v.literal("delivery_status_report")) },
   handler: async (ctx, { generation, messageId, threadId, historical, reason }) => {
     const row = await ctx.db.query("gmail_connections").first();
     if (!row || row.syncGeneration !== generation || (row.syncLeaseUntil ?? 0) <= Date.now()) return false;
@@ -253,14 +369,21 @@ export const quarantineInboundMessage = internalMutation({
     const existing = await ctx.db.query("gmail_inbound_quarantine").withIndex("by_mailbox_message", q => q.eq("mailbox", row.email).eq("messageId", messageId)).unique();
     if (!existing) {
       await ctx.db.insert("gmail_inbound_quarantine", { mailbox: row.email, messageId, ...(threadId && /^[A-Za-z0-9_-]{1,255}$/.test(threadId) ? { threadId } : {}), reason, historical, createdAt: Date.now() });
-      await queueOwnerNotification(ctx, { eventKey: `gmail-inbound-review:${row.email}:${messageId}`, kind: "email_failure", title: "Email needs review", body: `An email has an invalid ${reason === "invalid_sender" ? "sender" : "recipient"}. Check the business Gmail inbox. No automatic reply was sent. Reference: ${messageId}` });
+      const problem = reason === "invalid_sender" ? "an invalid sender" : reason === "missing_recipient" ? "an invalid recipient" : "invalid reply-routing headers";
+      await queueOwnerNotification(ctx, {
+        eventKey: `gmail-inbound-review:${row.email}:${messageId}`, kind: "email_failure",
+        title: reason === "delivery_status_report" ? "Email delivery report needs review" : "Email needs review",
+        body: reason === "delivery_status_report"
+          ? "Gmail received an automated delivery report. Open it in the inbox to check which message it refers to."
+          : `An email has ${problem}. Check the business Gmail inbox. No automatic reply was sent. Reference: ${messageId}`,
+      });
     }
     return true;
   },
 });
 
 export const inboundTriage = query({
-  args: { token: v.string(), cursor: v.optional(v.string()) },
+  args: { token: v.string(), cursor: v.optional(v.string()), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, cursor }) => {
     if (!checkAdminToken(token)) return { authorized: false as const, items: [], nextCursor: undefined };
     const connection = await ctx.db.query("gmail_connections").first();
@@ -271,14 +394,19 @@ export const inboundTriage = query({
 });
 
 export const markInboundReviewed = mutation({
-  args: { token: v.string(), messageId: v.string() },
-  handler: async (ctx, { token, messageId }) => {
+  args: { token: v.string(), mailbox: v.string(), messageId: v.string() },
+  handler: async (ctx, { token, mailbox, messageId }) => {
     await assertAdmin(ctx, token, "gmailConnection.markInboundReviewed", { entityId: messageId });
     const connection = await ctx.db.query("gmail_connections").first();
-    if (!connection) return false;
+    if (!connection || connection.disconnectGeneration !== undefined || connection.email !== mailbox) return false;
     const row = await ctx.db.query("gmail_inbound_quarantine").withIndex("by_mailbox_message", q => q.eq("mailbox", connection.email).eq("messageId", messageId)).unique();
-    if (!row || row.reviewedAt) return false;
-    await ctx.db.patch(row._id, { reviewedAt: Date.now() });
+    if (!row) return false;
+    if (row.reviewedAt === undefined) await ctx.db.patch(row._id, { reviewedAt: Date.now() });
+    const alert = await ctx.db.query("admin_notifications")
+      .withIndex("by_event", q => q.eq("eventKey", `gmail-inbound-review:${row.mailbox}:${row.messageId}`)).first();
+    if (alert?.kind === "email_failure" && !alert.bookingId && !alert.accountId && !alert.emailThreadId && !alert.read) {
+      await ctx.db.patch(alert._id, { read: true });
+    }
     return true;
   },
 });
@@ -306,11 +434,11 @@ export const parkSentReplay = internalMutation({
 });
 
 export const retrySentReplay = mutation({
-  args: { token: v.string() },
-  handler: async (ctx, { token }) => {
+  args: { token: v.string(), mailbox: v.string() },
+  handler: async (ctx, { token, mailbox }) => {
     await assertAdmin(ctx, token, "gmailConnection.retrySentReplay", {});
     const row = await ctx.db.query("gmail_connections").first();
-    if (!row?.sentReplayGap || !row.sentDeferredStart) return false;
+    if (!row?.sentReplayGap || !row.sentDeferredStart || row.disconnectGeneration !== undefined || row.email !== mailbox) return false;
     await ctx.db.patch(row._id, { sentReplayGap: undefined });
     return true;
   },
@@ -374,7 +502,7 @@ export const quarantineStagedSent = internalMutation({
 });
 
 export const sentTriage = query({
-  args: { token: v.string(), cursor: v.optional(v.string()) },
+  args: { token: v.string(), cursor: v.optional(v.string()), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, cursor }) => {
     if (!checkAdminToken(token)) return { authorized: false as const, items: [], nextCursor: undefined };
     const connection = await ctx.db.query("gmail_connections").first();
@@ -385,11 +513,11 @@ export const sentTriage = query({
 });
 
 export const dismissSentTriage = mutation({
-  args: { token: v.string(), messageId: v.string() },
-  handler: async (ctx, { token, messageId }) => {
+  args: { token: v.string(), mailbox: v.string(), messageId: v.string() },
+  handler: async (ctx, { token, mailbox, messageId }) => {
     await assertAdmin(ctx, token, "gmailConnection.dismissSentTriage", { entityId: messageId });
     const connection = await ctx.db.query("gmail_connections").first();
-    if (!connection) return false;
+    if (!connection || connection.disconnectGeneration !== undefined || connection.email !== mailbox) return false;
     const row = await ctx.db.query("gmail_sent_staging").withIndex("by_mailbox_message", q => q.eq("mailbox", connection.email).eq("messageId", messageId)).unique();
     if (!row?.triageReason) return false;
     const counter = await ctx.db.query("gmail_sent_staging_counts").withIndex("by_mailbox", q => q.eq("mailbox", connection.email)).unique();
@@ -403,11 +531,11 @@ export const dismissSentTriage = mutation({
 });
 
 export const retrySentTriage = mutation({
-  args: { token: v.string(), messageId: v.string() },
-  handler: async (ctx, { token, messageId }) => {
+  args: { token: v.string(), mailbox: v.string(), messageId: v.string() },
+  handler: async (ctx, { token, mailbox, messageId }) => {
     await assertAdmin(ctx, token, "gmailConnection.retrySentTriage", { entityId: messageId });
     const connection = await ctx.db.query("gmail_connections").first();
-    if (!connection) return false;
+    if (!connection || connection.disconnectGeneration !== undefined || connection.email !== mailbox) return false;
     const row = await ctx.db.query("gmail_sent_staging").withIndex("by_mailbox_message", q => q.eq("mailbox", connection.email).eq("messageId", messageId)).unique();
     if (!row?.triageReason) return false;
     await ctx.db.patch(row._id, { triageReason: undefined, dueAt: Date.now(), attempts: 0, retryStartedAt: Date.now() });
@@ -423,8 +551,7 @@ export const finishSync = internalMutation({
     const now = Date.now();
     const failures = args.error ? (row.syncFailures ?? 0) + 1 : 0;
     await ctx.db.patch(row._id, {
-      ...(args.historyId ? { historyId: args.historyId } : {}),
-      lastSyncAt: now,
+      ...(!args.error && args.historyId ? { historyId: args.historyId, lastSyncAt: now, lastCompletedInboundSyncAt: now } : {}),
       lastSyncError: args.error?.slice(0, 300),
       ...(args.error?.startsWith("History checkpoint expired") ? { inboundHistoryGap: true } : {}),
       syncLeaseUntil: undefined,

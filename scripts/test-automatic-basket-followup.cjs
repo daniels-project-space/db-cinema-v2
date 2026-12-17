@@ -8,6 +8,7 @@ h.setMock("./rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => stoc
 const recovery = h.load("convex/checkoutRecovery.ts");
 const lib = h.load("convex/lib/checkoutRecovery.ts");
 const {recoveryConsentVersion}=h.load("shared/recoveryConsentVersion.ts");
+const {recoveryBasketVersion}=h.load("shared/recoveryBasketVersion.ts");
 const promo = h.load("convex/promo.ts");
 const originalNow = Date.now;
 let now = Date.parse("2026-10-09T12:00:00Z");
@@ -35,14 +36,27 @@ const lines = [{
   pickupTime: "18:00",
   returnTime: "09:00",
 }];
-const ctx = { db: h.db };
+const ctx = { db: h.db, scheduler: { runAfter: async () => {} } };
 let mailResult = true;
+let mailAmbiguous = false;
+let preferredTransport = "resend";
 const deliveries = [];
+const deliveryTransports = [];
 let beforeTrackedMail;
-h.setMock("./lib/mailer", {
+const mailMock = {
   sendMail: async (message) => { deliveries.push(message); return mailResult; },
   sendBusinessMailTracked: async (message) => { if(beforeTrackedMail){const run=beforeTrackedMail;beforeTrackedMail=undefined;await run(message);}deliveries.push(message); return { sent: mailResult, ambiguous: false }; },
-});
+  preferredBusinessMailTransport: async () => preferredTransport,
+  sendBusinessMailOnTransport: async (_ctx, transport, message) => {
+    if(beforeTrackedMail){const run=beforeTrackedMail;beforeTrackedMail=undefined;await run(message);}
+    deliveries.push(message);
+    deliveryTransports.push(transport);
+    return mailResult
+      ? { sent: true, provider: transport }
+      : { sent: false, failure: { provider: transport, code: transport === "gmail" ? "gmail_failed_before_dispatch" : "resend_http_rejected", ambiguous: mailAmbiguous } };
+  },
+};
+h.setMock("./lib/mailer", mailMock);
 const mail = h.load("convex/checkoutRecoveryMail.ts");
 const worker = {
   runQuery: (ref, args) => recovery[ref.split(".").at(-1)].handler(ctx, args),
@@ -53,11 +67,17 @@ const runDue = () => mail.processDue.handler(worker, {});
 (async () => {
   process.env.CHECKOUT_RECOVERY_ENABLED = "true";
   process.env.RENTAL_CHECKOUT_ENABLED = "true";
+  process.env.INBOUND_REPLY_ADDRESS = "gaffer@example.invalid";
+
+  assert.equal(lib.recoveryBookingState({ status: "cancelled", checkoutExpiredAt: now }), "recoverable", "A terminal unpaid checkout can still be recovered");
+  assert.equal(lib.recoveryBookingState({ status: "cancelled", checkoutExpiredAt: now, checkoutPaidAt: now, checkoutPaymentStatus: "paid" }), "stopped", "A cancelled record with paid receipt fields cannot trigger abandoned-basket email");
+  assert.equal(lib.recoveryBookingState({ status: "cancelled", checkoutExpiredAt: now, checkoutPaymentStatus: "no_payment_required" }), "stopped", "A settled zero-payment checkout cannot be treated as abandoned");
+  for (const status of ["pending_verification", "confirmed", "active", "returned"])
+    assert.equal(lib.recoveryBookingState({ status }), "stopped", `${status} rentals suppress abandoned-basket follow-ups`);
 
   const recoveryCode = await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 123.45, rentalSubtotal: 123.45, email: owner.email });
-  assert.equal(recoveryCode.valid, true);
-  assert.equal(recoveryCode.discount, 12.35, "DBC10OFF discounts eligible rental charges by ten percent");
-  assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: owner.email })).valid, true);
+  assert.equal(recoveryCode.valid, false, "Knowing the public code is not enough without receiving the week-one offer");
+  assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: owner.email })).valid, false);
   assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100 })).valid, false, "A one-use email code requires an email identity");
 
   await assert.rejects(() => recovery.sync.handler(ctx, { token: "missing", lines }), /sign in/);
@@ -118,44 +138,88 @@ const runDue = () => mail.processDue.handler(worker, {});
   now += 60 * 60 * 1000;
 
   mailResult = false;
+  preferredTransport = "gmail";
   assert.equal((await runDue()).sent, 0, "A failed delivery is not counted as sent");
   assert.equal(row.state, "waiting");
   assert.equal(row.followupStage, "day_one");
   assert.equal(row.attempts, 1);
+  assert.equal(row.deliveryTransport, "gmail", "The provider is persisted before the first send attempt");
   assert(row.dueAt > now, "A failed delivery is retried with backoff");
   const firstAttemptKey = deliveries.at(-1).deliveryKey;
+  assert.equal(deliveryTransports.at(-1), "gmail");
   assert.match(firstAttemptKey, new RegExp(`${id}-day_one-${originalConsentAt}-${row.updatedAt}`));
 
   now = row.dueAt;
   mailResult = true;
+  preferredTransport = "resend";
   assert.equal((await runDue()).sent, 1);
   const dayOneMail = deliveries.at(-1);
+  assert.equal(deliveryTransports.at(-1), "gmail", "A retry stays on its persisted provider even if the preferred provider changes");
   assert.equal(dayOneMail.deliveryKey, firstAttemptKey, "Provider retries reuse a stable idempotency key");
   assert.equal(dayOneMail.to, owner.email);
   assert(dayOneMail.html.includes(`/plan?recovery=${id}`));
   assert(dayOneMail.html.includes("equipment is not reserved"));
   assert(dayOneMail.html.includes("turn off future reminders"));
   assert(!dayOneMail.html.includes("DBC10OFF"), "The recovery code is withheld from the day-one email");
+  assert.equal((await h.db.query("recovery_code_issues").collect()).length, 0, "The day-one reminder does not issue the later discount");
   assert.equal(row.state, "waiting");
   assert.equal(row.followupStage, "week_one");
   assert.equal(row.dueAt, row.updatedAt + 7 * 86400000, "Second reminder is one week after the last basket activity");
+
+  now += 60_000;
+  await recovery.sync.handler(ctx, { token: "owner", lines: updatedLines, emailFollowupConsent: true, basketVersion: recoveryBasketVersion(row) });
+  assert.equal(row.followupStage, "week_one", "Editing pickup or return times after the first email preserves the one-week stage");
+  assert.equal(row.emailFollowupConsentAt, originalConsentAt, "A same-basket edit retains the original opt-in");
+  assert.equal(row.dueAt, now + 7 * 86400000);
+  await recovery.sync.handler(ctx, { token: "owner", lines, emailFollowupConsent: true, basketVersion: recoveryBasketVersion(row) });
+  assert.equal(row.followupStage, "week_one", "Repeated edits cannot restart the first reminder");
 
   const weekDue = row.dueAt;
   now = weekDue - 1;
   assert.equal(await recovery._claim.handler(ctx, { id }), null, "Week-one reminder is not claimed early");
   now = weekDue;
+  beforeTrackedMail = async () => {
+    const dispatchStartedAt = row.dispatchStartedAt;
+    await recovery.sync.handler(ctx, { token: "owner", lines, emailFollowupConsent: true });
+    assert.equal(row.dispatchStartedAt, dispatchStartedAt);
+    assert(row.leaseUntil > now, "An unchanged signed-in basket refresh preserves the in-flight delivery");
+  };
   assert.equal((await runDue()).sent, 1);
   const weekOneMail = deliveries.at(-1);
+  assert.equal(deliveryTransports.at(-1), "resend", "A new reminder stage may select its own provider after the prior stage succeeds");
   assert.notEqual(weekOneMail.deliveryKey, dayOneMail.deliveryKey, "Each stage has a distinct provider idempotency key");
   assert.match(weekOneMail.deliveryKey, new RegExp(`${id}-week_one-${originalConsentAt}-${row.updatedAt}`));
   assert(weekOneMail.html.includes("DBC10OFF"), "The one-week email includes the working recovery code");
   assert(weekOneMail.html.includes("10% off eligible rental charges"));
+  assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 123.45, rentalSubtotal: 123.45, email: owner.email })).valid, true, "The recipient can redeem the code after the week-one email is confirmed sent");
+  assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: "different@example.invalid" })).valid, false, "A different address cannot use another renter's emailed code");
+  const issuedCode=(await h.db.query("recovery_code_issues").withIndex("by_email",q=>q.eq("email",owner.email)).first());
+  assert.equal(issuedCode.issuedAt,now,"The code issue is recorded at successful week-one delivery");
+  assert.equal(issuedCode.expiresAt,undefined,"No expiry is added until DB Cinema approves an explicit offer term");
   await h.db.insert("promo_redemptions", { email: owner.email, code: "dbc10off", at: now });
   assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: owner.email })).valid, false, "A redeemed code cannot be reused on a later rental");
   assert.equal(row.followupStage, "complete");
   assert.equal(row.state, "sent");
   assert.equal(row.emailFollowupConsentAt, undefined, "The completed two-email cycle clears active consent");
   assert.equal((await runDue()).sent, 0, "Completed reminder stages are never sent twice");
+
+  const ambiguousOwner = makeAccount("ambiguous-provider@example.invalid", "ambiguous-provider");
+  const ambiguousId = await recovery.sync.handler(ctx, { token: "ambiguous-provider", lines, emailFollowupConsent: true });
+  const ambiguousRow = await h.db.get(ambiguousId);
+  now = ambiguousRow.dueAt;
+  preferredTransport = "gmail";
+  mailResult = false;
+  mailAmbiguous = true;
+  const beforeAmbiguous = deliveryTransports.length;
+  assert.equal((await runDue()).sent, 0);
+  assert.equal(ambiguousRow.state, "ambiguous", "An uncertain provider result is parked for review instead of being retried through another provider");
+  assert.equal(ambiguousRow.deliveryTransport, "gmail");
+  preferredTransport = "resend";
+  assert.equal((await runDue()).sent, 0);
+  assert.equal(deliveryTransports.length, beforeAmbiguous + 1, "An ambiguous Gmail send is never retried via Resend");
+  assert.equal(ambiguousOwner.email, "ambiguous-provider@example.invalid");
+  mailResult = true;
+  mailAmbiguous = false;
   await recovery.sync.handler(ctx, { token: "owner", lines });
   assert.equal(row.followupStage, "complete", "A later sync without a fresh opt-in cannot silently start another reminder cycle");
   assert.equal(row.state, "sent");
@@ -198,6 +262,10 @@ const runDue = () => mail.processDue.handler(worker, {});
   assert(lease);
   assert.equal(await recovery._claim.handler(ctx, { id: raceId }), null, "Concurrent workers cannot claim the same lease");
   assert(await recovery._ready.handler(ctx, lease));
+  process.env.INBOUND_REPLY_ADDRESS = "invalid route";
+  assert.equal(await recovery._ready.handler(ctx, lease), false, "A broken verification email route fences a claimed reminder");
+  assert.equal(await recovery._beginDispatch.handler(ctx, lease), null, "The final send guard rejects a route that broke after claim");
+  process.env.INBOUND_REPLY_ADDRESS = "gaffer@example.invalid";
   release.RENTAL_DRAFT_RELEASE_READY = false;
   assert.deepEqual(await recovery._due.handler(ctx, {}), [], "Closed rental release gate suppresses due reminders");
   assert.equal(await recovery._ready.handler(ctx, lease), false, "Release gate closure prevents claimed dispatch");
@@ -235,6 +303,26 @@ const runDue = () => mail.processDue.handler(worker, {});
   const legacyRetry = h.put("checkout_recoveries", { accountId: retryOwner._id, lines, state: "waiting", followupStage: "day_one", updatedAt: now - 2 * 86400000, dueAt: now, expiresAt: now + 86400000, emailFollowupConsentAt: now - 2 * 86400000, attempts: 1 });
   assert.equal(await recovery._claim.handler(ctx, { id: legacyRetry._id }), null, "A legacy retry with an unknown first-attempt time fails closed");
   assert.equal(legacyRetry.state, "ambiguous", "A legacy attempt without initiation time is never blindly retried");
+  const legacyPinned = h.put("checkout_recoveries", { accountId: retryOwner._id, lines, state: "waiting", followupStage: "day_one", updatedAt: now - 2 * 86400000, dueAt: now, expiresAt: now + 86400000, emailFollowupConsentAt: now - 2 * 86400000, attempts: 1, attemptStartedAt: now - 60_000 });
+  const legacyPinnedClaim = await recovery._claim.handler(ctx, { id: legacyPinned._id, preferredTransport: "gmail" });
+  assert.equal(legacyPinnedClaim.transport, "resend", "a legacy checkout retry with a known attempt time stays on the historical Resend route");
+  assert.equal(legacyPinned.deliveryTransport, "resend");
+
+  process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS = "vercel-direct";
+  process.env.CHECKOUT_RECOVERY_INGRESS_SECRET = "synthetic-test-secret";
+  process.env.CHECKOUT_RECOVERY_SECRET = "synthetic-test-secret";
+  const guestConfirmLegacy = h.put("checkout_recoveries", { guestEmail: "guest-confirm@example.invalid", guestSessionId: "22222222-2222-4222-8222-222222222222", lines, consentAt: now - 1000, state: "pending_confirmation", followupStage: "day_one", dueAt: now, expiresAt: now + 86400000, purgeAt: now + 8 * 86400000, guestConfirmationAttempts: 1, guestConfirmationStartedAt: now - 60_000 });
+  const guestConfirmClaim = await recovery._claimGuestConfirmation.handler(ctx, { id: guestConfirmLegacy._id, preferredTransport: "gmail" });
+  assert.equal(guestConfirmClaim.transport, "resend", "legacy guest confirmation retries stay on Resend even if Gmail is now preferred");
+  assert.equal(guestConfirmLegacy.guestConfirmationTransport, "resend");
+  const guestConfirmNew = h.put("checkout_recoveries", { guestEmail: "new-guest-confirm@example.invalid", guestSessionId: "33333333-3333-4333-8333-333333333333", lines, consentAt: now - 1000, state: "pending_confirmation", followupStage: "day_one", dueAt: now, expiresAt: now + 86400000, purgeAt: now + 8 * 86400000, guestConfirmationAttempts: 0 });
+  const guestConfirmNewClaim = await recovery._claimGuestConfirmation.handler(ctx, { id: guestConfirmNew._id, preferredTransport: "gmail" });
+  assert.equal(guestConfirmNewClaim.transport, "gmail", "new guest confirmation sends persist the currently preferred transport");
+  assert.equal(await recovery._readyGuestConfirmation.handler(ctx, guestConfirmNewClaim), true);
+  delete process.env.INBOUND_REPLY_ADDRESS;
+  assert.equal(await recovery._readyGuestConfirmation.handler(ctx, guestConfirmNewClaim), false, "A claimed guest opt-in confirmation must also stop if checkout loses its reply route");
+  assert.deepEqual(await recovery._guestConfirmationsDue.handler(ctx, {}), []);
+  process.env.INBOUND_REPLY_ADDRESS = "gaffer@example.invalid";
   assert.equal(recovery._finish.args.dispatchStartedAt.isOptional,"optional","An in-flight pre-boundary worker can still submit its old finish argument shape");
   const markerlessFinish=h.put("checkout_recoveries",{accountId:retryOwner._id,lines,state:"waiting",followupStage:"day_one",updatedAt:now,dueAt:now+60000,expiresAt:now+86400000,emailFollowupConsentAt:now,leaseUntil:now+60000,attempts:1});
   await recovery._finish.handler(ctx,{id:markerlessFinish._id,leaseUntil:markerlessFinish.leaseUntil,sent:true,stage:"day_one",updatedAt:markerlessFinish.updatedAt,emailFollowupConsentAt:markerlessFinish.emailFollowupConsentAt});
@@ -243,13 +331,22 @@ const runDue = () => mail.processDue.handler(worker, {});
   await recovery._finish.handler(ctx,{id:markedFinish._id,leaseUntil:markedFinish.leaseUntil,sent:true,stage:"day_one",updatedAt:markedFinish.updatedAt,emailFollowupConsentAt:markedFinish.emailFollowupConsentAt});
   assert.equal(markedFinish.followupStage,"day_one","A markerless old caller cannot finish a row already owned by the new dispatch protocol");
   assert.equal(markedFinish.dispatchStartedAt,now+1);
+  makeAccount("before-dispatch-edit@example.invalid", "before-dispatch-edit");
+  const beforeDispatchId = await recovery.sync.handler(ctx, { token: "before-dispatch-edit", lines: raceLines, emailFollowupConsent: true });
+  const beforeDispatchRow = await h.db.get(beforeDispatchId);
+  await h.db.patch(beforeDispatchId,{dueAt:now});
+  const beforeDispatchLease = await recovery._claim.handler(ctx, { id: beforeDispatchId });
+  assert(beforeDispatchLease);
+  await recovery.sync.handler(ctx, { token: "before-dispatch-edit", lines: [{ ...raceLines[0], pickupTime: "20:00" }], emailFollowupConsent: true, basketVersion: recoveryBasketVersion(beforeDispatchRow) });
+  assert.equal(await recovery._ready.handler(ctx,beforeDispatchLease),false,"An edit before the atomic dispatch boundary still invalidates the old claim");
+  assert.equal(await recovery._beginDispatch.handler(ctx,beforeDispatchLease),null);
   const staleWorkerDispatch=await recovery._beginDispatch.handler(ctx,lease);
   assert(staleWorkerDispatch,"A worker establishes its durable dispatch boundary before completion");
   assert.equal(await recovery._beginDispatch.handler(ctx,lease),null,"The same active lease cannot cross the email dispatch boundary twice");
   await recovery.sync.handler(ctx, { token: "race", lines: [{ ...raceLines[0], pickupTime: "20:00" }], emailFollowupConsent: true, basketVersion:JSON.stringify([String(raceId),(await h.db.get(raceId)).basketRevision??0]) });
-  assert.equal(await recovery._ready.handler(ctx, lease), false, "Basket edits fence an already claimed delivery");
+  assert.equal(await recovery._beginDispatch.handler(ctx, lease), null, "The edit preserves the already committed dispatch fence");
   await recovery._finish.handler(ctx, { id: raceId, leaseUntil: lease.leaseUntil, sent: true, stage: lease.stage, updatedAt: lease.updatedAt, emailFollowupConsentAt: lease.emailFollowupConsentAt,dispatchStartedAt:staleWorkerDispatch.dispatchStartedAt });
-  assert.equal((await h.db.get(raceId)).followupStage, "day_one", "Stale worker completion cannot consume edited work");
+  assert.equal((await h.db.get(raceId)).followupStage, "week_one", "An exact receipt for an already committed dispatch advances the same stage once");
   assert.equal((await h.db.get(raceId)).accountId, raceOwner._id);
 
   const paymentRaceOwner = makeAccount("payment-race@example.invalid", "payment-race");
@@ -321,6 +418,22 @@ const runDue = () => mail.processDue.handler(worker, {});
   assert.equal(deliveries.length,sentBeforeDispatchWon+1);
   assert.equal((await h.db.get(dispatchWonId)).followupStage,"complete","An unsubscribe during the in-flight provider call prevents the week-one follow-up");
 
+  const beforeEditScenario = now;
+  makeAccount("dispatch-edited@example.invalid", "dispatch-edited");
+  const editedId = await recovery.sync.handler(ctx, { token: "dispatch-edited", lines, emailFollowupConsent: true });
+  const editedRow = await h.db.get(editedId);
+  const editedWorker = { ...worker, runQuery: async (ref, args) => ref.endsWith("._due") ? [await h.db.get(editedId)] : worker.runQuery(ref, args) };
+  now = editedRow.dueAt;
+  beforeTrackedMail = async () => {
+    now += 60_000;
+    await recovery.sync.handler(ctx, { token: "dispatch-edited", lines: updatedLines, emailFollowupConsent: true, basketVersion: recoveryBasketVersion(editedRow) });
+  };
+  assert.equal((await mail.processDue.handler(editedWorker, {})).sent, 1);
+  assert.equal(editedRow.followupStage, "week_one", "A saved edit during transport cannot detach the accepted day-one receipt");
+  assert.deepEqual(editedRow.lines, updatedLines);
+  assert.equal(editedRow.dueAt, now + 7 * 86400000);
+  now = beforeEditScenario;
+
   const crashOwner=makeAccount("dispatch-crash@example.invalid","dispatch-crash");
   const crashId=await recovery.sync.handler(ctx,{token:"dispatch-crash",lines,emailFollowupConsent:true});
   const crashRow=await h.db.get(crashId);now=crashRow.dueAt;
@@ -340,12 +453,18 @@ const runDue = () => mail.processDue.handler(worker, {});
   const stableCrashKey=`dbc-checkout-recovery-${crashId}-day_one-${crashRow.emailFollowupConsentAt}-${crashRow.updatedAt}`;
   now=crashRow.leaseUntil;
   const crashRetryWorker={...worker,runQuery:(ref,args)=>ref.endsWith("._due")?Promise.resolve([h.db.get(crashId)]).then(rows=>Promise.all(rows)):worker.runQuery(ref,args)};
+  const editedCrashRetryWorker={...crashRetryWorker,runMutation:async(ref,args)=>{
+    const result=await crashRetryWorker.runMutation(ref,args);
+    if(ref.endsWith("._claim"))await recovery.sync.handler(ctx,{token:"dispatch-crash",lines:updatedLines,emailFollowupConsent:true,basketVersion:recoveryBasketVersion(crashRow)});
+    return result;
+  }};
   beforeTrackedMail=async()=>assert.equal((await h.db.get(crashId)).attemptStartedAt,originalAttemptStartedAt,"A reclaimed lease preserves the original idempotency window");
   const savedConsoleError=console.error;console.error=()=>{};
   let crashRetry;
-  try{crashRetry=await mail.processDue.handler(crashRetryWorker,{});}finally{console.error=savedConsoleError;}
+  try{crashRetry=await mail.processDue.handler(editedCrashRetryWorker,{});}finally{console.error=savedConsoleError;}
   assert.equal(crashRetry.sent,1,"A crash before the provider call recovers through the bounded lease retry");
   assert.equal(deliveries.at(-1).deliveryKey,stableCrashKey,"Crash recovery reuses the same provider idempotency key");
+  assert.deepEqual(crashRow.lines,updatedLines,"The edit between reclaim and dispatch is retained without replacing the original provider call");
 
   const optOutOwner = makeAccount("optout@example.invalid", "optout");
   const optOutId = await recovery.sync.handler(ctx, { token: "optout", lines, emailFollowupConsent: true });
@@ -413,6 +532,11 @@ const runDue = () => mail.processDue.handler(worker, {});
   assert.deepEqual(await recovery._due.handler(ctx, {}), []);
   assert.equal(await recovery._claim.handler(ctx, { id: pausedId }), null, "Paused checkout never emits reminders");
   process.env.RENTAL_CHECKOUT_ENABLED = "true";
+  delete process.env.INBOUND_REPLY_ADDRESS;
+  assert.deepEqual(await recovery._due.handler(ctx, {}), []);
+  assert.equal(await recovery._claim.handler(ctx, { id: pausedId }), null, "Missing verification email route suppresses basket follow-up");
+  assert.equal((await h.db.get(pausedId)).state, "waiting", "Repairing the route can resume work without losing consent");
+  process.env.INBOUND_REPLY_ADDRESS = "gaffer@example.invalid";
 
   const recoveryPaused = makeAccount("recovery-paused@example.invalid", "recovery-paused");
   const recoveryPausedId = await recovery.sync.handler(ctx, { token: "recovery-paused", lines: [{ ...lines[0], end: Date.parse("2026-11-09T00:00Z") }], emailFollowupConsent: true });
@@ -509,6 +633,69 @@ const runDue = () => mail.processDue.handler(worker, {});
   const resumedClaim = await recovery._claim.handler(ctx, { id: resumedGuest._id });
   assert.equal(resumedClaim?.email, resumedGuest.guestEmail, "A paused guest becomes eligible once the switch returns without losing consent");
   assert.equal(await recovery._claim.handler(ctx, { id: resumedGuest._id }), null, "The resumed reminder still allows only one active lease");
+
+  // Run the two stages through the real transport adapter. Only its final
+  // provider request is intercepted, and any unexpected request fails closed.
+  const actualMailer = h.load("convex/lib/mailer.ts");
+  const mockedTransport = mailMock.sendBusinessMailOnTransport;
+  const mockedPreference = mailMock.preferredBusinessMailTransport;
+  const routedOwner = makeAccount("routed@example.invalid", "routed");
+  const routedLines = [{
+    ...lines[0],
+    start: Math.floor(now / 86400000) * 86400000 + 14 * 86400000,
+    end: Math.floor(now / 86400000) * 86400000 + 15 * 86400000,
+  }];
+  const routedId = await recovery.sync.handler(ctx, { token: "routed", lines: routedLines, emailFollowupConsent: true });
+  const routedRow = await h.db.get(routedId);
+  const providerRequests = [];
+  const originalFetch = global.fetch;
+  const originalKey = process.env.RESEND_API_KEY;
+  const originalFrom = process.env.RESEND_FROM;
+  const originalApp = process.env.APP_URL;
+  Object.assign(process.env, {
+    RESEND_API_KEY: "fixture-local-key",
+    RESEND_FROM: "DB Cinema Rentals <info@dbcinemarentals.com>",
+    APP_URL: "https://checkout.example.invalid/",
+  });
+  global.fetch = async (url, options) => {
+    assert.equal(url, "https://api.resend.com/emails");
+    assert.equal(options.method, "POST");
+    providerRequests.push({ key: options.headers["Idempotency-Key"], body: JSON.parse(options.body) });
+    return new Response(JSON.stringify({ id: `test-receipt-${providerRequests.length}` }), { status: 200 });
+  };
+  const providerWorker = {
+    ...worker,
+    runQuery: async (ref, args) => ref.endsWith("._due") ? [routedRow]
+      : ref === "gmailConnection.canSendTransactional" ? false : worker.runQuery(ref, args),
+  };
+  try {
+    mailMock.sendBusinessMailOnTransport = actualMailer.sendBusinessMailOnTransport;
+    mailMock.preferredBusinessMailTransport = actualMailer.preferredBusinessMailTransport;
+    for (const stage of ["day_one", "week_one"]) {
+      assert.equal(routedRow.followupStage, stage);
+      now = routedRow.dueAt;
+      assert.equal((await mail.processDue.handler(providerWorker, {})).sent, 1);
+    }
+    assert.equal(providerRequests.length, 2);
+    for (const { body } of providerRequests) {
+      assert.equal(body.from, "DB Cinema Rentals <info@dbcinemarentals.com>");
+      assert.equal(body.to, routedOwner.email);
+      assert(body.html.includes(`https://checkout.example.invalid/plan?recovery=${routedId}`));
+    }
+    assert.match(providerRequests[0].key, /-day_one-/);
+    assert.match(providerRequests[1].key, /-week_one-/);
+    assert.doesNotMatch(providerRequests[0].body.html, /DBC10OFF/i);
+    assert.match(providerRequests[1].body.html, /DBC10OFF/);
+    assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: routedOwner.email })).valid, true);
+  } finally {
+    mailMock.sendBusinessMailOnTransport = mockedTransport;
+    mailMock.preferredBusinessMailTransport = mockedPreference;
+    global.fetch = originalFetch;
+    for (const [key, value] of Object.entries({ RESEND_API_KEY: originalKey, RESEND_FROM: originalFrom, APP_URL: originalApp })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 
   console.log("PASS opt-in day-one/week-one basket recovery: explicit consent, exact stages, unsubscribe, idempotent retry and stage keys, activity/lease fencing, conversion and pending-payment suppression, blocked/unverified account suppression, checkout pause, ownership and private resume. No provider writes.");
 })().catch((error) => {

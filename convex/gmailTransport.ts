@@ -7,7 +7,10 @@ import type { ActionCtx } from "./_generated/server";
 import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { dispatchGmailOnce } from "./lib/gmailDispatch";
-import { BUSINESS_GMAIL_ADDRESS, decryptGmailRefreshToken } from "../shared/gmailOAuth";
+import { BUSINESS_GMAIL_ADDRESS, hasVerifiedBusinessGmailSenderAlias, isBusinessGmailAccountEmail } from "../shared/businessGmailAddress";
+import { decryptGmailRefreshToken } from "../shared/gmailOAuth";
+import { emailHtmlToText } from "../shared/emailHtmlToText";
+import { gmailReplyContentDigest } from "../shared/gmailReplyContent";
 
 type GmailMail = {
   deliveryKey: string;
@@ -20,7 +23,7 @@ type GmailMail = {
   inReplyTo?: string;
   references?: string[];
   providerThreadId?: string;
-  attachments?: { filename: string; content: string }[];
+  attachments?: { filename: string; content: string; contentType?: string }[];
   privacyClass?: "account_security";
 };
 
@@ -35,7 +38,7 @@ const mailValidator = v.object({
   inReplyTo: v.optional(v.string()),
   references: v.optional(v.array(v.string())),
   providerThreadId: v.optional(v.string()),
-  attachments: v.optional(v.array(v.object({ filename: v.string(), content: v.string() }))),
+  attachments: v.optional(v.array(v.object({ filename: v.string(), content: v.string(), contentType: v.optional(v.string()) }))),
   privacyClass: v.optional(v.literal("account_security")),
 });
 
@@ -44,7 +47,8 @@ async function getAccessToken(ctx: ActionCtx): Promise<string> {
   const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
   const encryptionKey = process.env.GMAIL_TOKEN_ENCRYPTION_KEY;
-  if (!connection || connection.email !== BUSINESS_GMAIL_ADDRESS || !clientId || !clientSecret || !encryptionKey) throw new Error("Business Gmail not configured");
+  if (!connection || !isBusinessGmailAccountEmail(connection.email) || connection.senderAliasEmail !== BUSINESS_GMAIL_ADDRESS ||
+      !Number.isSafeInteger(connection.senderAliasVerifiedAt) || !clientId || !clientSecret || !encryptionKey) throw new Error("Business Gmail sender is not verified; reconnect the mailbox after adding info@dbcinemarentals.com as a verified send-as alias.");
   const refreshToken = decryptGmailRefreshToken(connection.encryptedRefreshToken, encryptionKey);
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -55,15 +59,23 @@ async function getAccessToken(ctx: ActionCtx): Promise<string> {
   if (!response.ok) throw new Error("Gmail token refresh failed");
   const token = await response.json() as { access_token?: unknown; token_type?: unknown };
   if (typeof token.access_token !== "string" || token.token_type !== "Bearer") throw new Error("Invalid Gmail token response");
+  const aliasResponse = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs", {
+    headers: { authorization: `Bearer ${token.access_token}` },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!aliasResponse.ok) throw new Error("Gmail sender alias could not be verified before sending");
+  const aliases = await aliasResponse.json() as { sendAs?: unknown };
+  if (!Array.isArray(aliases.sendAs) || !aliases.sendAs.some(hasVerifiedBusinessGmailSenderAlias))
+    throw new Error("Gmail no longer has the verified info@dbcinemarentals.com send-as alias");
   return token.access_token;
 }
 
 export const send = internalAction({
-  args: { mail: mailValidator },
-  handler: async (ctx, { mail }) => sendGmail(ctx, mail),
+  args: { mail: mailValidator, ownerReplyId: v.optional(v.id("email_messages")) },
+  handler: async (ctx, { mail, ownerReplyId }) => sendGmail(ctx, mail, ownerReplyId ? { ownerReplyId } : undefined),
 });
 
-export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { signInLinkId?: string; verificationDeliveryId?: string; verificationGeneration?: number; verificationSecretHash?: string }) {
+export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { signInLinkId?: string; verificationDeliveryId?: string; verificationGeneration?: number; verificationSecretHash?: string; ownerReplyId?: import("./_generated/dataModel").Id<"email_messages"> }) {
   if (process.env.GMAIL_OUTBOUND_ENABLED !== "true") return { status: "failed_before_dispatch" as const };
   if (mail.replyTo) {
     const configured = process.env.INBOUND_REPLY_ADDRESS?.trim().toLowerCase();
@@ -79,15 +91,21 @@ export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { sig
   const owner = randomBytes(32).toString("hex");
   const refs = internal as any;
   const payload = mail;
+  const ownerReplyEvidence = options?.ownerReplyId ? {
+    ownerReplyId: options.ownerReplyId,
+    ownerReplyKey: mail.deliveryKey,
+    ownerReplyContentDigest: await gmailReplyContentDigest(mail.text?.trim() || emailHtmlToText(mail.html)),
+  } : {};
   return await dispatchGmailOnce({
     keyDigest: digest("event", mail.deliveryKey),
     payloadDigest: digest("payload", JSON.stringify(payload)),
     owner,
-    claim: (args) => ctx.runMutation(refs.gmailSendAttempts.claim, { ...args, ...(mail.privacyClass ? { privacyClass: mail.privacyClass } : {}), ...(options?.signInLinkId ? { signInLinkId: options.signInLinkId } : {}), ...(options?.verificationDeliveryId ? { verificationDeliveryId: options.verificationDeliveryId, verificationGeneration: options.verificationGeneration, verificationSecretHash: options.verificationSecretHash } : {}) }),
+    claim: (args) => ctx.runMutation(refs.gmailSendAttempts.claim, { ...args, ...ownerReplyEvidence, ...(mail.privacyClass ? { privacyClass: mail.privacyClass } : {}), ...(options?.signInLinkId ? { signInLinkId: options.signInLinkId } : {}), ...(options?.verificationDeliveryId ? { verificationDeliveryId: options.verificationDeliveryId, verificationGeneration: options.verificationGeneration, verificationSecretHash: options.verificationSecretHash } : {}) }),
     beginDispatch: (args) => ctx.runMutation(refs.gmailSendAttempts.beginDispatch, args),
     failBeforeDispatch: (args) => ctx.runMutation(refs.gmailSendAttempts.failBeforeDispatch, args),
     finish: (args) => ctx.runMutation(refs.gmailSendAttempts.finish, args),
     prepare: async (messageId) => {
+      try {
       const token = await getAccessToken(ctx);
       const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "unix", disableFileAccess: true, disableUrlAccess: true });
       const rendered = await transport.sendMail({
@@ -101,11 +119,22 @@ export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { sig
         messageId,
         inReplyTo: mail.inReplyTo,
         references: mail.references,
-        attachments: mail.attachments?.map((attachment) => ({ filename: attachment.filename, content: attachment.content, encoding: "base64" as const })),
+        attachments: mail.attachments?.map((attachment) => ({
+          filename: attachment.filename,
+          content: attachment.content,
+          encoding: "base64" as const,
+          ...((attachment.contentType ?? (/\.pdf$/i.test(attachment.filename) ? "application/pdf" : undefined))
+            ? { contentType: attachment.contentType ?? "application/pdf" }
+            : {}),
+        })),
       });
       const message = (rendered as { message?: Buffer | string }).message;
       if (!message) throw new Error("MIME rendering failed");
       return { token, raw: Buffer.from(message).toString("base64url") };
+      } catch (error) {
+        console.error("[gmail] message preparation failed before dispatch:", String((error as any)?.message ?? error).slice(0, 240));
+        throw error;
+      }
     },
     send: async ({ token, raw }) => {
       const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {

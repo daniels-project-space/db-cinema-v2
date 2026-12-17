@@ -1,5 +1,6 @@
 import { CREDIT_FUNDING_VERSION, SINGLE_BENEFIT_VERSION } from "../../shared/rentalBenefits";
 import { checkoutCreditSources, checkoutLineAllocation, rentalDiscountPickupDates } from "../../shared/checkoutLineAllocation";
+import { checkoutAccessoryLineAllocation } from "../../shared/checkoutAccessoryAllocation";
 import { weekendDays } from "../../shared/membership";
 import { rentalPricingDays } from "../../shared/rentalDuration";
 import { bookingStockLines } from "../../shared/rentalWindow";
@@ -41,6 +42,29 @@ function pence(value: unknown): number {
   return Math.round(value * 100);
 }
 
+export function removeCheckoutAccessoryOffer(line: any) {
+  const {
+    checkoutAccessoryOffer: _offer,
+    checkoutAccessoryOfferPercent: _percent,
+    checkoutAccessoryOfferOriginalTotal: _originalTotal,
+    checkoutAccessoryOfferSaving: _saving,
+    ...replacement
+  } = line ?? {};
+  return replacement;
+}
+
+function discountableSubtotalPence(lines: any[]) {
+  return lines.reduce((sum, line) => sum + (line?.checkoutAccessoryOffer === true ? 0 : pence(line?.lineTotal)), 0);
+}
+
+function allocateSwapFunding(lines: any[], deliveryAmounts: number[], discount: number, membershipCredit: number, accountCredit: number, otherAmounts: number[] = [], pickupDates?: number[]) {
+  const rentalAmounts = lines.map(line => pence(line.lineTotal) / 100);
+  const accessoryOfferIndexes = lines.flatMap((line, index) => line?.checkoutAccessoryOffer === true ? [index] : []);
+  return accessoryOfferIndexes.length
+    ? checkoutAccessoryLineAllocation(rentalAmounts, accessoryOfferIndexes, deliveryAmounts, discount, membershipCredit, accountCredit, otherAmounts, pickupDates)
+    : checkoutLineAllocation(rentalAmounts, deliveryAmounts, discount, membershipCredit, accountCredit, otherAmounts, pickupDates);
+}
+
 const WEEKEND_BENEFIT_CAP_PENCE = 10_000;
 
 async function weekendSavingForLine(ctx: any, line: any) {
@@ -58,7 +82,7 @@ async function weekendSavingForLine(ctx: any, line: any) {
 }
 
 async function weekendDiscountForLines(ctx: any, lines: any[]) {
-  const savings = await Promise.all(lines.map(line => weekendSavingForLine(ctx, line)));
+  const savings = await Promise.all(lines.filter(line => line?.checkoutAccessoryOffer !== true).map(line => weekendSavingForLine(ctx, line)));
   return Math.min(WEEKEND_BENEFIT_CAP_PENCE, savings.reduce((sum, saving) => sum + saving, 0));
 }
 
@@ -83,7 +107,7 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
     const earnedBenefit=booking.benefitKind === "earned_credit",referralBenefit=booking.benefitKind === "referral_reward";
     const weekendBenefit=booking.benefitKind === "weekend";
     const rule = earnedBenefit ? {version:"encore-percent-v1",percent:0} : referralBenefit
-      ? {version:"encore-percent-v1",percent:await referralRewardPercent(ctx,booking,pence(booking.subtotal),pence(booking.discount))}
+      ? {version:"encore-percent-v1",percent:await referralRewardPercent(ctx,booking,discountableSubtotalPence(booking.lineItems),pence(booking.discount))}
       : weekendBenefit ? {version:"weekend-cap-v1",percent:0} : booking.swapBenefitRule;
     const validPercent = earnedBenefit ? rule?.percent === 0 : referralBenefit
       ? Number.isSafeInteger(rule?.percent) && rule.percent >= 1 && rule.percent <= 100
@@ -103,8 +127,9 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
         return {row,gross:rowGross,discount:rowDiscount,member:rowMember,credit:rowCredit,card:rowCard};
       });
       const originalGross=rows.reduce((sum:number,row:any)=>sum+row.gross,0),originalDiscount=rows.reduce((sum:number,row:any)=>sum+row.discount,0);
-      const expectedOriginalDiscount=weekendBenefit?await weekendDiscountForLines(ctx,booking.lineItems):Math.round(originalGross*rule.percent/100);
-      if(!Number.isSafeInteger(originalGross) || !Number.isSafeInteger(originalDiscount) || !Number.isSafeInteger(originalGross*rule.percent) || pence(booking.subtotal)!==originalGross || pence(booking.discount)!==originalDiscount || originalDiscount!==expectedOriginalDiscount || weekendBenefit&&pence(booking.weekendSaving??0)!==expectedOriginalDiscount)
+      const originalDiscountable=discountableSubtotalPence(booking.lineItems);
+      const expectedOriginalDiscount=weekendBenefit?await weekendDiscountForLines(ctx,booking.lineItems):Math.round(originalDiscountable*rule.percent/100);
+      if(!Number.isSafeInteger(originalGross) || !Number.isSafeInteger(originalDiscount) || !Number.isSafeInteger(originalDiscountable*rule.percent) || pence(booking.subtotal)!==originalGross || pence(booking.discount)!==originalDiscount || originalDiscount!==expectedOriginalDiscount || weekendBenefit&&pence(booking.weekendSaving??0)!==expectedOriginalDiscount)
         throw Error("The original basket discount does not balance; manual settlement review is required.");
       const sourceRows:Source[]=[],sourceAmounts=new Map<string,{allocated:number;original:number}>();
       for(const allocation of booking.creditAllocations){
@@ -120,18 +145,19 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
       if(sourceRows.filter(row=>row.kind==="refund").reduce((sum,row)=>sum+row.amountPence,0)!==refundCredit || sourceRows.filter(row=>row.kind==="earned").reduce((sum,row)=>sum+row.amountPence,0)!==earnedCredit)throw Error("The original credit sources do not balance.");
       let memberGrant:any;
       if(memberCredit){memberGrant=booking.membershipCreditGrantId&&await ctx.db.get(booking.membershipCreditGrantId);if(!memberGrant || !booking.accountId || String(memberGrant.accountId)!==String(booking.accountId) || !memberGrant.invoiceId || (memberGrant.initialCreditAppliedPence??0)<memberCredit)throw Error("The original membership credit grant cannot be verified.");}
-      const originalAllocation=checkoutLineAllocation(rows.map((entry:any)=>entry.gross/100),[delivery/100],originalDiscount/100,memberCredit/100,creditTotal/100,[],rentalDiscountPickupDates(booking.discountAllocationVersion,booking.lineItems));
+      const originalAllocation=allocateSwapFunding(booking.lineItems,[delivery/100],originalDiscount/100,memberCredit/100,creditTotal/100,[],rentalDiscountPickupDates(booking.discountAllocationVersion,booking.lineItems));
       if(rows.some((entry:any,index:number)=>pence(originalAllocation[index].discount)!==entry.discount || pence(originalAllocation[index].membershipCredit)!==entry.member || pence(originalAllocation[index].accountCredit)!==entry.credit || pence(originalAllocation[index].card)!==entry.card))throw Error("The original basket credit allocation cannot be verified.");
       const originalSources=checkoutCreditSources(originalAllocation,sourceRows.map(row=>({creditId:row.creditId,amount:row.amountPence/100,kind:row.kind}))).map(row=>({...row,lineIndex:row.lineIndex===rows.length?-1:row.lineIndex}));
       const totals=(parts:any[])=>{const result=new Map<string,number>();for(const part of parts){if(!Number.isSafeInteger(part.lineIndex) || part.lineIndex < -1 || part.lineIndex >= rows.length || !["refund","earned"].includes(part.kind))throw Error("Invalid original credit source.");const key=JSON.stringify([part.lineIndex,String(part.creditId),part.kind]);result.set(key,(result.get(key)??0)+pence(part.amount));}return JSON.stringify([...result.entries()].sort(([left],[right])=>left.localeCompare(right)));};
       if(totals(originalSources)!==totals(booking.checkoutLineCreditSources))throw Error("The original basket credit sources cannot be verified.");
       const nextSubtotal=originalGross-gross+nextGross;
       if(!Number.isSafeInteger(nextSubtotal) || !Number.isSafeInteger(nextSubtotal*rule.percent))throw Error("The replacement basket total is invalid.");
-      const nextLines=booking.lineItems.map((item:any,index:number)=>index===lineIndex?replacement:item);
-      const nextTotalDiscount=weekendBenefit?await weekendDiscountForLines(ctx,nextLines):Math.round(nextSubtotal*rule.percent/100);
+      const nextLines=booking.lineItems.map((item:any,index:number)=>index===lineIndex?removeCheckoutAccessoryOffer(replacement):item);
+      const nextDiscountable=discountableSubtotalPence(nextLines);
+      const nextTotalDiscount=weekendBenefit?await weekendDiscountForLines(ctx,nextLines):Math.round(nextDiscountable*rule.percent/100);
       const nextMember=Math.min(memberCredit,nextSubtotal-nextTotalDiscount),creditCapacity=nextSubtotal-nextTotalDiscount-nextMember+delivery;
       if(!Number.isSafeInteger(creditCapacity) || !Number.isSafeInteger(originalGross-originalDiscount+delivery))throw Error("The basket funding total is invalid.");
-      const nextCredit=Math.min(creditTotal,creditCapacity),nextAllocation=checkoutLineAllocation(rows.map((entry:any,index:number)=>(index===lineIndex?nextGross:entry.gross)/100),[delivery/100],nextTotalDiscount/100,nextMember/100,nextCredit/100,[],rentalDiscountPickupDates(booking.discountAllocationVersion,nextLines));
+      const nextCredit=Math.min(creditTotal,creditCapacity),nextAllocation=allocateSwapFunding(nextLines,[delivery/100],nextTotalDiscount/100,nextMember/100,nextCredit/100,[],rentalDiscountPickupDates(booking.discountAllocationVersion,nextLines));
       let creditRemaining=nextCredit;
       const retained:Source[]=[],restore:Restore[]=[];
       for(const source of sourceRows){const kept=Math.min(source.amountPence,creditRemaining);creditRemaining-=kept;if(kept)retained.push({...source,amountPence:kept});if(source.amountPence>kept)restore.push({...source,amountPence:source.amountPence-kept});}
@@ -147,12 +173,15 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
       const originalWeekendDiscount=await weekendDiscountForLines(ctx,booking.lineItems);
       if (pence(booking.subtotal)!==gross || pence(booking.discount)!==discount || discount!==originalWeekendDiscount || pence(booking.weekendSaving??0)!==originalWeekendDiscount)
         throw Error("This booking's weekend benefit cannot be safely repriced automatically; manual settlement review is required.");
-      const nextLines=booking.lineItems.map((item:any,index:number)=>index===lineIndex?replacement:item);
+      const nextLines=booking.lineItems.map((item:any,index:number)=>index===lineIndex?removeCheckoutAccessoryOffer(replacement):item);
       nextDiscount=await weekendDiscountForLines(ctx,nextLines);
     } else {
-      if (!Number.isSafeInteger(gross * rule.percent) || !Number.isSafeInteger(nextGross * rule.percent) || pence(booking.subtotal) !== gross || pence(booking.discount) !== discount || discount !== Math.round(gross * rule.percent / 100))
+      const originalDiscountable=discountableSubtotalPence(booking.lineItems);
+      const nextLines=booking.lineItems.map((item:any,index:number)=>index===lineIndex?removeCheckoutAccessoryOffer(replacement):item);
+      const nextDiscountable=discountableSubtotalPence(nextLines);
+      if (!Number.isSafeInteger(originalDiscountable * rule.percent) || !Number.isSafeInteger(nextDiscountable * rule.percent) || pence(booking.subtotal) !== gross || pence(booking.discount) !== discount || discount !== Math.round(originalDiscountable * rule.percent / 100))
         throw Error("This booking's selected benefit cannot be safely repriced automatically; manual settlement review is required.");
-      nextDiscount = Math.round(nextGross * rule.percent / 100);
+      nextDiscount = Math.round(nextDiscountable * rule.percent / 100);
     }
   } else if (!["none", "delivery", "earned_credit"].includes(booking.benefitKind) || discount !== 0) {
     throw Error("This booking's selected benefit cannot be safely repriced automatically; manual settlement review is required.");
@@ -258,15 +287,16 @@ export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { 
 
   let percent = 0;
   const weekendBenefit=booking.benefitKind === "weekend";
+  const originalDiscountableSubtotal = discountableSubtotalPence(rows);
   if (booking.benefitKind === "loyalty") {
     const rule = booking.swapBenefitRule;
-    if (rule?.version !== "encore-percent-v1" || ![2, 4, 10].includes(rule.percent) || booking.pricingVersion!==CREDIT_FUNDING_VERSION && (membership !== 0 || earnedCredit !== 0) || originalDiscount !== Math.round(originalSubtotal * rule.percent / 100))
+    if (rule?.version !== "encore-percent-v1" || ![2, 4, 10].includes(rule.percent) || booking.pricingVersion!==CREDIT_FUNDING_VERSION && (membership !== 0 || earnedCredit !== 0) || originalDiscount !== Math.round(originalDiscountableSubtotal * rule.percent / 100))
       throw Error("This booking's selected benefit cannot be safely repriced automatically; manual settlement review is required.");
     percent = rule.percent;
   } else if (booking.benefitKind === "referral_reward") {
     if (booking.pricingVersion!==CREDIT_FUNDING_VERSION && (membership !== 0 || earnedCredit !== 0))
       throw Error("This booking's selected benefit cannot be safely repriced automatically; manual settlement review is required.");
-    percent = await referralRewardPercent(ctx, booking, originalSubtotal, originalDiscount);
+    percent = await referralRewardPercent(ctx, booking, originalDiscountableSubtotal, originalDiscount);
   } else if (weekendBenefit) {
     const expectedWeekendDiscount=await weekendDiscountForLines(ctx,rows);
     if (pence(booking.weekendSaving ?? 0) !== expectedWeekendDiscount || originalDiscount !== expectedWeekendDiscount || pence(booking.membershipSignupOfferSaving ?? 0) !== 0)
@@ -300,7 +330,7 @@ export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { 
       throw Error("The original membership credit grant cannot be verified.");
   }
 
-  const originalAllocation = checkoutLineAllocation(originalRows.map((row: any) => row.gross / 100), [delivery / 100], originalDiscount / 100, membership / 100, accountCredit / 100, [], rentalDiscountPickupDates(booking.discountAllocationVersion, rows));
+  const originalAllocation = allocateSwapFunding(rows, [delivery / 100], originalDiscount / 100, membership / 100, accountCredit / 100, [], rentalDiscountPickupDates(booking.discountAllocationVersion, rows));
   if (originalRows.some((row: any, index: number) => pence(originalAllocation[index].discount) !== row.discount || pence(originalAllocation[index].membershipCredit) !== row.member || pence(originalAllocation[index].accountCredit) !== row.credit || pence(originalAllocation[index].card) !== row.card))
     throw Error("The original basket credit allocation cannot be verified.");
   const normalizeSources = (parts: any[]) => {
@@ -320,18 +350,19 @@ export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { 
   const nextLines = rows.flatMap((line: any, index: number) => {
     const change = changesByIndex.get(index);
     if (!change) return [line];
-    return (change.action ?? "replace") === "remove" ? [] : [change.newLine];
+    return (change.action ?? "replace") === "remove" ? [] : [removeCheckoutAccessoryOffer(change.newLine)];
   });
   if (!nextLines.length) throw Error("Use Cancel rental to remove the last item.");
   const nextGross = nextLines.map((line: any) => pence(line.lineTotal));
   const nextSubtotal = nextGross.reduce((sum: number, amount: number) => sum + amount, 0);
-  if (!Number.isSafeInteger(nextSubtotal) || !Number.isSafeInteger(nextSubtotal * percent)) throw Error("The replacement basket total is invalid.");
+  const nextDiscountableSubtotal = discountableSubtotalPence(nextLines);
+  if (!Number.isSafeInteger(nextSubtotal) || !Number.isSafeInteger(nextDiscountableSubtotal * percent)) throw Error("The replacement basket total is invalid.");
   const nextDiscount = weekendBenefit
     ? await weekendDiscountForLines(ctx, nextLines)
-    : Math.round(nextSubtotal * percent / 100);
+    : Math.round(nextDiscountableSubtotal * percent / 100);
   const nextMembership = Math.min(membership, nextSubtotal - nextDiscount);
   const nextAccountCredit = Math.min(accountCredit, nextSubtotal - nextDiscount - nextMembership + delivery);
-  const allocation = checkoutLineAllocation(nextGross.map((amount: number) => amount / 100), [delivery / 100], nextDiscount / 100, nextMembership / 100, nextAccountCredit / 100, [], rentalDiscountPickupDates(booking.discountAllocationVersion, nextLines));
+  const allocation = allocateSwapFunding(nextLines, [delivery / 100], nextDiscount / 100, nextMembership / 100, nextAccountCredit / 100, [], rentalDiscountPickupDates(booking.discountAllocationVersion, nextLines));
   const sourceByKey = new Map<string, Source>();
   for (const source of sourceRows) sourceByKey.set(`${String(source.creditId)}:${source.kind}`, source);
   let remainingCredit = nextAccountCredit;
@@ -378,9 +409,9 @@ export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { 
 export function adjustedSwapCreditBalances(booking: any, restore: Restore[]) {
   if (!restore.length) return {};
   if (!Array.isArray(booking.creditAllocations)) throw Error("The original credit allocations are unavailable.");
-  const membershipBefore = pence(booking.membershipCreditApplied);
-  const refundBefore = pence(booking.refundCreditApplied);
-  const earnedBefore = pence(booking.earnedCreditApplied);
+  const membershipBefore = pence(booking.membershipCreditApplied ?? 0);
+  const refundBefore = pence(booking.refundCreditApplied ?? 0);
+  const earnedBefore = pence(booking.earnedCreditApplied ?? 0);
   if (pence(booking.creditApplied) !== membershipBefore + refundBefore + earnedBefore) throw Error("The original credit balance does not reconcile.");
   const allocations = booking.creditAllocations.map((row: any) => ({ ...row, amountPence: pence(row.amount) }));
   if (allocations.some((row: any) => !["refund", "earned"].includes(row.kind)) ||

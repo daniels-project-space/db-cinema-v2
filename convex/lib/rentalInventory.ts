@@ -1,8 +1,8 @@
 import { stockTimePrecision, stockWindow } from "./stockWindows";
-import { peak, blockedSet, overlappingIntervals } from "../availability";
+import { peak, blockedSet, overlappingIntervals, reservationNeedsInspection } from "../availability";
 import { rentalUnavailable } from "./marketingInventory";
-import { reservationOccupancy } from "./reservationOccupancy";
-import { inventoryCapacity } from "./inventoryCapacity";
+import { reservationOccupancy, ReservationEvidenceError } from "./reservationOccupancy";
+import { inventoryCapacity, retiredWithKnownCapacity } from "./inventoryCapacity";
 import { assertDistinctComponentAllocations, authorizeCompleteAllocationLines, createBookingAllocationReader, storedBookingComponents } from "./bookingComponentAllocation";
 /** Query-local cache only: all checks still use the same live database snapshot. */
 export type RentalInventoryCache = { records: Map<string, any>; reservations: Map<string, any[]>; precision?:Promise<boolean>; occupancy?:Map<string,Promise<any>> };
@@ -13,7 +13,7 @@ export class RentalInventoryUnavailableError extends Error {
 export class RentalCapacityConflictError extends RentalInventoryUnavailableError {
   constructor(message: string) { super(message); this.name = "RentalCapacityConflictError"; }
 }
-export async function assertPhysicalRentalInventory(ctx: any, demands: { inventoryUnitId: any; start: number; end: number; pickupTime?: string | null; returnTime?: string | null; qty: number }[], excludeBookingId?: any, cache?: RentalInventoryCache) {
+export async function assertPhysicalRentalInventory(ctx: any, demands: { inventoryUnitId: any; start: number; end: number; pickupTime?: string | null; returnTime?: string | null; qty: number }[], excludeBookingId?: any, cache?: RentalInventoryCache, includeOwnAmendments = false) {
   async function get(id: any) {
     const key = String(id);
     if (cache?.records.has(key)) return cache.records.get(key);
@@ -34,14 +34,23 @@ export async function assertPhysicalRentalInventory(ctx: any, demands: { invento
   for (const row of byUnit.values()) {
     const unit = await get(row.id);
     const owned = inventoryCapacity(unit);
-    if (owned === null) throw Error("Inventory capacity is missing, inactive or invalid");
+    if (owned === null) {
+      // An explicitly retired unit with a valid stock record cannot supply the kit.
+      // Distinguish it from missing or malformed mapping so a reviewed substitute can be checked.
+      if (retiredWithKnownCapacity(unit))
+        throw new RentalInventoryUnavailableError(`${unit.name ?? "An item"} is no longer available`);
+      throw Error("Inventory capacity is missing, inactive or invalid");
+    }
     let reservations = cache?.reservations.get(String(row.id));
     if (!reservations) {
       reservations = await ctx.db.query("reservations").withIndex("by_unit", (q: any) => q.eq("inventoryUnitId", row.id)).collect();
       cache?.reservations.set(String(row.id), reservations!);
     }
     if(cache&&!cache.occupancy)cache.occupancy=new Map();
-    const occupied = await Promise.all(reservations!.filter((r: any) => !excludeBookingId || r.bookingId !== excludeBookingId)
+    const occupied = await Promise.all(reservations!.filter((r: any) =>
+      (!excludeBookingId || r.bookingId !== excludeBookingId ||
+        includeOwnAmendments && (r.extensionRequestId !== undefined || r.externalRef !== undefined)) &&
+      row.intervals.some(window => reservationNeedsInspection(r, window.start - 2 * 86400000, window.end + 2 * 86400000)))
       .map((r: any) => {
         if(!cache||!r._id)return reservationOccupancy(ctx,r);
         const key=String(r._id);if(!cache.occupancy!.has(key))cache.occupancy!.set(key,reservationOccupancy(ctx,r));
@@ -87,6 +96,7 @@ export async function rentalInventoryDemands(
       throw new RentalInventoryUnavailableError("An item is no longer available");
     // Explicit day blocks from the live catalogue are independent of reservations.
     const blocked = blockedSet(listing.unavailableDates ?? []);
+    if (blocked.unknown) throw new ReservationEvidenceError(`${listing.title} availability is unconfirmed and needs reconciliation before booking`);
     for (let day = line.start; day <= line.end; day += 86400000)
       if (blocked.has(new Date(day).toISOString().slice(0, 10)))
         throw new RentalInventoryUnavailableError(`${listing.title} is unavailable on those dates`);
@@ -102,8 +112,8 @@ export async function rentalInventoryDemands(
   return demands;
 }
 
-export async function assertRentalInventory(ctx: any, lines: any[], excludeBookingId?: any, cache?: RentalInventoryCache) {
+export async function assertRentalInventory(ctx: any, lines: any[], excludeBookingId?: any, cache?: RentalInventoryCache, includeOwnAmendments = false) {
   const sharedCache = cache ?? { records: new Map(), reservations: new Map() };
   const demands = await rentalInventoryDemands(ctx, lines, sharedCache, excludeBookingId);
-  await assertPhysicalRentalInventory(ctx, demands, excludeBookingId, sharedCache);
+  await assertPhysicalRentalInventory(ctx, demands, excludeBookingId, sharedCache, includeOwnAmendments);
 }

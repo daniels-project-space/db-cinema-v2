@@ -8,7 +8,7 @@ import { quote } from "@/lib/pricing";
 import { dayMs as msOf } from "@/lib/dates";
 import { parseMounts, mountCompat } from "@/lib/mount";
 import { coverageCompat, battOk, isRigPower } from "@/lib/compat";
-import { PICKUP_SLOTS } from "@/lib/site";
+import { isAllowedReturnTime } from "@/lib/site";
 import { rateLimit } from "@/lib/ratelimit";
 import { compareOptions, isCameraSet } from "@/lib/kitRank";
 import { assemblyCameraOnly, assemblyPositiveBrief, assemblyStageBrief, assemblyStageExcluded, automaticRecommendation, documentedIncludedTypes, includedLensFocals, inferAssemblyBriefConstraint, matchesAssemblyBrief, matchesAssemblyCamera, rentableCandidate, unrequestedCameraExtras, type AssemblyBriefConstraint, type AssemblyCameraConstraint, type RecommendationItem } from "../../../../shared/recommendationPolicy";
@@ -124,7 +124,7 @@ type StageOpts = { compatibilityKits?: RecommendationItem[]; pickupTime?: string
 async function optionsForStage(c: ConvexHttpClient, key: string, start: string, end: string, o: StageOpts = {}, getTypeListings = createTypeListingLoader(c)) {
   const { lensPref, camMounts = [], camCoverage = null, camBattery = null, includedFocal = null, small = false } = o;
   const def = STAGE[key];
-  if (!def) return [];
+  if (!def) return { options: [], requestedStockUnknown: false };
   let items: any[] = await getTypeListings(def.types);
   items = items.filter(rentableCandidate);
   if (def.must) items = items.filter((l) => def.must!.test(l.title));
@@ -140,9 +140,15 @@ async function optionsForStage(c: ConvexHttpClient, key: string, start: string, 
   if (items.length) await o.refreshStock?.(String(items[0]._id));
   const days = rentalPricingDays(msOf(start), msOf(end), o.pickupTime, o.returnTime);
   const out: any[] = [];
+  let requestedStockUnknown = false;
   for (const l of items.slice(0, 36)) {
     if (days < (l.minimumRentalDays ?? 1)) continue;
     const av: any = await c.query(api.availability.forListing, { listingId: l._id, start: msOf(start), end: msOf(end), pickupTime: o.pickupTime, returnTime: o.returnTime });
+    if (av?.stockStatus === "refresh_required" || !Number.isSafeInteger(av?.available) || av.available < 0) {
+      if (key === "camera" && o.cameraConstraint ? matchesAssemblyCamera(l, o.cameraConstraint)
+        : !o.briefConstraint || matchesAssemblyBrief(l, o.briefConstraint)) requestedStockUnknown = true;
+      continue;
+    }
     if ((av?.available ?? 0) <= 0) continue;
     const q: any = quote(l.pricing, days);
     const role = l.itemType === "camera-body" ? "camera" : l.itemType === "lens" ? "lens" : "other";
@@ -180,7 +186,7 @@ async function optionsForStage(c: ConvexHttpClient, key: string, start: string, 
   out.sort((a, b) =>
     compareOptions(a, b, { key, camMounts, camCoverage, camBatts: camBattery ? [camBattery] : [], includedFocal, small, lensPref, prefer: def.prefer }),
   );
-  return out;
+  return { options: out, requestedStockUnknown };
 }
 
 function pickRecommended(options: any[], hint?: string, requestText = hint ?? "") {
@@ -211,7 +217,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Choose a valid rental date range.", stages: [] }, { status: 400 });
   const { pickupTime, returnTime } = b;
   const hasAnyTime = pickupTime !== undefined || returnTime !== undefined;
-  if (hasAnyTime && (!PICKUP_SLOTS.includes(pickupTime) || !PICKUP_SLOTS.includes(returnTime)))
+  if (hasAnyTime && (typeof pickupTime !== "string" || typeof returnTime !== "string" || !isAllowedReturnTime(pickupTime) || !isAllowedReturnTime(returnTime)))
     return NextResponse.json({ error: "Choose both pickup and return times, or leave both for checkout.", stages: [] }, { status: 400 });
   if (hasAnyTime && start === end && returnTime <= pickupTime)
     return NextResponse.json({ error: "Return time must be after pickup time.", stages: [] }, { status: 400 });
@@ -365,8 +371,9 @@ export async function POST(req: NextRequest) {
   for (const k of keys.slice(0, 9)) {
     const meta = design?.stages?.find((s: any) => s.key === k);
     let options: any[];
+    let requestedStockUnknown: boolean;
     try {
-      options = await optionsForStage(c, k, start, end, { lensPref, camMounts, camCoverage, camBattery, includedFocal, small, selected, pickupTime, returnTime, compatibilityKits, cameraConstraint, briefConstraint: briefConstraints.get(k), refreshStock }, getTypeListings);
+      ({ options, requestedStockUnknown } = await optionsForStage(c, k, start, end, { lensPref, camMounts, camCoverage, camBattery, includedFocal, small, selected, pickupTime, returnTime, compatibilityKits, cameraConstraint, briefConstraint: briefConstraints.get(k), refreshStock }, getTypeListings));
     } catch (error) {
       if (stockRefreshFailed) return NextResponse.json({ error: "Live Rental Manager stock could not be refreshed. Please try again.", stages: [] }, { status: 503 });
       throw error;
@@ -374,8 +381,8 @@ export async function POST(req: NextRequest) {
     if (!options.length) {
       const briefConstraint = briefConstraints.get(k);
       if (k === "camera") cameraChoiceMissing = true;
-      if (briefConstraint || k === "camera" && (requestedCamera || cameraConstraint.named || cameraConstraint.strict || cameraConstraint.requiresLens)) {
-        stages.push({ key: k, label: DEFAULT_LABEL[k] || k, note: "No matching equipment is currently available for these dates and times.",
+      if (requestedStockUnknown || briefConstraint || k === "camera" && (requestedCamera || cameraConstraint.named || cameraConstraint.strict || cameraConstraint.requiresLens)) {
+        stages.push({ key: k, label: DEFAULT_LABEL[k] || k, note: requestedStockUnknown ? "We could not confirm stock yet. Check again in a moment." : "No matching equipment is currently available for these dates and times.",
           multi: MULTI.has(k), upsell: false, recommendedId: "", includedInKit: false, options: [],
           ...(k === "camera" ? { cameraConstraint, cameraPreferredId } : {}), ...(briefConstraint ? { briefConstraint, briefPreferredId: briefPreferredIds.get(k) } : {}) });
       }
@@ -431,6 +438,7 @@ export async function POST(req: NextRequest) {
         ? "The requested item is available, but its fit with the selected kit needs confirmation."
         : "The requested item is not available in the checked options. You can choose an alternative.";
     }
+    if (!recId && requestedStockUnknown) note = "We could not confirm stock for the requested equipment. Check again in a moment.";
     if (k !== "camera" && !includedInKit && recId) {
       const recommended = options.find((option: any) => option.listingId === recId);
       if (recommended) {

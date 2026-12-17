@@ -3,7 +3,7 @@ import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { createHash, randomBytes } from "node:crypto";
-import { sendMail } from "./lib/mailer";
+import { sendBusinessMailTracked } from "./lib/mailer";
 
 const hash=(secret:string)=>createHash("sha256").update(secret).digest("hex");
 export const request=action({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,args):Promise<{ok:true}>=>{
@@ -16,7 +16,7 @@ export const request=action({args:{token:v.string(),bookingId:v.id("bookings")},
     if(claim.transport==="gmail"){
       const receipt:any=await ctx.runAction((internal as any).gmailTransport.send,{mail:{...mail,deliveryKey:`verification-reuse:${claim.claimId}`,privacyClass:"account_security"}});
       sent=receipt.status==="accepted"&&!!receipt.providerMessageId;
-    }else sent=await sendMail(ctx,mail);
+    }else sent=(await sendBusinessMailTracked({...mail,deliveryKey:`verification-reuse:${claim.claimId}`})).sent;
   }
   finally {await ctx.runMutation(internal.verificationReuseClaimState.markDelivery,{claimId:claim.claimId,sent});}
   if(!sent)throw Error("The confirmation could not be sent. Please try again later.");

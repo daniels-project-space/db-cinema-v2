@@ -1,5 +1,7 @@
 "use client";
 
+import { withActionDeadline } from "@/lib/withActionDeadline";
+
 import {
   createContext,
   useContext,
@@ -10,7 +12,7 @@ import {
   useCallback,
   ReactNode, SetStateAction,
 } from "react";
-import { useAction, useConvex, useMutation, useQueries, useQuery, type RequestForQueries } from "convex/react";
+import { useAction, useConvex, useMutation, useQueries, type RequestForQueries } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
@@ -89,15 +91,15 @@ type CartCtx = {
   addMany: (items: Omit<CartItem, "key">[]) => boolean;
   addManyAsync: (items: Omit<CartItem, "key">[], isCurrent?: () => boolean) => Promise<boolean>;
   replace: (items: CartItem[]) => void;
-  replaceAsync: (items: CartItem[], options?: { clearMembership?: boolean }) => Promise<void>;
+  replaceAsync: (items: CartItem[], options?: { clearMembership?: boolean; expectedBasket?: string; isCurrent?: () => boolean }) => Promise<void>;
   switchItem: (key: string, item: Omit<CartItem, "key">, expected?: string) => void;
   switchItemAsync: (key: string, item: Omit<CartItem, "key">, expected?: string, isCurrent?: () => boolean) => Promise<void>;
   switchSet: (expected: string, keys: string[], replacements: Omit<CartItem, "key">[]) => void;
-  switchSetAsync: (expected: string, keys: string[], replacements: Omit<CartItem, "key">[]) => Promise<void>;
+  switchSetAsync: (expected: string, keys: string[], replacements: Omit<CartItem, "key">[], isCurrent?: () => boolean) => Promise<void>;
   addReplacement: (expected: string, sourceKey: string, replacement: Omit<CartItem, "key">) => void;
-  addReplacementAsync: (expected: string, sourceKey: string, replacement: Omit<CartItem, "key">) => Promise<void>;
+  addReplacementAsync: (expected: string, sourceKey: string, replacement: Omit<CartItem, "key">, isCurrent?: () => boolean) => Promise<void>;
   duplicateItem: (key: string) => void;
-  duplicateItemAsync: (key: string) => Promise<void>;
+  duplicateItemAsync: (key: string, expectedBasket?: string, isCurrent?: () => boolean) => Promise<void>;
   updateDates: (key: string, start: string, end: string, total: number, pickupTime?: string, returnTime?: string, notice?: string, options?: DateUpdateOptions) => void;
   updateDatesAsync: (key: string, start: string, end: string, total: number, pickupTime?: string, returnTime?: string, notice?: string, options?: DateUpdateOptions) => Promise<void>;
   updateAllTimes: (pickupTime: string, returnTime: string, totals: number[], notice: string | undefined, expectedBasket: string) => void;
@@ -189,6 +191,24 @@ function restoreStoredBasket(raw: string | null) {
   return { items, incomplete: valid.length !== saved.length };
 }
 
+function switchCartItem(items: CartItem[], key: string, replacement: Omit<CartItem, "key">, expected?: string) {
+  if (expected !== undefined) assertReplacementSnapshot(items, expected);
+  const original = items.find(item => item.key === key);
+  if (!original || original.start !== replacement.start || original.end !== replacement.end ||
+      original.pickupTime !== replacement.pickupTime || original.returnTime !== replacement.returnTime)
+    throw Error("Your basket changed. Choose an alternative for the current dates.");
+  const sameRental = items.some(item => item.key !== key && item.listingId === replacement.listingId &&
+    item.start === replacement.start && item.end === replacement.end &&
+    item.pickupTime === replacement.pickupTime && item.returnTime === replacement.returnTime);
+  // Only callers that rechecked stock for the whole basket supply this snapshot.
+  if (sameRental && expected === undefined) throw Error("That alternative is already in your basket for these dates.");
+  const nextKey = `${replacement.listingId}|${replacement.start}|${replacement.days}||${replacement.pickupTime ?? ""}|${replacement.returnTime ?? ""}`;
+  const uniqueKey = sameRental || items.some(item => item.key !== key && item.key === nextKey)
+    ? `${nextKey}|${crypto.randomUUID()}`
+    : nextKey;
+  return items.map(item => item.key === key ? { ...replacement, key: uniqueKey } : item);
+}
+
 export function CartProvider({ children }: { children: ReactNode }) {
   const mutationQueue = useRef<ReturnType<typeof createCartMutationQueue> | null>(null);
   if (!mutationQueue.current) mutationQueue.current = createCartMutationQueue();
@@ -208,9 +228,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const storageRestoreFailed = useRef(false);
   const storedBasketRaw = useRef<string | null>(null);
   const unsavedBasket = useRef(false);
-  const listingIds = [...new Set(items.map(item => item.listingId))].filter(id => typeof id === "string" && /^[a-z0-9]{32}$/.test(id)).sort().slice(0, 100);
-  const listings = useQuery(api.catalog.listingsByIds, listingIds.length ? { ids: listingIds as any } : "skip");
-  const media = new Map((listings ?? []).map(listing => [listing._id, listing]));
+  const listingIdsKey = [...new Set(items.map(item => item.listingId))].filter(id => typeof id === "string" && /^[a-z0-9]{32}$/.test(id)).sort().slice(0, 100).join(",");
+  const listingQueries = useMemo((): RequestForQueries => listingIdsKey
+    ? { listings: { query: api.catalog.listingsByIds, args: { ids: listingIdsKey.split(",") } } }
+    : {}, [listingIdsKey]);
+  // Catalogue enrichment is optional. Checkout still runs its own price and stock checks.
+  const { listings: listingResult } = useQueries(listingQueries);
+  const listings = Array.isArray(listingResult) ? listingResult as FunctionReturnType<typeof api.catalog.listingsByIds> : [];
+  const media = new Map(listings.map(listing => [listing._id, listing]));
   const displayedItems = items.map(item => {
     const listing = media.get(item.listingId);
     const sources = listing?.imageSources ?? [];
@@ -780,7 +805,23 @@ export function CartProvider({ children }: { children: ReactNode }) {
         assertCartMutationCurrent(isCurrent);
         setPromo(code);
       }), [setPromo, prepareVersionedBasket, executeVersionedBasket]);
-  const replaceAsync = useCallback((items: CartItem[], options?: { clearMembership?: boolean }) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(() => ({ items, promo:null, clearMembership:options?.clearMembership, result:undefined })) : mutationQueue.current!(() => { replace(items); if (options?.clearMembership) setMembership(null); }), [replace, prepareVersionedBasket, executeVersionedBasket]);
+  const replaceAsync = useCallback((items: CartItem[], options?: { clearMembership?: boolean; expectedBasket?: string; isCurrent?: () => boolean }) => {
+    const checkBasket = (current: CartItem[]) => {
+      if (options?.expectedBasket !== undefined) assertReplacementSnapshot(current, options.expectedBasket, "Your basket changed. Review it before replacing.");
+    };
+    return AUTHORITATIVE_CART_MUTATION_CUTOVER
+      ? authoritativeMutation(current => {
+          checkBasket(current);
+          return {items,promo:null,clearMembership:options?.clearMembership,result:undefined};
+        }, options?.isCurrent)
+      : mutationQueue.current!(() => {
+          assertCartMutationCurrent(options?.isCurrent);
+          if (options?.expectedBasket !== undefined && !refreshStoredBasket()) throw Error("Couldn’t read your current basket.");
+          checkBasket(latestItems.current);
+          replace(items);
+          if (options?.clearMembership) setMembership(null);
+        });
+  }, [replace, refreshStoredBasket, prepareVersionedBasket, executeVersionedBasket]);
 
   const addMany = useCallback(
     (incoming: Omit<CartItem, "key">[]) => {
@@ -822,14 +863,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const switchItem = useCallback((key: string, replacement: Omit<CartItem, "key">, expected?: string) => {
     if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
-    if (expected !== undefined) assertReplacementSnapshot(latestItems.current, expected);
-    const original = latestItems.current.find(i => i.key === key);
-    if (!original || original.start !== replacement.start || original.end !== replacement.end || original.pickupTime!==replacement.pickupTime || original.returnTime!==replacement.returnTime)
-      throw Error("Your basket changed. Choose an alternative for the current dates.");
-    if (latestItems.current.some(i => i.key !== key && i.listingId === replacement.listingId && i.start === replacement.start && i.end === replacement.end && i.pickupTime===replacement.pickupTime && i.returnTime===replacement.returnTime))
-      throw Error("That alternative is already in your basket for these dates.");
-    const nextKey = `${replacement.listingId}|${replacement.start}|${replacement.days}||${replacement.pickupTime??""}|${replacement.returnTime??""}`;
-    const next = latestItems.current.map(i => i.key === key ? { ...replacement, key: nextKey } : i);
+    const next = switchCartItem(latestItems.current, key, replacement, expected);
     latestItems.current = next;
     setItems(next);
     setMembership(null);
@@ -845,30 +879,38 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setToast("Replacement set added — your rental dates are unchanged");
   }, [refreshStoredBasket]);
   const switchItemAsync = useCallback((key: string, replacement: Omit<CartItem, "key">, expected?: string, isCurrent?: () => boolean) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
-    if (expected !== undefined) assertReplacementSnapshot(items, expected);
-    const original = items.find(item => item.key === key);
-    if (!original || original.start !== replacement.start || original.end !== replacement.end || original.pickupTime !== replacement.pickupTime || original.returnTime !== replacement.returnTime) throw Error("Your basket changed. Choose an alternative for the current dates.");
-    if (items.some(item => item.key !== key && item.listingId === replacement.listingId && item.start === replacement.start && item.end === replacement.end && item.pickupTime === replacement.pickupTime && item.returnTime === replacement.returnTime)) throw Error("That alternative is already in your basket for these dates.");
-    const nextKey = `${replacement.listingId}|${replacement.start}|${replacement.days}||${replacement.pickupTime??""}|${replacement.returnTime??""}`;
-    return {items:items.map(item=>item.key===key?{...replacement,key:nextKey}:item),result:undefined,clearMembership:true};
+    return {items:switchCartItem(items, key, replacement, expected),result:undefined,clearMembership:true};
   }, isCurrent) : mutationQueue.current!(() => {
     assertCartMutationCurrent(isCurrent);
     switchItem(key, replacement, expected);
   }), [switchItem, prepareVersionedBasket, executeVersionedBasket]);
-  const switchSetAsync = useCallback((expected: string, keys: string[], replacements: Omit<CartItem, "key">[]) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => ({items:switchCartSet(items,expected,keys,replacements.map(item=>({...item,key:`${item.listingId}|${item.start}|${item.days}|${crypto.randomUUID()}`}))),result:undefined,clearMembership:true})) : mutationQueue.current!(() => switchSet(expected,keys,replacements)), [switchSet, prepareVersionedBasket, executeVersionedBasket]);
-  const duplicateItem = useCallback((key: string) => {
-    if (!refreshStoredBasket()) return;
+  const switchSetAsync = useCallback((expected: string, keys: string[], replacements: Omit<CartItem, "key">[], isCurrent?: () => boolean) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => ({
+    items: switchCartSet(items, expected, keys, replacements.map(item => ({ ...item, key: `${item.listingId}|${item.start}|${item.days}|${crypto.randomUUID()}` }))),
+    result: undefined,
+    clearMembership: true,
+  }), isCurrent) : mutationQueue.current!(() => {
+    assertCartMutationCurrent(isCurrent);
+    switchSet(expected, keys, replacements);
+  }), [switchSet, prepareVersionedBasket, executeVersionedBasket]);
+  const duplicateItem = useCallback((key: string, expectedBasket?: string, isCurrent?: () => boolean) => {
+    if (!refreshStoredBasket()) {
+      if (expectedBasket) throw Error("Your saved basket could not be refreshed. Review it and try again.");
+      return;
+    }
+    assertCartMutationCurrent(isCurrent);
+    if (expectedBasket) assertReplacementSnapshot(latestItems.current, expectedBasket, "Your basket changed. Check availability again.");
     const original = latestItems.current.find(i => i.key === key);
     if (!original || latestItems.current.length >= 100) return;
     const next = [...latestItems.current, { ...original, key: `${original.listingId}|${original.start}|${original.days}|${crypto.randomUUID()}` }];
     latestItems.current = next; setItems(next);
     setToast("Quantity increased — availability will be checked for the whole kit");
   }, [refreshStoredBasket]);
-  const duplicateItemAsync = useCallback((key: string) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
+  const duplicateItemAsync = useCallback((key: string, expectedBasket?: string, isCurrent?: () => boolean) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
+    if (expectedBasket) assertReplacementSnapshot(items, expectedBasket, "Your basket changed. Check availability again.");
     const original = items.find(item => item.key === key);
     if (!original || items.length >= 100) throw Error("This item can’t be added again. Review your basket.");
     return { items:[...items, { ...original, key:`${original.listingId}|${original.start}|${original.days}|${crypto.randomUUID()}` }], result:undefined };
-  }) : mutationQueue.current!(() => duplicateItem(key)), [duplicateItem, prepareVersionedBasket, executeVersionedBasket]);
+  }, isCurrent) : mutationQueue.current!(() => duplicateItem(key, expectedBasket, isCurrent)), [duplicateItem, prepareVersionedBasket, executeVersionedBasket]);
 
   const addReplacement = useCallback((expected: string, sourceKey: string, replacement: Omit<CartItem, "key">) => {
     if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
@@ -876,7 +918,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
     latestItems.current = next; setItems(next);
     setToast("Alternative added — remove the unavailable request when you have chosen your kit");
   }, [refreshStoredBasket]);
-  const addReplacementAsync = useCallback((expected: string, sourceKey: string, replacement: Omit<CartItem, "key">) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => ({items:addCartReplacement(items,expected,sourceKey,{...replacement,key:`${replacement.listingId}|${replacement.start}|${replacement.days}|${crypto.randomUUID()}`}),result:undefined})) : mutationQueue.current!(() => addReplacement(expected,sourceKey,replacement)), [addReplacement, prepareVersionedBasket, executeVersionedBasket]);
+  const addReplacementAsync = useCallback((expected: string, sourceKey: string, replacement: Omit<CartItem, "key">, isCurrent?: () => boolean) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => ({
+    items: addCartReplacement(items, expected, sourceKey, { ...replacement, key: `${replacement.listingId}|${replacement.start}|${replacement.days}|${crypto.randomUUID()}` }),
+    result: undefined,
+  }), isCurrent) : mutationQueue.current!(() => {
+    assertCartMutationCurrent(isCurrent);
+    addReplacement(expected, sourceKey, replacement);
+  }), [addReplacement, prepareVersionedBasket, executeVersionedBasket]);
 
   const remove = useCallback((key: string) => {
     if (!refreshStoredBasket()) return;
@@ -962,7 +1010,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const days = daysForCartSelection(start,end,pickupTime,returnTime);
     const nextKey=uniqueCheckoutTimeKey(`${item.listingId}|${start}|${days}|${item.offerType??""}|${pickupTime??""}|${returnTime??""}`,items.filter(line=>line.key!==key).map(line=>line.key));
     return {items:items.map(line=>line.key===key?{...line,key:nextKey,start,end,pickupTime,returnTime,days,total,perDay:Math.round(total/days*100)/100}:line),result:undefined,clearMembership:(start!==item.start||end!==item.end)&&!options?.preserveMembership};
-  }) : mutationQueue.current!(() => updateDates(key,start,end,total,pickupTime,returnTime,notice,options)), [updateDates,prepareVersionedBasket,executeVersionedBasket]);
+  }, options?.isCurrent) : mutationQueue.current!(() => updateDates(key,start,end,total,pickupTime,returnTime,notice,options)), [updateDates,prepareVersionedBasket,executeVersionedBasket]);
   const updateAllTimesAsync = useCallback((pickupTime:string,returnTime:string,totals:number[],notice:string|undefined,expectedBasket:string) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
     assertReplacementSnapshot(items,expectedBasket,"Your basket changed. Check the times again.");
     return {items:applySharedTimePair(items,totals,pickupTime,returnTime),result:undefined};
@@ -996,7 +1044,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
     if (AUTHORITATIVE_CART_MUTATION_CUTOVER) {
       if (!checkoutScope || checkoutPaymentFingerprint(latestItems.current, latestMembership.current, latestPromo.current, checkoutScope) !== expectedBasket) return false;
       const capability = account.token ? "" : existingVersionedBasketCapability(localStorage);
-      const result = await loadVersionedBasket(capability, { restoreMembership: false });
+      const result = await withActionDeadline(
+        loadVersionedBasket(capability, { restoreMembership: false }),
+        "Your paid basket is taking too long to refresh.",
+      );
       const resolution = result.basket.checkoutResolution;
       if (!isCurrent() || generation !== accountGeneration.current) throw Error("Your checkout or account changed. Review your basket.");
       if (checkoutPaymentFingerprint(latestItems.current, latestMembership.current, latestPromo.current, checkoutScope) !== expectedBasket) return false;

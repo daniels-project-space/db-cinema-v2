@@ -81,7 +81,7 @@ export const inspect = internalQuery({
   handler: async (ctx, { bookingId, accountId }) => inspectAuthority(ctx, bookingId, accountId),
 });
 
-export const renterAvailability=query({args:{bookingId:v.id("bookings"),token:v.string()},handler:async(ctx,{bookingId,token})=>{
+export const renterAvailability=query({args:{bookingId:v.id("bookings"),token:v.string(),readAttempt:v.optional(v.number())},handler:async(ctx,{bookingId,token})=>{
   if(!LATER_HANDOVER_REVERIFICATION_READY || !SOURCE_LEVEL_FENCE_READY || !HISTORICAL_WEBHOOK_ROUTING_READY || !ROTATED_SOURCE_AUTH_READY)return false;
   const account=await accountForToken(ctx,token,true);
   return !!account && !!await inspectAuthority(ctx,bookingId,account._id);

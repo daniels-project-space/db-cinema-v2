@@ -66,7 +66,9 @@ export async function rmv2SyncIncidentNotifications(ctx: any, bookingId: any, ge
     String(left._id).localeCompare(String(right._id)),
   );
   const rows = stage
-    ? allRows.filter((row: any) => rmv2SyncIncidentStage(row.eventKey, bookingId) === stage)
+    ? allRows.filter((row: any) => stage === "attention"
+      ? rmv2SyncIncidentStage(row.eventKey, bookingId) === "attention"
+      : rmv2SyncIncidentStage(row.eventKey, bookingId) !== "attention")
     : allRows;
   return { rows, allRows, canonical: rows[0] ?? null };
 }
@@ -78,15 +80,14 @@ export async function isCanonicalRmv2SyncIncidentNotification(ctx: any, notifica
   const stage = rmv2SyncIncidentStage(notification.eventKey, notification.bookingId);
   if (!stage) return true;
   const booking = await ctx.db.get(notification.bookingId);
-  if (booking) {
-    const activeGeneration = booking.rmv2SyncIncidentGeneration;
-    if (Number.isSafeInteger(activeGeneration) && activeGeneration !== generation) return false;
-    if (booking.rmv2SyncStatus === "delivered" && booking.rmv2DeliveredRevision === booking.rmv2Revision) return false;
-    if (stage === "attention" && (booking.rmv2SyncStatus !== "attention" || (booking.rmv2SyncAttempts ?? 0) < 12)) return false;
-    if (stage !== "attention" && booking.rmv2SyncStatus === "attention" && (booking.rmv2SyncAttempts ?? 0) >= 12) {
-      const escalation = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, "attention");
-      if (escalation.canonical) return false;
-    }
+  if (!booking) return false;
+  const activeGeneration = booking.rmv2SyncIncidentGeneration;
+  if (Number.isSafeInteger(activeGeneration) && activeGeneration !== generation) return false;
+  if (booking.rmv2SyncStatus === "delivered" && booking.rmv2DeliveredRevision === booking.rmv2Revision) return false;
+  if (stage === "attention" && (booking.rmv2SyncStatus !== "attention" || (booking.rmv2SyncAttempts ?? 0) < 12)) return false;
+  if (stage !== "attention" && booking.rmv2SyncStatus === "attention" && (booking.rmv2SyncAttempts ?? 0) >= 12) {
+    const escalation = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, "attention");
+    if (escalation.canonical) return false;
   }
   const group = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, stage);
   return group.canonical?._id === notification._id;
@@ -109,6 +110,16 @@ export async function queueRmv2Sync(
   const booking = await ctx.db.get(bookingId);
   if (!booking) throw Error("Cannot queue a missing rental");
   if (booking.activeDateStockTransferId) throw Error("The rental date change is syncing with Rental Manager; wait for its exact stock receipt before sending another mirror update.");
+  if (booking.activeExtensionId) {
+    const extension = await ctx.db.get(booking.activeExtensionId);
+    if (extension?.managerExtensionStock && !extension.managerExtensionStock.acknowledgedAt)
+      throw Error("The rental extension is syncing with Rental Manager. Wait for its stock receipt before changing the rental.");
+  }
+  if (booking.activeAdditionId) {
+    const addition = await ctx.db.get(booking.activeAdditionId);
+    if (addition?.managerAdditionStock && !addition.managerAdditionStock.acknowledgedAt)
+      throw Error("The equipment addition is syncing with Rental Manager. Wait for its stock receipt before changing the rental.");
+  }
   const revision = booking.rmv2Revision ?? 0;
   const status = booking.rmv2SyncStatus ?? "";
   const attempts = booking.rmv2SyncAttempts ?? 0;
@@ -129,15 +140,23 @@ export async function queueRmv2Sync(
   const incidentGeneration = incidentOpen
     ? booking.rmv2SyncIncidentGeneration ?? Math.max(1, revision)
     : Math.max(booking.rmv2SyncIncidentGeneration ?? 0, revision) + 1;
+  const now = Date.now();
+  // An ordinary rental edit supersedes the payload, not the retry budget or
+  // the current transport lease. Let the due worker send the latest revision.
+  const leaseUntil = incidentOpen && (booking.rmv2SyncLeaseUntil ?? 0) > now
+    ? booking.rmv2SyncLeaseUntil : undefined;
+  const dueAt = incidentOpen
+    ? Math.max(now, booking.rmv2SyncDueAt ?? 0, leaseUntil ?? 0)
+    : now;
   await ctx.db.patch(bookingId, {
     rmv2Revision: revision + 1,
     rmv2SyncStatus: "pending",
     rmv2SyncAttempts: incidentOpen ? booking.rmv2SyncAttempts ?? 0 : 0,
     rmv2SyncIncidentGeneration: incidentGeneration,
-    rmv2SyncDueAt: Date.now(),
+    rmv2SyncDueAt: dueAt,
     rmv2SyncError: options.restartIncident ? undefined : booking.rmv2SyncError,
-    rmv2SyncLeaseUntil: undefined,
+    rmv2SyncLeaseUntil: leaseUntil,
   });
   if (refreshReminders) await enqueueRentalReminderPlan(ctx,bookingId);
-  await ctx.scheduler.runAfter(0, internal.rmv2_webhook.push, { bookingId });
+  if (dueAt === now) await ctx.scheduler.runAfter(0, internal.rmv2_webhook.push, { bookingId });
 }

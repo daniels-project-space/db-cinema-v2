@@ -24,6 +24,8 @@ export function isCheckoutStockRequest(request: StockRequest): boolean {
         request.args.executionKey === `booking_execution_${request.args.id.slice("booking_".length)}`;
     case "acquirePaidBooking":
     case "releaseBooking":
+    case "inspectNoHandoverAllocation":
+    case "releaseNoHandoverAllocation":
       return true;
     default:
       return false;

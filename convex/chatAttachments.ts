@@ -2,11 +2,12 @@ import { action, internalMutation, internalQuery, mutation, query, type Mutation
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
 import { accountForToken, ownedBooking, postRentalMessage } from "./lib/rentalChat";
 import { accountForRental } from "./lib/rentalAccount";
 import { chatAttachmentScannerHealth, chatAttachmentsReady } from "./lib/chatAttachmentScanner";
 import { deletePrivateFile } from "./lib/privateStorage";
-import { bookingHasCaseArchive } from "./lib/chatCaseArchive";
+import { chatCaseArchiveStatus } from "./lib/chatCaseArchive";
 import { bump } from "./rateLimit";
 import { chatAttachmentName } from "./lib/chatAttachmentName";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
@@ -74,7 +75,7 @@ export const reserve = internalMutation({ args: { ...scope, marker: v.string(), 
     await assertPublishedAttachmentReadable(ctx,previous,account._id,args.bookingId);
     return { status: "published" as const, sha256: previous.sha256, size: previous.size, contentType: previous.contentType, name: previous.name };
   }
-  await assertRentalAttachmentWindowOpen(ctx, args.bookingId);
+  await assertRentalAttachmentWindowOpen(ctx, args.bookingId, account._id);
   if (previous && previous.status !== "failed" && previous.createdAt > Date.now() - 5 * 60_000) return { status: "pending" as const };
   const now = Date.now(), cutoff = now - 60_000;
   const recent = await ctx.db.query("chat_attachment_attempts").withIndex("by_account_created", q => q.eq("accountId", account._id).gte("createdAt", cutoff)).take(12);
@@ -104,7 +105,7 @@ export const publish = internalMutation({ args: { ...scope, id: v.id("chat_attac
   if (args.admin) await attachmentAdminMutation(ctx, args.token, "customers:write", "chatAttachments.publish");
   const account = await resolveScope(ctx, args);
   const attempt = await ctx.db.get(args.id);
-  await assertRentalAttachmentWindowOpen(ctx, args.bookingId);
+  await assertRentalAttachmentWindowOpen(ctx, args.bookingId, account._id);
   const metadata = await ctx.db.system.get(args.storageId);
   const expectedHash = attempt?.sha256 && /^[a-f0-9]{64}$/.test(attempt.sha256) ? btoa(String.fromCharCode(...attempt.sha256.match(/../g)!.map(byte => parseInt(byte, 16)))) : null;
   if (!attempt || attempt.status !== "scanned" || attempt.marker !== args.marker || attempt.accountId !== account._id || attempt.bookingId !== args.bookingId || attempt.admin !== args.admin || attempt.createdAt < Date.now() - 5 * 60_000 || !metadata || metadata.contentType !== attempt.marker || metadata.size !== attempt.size || !expectedHash || (metadata.sha256 !== attempt.sha256 && metadata.sha256 !== expectedHash)) throw Error("Attachment unavailable.");
@@ -146,13 +147,25 @@ export const download = internalMutation({ args: { ...scope, id: v.id("chat_atta
   return { storageId: attempt.storageId, messageId: attempt.messageId, sha256: attempt.sha256, size: attempt.size, name: attempt.name, contentType: attempt.contentType };
 } });
 
+export const uploadReceipt = query({ args: { ...scope, requestKey: v.string() }, handler: async (ctx, args) => {
+  if (!/^[a-f0-9]{32}$/.test(args.requestKey)) return null;
+  if (args.admin && !await attachmentAdminRead(ctx, args.token)) return null;
+  const account = await resolveScope(ctx, args);
+  const attempt = await ctx.db.query("chat_attachment_attempts").withIndex("by_scope_request", q =>
+    q.eq("accountId", account._id).eq("bookingId", args.bookingId).eq("admin", args.admin).eq("requestKey", args.requestKey)).first();
+  if (attempt?.status !== "published") return null;
+  await assertPublishedAttachmentReadable(ctx, attempt, account._id, args.bookingId);
+  return { messageId: attempt.messageId };
+} });
+
 async function attachmentRetentionWindow(ctx:any,attempt:any) {
   let closedAt:number|undefined;
   let caseArchived=false;
   if(attempt.bookingId){
-    caseArchived=await bookingHasCaseArchive(ctx,attempt.bookingId);
     const booking=await ctx.db.get(attempt.bookingId);
     if(!booking)return {closedAt:null,expiresAt:null,needsReview:true,caseArchived};
+    const caseStatus = await chatCaseArchiveStatus(ctx, attempt.bookingId, attempt.accountId);
+    caseArchived = caseStatus === "archived";
     // Case creation inserts the case and archive marker in one Convex
     // mutation. The sweeper reads these booking-indexed records in its own
     // mutation before removing bytes, so a concurrent case open conflicts and
@@ -165,6 +178,7 @@ async function attachmentRetentionWindow(ctx:any,attempt:any) {
     if(booking.status==="returned")closedAt=booking.returnedAt;
     else if(booking.status==="cancelled")closedAt=booking.cancelledAt;
     else if(booking.status!=="returned"&&booking.status!=="cancelled")return {closedAt:null,expiresAt:null,needsReview:false,caseArchived};
+    if (caseStatus === "needs_review") return {closedAt:null,expiresAt:null,needsReview:true,caseArchived};
   }else{
     const thread=await ctx.db.query("chat_threads").withIndex("by_account_booking",(q:any)=>q.eq("accountId",attempt.accountId).eq("bookingId",undefined)).unique();
     if(!thread)return {closedAt:null,expiresAt:null,needsReview:true,caseArchived:false};
@@ -187,9 +201,10 @@ async function attachmentRetentionWindow(ctx:any,attempt:any) {
   return {closedAt,expiresAt:closedAt+CHAT_FILE_RETENTION_MS,needsReview:false,caseArchived};
 }
 
-async function assertRentalAttachmentWindowOpen(ctx:any,bookingId:any) {
+async function assertRentalAttachmentWindowOpen(ctx:any,bookingId:any,accountId:any) {
   if (!bookingId) return;
-  const window = await attachmentRetentionWindow(ctx, { bookingId });
+  const window = await attachmentRetentionWindow(ctx, { bookingId, accountId });
+  if (window.needsReview) throw Error("This rental's attachment retention dates need review before uploading.");
   if (!window.caseArchived && window.expiresAt !== null && window.expiresAt <= Date.now())
     throw Error("This rental's attachment retention period has ended. Please contact the team in account support instead.");
 }
@@ -218,7 +233,7 @@ async function removePublishedBytes(ctx:any,attempt:any,reason:string,action:"re
   return true;
 }
 
-export const retention=query({args:{token:v.string(),id:v.id("chat_attachment_attempts")},handler:async(ctx,args)=>{
+export const retention=query({args:{token:v.string(),id:v.id("chat_attachment_attempts"),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   if(!await attachmentAdminRead(ctx,args.token))return null;
   const attempt=await ctx.db.get(args.id);if(!attempt||attempt.status!=="published")return null;
   try{
@@ -285,7 +300,11 @@ export const closeInactiveSupportThreads=internalMutation({args:{},handler:async
   for(const row of rows){
     const current=await ctx.db.get(row._id);
     if(!current||current.bookingId!==undefined||current.closedAt!==undefined||current.updatedAt>inactiveBefore)continue;
-    await ctx.db.patch(current._id,{closedAt:now});closed++;
+    await ctx.db.patch(current._id,{
+      closedAt:now,
+      gafferProviderFailureFirstMessageId:undefined,
+      gafferProviderFailureAlerted:undefined,
+    });closed++;
   }
   if(rows.length===50)await ctx.scheduler.runAfter(0,internal.chatAttachments.closeInactiveSupportThreads,{});
   return {closed,continued:rows.length===50};
@@ -294,36 +313,57 @@ export const closeInactiveSupportThreads=internalMutation({args:{},handler:async
 export const purgeExpired=internalMutation({args:{},handler:async ctx=>{
   let state=await ctx.db.query("chat_attachment_retention_sweep").withIndex("by_key",(q:any)=>q.eq("key","published")).first();
   if(!state){const id=await ctx.db.insert("chat_attachment_retention_sweep",{key:"published",updatedAt:Date.now()});state=await ctx.db.get(id);}
-  if(!state)return {scanned:0,removed:0};
+  if(!state)return {scanned:0,queued:0,continued:false};
   const now=Date.now();
   const page=await ctx.db.query("chat_attachment_attempts").withIndex("by_status_created",(q:any)=>q.eq("status","published")).paginate({cursor:state.cursor??null,numItems:10});
-  let removed=0;
+  let queued=0;
   for(const attempt of page.page){
     if(attempt.retentionHoldReason)continue;
-    let window:{closedAt:number|null;expiresAt:number|null;needsReview:boolean;caseArchived?:boolean};
-    try{window=await attachmentRetentionWindow(ctx,attempt);}catch{window={closedAt:null,expiresAt:null,needsReview:true,caseArchived:false};}
-    if(window.needsReview||!attempt.storageId||!attempt.messageId){
-      if(!attempt.retentionNeedsReview)await ctx.db.patch(attempt._id,{retentionNeedsReview:true});
-      continue;
-    }
-    if(window.expiresAt===null||window.expiresAt>now){
-      if(attempt.retentionNeedsReview&&await attachmentRemovalEvidence(ctx,attempt))await ctx.db.patch(attempt._id,{retentionNeedsReview:undefined});
-      continue;
-    }
-    if(await removePublishedBytes(ctx,attempt,"Automatic 90-day retention expiry","retention_removed"))removed++;
-    else if(!attempt.retentionNeedsReview)await ctx.db.patch(attempt._id,{retentionNeedsReview:true});
+    const window = await expiryWindow(ctx, attempt);
+    if (!window.needsReview && attempt.storageId && attempt.messageId &&
+      !attempt.retentionNeedsReview && (window.expiresAt === null || window.expiresAt > now)) continue;
+    await ctx.scheduler.runAfter(0, internal.chatAttachments.purgePublishedAttachment, { id: attempt._id });
+    queued++;
   }
   await ctx.db.patch(state._id,{cursor:page.isDone?undefined:page.continueCursor,updatedAt:now});
   if(!page.isDone)await ctx.scheduler.runAfter(0,internal.chatAttachments.purgeExpired,{});
-  return {scanned:page.page.length,removed,continued:!page.isDone};
+  return {scanned:page.page.length,queued,continued:!page.isDone};
 }});
+
+async function expiryWindow(ctx: MutationCtx, attempt: Doc<"chat_attachment_attempts">) {
+  try { return await attachmentRetentionWindow(ctx, attempt); }
+  catch { return { needsReview: true, expiresAt: null }; }
+}
+
+/** Recheck in a file-scoped transaction so one failed delete never blocks a page. */
+export const purgePublishedAttachment = internalMutation({
+  args: { id: v.id("chat_attachment_attempts") },
+  handler: async (ctx, { id }) => {
+    const attempt = await ctx.db.get(id);
+    if (attempt?.status !== "published" || attempt.retentionHoldReason) return false;
+    const window = await expiryWindow(ctx, attempt);
+    if (window.needsReview || !attempt.storageId || !attempt.messageId) {
+      if (!attempt.retentionNeedsReview) await ctx.db.patch(id, { retentionNeedsReview: true });
+      return false;
+    }
+    if (window.expiresAt === null || window.expiresAt > Date.now()) {
+      if (attempt.retentionNeedsReview && await attachmentRemovalEvidence(ctx, attempt)) {
+        await ctx.db.patch(id, { retentionNeedsReview: undefined });
+      }
+      return false;
+    }
+    if (await removePublishedBytes(ctx, attempt, "Automatic 90-day retention expiry", "retention_removed")) return true;
+    if (!attempt.retentionNeedsReview) await ctx.db.patch(id, { retentionNeedsReview: true });
+    return false;
+  },
+});
 
 export const purgeExpiredActionAudits=internalMutation({args:{},handler:async ctx=>{
   const now=Date.now();
   let migration=await ctx.db.query("chat_attachment_retention_sweep").withIndex("by_key",(q:any)=>q.eq("key","action-audit-backfill")).first();
   if(!migration){const id=await ctx.db.insert("chat_attachment_retention_sweep",{key:"action-audit-backfill",updatedAt:now});migration=await ctx.db.get(id);}
-  let migrated=0,backfillDone=migration?.completedAt!==undefined;
-  if(migration&&!backfillDone){
+  if(migration&&migration.completedAt===undefined){
+    let migrated=0;
     const page=await ctx.db.query("chat_attachment_actions").withIndex("by_at",(q:any)=>q.gte("at",0)).paginate({cursor:migration.cursor??null,numItems:100});
     for(const row of page.page){
       if(row.purgeAfter!==undefined)continue;
@@ -339,22 +379,25 @@ export const purgeExpiredActionAudits=internalMutation({args:{},handler:async ct
         for(const entry of history){if(entry.purgeAfter===undefined){await ctx.db.patch(entry._id,{purgeAfter});migrated++;}}
         continue;
       }
-      if(attempt.status!=="removed"||typeof removedAt!=="number"||!Number.isSafeInteger(removedAt))continue;
+      if(attempt.status!=="removed"||typeof removedAt!=="number"||!Number.isSafeInteger(removedAt)||removedAt<=0||removedAt>now)continue;
       await ctx.db.patch(row._id,{purgeAfter:removedAt+CHAT_AUDIT_RETENTION_MS});migrated++;
     }
-    backfillDone=page.isDone;
     await ctx.db.patch(migration._id,page.isDone?{cursor:undefined,completedAt:now,updatedAt:now}:{cursor:page.continueCursor,updatedAt:now});
-    if(!page.isDone)await ctx.scheduler.runAfter(0,internal.chatAttachments.purgeExpiredActionAudits,{});
+    await ctx.scheduler.runAfter(0,internal.chatAttachments.purgeExpiredActionAudits,{});
+    return {migrated,deleted:0,continued:true};
   }
-  let state=await ctx.db.query("chat_attachment_retention_sweep").withIndex("by_key",(q:any)=>q.eq("key","action-audit-purge")).first();
-  if(!state){const id=await ctx.db.insert("chat_attachment_retention_sweep",{key:"action-audit-purge",updatedAt:now});state=await ctx.db.get(id);}
-  const page=await ctx.db.query("chat_attachment_actions").withIndex("by_purge_after",(q:any)=>q.lte("purgeAfter",now)).paginate({cursor:state?.cursor??null,numItems:100});
+  // Every processed row leaves this indexed range, so no expiry cursor is needed.
+  const due=await ctx.db.query("chat_attachment_actions").withIndex("by_purge_after",q=>q.gt("purgeAfter",0).lte("purgeAfter",now)).take(100);
   let deleted=0;
-  for(const row of page.page){
+  for(const row of due){
     const attempt=await ctx.db.get(row.attachmentId);
     if(attempt&&attempt.status!=="removed"){await ctx.db.patch(row._id,{purgeAfter:undefined});continue;}
     const removedAt=attempt?.removedAt;
-    if(attempt&&(typeof removedAt!=="number"||!Number.isSafeInteger(removedAt)||removedAt+CHAT_AUDIT_RETENTION_MS>now)){await ctx.db.patch(row._id,{purgeAfter:undefined});continue;}
+    if(attempt&&(typeof removedAt!=="number"||!Number.isSafeInteger(removedAt)||removedAt<=0||removedAt>now)){await ctx.db.patch(row._id,{purgeAfter:undefined});continue;}
+    if(typeof removedAt==="number"&&removedAt+CHAT_AUDIT_RETENTION_MS>now){
+      await ctx.db.patch(row._id,{purgeAfter:removedAt+CHAT_AUDIT_RETENTION_MS});
+      continue;
+    }
     const attachmentId=row.attachmentId;
     await ctx.db.delete(row._id);deleted++;
     // The removal audit is the 90-day record of who/which rental, why, and
@@ -363,8 +406,7 @@ export const purgeExpiredActionAudits=internalMutation({args:{},handler:async ct
     if(attempt?.status==="removed"&&!(await ctx.db.query("chat_attachment_actions").withIndex("by_attachment",(q:any)=>q.eq("attachmentId",attachmentId)).first()))
       await ctx.db.delete(attempt._id);
   }
-  const continued=!page.isDone||!backfillDone;
-  await ctx.db.patch(state!._id,{cursor:page.isDone?undefined:page.continueCursor,updatedAt:now});
-  if(!page.isDone)await ctx.scheduler.runAfter(0,internal.chatAttachments.purgeExpiredActionAudits,{});
-  return {migrated,deleted,continued};
+  const continued=due.length===100;
+  if(continued)await ctx.scheduler.runAfter(0,internal.chatAttachments.purgeExpiredActionAudits,{});
+  return {migrated:0,deleted,continued};
 }});

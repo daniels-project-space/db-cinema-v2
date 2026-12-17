@@ -5,3 +5,8 @@ export function isCheckoutPhone(value: unknown): value is string {
   const digits = phone.replace(/\D/g, "");
   return digits.length >= 7 && digits.length <= 15;
 }
+
+export function firstDialablePhone(...values: unknown[]): string | null {
+  const phone = values.find(isCheckoutPhone);
+  return phone?.trim() ?? null;
+}

@@ -4,16 +4,20 @@ const path = require("node:path");
 const { load, db, put } = require("./lib/rentalTestHarness.cjs");
 
 const {
-  TRAFALGAR_PICKUP_ADDRESS,
   TRAFALGAR_PICKUP_AREA,
-  LEO_SUPPORT_PHONE,
   gafferPickupDisclosureInstruction,
   redactPickupDisclosureText,
 } = load("shared/pickupLocation.ts");
+const { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS, LEO_SUPPORT_PHONE } = load("convex/lib/pickupLocation.ts");
 
 async function main() {
   const clientBundle = await require("esbuild").build({ stdin: { contents: 'import * as terms from "./shared/rentalDeliveryQuote"; console.log(terms)', resolveDir: path.resolve(__dirname, ".."), loader: "ts" }, bundle: true, platform: "browser", write: false });
   assert.doesNotMatch(clientBundle.outputFiles[0].text, /The Grand Building|Waterstones|WC2N\s*5EJ/i, "The complete browser-importable delivery terms module contains no protected pickup landmark, even without tree-shaking");
+  const pickupSafetyBundle = await require("esbuild").build({ entryPoints: [path.resolve(__dirname, "../shared/pickupLocation.ts")], bundle: true, platform: "browser", treeShaking: false, write: false });
+  assert.doesNotMatch(pickupSafetyBundle.outputFiles[0].text, /The Grand Building|Waterstones|WC2N\s*5EJ|\+44\s*7933\s*019849/i, "Browser-safe redaction helpers never embed private pickup details");
+  for (const browserEntry of ["../src/components/gaffer/GafferSession.tsx", "../src/components/gaffer/voiceDisclosure.ts", "../src/lib/gaffer.ts", "../src/components/admin/RentalFulfilmentDetails.tsx"]) {
+    assert.doesNotMatch(fs.readFileSync(path.resolve(__dirname, browserEntry), "utf8"), /convex\/lib\/pickupLocation/, `${browserEntry} cannot import server-only handover constants`);
+  }
   const beforeGates = gafferPickupDisclosureInstruction(TRAFALGAR_PICKUP_AREA, null);
   assert.match(beforeGates, /general area before a booking is paid, verified and confirmed/i);
   assert.match(beforeGates, /in Trafalgar Square/i);
@@ -79,7 +83,7 @@ async function main() {
   await db.patch(settingsRow._id, {businessPhone: "+44 20 7000 0000"});
   assert.equal((await settings.get.handler({db}, {})).businessPhone, "+44 20 7000 0000", "A different public business number remains available");
   const footerSource = fs.readFileSync(path.join(__dirname, "../src/components/Footer.tsx"), "utf8");
-  assert.match(footerSource, /c\.query\(api\.settings\.get/,'The public footer reads the filtered public settings boundary');
+  assert.match(footerSource, /publicContentQuery\(api\.settings\.get,\s*\{\}\)/,'The public footer reads the filtered public settings boundary');
   assert.doesNotMatch(footerSource, /LEO_SUPPORT_PHONE|7933\s*019849/,'The footer does not embed the gated contact separately');
 
   const contactPage = fs.readFileSync(path.join(__dirname, "../src/app/contact/page.tsx"), "utf8");
@@ -149,6 +153,9 @@ async function main() {
     const accountMessage = (await bookingMessages()).page.find(message => message._id === bookedMessage._id);
     const widgetMessage = (await storefrontChat.myThread.handler(context, { token: "pickup-privacy", bookingId: booking._id })).find(message => message._id === bookedMessage._id);
     for (const message of [accountMessage, widgetMessage]) assert.doesNotMatch(message.text, /Grand Building|Waterstones|WC2N\s*5EJ|7933/i, `handover details stay hidden when ${label}`);
+    const assistant = await storefrontChat._gafferContext.handler(context, { accountId: account._id, focusBookingId: booking._id });
+    assert.equal(assistant.location, null, `Gaffer cannot read the exact meeting point when ${label}`);
+    assert.doesNotMatch(JSON.stringify(assistant.messages), /Grand Building|Waterstones|WC2N\s*5EJ|7933/i, `Gaffer history stays redacted when ${label}`);
   }
 
   const providerFields = { status: "confirmed", fulfilment: "pickup", paidConfirmedAt: originalPaidAt, idVerifyStatus: "verified", idVerifiedAt: originalVerifiedAt, diditProviderPendingRevision: undefined, verificationChecks: { identity: "approved", selfie: "approved", address: "approved" } };
@@ -209,6 +216,80 @@ async function main() {
   await db.patch(booking._id, { paidConfirmedAt: undefined });
   assert.equal((await gafferContext()).location, null, "Changing fulfilment never bypasses the payment gate");
   assert.doesNotMatch(JSON.stringify((await gafferContext()).messages), noDepot);
+
+  // The renter can have one item in their custody and still need verification
+  // for another collection. Returns stay available through the handover panel.
+  const day = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+  const partial = put("bookings", {
+    ...providerFields, accountId: account._id, guestEmail: account.email,
+    verificationProvider: "didit", idVerificationSource: "didit",
+    status: "confirmed", pickupTime: "10:00", returnTime: "18:00",
+    lineItems: [
+      { lineInstanceId: "first", listingId: "camera", title: "Camera", qty: 1, start: day, end: day + 3 * 86_400_000 },
+      { lineInstanceId: "later", listingId: "lens", title: "Lens", qty: 1, start: day + 2 * 86_400_000, end: day + 3 * 86_400_000 },
+    ],
+  });
+  const partialScope = { accountId: account._id, bookingId: partial._id };
+  const partialContext = () => storefrontChat._gafferContext.handler(context, { accountId: account._id, focusBookingId: partial._id });
+  const oldPickup = put("messages", {
+    ...partialScope, sender: "bot", text: historicalMessage, at: Date.now() - 15_000,
+    meta: { pickupMapUrl: "https://maps.app.goo.gl/private" },
+  });
+  put("chat_threads", { ...partialScope, lastMessage: historicalMessage, lastSender: "bot", updatedAt: Date.now() - 15_000 });
+  put("messages", { ...partialScope, sender: "system", text: historicalMessage, at: Date.now() - 14_000,
+    meta: { kind: "rental_chat_reminder", reminderKind: "pickup", pickupMapUrl: "https://maps.app.goo.gl/private", supportPhone: LEO_SUPPORT_PHONE } });
+  const returnReminder = put("messages", { ...partialScope, sender: "system", text: "Return: 18:00 London time. Items: 1× Camera.", at: Date.now() - 13_000,
+    meta: { kind: "rental_chat_reminder", reminderKind: "return" } });
+  put("messages", { ...partialScope, sender: "renter", text: "Can I collect the lens at the same place?", at: Date.now() - 10_000 });
+  const priorContext = await partialContext();
+  assert.equal(priorContext.location, TRAFALGAR_PICKUP_ADDRESS);
+  const partialThread = put("email_threads", { ...partialScope, email: account.email, verifiedRenterEmail: account.email, replyKey: "a".repeat(24), subject: "Pickup", status: "open" });
+  put("email_messages", { threadId: partialThread._id, direction: "out", text: historicalMessage, at: Date.now() - 12_000, state: "sent" });
+  const partialInbound = put("email_messages", { threadId: partialThread._id, bookingId: partial._id, providerId: "later-pickup-fixture", sender: account.email, text: "Where do I collect the lens?", direction: "in", state: "received", replyCapabilityVerified: true, at: Date.now() - 5_000 });
+  const partialEmail = await emailInbox.claimInbound.handler(context, { secret, inboundId: partialInbound._id, humanRequested: false });
+  assert.equal(partialEmail.state, "claimed");
+  const preparedPickup = await emailInbox.claimAutomaticReply.handler(context, { threadId: partialThread._id, inboundId: partialInbound._id, text: historicalMessage, humanRequested: false });
+  const partialDispatch = { threadId: partialThread._id, inboundId: partialInbound._id, outboundId: preparedPickup.outboundId, text: preparedPickup.text };
+  assert.equal(await emailInbox.automaticReplyDispatchSafe.handler(context, partialDispatch), true);
+
+  await db.patch(partial._id, { status: "active", pickedUpAt: Date.now() - 1_000 });
+  put("rental_handover_receipts", { bookingId: partial._id, items: [{ lineInstanceId: "first", quantity: 1 }] });
+  const partialLatest = await partialContext();
+  assert.equal(partialLatest.booking.handoverReady, true, "Existing custody keeps approved return access");
+  assert.equal(partialLatest.booking.laterPickupBlocked, true, "The remaining pickup is not cleared");
+  assert.equal(partialLatest.location, null);
+  assert.doesNotMatch(JSON.stringify(partialLatest.messages), noDepot);
+  const partialDirectory = (await rentalChat.mine.handler(context, { token: "pickup-privacy" })).find(rental => rental._id === partial._id);
+  assert.doesNotMatch(partialDirectory.lastMessage, noDepot, "The rental directory preview hides the earlier pickup address");
+  assert.equal(partialDirectory.handoverDetails.pickupAddress, null);
+  assert.equal(partialDirectory.handoverDetails.returnAddress, TRAFALGAR_PICKUP_ADDRESS);
+  const partialPlanner = await storefrontChat._gafferRentalPlannerContext.handler(context, partialScope);
+  assert(partialPlanner, "Gaffer can still plan against this customer's selected rental");
+  assert.doesNotMatch(JSON.stringify(partialPlanner.messages), noDepot);
+  assert.equal(await emailInbox.automaticReplyDispatchSafe.handler(context, partialDispatch), false, "A reserved answer cannot send after the later pickup is gated");
+  const newInbound = put("email_messages", { threadId: partialThread._id, bookingId: partial._id, providerId: "later-pickup-new-question", sender: account.email, text: "Does the lens also need verification?", direction: "in", state: "received", replyCapabilityVerified: true, at: Date.now() });
+  const latestEmail = await emailInbox.claimInbound.handler(context, { secret, inboundId: newInbound._id, humanRequested: false });
+  assert.equal(latestEmail.state, "claimed");
+  assert.equal(latestEmail.rentalContext.booking.handoverDetails.pickupAddress, null);
+  assert.equal(latestEmail.rentalContext.booking.handoverDetails.returnAddress, TRAFALGAR_PICKUP_ADDRESS);
+  assert.doesNotMatch(JSON.stringify(latestEmail.history), noDepot);
+  assert.equal(await storefrontChat._postBot.handler(context, { ...partialScope, text: historicalMessage, replyEvidence: priorContext.replyEvidence }), true);
+  const [staleWrite] = await db.query("messages").withIndex("by_booking_account_at", q => q.eq("bookingId", partial._id).eq("accountId", account._id)).order("desc").take(1);
+  assert.match(staleWrite.text, /details changed while I was checking/);
+  await storefrontChat._postBot.handler(context, { ...partialScope, text: historicalMessage, meta: { pickupMapUrl: "https://maps.app.goo.gl/private" } });
+  const partialAccountMessages = await rentalChat.messages.handler(context, { token: "pickup-privacy", bookingId: partial._id, paginationOpts });
+  const oldPickupProjection = partialAccountMessages.page.find(message => message._id === oldPickup._id);
+  assert.doesNotMatch(oldPickupProjection.text, noDepot);
+  assert.equal(oldPickupProjection.meta.pickupMapUrl, undefined);
+  assert.doesNotMatch(JSON.stringify(partialAccountMessages.page), noDepot);
+  assert.doesNotMatch(JSON.stringify(partialAccountMessages.page), /7933/i, "The old pickup reminder no longer carries its exact contact details");
+  assert.equal(partialAccountMessages.page.find(message => message._id === returnReminder._id).text, returnReminder.text, "Return timing and item instructions remain visible");
+  const partialWidgetMessages = await storefrontChat.myThread.handler(context, { token: "pickup-privacy", bookingId: partial._id });
+  assert.doesNotMatch(JSON.stringify(partialWidgetMessages), noDepot, "The storefront follows the same partial pickup restrictions");
+  put("rental_handover_receipts", { bookingId: partial._id, items: [{ lineInstanceId: "later", quantity: 1 }] });
+  const fullyCollected = await partialContext();
+  assert.equal(fullyCollected.booking.laterPickupBlocked, false, "Verified rentals with no further collection need retain ordinary return guidance");
+  assert.equal(fullyCollected.location, TRAFALGAR_PICKUP_ADDRESS);
   console.log("PASS pickup disclosure: public area stays visible; exact address, landmark and directions stay gated and historical Gaffer context is redacted.");
 }
 

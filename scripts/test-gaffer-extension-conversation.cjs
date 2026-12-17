@@ -69,6 +69,14 @@ for (const text of ["Extend until 2030-02-30", "Extend until 2030-02-03 at 6pm",
 }
 assert.equal(intent.requestedExtensionDateDays("Extend until 2030-02-03", [Date.UTC(2030, 1, 1), Date.UTC(2030, 1, 2)]), null, "different item return dates require clarification");
 assert.equal(intent.requestedExtensionDateDays("Extend until 2030-02-03", [Date.UTC(2030, 1, 1) + 3600000]), null, "noncanonical timestamps cannot be interpreted as calendar days");
+for (const [clock, london] of [["6pm", "18:00"], ["6:30 pm London time", "18:30"], ["18:30", "18:30"], ["noon", "12:00"]]) {
+  assert.deepEqual(intent.extensionReturnClock(`Extend until 2030-02-03 at ${clock}?`), { kind: "exact", time: london, dateText: "Extend until 2030-02-03" });
+}
+for (const clock of ["6", "6am", "23:00", "6pm or 7pm", "18:60", "6pm EST"]) {
+  assert.equal(intent.extensionReturnClock(`Extend until 2030-02-03 at ${clock}?`).kind, "clarify", `No guess for ${clock}`);
+}
+assert.equal(intent.extensionReturnClock("Could I extend the camera by 2 days?").kind, "none");
+assert.equal(intent.clarifyExtensionReturnClock("Extend until 2030-02-03 at 6pm or 7pm?", "Actually, 18:30 instead."), "Extend until 2030-02-03 at 18:30");
 assert.deepEqual(intent.parseRentalExtensionIntent("Can I keep the camera 3 more days?"), { requested: true, extraDays: 3 });
 assert.deepEqual(intent.parseRentalExtensionIntent("Can I hold the lens for two more nights?"), { requested: true, extraDays: 2 });
 assert.deepEqual(intent.parseRentalExtensionIntent("Can I keep my rental for one week?"), { requested: true, extraDays: 7 });
@@ -443,6 +451,9 @@ async function ask(text) {
   "the public extension request boundary rejects a reversed persisted item period before writing a request");
   assert.equal((tables.get("booking_change_requests") ?? []).some(request => request.bookingId === reversedWindowBooking._id), false,
     "invalid source dates never create an extension request");
+  // This deliberately corrupt active booking is only a negative-test fixture.
+  // Leave it out of later exposure scans so the next valid extension can be quoted.
+  reversedWindowBooking.status = "returned";
 
   const invalidQuantityBooking = put("bookings", {
     ...approval, accountId: account._id, guestEmail: account.email, status: "active",
@@ -476,10 +487,13 @@ async function ask(text) {
   "the public request boundary rejects invalid quantities before writing a request");
   assert.equal((tables.get("booking_change_requests") ?? []).some(request => request.bookingId === invalidQuantityBooking._id), false,
     "an invalid quantity never creates an extension request");
+  // Like the reversed-date fixture above, this malformed booking must not
+  // contaminate unrelated renter exposure calculations later in the test.
+  invalidQuantityBooking.status = "returned";
 
   const otherUnit = put("inventory_units", { name: "Other rental microphone", quantityOwned: 1 });
   const otherListing = put("listings", {
-    active: true, category: "audio", title: "Other rental microphone", slug: "other-rental-microphone",
+    active: true, category: "audio", title: "Other rental microphone", slug: "other-rental-microphone", depositAmount: 100,
     pricing: { daily: 75 }, components: [{ inventoryUnitId: otherUnit._id, qty: 1 }],
   });
   const otherBooking = put("bookings", {
@@ -497,6 +511,12 @@ async function ask(text) {
   const knownHyphenOffer=await ask('Can I extend the Sony FX-3 camera for two days?');assert.equal(knownHyphenOffer[0].meta?.extensionOffer?.quoteStatus,'available','The real handler recognises the booked hyphenated model');assert.deepEqual(knownHyphenOffer[0].meta.extensionOffer.availableIndexes,[0]);
   for(const text of ['Can I extend the Sony FX-30 camera for two days?','Can I extend the Sony FX-3 and FX-30 cameras for two days?']){const reply=await ask(text);assert.notEqual(reply[0].meta?.extensionOffer?.quoteStatus,'available',`Unknown models cannot resolve to booked ones: ${text}`);}
   const partialHyphenOffer=await ask('Can I extend one Sony FX-3 camera for two days?');assert.match(partialHyphenOffer[0].text,/partial quantity/i,'A hyphenated model must not bypass partial-quantity validation');
+  await db.patch(booking._id,{lineItems:[{...priorModelLines[0],title:'Sony A7S III camera'},priorModelLines[1]]});
+  context.booking.items=[{...priorModelItems[0],title:'Sony A7S III camera'},priorModelItems[1]];
+  const compactModelOffer=await ask('Can I extend A7SIII for two days?');
+  assert.deepEqual(compactModelOffer[0].meta?.extensionOffer?.availableIndexes,[0], 'The compact model identifies the same booked line as the spaced catalogue title');
+  const differentGeneration=await ask('Can I extend A7SII for two days?');
+  assert.notEqual(differentGeneration[0].meta?.extensionOffer?.quoteStatus,'available','A different camera generation does not match');
   await db.patch(booking._id,{lineItems:priorModelLines});context.booking.items=priorModelItems;
   const priorLensLines=booking.lineItems,priorLensItems=context.booking.items;
   await db.patch(booking._id,{lineItems:[priorLensLines[0],{...priorLensLines[1],title:'Sony 24-70mm lens'}]});context.booking.items=[priorLensItems[0],{...priorLensItems[1],title:'Sony 24-70mm lens'}];
@@ -531,6 +551,19 @@ async function ask(text) {
   assert.equal(tillDateOffer[0].meta.extensionOffer.extraDays,2);
   assert.equal(dateOffer.quoteStatus, "available", `an unambiguous ISO date is quoted against the selected booking: ${dateOffer.reason ?? "no reason"}`);
   assert.equal(scopedReplies[0].answerComplete, true, "a successful availability answer can receive a resolved summary");
+  const originalBookingStatus = booking.status;
+  const originalContextStage = context.booking.stage;
+  for (const status of ["pending_verification", "returned", "cancelled"]) {
+    await db.patch(booking._id, { status });
+    context.booking.stage = status;
+    const closedOrUnverifiedReply = await ask(originalRequest);
+    assert.notEqual(closedOrUnverifiedReply[0].meta?.extensionOffer?.quoteStatus, "available",
+      `Gaffer cannot offer an extension for a ${status} rental`);
+    assert.notEqual(closedOrUnverifiedReply[0].answerComplete, true,
+      `a ${status} rental is not described as an actionable extension answer`);
+  }
+  await db.patch(booking._id, { status: originalBookingStatus });
+  context.booking.stage = originalContextStage;
   previewFails = true;
   const failedPreview = await ask(originalRequest);
   assert.match(failedPreview[0].text, /couldn.t check live availability/i);
@@ -540,7 +573,50 @@ async function ask(text) {
   assert.equal(dateOffer.items[0].listingId, camera._id);
   assert.equal(dateOffer.items[0].proposedEnd, end + 2 * 86400000);
   const timeSpecified = await ask(originalRequest.replace("?", " at 6pm?"));
-  assert.notEqual(timeSpecified[0].meta?.extensionOffer?.quoteStatus, "available", "a new return time is never silently ignored");
+  assert.equal(timeSpecified[0].meta?.extensionOffer?.quoteStatus, "available", "an exact requested return clock reaches the real stock check");
+  assert.equal(timeSpecified[0].meta.extensionOffer.items[0].returnTime, "18:00");
+  assert.equal(timeSpecified[0].meta.extensionOffer.items[0].chargeDays, 3, "the additional hour crosses the original 24-hour price boundary");
+  assert.match(timeSpecified[0].text, /18:00 London/);
+  context.priorRenterText = originalRequest.replace("?", " at 6pm?");
+  context.priorGafferText = timeSpecified[0].text;
+  const replacementDate = new Date(end + 3 * 86400000).toISOString().slice(0, 10);
+  const revisedDate = await ask(`Actually, until ${replacementDate} instead?`);
+  assert.equal(revisedDate[0].meta?.extensionOffer?.quoteStatus, "available", "A corrected date opens a recomputed extension card");
+  assert.deepEqual(revisedDate[0].meta.extensionOffer.availableIndexes, [0], "A date correction retains the selected camera");
+  assert.equal(revisedDate[0].meta.extensionOffer.items[0].proposedEnd, end + 3 * 86400000);
+  assert.equal(revisedDate[0].meta.extensionOffer.items[0].returnTime, "18:00", "A date-only correction retains the prior exact clock");
+  if (process.env.DBC_REVISED_EXTENSION_FIXTURE) require("node:fs").writeFileSync(process.env.DBC_REVISED_EXTENSION_FIXTURE, JSON.stringify(revisedDate[0].meta.extensionOffer));
+  const revisedDateAndClock = await ask(`Until ${replacementDate} at 16:00 instead?`);
+  assert.equal(revisedDateAndClock[0].meta?.extensionOffer?.items[0].returnTime, "16:00", "The new exact clock takes precedence");
+  const ambiguousDateChange = await ask(`Until ${replacementDate} or ${new Date(end + 4 * 86400000).toISOString().slice(0, 10)}?`);
+  assert.notEqual(ambiguousDateChange[0].meta?.extensionOffer?.quoteStatus, "available", "A date choice must remain unresolved");
+  assert.equal((await ask(`I need until ${replacementDate} to verify my ID.`))[0].meta?.extensionOffer, undefined);
+  const earlierClock = await ask("Actually, 16:00 instead.");
+  assert.equal(earlierClock[0].meta?.extensionOffer?.items[0].returnTime, "16:00");
+  assert.equal(earlierClock[0].meta.extensionOffer.items[0].chargeDays, 2, "a corrected time is priced again");
+  const revisedTimedDuration = await ask("Actually, make it three days please");
+  assert.equal(revisedTimedDuration[0].meta?.extensionOffer?.extraDays, 3,
+    "a new duration replaces the original date without changing the item selection");
+  assert.equal(revisedTimedDuration[0].meta.extensionOffer.items[0].returnTime, "18:00",
+    "a duration revision preserves the renter's earlier exact clock");
+  context.priorRenterText = undefined;
+  context.priorGafferText = undefined;
+  const durationWithTime = await ask("Can I extend the camera by two days and return at 18:30?");
+  assert.equal(durationWithTime[0].meta?.extensionOffer?.items[0].returnTime, "18:30");
+  const unclearClock = await ask(originalRequest.replace("?", " at 6?"));
+  assert.match(unclearClock[0].text, /exact return time/i);
+  assert.equal(unclearClock[0].meta, undefined);
+  const alternativeClock = await ask(originalRequest.replace("?", " at 6pm or 7pm?"));
+  assert.match(alternativeClock[0].text, /exact return time/i);
+  assert.equal(alternativeClock[0].meta, undefined);
+  context.priorRenterText = originalRequest.replace("?", " at 6pm or 7pm?");
+  context.priorGafferText = alternativeClock[0].text;
+  const clarifiedClock = await ask("19:00, please.");
+  assert.equal(clarifiedClock[0].meta?.extensionOffer?.items[0].returnTime, "19:00",
+    "answering the clock clarification preserves the date and item selection");
+  assert.deepEqual(clarifiedClock[0].meta.extensionOffer.availableIndexes, [0]);
+  context.priorRenterText = undefined;
+  context.priorGafferText = undefined;
   const conflictingDuration = await ask(originalRequest.replace("?", " for three extra days?"));
   assert.notEqual(conflictingDuration[0].meta?.extensionOffer?.quoteStatus, "available", "a contradictory date and duration cannot produce a quote");
   scopedReplies = await ask("Can I extend the camera until Friday?");
@@ -637,6 +713,12 @@ async function ask(text) {
   assert.equal(offer.unavailableItems[0].alternatives[0].availability, "available");
   assert.equal(offer.unavailableItems[0].alternatives[0].informationalOnly, true);
   assert.equal(offer.unavailableItems[0].alternatives[0].total, 12, "alternative price uses the same active member benefit");
+  await db.patch(booking._id, { weekendCapUsedPence: 8500 });
+  const constrainedOffer = await extensions.gafferPreview.handler(dbContext, { accountId: account._id, bookingId: booking._id, extraDays: 2 });
+  const constrainedAlternative = constrainedOffer.unavailableItems[0].alternatives.find(item => item.listingId === alternate._id);
+  assert.equal(constrainedAlternative.total, 24, "The substitute price uses only the weekend allowance left after the existing quote");
+  await db.patch(booking._id, { weekendCapUsedPence: 0 });
+
   assert(!offer.unavailableItems[0].alternatives.some(item => item.listingId === incompatibleAlternate._id), "an available but wrong-mount alternative is never offered for this Sony camera kit");
   await db.patch(lens._id, { itemType: undefined, specs: undefined });
   const unknownLens = await extensions.gafferPreview.handler(dbContext, { accountId: account._id, bookingId: booking._id, extraDays: 2 });
@@ -790,7 +872,8 @@ async function ask(text) {
   context.priorGafferText = "Which item would you like to extend? Nothing has changed.";
   context.priorRenterText = `Can I extend the camera or the lens until ${requestedDate} at 6pm?`;
   replies = await ask("The camera, please");
-  assert.notEqual(replies[0].meta?.extensionOffer?.quoteStatus, "available", "a time change in the original question is never silently ignored");
+  assert.equal(replies[0].meta?.extensionOffer?.quoteStatus, "available");
+  assert.equal(replies[0].meta.extensionOffer.items[0].returnTime, "18:00", "item clarification keeps the exact clock specified in the earlier turn");
   context.priorRenterText = undefined;
   context.priorGafferText = undefined;
 
@@ -1035,6 +1118,13 @@ async function ask(text) {
     pricing: { daily: 8 }, components: [{ inventoryUnitId: conflictAlternativePool._id, qty: 1 }],
     reviewedImageUrls: ["https://cdn.example.invalid/bookable-conflict-alternative.jpg"],
   });
+  const minimumAlternativePool = put("inventory_units", { name: "Long minimum alternative lens pool", quantityOwned: 1 });
+  const minimumAlternative = put("listings", {
+    active: true, category: "lens", title: "Three-day minimum alternative lens", itemType: "lens", minimumRentalDays: 3, demandScore: 2000,
+    depositAmount: 100, specs: { mount: "E", coverage: "ff", tier: "premium", lensClass: "af", lensFocal: "24-70" },
+    pricing: { daily: 8 }, components: [{ inventoryUnitId: minimumAlternativePool._id, qty: 1 }],
+    reviewedImageUrls: ["https://cdn.example.invalid/minimum-alternative.jpg"],
+  });
   const conflictEnd = end + 10 * 86400000;
   const conflictStart = conflictEnd - 86400000;
   const conflictBooking = put("bookings", {
@@ -1057,9 +1147,50 @@ async function ask(text) {
   assert.match(conflictOffer.unavailableItems[0].reason, /conflicts with another selected item/i);
   const suggestedIds = conflictOffer.unavailableItems[0].alternatives.map(item => String(item.listingId));
   assert(suggestedIds.length > 0, "a combination-capacity conflict offers checked alternatives");
+  assert.equal(suggestedIds.includes(String(minimumAlternative._id)), false, "A substitute with a longer minimum is not quoted for a shorter extension");
   assert.equal(suggestedIds.includes(String(unbookableAlternative._id)), false, "an alternative that fails the combined live stock check is never suggested");
   assert(suggestedIds.includes(String(conflictAlternative._id)), "a compatible alternative that passes the combined live stock check is suggested");
   assert(conflictOffer.unavailableItems[0].alternatives.every(item => item.availability === "available" && item.informationalOnly === true), "alternatives remain informational and stock-checked");
+  const laterReturnOffer = await extensions.renterAlternatives.handler(dbContext, {
+    token: "gaffer-extension-renter", bookingId: conflictBooking._id, extraDays: 2, lineItemIndexes: [0,1], requestedReturnTime: "18:00",
+  });
+  const laterSubstitute = laterReturnOffer.unavailableItems.find(item => item.index === 1).alternatives.find(item => item.listingId === conflictAlternative._id);
+  assert.equal(laterSubstitute.days, 2, "substitute duration uses its own pickup");
+  const originalConflictLines = conflictBooking.lineItems;
+  const { _id: _candidateId, ...retainedListingDefaults } = conflictAlternative;
+  const retainedListing = put("listings", {
+    ...retainedListingDefaults, title: "Retained maintenance kit", itemType: "accessory", demandScore: 0,
+    components: [...conflictAlternative.components],
+  });
+
+  await db.patch(conflictBooking._id, { lineItems: [...originalConflictLines, {
+    listingId: retainedListing._id, title: retainedListing.title, qty: 1,
+    start: conflictEnd + 86400000, end: conflictEnd + 3 * 86400000, pickupTime: "10:00", returnTime: "19:00",
+  }] });
+  const retainedReservation = put("reservations", { bookingId: conflictBooking._id, listingId: retainedListing._id,
+    inventoryUnitId: conflictAlternativePool._id, qty: 1, start: conflictEnd + 86400000, end: conflictEnd + 3 * 86400000,
+    status: "confirmed", source: "site" });
+  const retainedStockCheck = await extensions.renterAlternatives.handler(dbContext, {
+    token: "gaffer-extension-renter", bookingId: conflictBooking._id, extraDays: 2, lineItemIndexes: [0,1], requestedReturnTime: "18:00",
+  });
+  assert.equal(retainedStockCheck.notSelectedItems.length, 1, "The retained rental is outside the extension selection");
+  assert(!retainedStockCheck.unavailableItems.find(item => item.index === 1).alternatives.some(item => item.listingId === conflictAlternative._id),
+    "An extension substitute cannot use stock already committed to another unchanged line of the same booking");
+  const retainedBeforeExtension = {
+    ...conflictBooking.lineItems[2], start: conflictStart, end: conflictEnd - 86400000,
+  };
+  await db.patch(conflictBooking._id, { lineItems: [...originalConflictLines, retainedBeforeExtension] });
+  await db.patch(retainedReservation._id, { start: retainedBeforeExtension.start, end: retainedBeforeExtension.end });
+  const retainedStockAvailable = await extensions.renterAlternatives.handler(dbContext, {
+    token: "gaffer-extension-renter", bookingId: conflictBooking._id, extraDays: 2, lineItemIndexes: [0,1], requestedReturnTime: "18:00",
+  });
+  assert(retainedStockAvailable.unavailableItems.find(item => item.index === 1).alternatives.some(item => item.listingId === conflictAlternative._id),
+    "A retained item using the same stock on earlier dates does not hide a later substitute");
+  await db.patch(conflictBooking._id, { lineItems: originalConflictLines });
+  await db.delete(retainedReservation._id);
+
+  assert.equal(laterSubstitute.dailyRate, 8, "a 32-hour substitute uses the two-day rate even when the incumbent extension spans 50 hours");
+
   assert.equal(conflictBooking.lineItems[0].end, conflictEnd, "an alternative preview leaves the available item's return date unchanged");
   assert.equal(conflictBooking.lineItems[1].end, conflictEnd, "an alternative preview leaves the conflicting item's original due date unchanged");
 
@@ -1142,6 +1273,6 @@ async function ask(text) {
   const paymentMessage = (tables.get("messages") ?? []).find(message => message.bookingId === zeroBooking._id && message.meta?.kind === "extension_payment");
   assert.equal(paymentMessage.meta.amount, 10, "the chat payment offer and Stripe amount match the quote");
 
-  console.log("Gaffer extensions: explicit and ambiguous duration intent, mixed live stock, original deadlines, canonical images, alternatives, active membership prices, stale Encore rejection, and quote/chat/Stripe payment parity.");
+  console.log("Gaffer extensions: active-rental status gates, explicit and ambiguous duration intent, mixed live stock, original deadlines, canonical images, alternatives, active membership prices, stale Encore rejection, and quote/chat/Stripe payment parity.");
 
 })().catch(error => { console.error(error); process.exitCode = 1; });

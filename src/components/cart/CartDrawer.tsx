@@ -2,6 +2,7 @@
 import { SmartImage } from "@/components/SmartImage";
 
 import Link from "next/link";
+import { useState } from "react";
 import { useCheckoutStatus, CheckoutPauseNotice, CancellationProtectionSummary } from "./CheckoutStatus";
 import { useCart } from "./CartProvider";
 import { IconX, IconArrowRight } from "@/components/icons";
@@ -9,20 +10,24 @@ import { formatGbp } from "@/lib/pricing";
 import { CheckoutMembership } from "../CheckoutMembership";
 import { useBasketPrice } from "./useBasketPrice";
 import { CartItemDates } from "./CartItemDates";
-import { CartThirdDayOffer } from "./CartThirdDayOffer";
+import { CartThirdDayOffer, type AppliedDuration } from "./CartThirdDayOffer";
 import { BasketRecoveryConsent } from "./BasketRecoveryConsent";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { useAsyncCartAction } from "./useAsyncCartAction";
 import { BasketVersionRecovery } from "./BasketVersionRecovery";
 import { GuestBasketTransfer } from "./GuestBasketTransfer";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
+import { useBoundCheckoutPayment } from "@/lib/useBoundCheckoutPayment";
 
 export function CartDrawer() {
-  const { items, removeAsync, clearAsync, isOpen, close, membership, setMembership } = useCart();
+  const [appliedDuration, setAppliedDuration] = useState<AppliedDuration | null>(null);
+  const { items, removeAsync, clearAsync, isOpen, close, membership, setMembership, promo, hydrated, checkoutScope } = useCart();
   const cartAction = useAsyncCartAction();
   const checkout = useCheckoutStatus();
-  const { quote, recommendations, error, loading, unavailableListingIndices } = useBasketPrice(isOpen && checkout.enabled);
-  const checkoutAvailable = checkout.enabled && error !== RENTAL_CHECKOUT_PAUSED_MESSAGE;
+  const { quote, recommendations, error, loading, retry: retryQuote, retryingPausedQuote, unavailableListingIndices } = useBasketPrice(isOpen && checkout.enabled);
+  const quotePaused = error === RENTAL_CHECKOUT_PAUSED_MESSAGE;
+  const checkoutAvailable = checkout.enabled && !quotePaused;
+  const paymentSession = useBoundCheckoutPayment(items, membership, promo, isOpen && hydrated ? checkoutScope : null);
   const unavailableListing = (item: typeof items[number], index: number) => item.marketingOnly === true || unavailableListingIndices.includes(index);
   const hasUnavailableListings = items.some(unavailableListing);
 
@@ -82,7 +87,7 @@ export function CartDrawer() {
               {items.map((it, i) => {
                 const unavailable = unavailableListing(it, i);
                 return <div
-                  key={`${it.listingId}|${it.start}|${i}`}
+                  key={it.key}
                   className="glass grid grid-cols-[64px_minmax(0,1fr)_28px] gap-x-3 rounded-xl p-3"
                   style={
                     isOpen
@@ -107,9 +112,9 @@ export function CartDrawer() {
                       {it.start} → {it.end} · {it.days}d
                     </div>
                     {unavailable ? (
-                      <p data-testid="basket-listing-unavailable" className="mt-1 text-xs font-medium text-amber-200">Unavailable to rent</p>
+                      <p data-testid="basket-listing-unavailable" className="mt-1 text-xs font-medium text-amber-200">Can’t be included in this booking</p>
                     ) : (
-                      <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} currentTotal={quote?.items[i]?.total ?? it.total} quoteEnabled={checkoutAvailable && !hasUnavailableListings}/></div>
+                      <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} applied={appliedDuration} onApplied={setAppliedDuration} currentTotal={quote?.items[i]?.total ?? it.total} currentQuoteReady={!!quote} quoteEnabled={checkoutAvailable && !hasUnavailableListings}/></div>
                     )}
                   </div>
                   <button
@@ -123,7 +128,7 @@ export function CartDrawer() {
                   {!hasUnavailableListings && <div className="col-span-3"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /></div>}
                 </div>;
               })}
-              {isOpen && (
+              {isOpen && !hasUnavailableListings && (
                 <CheckoutMembership
                   loading={loading}
                   suggestions={recommendations}
@@ -140,26 +145,32 @@ export function CartDrawer() {
 
         {items.length > 0 && (
           <div className="shrink-0 border-t border-white/5 px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-            {!!quote?.membershipSignupOfferSaving && <p data-testid="joining-credit-applied" className="mt-1 text-xs text-emerald-300">One-time joining credit · −{formatGbp(quote.membershipSignupOfferSaving)}</p>}
-            {!!quote?.membershipCreditApplied && <p className="mt-1 text-xs text-emerald-300">Subscription credit applied · −{formatGbp(quote.membershipCreditApplied)}</p>}
-            {!!quote && quote.totalReduction - quote.membershipSignupOfferSaving > 0 && (
+            {!hasUnavailableListings && !!quote && <p className="flex justify-between gap-3 text-xs text-white/60">
+              <span>Rental subtotal</span>
+              <span className="shrink-0 font-mono">{formatGbp(quote.subtotal)}</span>
+            </p>}
+            {!hasUnavailableListings && !!quote?.membershipSignupOfferSaving && <p data-testid="joining-credit-applied" className="mt-1 text-xs text-emerald-300">One-time joining credit · −{formatGbp(quote.membershipSignupOfferSaving)}</p>}
+            {!hasUnavailableListings && !!quote?.membershipCreditApplied && <p className="mt-1 text-xs text-emerald-300">Subscription credit applied · −{formatGbp(quote.membershipCreditApplied)}</p>}
+            {!hasUnavailableListings && !!quote && quote.totalReduction - quote.membershipSignupOfferSaving > 0 && (
               <p className="mt-1 text-xs text-accent-300">
                 {quote.reductionLabel ?? "Rental discount"} · −
                 {formatGbp(quote.totalReduction - quote.membershipSignupOfferSaving)}
               </p>
             )}
-            {!!quote?.sameDayFee && <p className="mt-1 text-xs text-white/45">Same-day booking fee · 10% of today’s discounted gear · {formatGbp(quote.sameDayFee)}</p>}
-            {!!membership && <div className="mt-2 flex justify-between gap-3 text-[11px] text-white/40"><span>{membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"}</span><span className="font-mono">{quote ? formatGbp(quote.membershipFee) : "…"}</span></div>}
-            <p className="mt-1 text-[11px] leading-snug text-white/35">
-              Delivery and saved-card permission are calculated at checkout.
-            </p>
-            <CancellationProtectionSummary enabled={checkout.cancellationProtection} version={checkout.cancellationPolicyVersion} testId="basket-drawer-free-cancellation" />
-            <div className="flex justify-between text-sm text-white/60">
+            {!hasUnavailableListings && !!quote?.sameDayFee && <p className="mt-1 flex justify-between gap-3 text-xs text-white/60">
+              <span>Same-day booking fee (10%)</span>
+              <span className="shrink-0 font-mono">{formatGbp(quote.sameDayFee)}</span>
+            </p>}
+            {!hasUnavailableListings && !!quote && quote.creditApplied > quote.membershipCreditApplied && <p className="mt-1 flex justify-between gap-3 text-xs text-emerald-300">
+              <span>Account credit</span>
+              <span className="shrink-0 font-mono">{formatGbp(quote.membershipCreditApplied - quote.creditApplied)}</span>
+            </p>}
+            {!hasUnavailableListings && !!membership && <div className="mt-2 flex justify-between gap-3 text-[11px] text-white/40"><span>{membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"}</span><span className="font-mono">{quote ? formatGbp(quote.membershipFee) : "…"}</span></div>}
+            {!hasUnavailableListings && <CancellationProtectionSummary enabled={checkout.cancellationProtection} version={checkout.cancellationPolicyVersion} testId="basket-drawer-free-cancellation" />}
+            {hasUnavailableListings ? <p className="text-xs leading-5 text-amber-100/85">Replace or remove unavailable gear to see your total.</p> : <div className="flex justify-between text-sm text-white/60">
               <span>Estimated basket total</span>
               <span className="font-mono text-white/90">
-                {hasUnavailableListings
-                  ? "—"
-                  : quote
+                {quote
                     ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100)
                     : checkout.loading
                       ? "Checking…"
@@ -167,19 +178,20 @@ export function CartDrawer() {
                         ? loading ? "Calculating…" : error ? "Price unavailable" : "Calculating…"
                         : "Checkout paused"}
               </span>
-            </div>
+            </div>}
             {checkoutAvailable && error && !hasUnavailableListings && (
-              <p role="alert" className="mt-1 text-xs text-red-300">
-                {error}
-              </p>
+              <div className="mt-1 text-xs text-red-300">
+                <p role="alert">{error}</p>
+                {retryQuote && <button type="button" onClick={retryQuote} className="min-h-11 font-medium text-accent-300 underline underline-offset-4">Retry basket price</button>}
+              </div>
             )}
-            {!checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading}/>}
+            {!paymentSession && !checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading || retryingPausedQuote} retry={checkout.retry ?? (quotePaused ? retryQuote : undefined)} quotePaused={quotePaused} />}
             <Link
-              href="/cart"
+              href={paymentSession ? `/checkout/success?session_id=${encodeURIComponent(paymentSession)}` : "/cart"}
               onClick={close}
               className="btn-primary mt-4 w-full py-3"
             >
-              {hasUnavailableListings ? "See available alternatives" : "Review kit"}
+              {paymentSession ? "Check existing payment" : hasUnavailableListings ? "See available alternatives" : "Review kit"}
               <IconArrowRight className="h-4 w-4" />
             </Link>
             <div className="mt-3 flex justify-center">

@@ -1,14 +1,17 @@
 "use node";
 
-import { verificationChecks, verificationCanStart, verificationSessionCanOpen, diditCreationSnapshot, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, verificationExpired, verificationWindowClosed, verificationDeadlineAt, validDiditEventTimestamp, hasValidVerificationLateOverride } from "../shared/verificationProgress";
-import { DIDIT_GENERIC_RESUBMISSION_NOTE, DIDIT_DOCUMENT_EXPIRED, DIDIT_RETRY_UNAVAILABLE, diditAddressMismatchNotes, diditFailureReason, hasDiditAddressMismatch } from "../shared/diditFailureReason";
+import { verificationChecks, verificationCanStart, verificationSessionCanOpen, diditCreationSnapshot, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, verificationExpired, verificationWindowClosed, verificationDeadlineAt, diditApprovalWithinVerificationWindow, validDiditEventTimestamp, validDiditDecisionTimestamp, hasValidVerificationLateOverride, verificationNoticeBlocked } from "../shared/verificationProgress";
+import { DIDIT_GENERIC_RESUBMISSION_NOTE, DIDIT_DOCUMENT_EXPIRED, DIDIT_RETRY_UNAVAILABLE, diditAddressMismatchNotes, diditFailureReason, diditSessionRestartNote, hasDiditAddressMismatch } from "../shared/diditFailureReason";
 import { hasValidPaidCheckoutTimestamp } from "../shared/renterRentalActionGate";
+import { diditRenterRetryPending, DIDIT_RETRY_STATUS_PENDING } from "../shared/diditRenterRetryPending";
 import { PROPOSED_DATE_REVERIFICATION_READY } from "../shared/verificationPickupValidity";
 import { HISTORICAL_WEBHOOK_ROUTING_READY, LATER_HANDOVER_REVERIFICATION_READY, ROTATED_SOURCE_AUTH_READY } from "../shared/laterHandoverRollout";
 import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
-import { diditFailureState } from "./lib/diditReconciliationFence";
+import { diditBookingFailureSnapshot, diditFailureState } from "./lib/diditReconciliationFence";
 import { matchesDiditProviderBinding, type DiditProviderBinding } from "./lib/diditProviderBinding";
+import { noHandoverCandidateKey, type NoHandoverCandidate } from "./noHandoverClosure";
 import { DIDIT_WEBHOOK_MAX_BYTES } from "./lib/diditWebhookBody";
+import { readDiditConfiguration } from "./lib/diditRollout";
 import { chunkDiditInboxPayload, diditPayloadDigest, sealDiditInboxPayload } from "./lib/diditInboxCrypto";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import Stripe from "stripe";
@@ -79,9 +82,19 @@ class DiditDecisionNotFound extends DiditDecisionUnavailable {
   }
 }
 class VerificationReusePending extends Error {}
+class VerificationNoHandover extends Error {
+  constructor() { super("This rental is closing without handover. Verification is unavailable for this rental."); }
+}
 
 function diditProviderReadFence(booking: any) {
   return {email:booking.guestEmail,stateSnapshot:diditFailureState(booking),ownerAccountId:booking.readOwnerAccountId ?? null};
+}
+
+function assertRenterVerificationCanOpen(booking: any) {
+  if (diditRenterRetryPending(booking))
+    throw new ConvexError({ code: "DIDIT_RETRY_RESULT_PENDING", message: DIDIT_RETRY_STATUS_PENDING });
+  if (booking.diditProviderPendingRevision != null)
+    throw new ConvexError({ code: "DIDIT_RENTER_STATUS_PENDING", message: "We’re checking an updated Didit result. Check verification status before continuing." });
 }
 
 function verificationReuseArchiveFallbackAllowed(error: unknown): boolean {
@@ -273,8 +286,11 @@ function resubmissionDetails(decision: any, eventInfo?: any) {
 function renterActionableResubmissionNodes(report: any, expiredDocumentsOnly = false) {
   const nodes: Array<{ node_id: string; feature: string }> = [];
   const seen = new Set<string>();
+  const visitedFields = new Set<string>();
   for (const [feature, field] of Object.entries(resubmissionFeatureFields)) {
-    if (feature === "PROOF_OF_ADDRESS" || !Array.isArray(report?.[field])) continue;
+    // Didit v3 uses PROOF_OF_ADDRESS in results; update-status accepts POA.
+    if (!Array.isArray(report?.[field]) || visitedFields.has(field)) continue;
+    visitedFields.add(field);
     for (const row of report[field]) {
       if (expiredDocumentsOnly && row?.status !== "Kyc Expired") continue;
       if (!resubmittableFeatureStatuses.has(row?.status)) continue;
@@ -287,6 +303,12 @@ function renterActionableResubmissionNodes(report: any, expiredDocumentsOnly = f
     }
   }
   return nodes;
+}
+
+function renterDeclineRetry(report: any) {
+  const reason = diditFailureReason(report);
+  const nodes = reason === DIDIT_RETRY_UNAVAILABLE ? null : renterActionableResubmissionNodes(report);
+  return { note: nodes?.length ? reason : DIDIT_RETRY_UNAVAILABLE, nodes, reviewRequired: reason === DIDIT_RETRY_UNAVAILABLE };
 }
 
 function validatedResubmissionNodes(preview: any, report: any, expectedEmail: string, requestedNodes: Array<{ node_id: string; feature: string }>) {
@@ -380,16 +402,54 @@ async function reconcileReviewAudit(ctx: any, bookingId: any, booking: any, repo
 }
 
 function config() {
-  const apiKey = process.env.DIDIT_API_KEY;
-  const workflowId = process.env.DIDIT_WORKFLOW_ID;
-  const webhookSecret = process.env.DIDIT_WEBHOOK_SECRET;
-  const previousWebhookSecret = process.env.DIDIT_WEBHOOK_SECRET_PREVIOUS;
-  const environment = process.env.DIDIT_ENVIRONMENT;
-  const applicationId = process.env.DIDIT_APPLICATION_ID;
-  if (!apiKey || !workflowId || !webhookSecret || !applicationId || !["sandbox", "live"].includes(environment ?? ""))
+  const cfg = readDiditConfiguration();
+  if (!cfg)
     throw new Error("Automatic verification is temporarily unavailable. Please contact us before paying.");
-  return { apiKey, workflowId, webhookSecret, previousWebhookSecret, environment, applicationId };
+  return cfg;
 }
+
+/** Prepare evidence only. A later atomic step must recheck the candidate before fencing. */
+export const inspectNoHandoverClosure = internalAction({
+  args: { token: v.string(), bookingId: v.id("bookings") },
+  handler: async (ctx, args): Promise<unknown> => {
+    const candidate: NoHandoverCandidate | null = await ctx.runQuery((internal as any).noHandoverClosure.candidate, args);
+    if (!candidate) return null;
+    const cfg = config();
+    const providerReadStartedAt = Date.now();
+    const decision = await retrieveSession(cfg.apiKey, candidate.provider.sessionId, String(args.bookingId), candidate.provider.email);
+    if (decision.workflow_id !== cfg.workflowId) throw Error("Verification workflow does not match this rental.");
+    if (!["Declined", "Expired", "Abandoned"].includes(decision.status)) return null;
+    const allocation = await ctx.runAction(internal.sharedStockBridge.send, { request: { operation: "inspectNoHandoverAllocation",
+      args: { bookingId: String(candidate.bookingId), bookingRevision: candidate.bookingRevision, items: candidate.items } } });
+    if (allocation.status !== "confirmed") return null;
+    const current: NoHandoverCandidate | null = await ctx.runQuery((internal as any).noHandoverClosure.candidate, args);
+    const key = noHandoverCandidateKey(candidate);
+    if (!current || noHandoverCandidateKey(current) !== key) return null;
+    const { provider, ...evidence } = current;
+    const candidateDigest = createHash("sha256").update(key).digest("hex");
+    return { ...evidence, candidateDigest, managerMirrorId: allocation.result.mirrorId,
+      providerSessionId: provider.sessionId, providerStatus: decision.status, providerReadStartedAt };
+  },
+});
+
+export const beginNoHandoverClosure = internalAction({
+  args: { token: v.string(), bookingId: v.id("bookings"), decisionId: v.string(), reason: v.string() },
+  handler: async (ctx, { token, bookingId, decisionId, reason }): Promise<{ closed: boolean; replayed?: boolean }> => {
+    if (process.env.RENTAL_NO_HANDOVER_CLOSURE_ENABLED !== "enabled") throw Error("No-handover closure is unavailable.");
+    const ops = (internal as any).noHandoverClosure;
+    // Authorization is checked during the stage and again before a resumed release.
+    const status = await ctx.runQuery(ops.authorizedDecision, { token, bookingId, decisionId, reason });
+    if (status !== "resume") {
+      const evidence = await ctx.runAction((internal as any).didit.inspectNoHandoverClosure, { token, bookingId });
+      if (!evidence) return { closed: false };
+      const { candidateDigest, bookingRevision, managerMirrorId, allocationFingerprint,
+        providerSessionId, providerStatus, providerReadStartedAt, observationRequestId } = evidence;
+      await ctx.runMutation(ops.begin, { token, bookingId, decisionId, reason, candidateDigest, bookingRevision, managerMirrorId,
+        allocationFingerprint, providerSessionId, providerStatus, providerReadStartedAt, observationRequestId });
+    }
+    return await ctx.runAction(ops.release, { bookingId, decisionId });
+  },
+});
 
 function adminConfig() {
   try {
@@ -552,7 +612,7 @@ export const reconcileShadowDecision = internalAction({
       if(!latest||latest.state!=="open"||latest.sessionId!==shadow.sessionId||(latest.providerEventRevision??0)!==(shadow.providerEventRevision??0))return;
     }catch{}
     if(attempt<5)await ctx.scheduler.runAfter(60000,(internal as any).didit.reconcileShadowDecision,{shadowId,attempt:attempt+1});
-    else await ctx.runMutation((internal as any).diditShadow.flagDecisionRecovery,{shadowId,sessionId:shadow.sessionId});
+    else await ctx.runMutation((internal as any).diditShadow.flagDecisionRecovery,{shadowId,sessionId:shadow.sessionId,eventRevision:shadow.providerEventRevision??0});
   },
 });
 
@@ -645,6 +705,8 @@ export const bookingSession = action({
     const savedReuseEligible = booking && !restartRequested && (booking.accountAccessRequired === false || booking.verificationReuseTargetAttested === true) && !booking.diditCreationUnknown &&
       verificationReuseEligibleStatus(booking) &&
       booking.idVerificationSource !== "manual" && !booking.diditManualDecisionAt && !booking.verificationFreshRequired;
+    if (booking?.noHandoverClosurePending)
+      throw new VerificationNoHandover();
     if (!booking || booking.verificationProvider !== "didit" || !verificationBookingOpen(booking.status) ||
         (!["required", "processing", "requires_input"].includes(booking.idVerifyStatus ?? "required") &&
           !(booking.idVerifyStatus === "verified" && verificationSessionCanOpen(booking)) &&
@@ -656,22 +718,32 @@ export const bookingSession = action({
       throw new Error("Complete the rental payment before opening verification.");
     if (!verificationCanStart(booking)) throw Error("This booking is not ready for verification. Refresh your rental or contact the team.");
     if (booking.verificationOwnerAllowed === false) throw new Error("Verification is unavailable for this account. Contact the team.");
+    assertRenterVerificationCanOpen(booking);
     const openingAccountId = booking.accountId, openingEmail = booking.guestEmail, openingStatus = booking.idVerifyStatus;
-    const currentAccess = (current: any, sessionId?: string, allowApprovedReuse = false) => !!current && current.verificationOwnerAllowed !== false &&
-      current.accountId === openingAccountId && current.guestEmail === openingEmail &&
-      (!sessionId || current.diditSessionId === sessionId) && (allowApprovedReuse ? verificationCanStart(current) :
-        (current.idVerifyStatus !== "verified" || openingStatus === "verified") && verificationSessionCanOpen(current));
+    const currentAccess = (current: any, sessionId?: string, allowApprovedReuse = false) => {
+      if (current?.noHandoverClosurePending)
+        throw new VerificationNoHandover();
+      if (current && current.accountId === openingAccountId && current.guestEmail === openingEmail)
+        assertRenterVerificationCanOpen(current);
+      return !!current && current.verificationOwnerAllowed !== false &&
+        current.accountId === openingAccountId && current.guestEmail === openingEmail &&
+        (!sessionId || current.diditSessionId === sessionId) && (allowApprovedReuse ? verificationCanStart(current) :
+          (current.idVerifyStatus !== "verified" || openingStatus === "verified") && verificationSessionCanOpen(current));
+    };
     const renterResult = async <T extends {url:string|null;waitingForBookingId?:string}>(result:T):Promise<T> => {
       if (authorizedByAccount && !await ctx.runQuery(internal.accounts._ownsRental, { token: a.accountToken!, bookingId: a.bookingId }))
         throw new Error("Verification changed. Sign in and refresh this rental before continuing.");
       const current: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId: a.bookingId });
+      if (current?.noHandoverClosurePending)
+        throw new VerificationNoHandover();
       if (!current || current.verificationOwnerAllowed === false || current.accountId !== openingAccountId || current.guestEmail !== openingEmail || !verificationBookingOpen(current.status) || current.cancellationPending || current.returnPending || !authorizedByAccount && current.stripeCheckoutSessionId && current.stripeCheckoutSessionId !== a.checkoutSessionId)
         throw new Error("Verification changed. Refresh this rental before continuing.");
+      assertRenterVerificationCanOpen(current);
       if (result.waitingForBookingId) {
         if (!authorizedByAccount || !await ctx.runQuery(internal.accounts._ownsRental, { token: a.accountToken!, bookingId: result.waitingForBookingId as any }))
           throw new VerificationReusePending("Your verification is being checked by the team. Please contact us in your rental conversation if you need help.");
         const source: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId: result.waitingForBookingId as any });
-        if (!source || source.verificationOwnerAllowed === false || source.verificationProvider !== "didit" || !verificationBookingOpen(source.status) || source.cancellationPending || source.returnPending || source.idVerifyStatus === "rejected" && !source.diditCreationUnknown && !source.diditRecoveredUnusedSessionId)
+        if (!source || source.noHandoverClosurePending || source.verificationOwnerAllowed === false || source.verificationProvider !== "didit" || !verificationBookingOpen(source.status) || source.cancellationPending || source.returnPending || source.idVerifyStatus === "rejected" && !source.diditCreationUnknown && !source.diditRecoveredUnusedSessionId)
           throw new VerificationReusePending("Your verification changed. Please try again shortly.");
       }
       return result;
@@ -745,7 +817,7 @@ export const bookingSession = action({
           return await renterLink(booking.diditSessionId, existing.session_url);
         }
         throw new Error("The existing verification link is unavailable. Contact the team from your rental conversation.");
-      } else if (existing.status !== "Expired" && existing.status !== "Abandoned" && !(restartRequested && ["In Review","Declined"].includes(existing.status)) && !(booking.idVerifyStatus === "verified" && verificationSessionCanOpen(booking) && existing.status === "Approved")) {
+      } else if (existing.status !== "Expired" && existing.status !== "Abandoned" && !(booking.idVerifyStatus === "verified" && verificationSessionCanOpen(booking) && existing.status === "Approved")) {
         if (booking.idVerificationSource === "manual" && booking.idVerifyStatus === "requires_input")
           throw new Error("The replacement request is being prepared. Contact the team from your rental conversation.");
         const mapped = mapDecision(existing.status, existing);
@@ -881,7 +953,10 @@ export const bookingSession = action({
         try { await ctx.runMutation(internal.bookings.releaseDiditSessionClaim, { bookingId: a.bookingId, claimId: diditClaimId }); }
         catch { console.error("Verification session claim could not be released"); }
       }
-      if(error instanceof VerificationReusePending)throw error;
+      if(error instanceof VerificationReusePending || error instanceof VerificationNoHandover)throw error;
+      if (error instanceof ConvexError && typeof error.data === "object" && error.data !== null &&
+          "code" in error.data && (error.data.code === "DIDIT_RETRY_RESULT_PENDING" || error.data.code === "DIDIT_RENTER_STATUS_PENDING"))
+        throw error;
       try {
         await ctx.runMutation(internal.bookings.flagDiditOpeningFailure, {
           bookingId: a.bookingId, sessionId: openingFailureSessionId,
@@ -889,6 +964,8 @@ export const bookingSession = action({
       } catch {
         console.error("Verification opening failure alert could not be queued");
       }
+      if (error instanceof DiditDecisionNotFound)
+        throw new ConvexError({ code: "DIDIT_RENTER_CASE_UNAVAILABLE", message: "We couldn’t find the existing verification with Didit. Message the team in this rental’s chat so we can help you continue." });
       throw error;
     }
   },
@@ -916,12 +993,16 @@ export const retryRejected = action({
         } catch { authorized = false; }
       }
     }
-    if (!authorized) throw new Error("Sign in to retry this rental's verification.");
+    if (!authorized) throw new ConvexError({ code: "DIDIT_RETRY_SIGN_IN", message: "Sign in to retry this rental's verification." });
+    if (booking.noHandoverClosurePending)
+      throw new VerificationNoHandover();
     if (verificationWindowClosed(booking))
       throw new Error("Verification for this rental closed two hours after its scheduled start. This does not affect future rentals.");
     if (booking.verificationProvider !== "didit" || !booking.diditSessionId ||
         !["rejected", "requires_input"].includes(booking.idVerifyStatus ?? "") || !verificationCanStart(booking))
       throw new Error("This verification cannot be retried yet. Refresh the page or contact the team.");
+    if (booking.verificationOwnerAllowed === false) throw new Error("Verification is unavailable for this account. Contact the team.");
+    assertRenterVerificationCanOpen(booking);
     const sessionId = booking.diditSessionId, openingAccountId = booking.accountId, openingEmail = booking.guestEmail, requestId = randomUUID();
     await ctx.runMutation(internal.diditReviewClaims.claimRenterRetry, {bookingId:a.bookingId, sessionId, requestId,
       expectedEventId:booking.diditEventId ?? null, expectedEventAt:booking.diditEventAt ?? null,
@@ -933,11 +1014,12 @@ export const retryRejected = action({
       const automaticDecline = report.status === "Declined" && report.decision_trace?.decided_by === "automatic";
       const expiredDocument = report.status === "Kyc Expired" && booking.idVerifyStatus === "requires_input" && booking.verificationNote === DIDIT_DOCUMENT_EXPIRED;
       if (!automaticDecline && !expiredDocument)
-        throw new Error("This verification needs the team's review before another attempt.");
-      if (automaticDecline && diditFailureReason(report) === DIDIT_RETRY_UNAVAILABLE)
-        throw new Error("This verification needs the team's review before another attempt.");
-      const requestedNodes = renterActionableResubmissionNodes(report, expiredDocument);
-      if (!requestedNodes?.length) throw new Error("Didit has no renter-actionable steps to resubmit, or returned too many. Contact the team for help.");
+        throw new ConvexError({ code: "DIDIT_RETRY_TEAM_REVIEW", message: "This verification needs the team's review before another attempt." });
+      const declineRetry = automaticDecline ? renterDeclineRetry(report) : null;
+      if (declineRetry?.reviewRequired)
+        throw new ConvexError({ code: "DIDIT_RETRY_TEAM_REVIEW", message: "This verification needs the team's review before another attempt." });
+      const requestedNodes = declineRetry ? declineRetry.nodes : renterActionableResubmissionNodes(report, expiredDocument);
+      if (!requestedNodes?.length) throw new ConvexError({ code: "DIDIT_RETRY_TEAM_REVIEW", message: "Didit has no renter-actionable steps to resubmit, or returned too many. Contact the team for help." });
       const previewResponse = await fetch(`${sessionApi}${sessionId}/resubmission-preview/`, {
         method:"POST", headers:{"x-api-key":cfg.apiKey,"content-type":"application/json"},
         body:JSON.stringify({nodes_to_resubmit:requestedNodes,email_language:"en"}), signal:AbortSignal.timeout(20_000),
@@ -946,7 +1028,7 @@ export const retryRejected = action({
       const preview: any = await previewResponse.json();
       const requestNodes = validatedResubmissionNodes(preview, report, booking.guestEmail, requestedNodes);
       if (!requestNodes)
-        throw new Error("Didit did not confirm renter-actionable steps for another attempt. Contact the team for help.");
+        throw new ConvexError({ code: "DIDIT_RETRY_TEAM_REVIEW", message: "Didit did not confirm renter-actionable steps for another attempt. Contact the team for help." });
       if (verificationWindowClosed(booking))
         throw new Error("Verification for this rental closed two hours after its scheduled start. This does not affect future rentals.");
       const auditMarker = randomUUID().replace(/-/g, "");
@@ -966,18 +1048,21 @@ export const retryRejected = action({
         if (uncertain) {
           const observed = await retrieveExpectedStatus(ctx,cfg.apiKey,sessionId,a.bookingId,booking.guestEmail,cfg.workflowId,"Resubmitted");
           if (observed) report = observed;
-          else throw new Error(response?.status === 409
-            ? "The verification changed or could not be reopened. Refresh the page or contact the team."
-            : "The verification update may still be processing. Refresh its status before trying again.");
+          else throw new ConvexError({
+            code: "DIDIT_RETRY_RESULT_PENDING",
+            message: response?.status === 409
+              ? "The verification changed or could not be reopened. Refresh the page or contact the team."
+              : "The verification update may still be processing. Refresh its status before trying again.",
+          });
         } else {
           throw new Error("The verification changed or could not be reopened. Refresh the page or contact the team.");
         }
       }
       if (acknowledged) report = await retrieveRentalSession(ctx,cfg.apiKey,cfg.workflowId,sessionId,a.bookingId,booking.guestEmail);
       if (report.workflow_id !== cfg.workflowId || report.status !== "Resubmitted" || typeof report.session_url !== "string" || !hostedSessionUrl.test(report.session_url))
-        throw new Error("The retry is being prepared. Refresh this page in a moment.");
+        throw new ConvexError({ code: "DIDIT_RETRY_RESULT_PENDING", message: "The retry is being prepared. Refresh this page in a moment." });
       const mapped = mapDecision(report.status, report, report.status === "Resubmitted" ? { nodes_to_resubmit: requestNodes } : undefined);
-      if (!mapped) throw new Error("The retry is being prepared. Refresh this page in a moment.");
+      if (!mapped) throw new ConvexError({ code: "DIDIT_RETRY_RESULT_PENDING", message: "The retry is being prepared. Refresh this page in a moment." });
       const saved: boolean = await ctx.runMutation(internal.bookings.setDiditResult, {bookingId:a.bookingId,sessionId,
         eventId:`renter-retry-${requestId}`,eventAt:Date.now(),providerStatus:report.status,...mapped,reconciliation:true,
         requireApplied:true,
@@ -988,20 +1073,32 @@ export const retryRejected = action({
         readFence:diditProviderReadFence(booking),
         renterOwnerCheck:{accountId:openingAccountId ?? null,email:openingEmail}});
       if (!saved) throw new Error("This rental changed. Refresh its verification progress.");
-      if (!acknowledged) throw new Error("Didit shows this status, but the retry request itself is unconfirmed. Refresh its status before trying again.");
-      const reconciled = await ctx.runMutation(internal.diditReviewClaims.reconcileConfirmed, {bookingId:a.bookingId,sessionId,providerStatus:report.status,expectedMarker:auditMarker});
-      if (!reconciled) throw new Error("Didit confirmed the retry, but the rental could not be reconciled. Refresh its status.");
+      if (acknowledged) {
+        const reconciled = await ctx.runMutation(internal.diditReviewClaims.reconcileConfirmed, {bookingId:a.bookingId,sessionId,providerStatus:report.status,expectedMarker:auditMarker});
+        if (!reconciled) throw new ConvexError({ code: "DIDIT_RETRY_RESULT_PENDING", message: "Didit confirmed the retry, but the rental could not be reconciled. Refresh its status." });
+      } else {
+        const auditBooking: any = await ctx.runQuery(internal.bookings.verificationAccess, {bookingId:a.bookingId});
+        if (!auditBooking || auditBooking.diditSessionId !== sessionId || auditBooking.accountId !== openingAccountId ||
+            auditBooking.guestEmail !== openingEmail || auditBooking.diditReviewClaim?.auditMarker !== auditMarker ||
+            !await reconcileReviewAudit(ctx, a.bookingId, auditBooking, report, cfg.apiKey))
+          throw new ConvexError({ code: "DIDIT_RETRY_RESULT_PENDING", message: "Didit shows this status, but the retry request itself is unconfirmed. Refresh its status before trying again." });
+      }
       const current: any = await ctx.runQuery(internal.bookings.verificationAccess, {bookingId:a.bookingId});
+      if (current?.noHandoverClosurePending)
+        throw new VerificationNoHandover();
       if (!current || current.diditSessionId !== sessionId || current.diditEventId !== `renter-retry-${requestId}` || current.accountId !== openingAccountId || current.guestEmail !== openingEmail ||
           current.verificationOwnerAllowed === false || !verificationCanStart(current) || current.idVerifyStatus !== "requires_input" ||
           (authorizedByAccount && !await ctx.runQuery(internal.accounts._ownsRental, { token:a.accountToken!, bookingId:a.bookingId })) ||
           (!authorizedByAccount && current.stripeCheckoutSessionId !== a.checkoutSessionId))
         throw new Error("This rental changed. Refresh its verification progress.");
       const latest: any = await ctx.runQuery(internal.bookings.verificationAccess, {bookingId:a.bookingId});
+      if (latest?.noHandoverClosurePending)
+        throw new VerificationNoHandover();
       if (!latest || latest.diditSessionId !== sessionId || latest.diditEventId !== `renter-retry-${requestId}` || latest.accountId !== openingAccountId || latest.guestEmail !== openingEmail ||
           latest.verificationOwnerAllowed === false || !verificationCanStart(latest) || latest.idVerifyStatus !== "requires_input" ||
           (!authorizedByAccount && latest.stripeCheckoutSessionId !== a.checkoutSessionId))
         throw new Error("This rental changed. Refresh its verification progress.");
+      assertRenterVerificationCanOpen(latest);
       return {url:report.session_url};
     } finally { await ctx.runMutation(internal.diditReviewClaims.release,{bookingId:a.bookingId,sessionId,requestId}); }
   },
@@ -1029,6 +1126,12 @@ export const reuseVerification = internalAction({
     const mapped = mapDecision(report.status, report);
     if (!mapped) throw new Error("Unknown verification status.");
     if (mapped.status !== "verified") {
+      if (mapped.status === "processing" && !Object.values(mapped.checks ?? {}).some(check =>
+        ["requires_input", "review", "rejected"].includes(check))) {
+        // A nonterminal snapshot with no specific concern cannot replace a
+        // stored approval. Wait for a definitive read before reusing it.
+        throw new Error("The current provider response does not confirm the stored approval.");
+      }
       if (report.status === "Approved" && !Object.values(mapped.checks ?? {}).some(check =>
         ["requires_input", "review", "rejected"].includes(check)))
         throw new Error("The approved provider response does not confirm every required check.");
@@ -1090,8 +1193,12 @@ export const recoverUnknownCreation = internalAction({
   },
 });
 
-function assertDisplayedReviewSession(expectedSessionId: string | undefined, currentSessionId: string) {
-  if (expectedSessionId !== undefined && expectedSessionId !== currentSessionId) {
+const displayedReviewEventValidator = v.object({ id: v.union(v.string(), v.null()), at: v.union(v.number(), v.null()) });
+
+function assertDisplayedReviewSession(expectedSessionId: string | undefined, currentSessionId: string,
+  expectedEvent?: { id: string | null; at: number | null }, currentEvent?: { id: string | null; at: number | null }) {
+  if ((expectedSessionId !== undefined && expectedSessionId !== currentSessionId) ||
+      (expectedEvent && (expectedEvent.id !== currentEvent?.id || expectedEvent.at !== currentEvent?.at))) {
     throw new ConvexError({
       code: "DIDIT_REVIEW_CASE_CHANGED",
       message: "This Didit case changed. Refresh the rental and reopen the review.",
@@ -1105,10 +1212,11 @@ export const adminReview = action({
     decision: v.union(v.literal("approve"), v.literal("resubmit"), v.literal("decline")),
     note: v.string(), requestId: v.string(),
     expectedSessionId: v.optional(v.string()),
+    expectedReviewEvent: v.optional(displayedReviewEventValidator),
     resubmissionNodes: v.optional(v.array(v.object({ node_id: v.string(), feature: v.string() }))),
     resubmissionSessionId: v.optional(v.string()),
   },
-  handler: async (ctx, { token, bookingId, decision, note, requestId, expectedSessionId, resubmissionNodes, resubmissionSessionId }): Promise<{ status: string; providerStatus: string }> => {
+  handler: async (ctx, { token, bookingId, decision, note, requestId, expectedSessionId, expectedReviewEvent, resubmissionNodes, resubmissionSessionId }): Promise<{ status: string; providerStatus: string }> => {
     const scopedReview = process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled";
     if (scopedReview)
       await ctx.runMutation(internal.adminAccountSessionV2.authorizeDiditReview, { token });
@@ -1120,11 +1228,11 @@ export const adminReview = action({
     if (booking && verificationWindowClosed(booking))
       throw new Error("This rental's verification window has passed. Use the one-rental admin override before deciding in Didit.");
     if (!booking || booking.verificationProvider !== "didit" || !booking.diditSessionId ||
-        !verificationBookingOpen(booking.status) || booking.idVerifyStatus !== "manual_review" ||
+        !verificationBookingOpen(booking.status) || verificationNoticeBlocked(booking) || booking.idVerifyStatus !== "manual_review" ||
         booking.status === "pending_verification" && !hasValidPaidCheckoutTimestamp(booking))
       throw new Error("Only a rental waiting for Didit review can be decided here.");
     const sessionId = booking.diditSessionId;
-    assertDisplayedReviewSession(expectedSessionId, sessionId);
+    assertDisplayedReviewSession(expectedSessionId, sessionId, expectedReviewEvent, { id: booking.diditEventId ?? null, at: booking.diditEventAt ?? null });
     if (decision === "resubmit" && resubmissionNodes && resubmissionSessionId !== sessionId)
       throw new Error("The verification session changed. Refresh the case and select the steps again.");
     await ctx.runMutation(internal.diditReviewClaims.claim, { bookingId, sessionId, requestId, decision });
@@ -1215,7 +1323,7 @@ export const adminReview = action({
       const latest: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId });
       if (!latest || latest.diditSessionId !== sessionId || !verificationBookingOpen(latest.status) ||
           latest.verificationProvider !== "didit" || latest.accountId !== booking.accountId || latest.guestEmail !== booking.guestEmail ||
-          verificationWindowClosed(latest) ||
+          verificationWindowClosed(latest) && !(mapped.status === "verified" && diditApprovalWithinVerificationWindow(latest, mapped.decisionAt)) ||
           latest.status === "pending_verification" && !hasValidPaidCheckoutTimestamp(latest))
         throw new Error("The rental changed during review. Check its current rental and Didit status.");
       const needsResubmissionDetails = decision === "resubmit" && latest.idVerifyStatus === expectedStatus &&
@@ -1248,9 +1356,17 @@ export const adminReview = action({
             throw new Error("Didit changed, but the rental could not be synced. Refresh the case before retrying.");
         }
       }
-      if (!acknowledged) throw new Error("Didit shows this status, but the decision request itself is unconfirmed. The case remains locked for investigation.");
-      const reconciled = await ctx.runMutation(internal.diditReviewClaims.reconcileConfirmed, { bookingId, sessionId, providerStatus: targetStatus, expectedMarker: auditMarker });
-      if (!reconciled) throw new Error("Didit confirmed the decision, but the rental could not be reconciled. Refresh the case.");
+      if (acknowledged) {
+        const reconciled = await ctx.runMutation(internal.diditReviewClaims.reconcileConfirmed, { bookingId, sessionId, providerStatus: targetStatus, expectedMarker: auditMarker });
+        if (!reconciled) throw new Error("Didit confirmed the decision, but the rental could not be reconciled. Refresh the case.");
+      } else {
+        const current: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId });
+        if (!current || (current.accountId ?? null) !== (booking.accountId ?? null) || current.guestEmail !== booking.guestEmail ||
+            current?.diditReviewClaim?.auditMarker !== auditMarker ||
+            !await reconcileReviewAudit(ctx, bookingId, current, session, cfg.apiKey)) {
+          throw new Error("Didit shows this status, but the decision request itself is unconfirmed. The case remains locked for investigation.");
+        }
+      }
       return { status: expectedStatus, providerStatus: targetStatus };
     } finally {
       await ctx.runMutation(internal.diditReviewClaims.release, { bookingId, requestId, sessionId });
@@ -1259,20 +1375,27 @@ export const adminReview = action({
 });
 
 export const adminResubmissionOptions = action({
-  args: { token: v.string(), bookingId: v.id("bookings"), expectedSessionId: v.optional(v.string()) },
-  handler: async (ctx, { token, bookingId, expectedSessionId }): Promise<Array<{ node_id: string; feature: string; label: string }>> => {
+  args: { token: v.string(), bookingId: v.id("bookings"), expectedSessionId: v.optional(v.string()), expectedReviewEvent: v.optional(displayedReviewEventValidator) },
+  handler: async (ctx, { token, bookingId, expectedSessionId, expectedReviewEvent }): Promise<Array<{ node_id: string; feature: string; label: string }>> => {
     if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled")
       await ctx.runMutation(internal.adminAccountSessionV2.authorizeDiditReview, { token });
     else await ctx.runMutation(internal.adminAuth.assertAdminInternal, { token, fn: "didit.adminResubmissionOptions" });
     const booking: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId });
     if (!booking || booking.verificationProvider !== "didit" || !booking.diditSessionId ||
-        !verificationBookingOpen(booking.status) || booking.idVerifyStatus !== "manual_review" || verificationWindowClosed(booking))
+        !verificationBookingOpen(booking.status) || verificationNoticeBlocked(booking) || booking.idVerifyStatus !== "manual_review" || verificationWindowClosed(booking))
       throw new Error("This rental is no longer waiting for a Didit review. Refresh the case.");
-    assertDisplayedReviewSession(expectedSessionId, booking.diditSessionId);
+    const reviewEvent = { id: booking.diditEventId ?? null, at: booking.diditEventAt ?? null };
+    assertDisplayedReviewSession(expectedSessionId, booking.diditSessionId, expectedReviewEvent, reviewEvent);
     const cfg = adminConfig();
     const session = await retrieveAdminSession(ctx, cfg.apiKey, cfg.workflowId, booking.diditSessionId, bookingId, booking.guestEmail);
     if (session.workflow_id !== cfg.workflowId || session.status !== "In Review")
       throw new Error("Didit changed this case. Refresh before selecting steps.");
+    const current: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId });
+    const canStillSelectSteps = current?.verificationProvider === "didit" && current.idVerifyStatus === "manual_review" &&
+      verificationBookingOpen(current.status) && !verificationNoticeBlocked(current) && !verificationWindowClosed(current) &&
+      current.accountId === booking.accountId && current.guestEmail === booking.guestEmail;
+    assertDisplayedReviewSession(booking.diditSessionId, canStillSelectSteps ? current.diditSessionId : "",
+      reviewEvent, { id: current?.diditEventId ?? null, at: current?.diditEventAt ?? null });
     const nodes = renterActionableResubmissionNodes(session);
     if (!nodes || nodes.length > 20) throw new Error("Didit returned an invalid list of steps. Open the provider case.");
     return nodes.map(node => ({ ...node, label: resubmissionFeatureLabels[node.feature] }));
@@ -1280,8 +1403,8 @@ export const adminResubmissionOptions = action({
 });
 
 export const adminVerificationLink = action({
-  args: { token: v.string(), bookingId: v.id("bookings"), expectedSessionId: v.optional(v.string()) },
-  handler: async (ctx, { token, bookingId, expectedSessionId }): Promise<{
+  args: { token: v.string(), bookingId: v.id("bookings"), expectedSessionId: v.optional(v.string()), expectedReviewEvent: v.optional(displayedReviewEventValidator) },
+  handler: async (ctx, { token, bookingId, expectedSessionId, expectedReviewEvent }): Promise<{
     url: string;
     issues: Array<{ feature: string; risk: string; summary: string; detail: string }>;
   }> => {
@@ -1291,13 +1414,40 @@ export const adminVerificationLink = action({
 
     const booking: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId });
     if (!booking || booking.verificationProvider !== "didit" || !booking.diditSessionId ||
-        !verificationBookingOpen(booking.status) || booking.idVerifyStatus !== "manual_review")
+        !verificationBookingOpen(booking.status) || verificationNoticeBlocked(booking) || booking.idVerifyStatus !== "manual_review")
       throw new Error("Only an open Didit review can be opened here. Refresh the rental first.");
-    assertDisplayedReviewSession(expectedSessionId, booking.diditSessionId);
+    const reviewEvent = { id: booking.diditEventId ?? null, at: booking.diditEventAt ?? null };
+    assertDisplayedReviewSession(expectedSessionId, booking.diditSessionId, expectedReviewEvent, reviewEvent);
 
     const cfg = adminConfig();
+    const readStartedAt = Date.now();
     const session = await retrieveAdminSession(ctx,cfg.apiKey,cfg.workflowId,booking.diditSessionId,bookingId,booking.guestEmail);
     if (session.workflow_id !== cfg.workflowId) throw new Error("Verification workflow does not match this rental.");
+    const latest: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId });
+    const stillInReview = latest?.verificationProvider === "didit" && latest.idVerifyStatus === "manual_review" &&
+      verificationBookingOpen(latest.status) && !verificationNoticeBlocked(latest) && latest.accountId === booking.accountId && latest.guestEmail === booking.guestEmail;
+    assertDisplayedReviewSession(booking.diditSessionId, stillInReview ? latest.diditSessionId : "",
+      reviewEvent, { id: latest?.diditEventId ?? null, at: latest?.diditEventAt ?? null });
+    if (session.status !== "In Review") {
+      const decision = mapDecision(session.status, session);
+      if (!decision) throw new Error("Didit changed this case. Check its current status in Didit.");
+      const saved = await ctx.runMutation(internal.bookings.setDiditResult, {
+        bookingId, sessionId: booking.diditSessionId, eventId: `review-link-${booking.diditSessionId}-${readStartedAt}`,
+        eventAt: readStartedAt, providerStatus: session.status, reconciliation: true, requireApplied: true,
+        expectedEventId: reviewEvent.id, expectedEventAt: reviewEvent.at,
+        expectedManualDecisionAt: booking.diditManualDecisionAt ?? null,
+        expectedLateBlockedEventId: booking.verificationLateBlockedEventId ?? null,
+        expectedLateBlockedEventAt: booking.verificationLateBlockedEventAt ?? null,
+        readFence: diditProviderReadFence(booking),
+        ...decision,
+      });
+      throw new ConvexError({
+        code: "DIDIT_REVIEW_STATUS_CHANGED",
+        message: saved
+          ? "Didit has changed this case. The website status was updated. Check the rental for the latest result."
+          : "Didit has changed this case. Check the rental’s latest verification status before continuing.",
+      });
+    }
     if (typeof session.session_url !== "string" || !hostedSessionUrl.test(session.session_url))
       throw new Error("Didit did not return a valid verification link. Open the business console and search the case ID.");
 
@@ -1392,7 +1542,7 @@ export const reconcileLateVerificationOverride = internalAction({
 });
 
 async function refreshBoundProgress(ctx: any, bookingId: any, booking: any, adminRecovery = false, enforceOwner = false): Promise<{status:string}> {
-    if (!diditSessionRefreshAllowed(booking)) return {status: "closed"};
+    if (booking.noHandoverClosurePending || !diditSessionRefreshAllowed(booking)) return {status: "closed"};
     if (booking.verificationProvider !== "didit" || !booking.diditSessionId) return {status: "not_started"};
     const claimed = await ctx.runMutation(internal.bookings.claimDiditProgressRefresh, {bookingId, sessionId:booking.diditSessionId});
     if (!claimed) return {status: "throttled"};
@@ -1440,11 +1590,17 @@ async function refreshBoundProgress(ctx: any, bookingId: any, booking: any, admi
         (!mapped.personKey || booking.renterPersonKey === mapped.personKey)) {
       if (booking.diditReviewClaim?.outcomeUnknown && !await reconcileReviewAudit(ctx, bookingId, booking, report, cfg.apiKey)) return { status: "decision_uncertain" };
       if (report.status === "Approved" && booking.status === "pending_verification" && booking.idVerifyStatus === "verified") {
-        const queued = await ctx.runMutation(internal.bookings.retryPaidDiditConfirmation, { bookingId });
-        if (typeof claimed === "object") await ctx.runMutation(internal.bookings.markDiditSuccessfulRead, {bookingId,...claimed});
-        return {status: queued ? "confirmation_retry_queued" : "unchanged"};
+        const outcome = await ctx.runMutation(internal.bookings.retryPaidDiditConfirmation, {
+          bookingId,
+          ...diditBookingFailureSnapshot(booking, booking.readOwnerAccountId ?? null),
+        });
+        if (outcome === "stale") return {status: "stale"};
+        if (typeof claimed === "object" && !await ctx.runMutation(internal.bookings.markDiditSuccessfulRead, {bookingId,...claimed}))
+          return {status: "stale"};
+        return {status: outcome === "queued" ? "confirmation_retry_queued" : "unchanged"};
       }
-      if (typeof claimed === "object") await ctx.runMutation(internal.bookings.markDiditSuccessfulRead, {bookingId,...claimed});
+      if (typeof claimed === "object" && !await ctx.runMutation(internal.bookings.markDiditSuccessfulRead, {bookingId,...claimed}))
+        return {status: "stale"};
       return {status: "unchanged"};
     }
     const saved = await ctx.runMutation(internal.bookings.setDiditResult, {
@@ -1649,6 +1805,20 @@ function calendarDateTimestamp(value: unknown): number | undefined {
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value ? timestamp : undefined;
 }
 
+/** Parse Didit decision timestamps without mistaking epoch seconds for ms. */
+function diditDecisionTimestamp(value: unknown): number | undefined {
+  let timestamp: number;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    timestamp = value < 100_000_000_000 ? value * 1000 : value;
+  } else if (typeof value === "string" && value.trim()) {
+    const text = value.trim();
+    if (/^\d{10}(?:\.\d{1,3})?$/.test(text)) timestamp = Number(text) * 1000;
+    else if (/^\d{13}$/.test(text)) timestamp = Number(text);
+    else timestamp = Date.parse(text);
+  } else return undefined;
+  return Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= Date.now() ? timestamp : undefined;
+}
+
 function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any): {
   status: "processing" | "manual_review" | "verified" | "requires_input" | "rejected";
   manualApprovalOverride?: boolean;
@@ -1666,9 +1836,9 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   let status: "processing" | "manual_review" | "verified" | "requires_input" | "rejected";
   let poaPostcodes: string[] = [];
   if (rawStatus === "Approved") {
-    // A final Didit approval is authoritative when its required feature rows
-    // are present and any disagreement is only a stale per-check review state.
-    // Missing, skipped, or failed required checks remain held for reconciliation.
+    // Didit's final session decision is authoritative. Feature rows may be
+    // omitted or stale after a manual provider decision; discrepancies are
+    // retained below for audit without making the website repeat Didit's checks.
     status = "verified";
     if (Array.isArray(decision?.poa_verifications)) poaPostcodes = decision.poa_verifications.map((poa: any) =>
       String(poa?.poa_parsed_address?.postal_code ?? poa?.poa_formatted_address ?? poa?.poa_address ?? ""));
@@ -1680,11 +1850,10 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   else return null;
   const resubmission = rawStatus === "Resubmitted" ? resubmissionDetails(decision, eventResubmitInfo) : null;
   let note = rawStatus === "Kyc Expired" ? DIDIT_DOCUMENT_EXPIRED
-    : rawStatus === "Expired" ? "The verification link expired. Start a new check before handover."
-    : rawStatus === "Abandoned" ? "The verification was not completed. Start a new check before handover."
+    : rawStatus === "Expired" || rawStatus === "Abandoned" ? diditSessionRestartNote(rawStatus) ?? undefined
     : rawStatus === "In Review" ? diditReviewReason(decision)
     : status === "requires_input" ? resubmission?.note ?? DIDIT_GENERIC_RESUBMISSION_NOTE
-    : status === "rejected" ? diditFailureReason(decision) : undefined;
+    : status === "rejected" ? renterDeclineRetry(decision).note : undefined;
   const expiries = (Array.isArray(decision?.id_verifications) ? decision.id_verifications : [])
     .map((item: any) => calendarDateTimestamp(item?.expiration_date));
   const documentExpiresAt = expiries.length && expiries.every((expiry: number | undefined): expiry is number => expiry !== undefined) ? Math.min(...expiries) : undefined;
@@ -1692,7 +1861,7 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   const identities = (Array.isArray(decision?.id_verifications) ? decision.id_verifications : [])
     .filter((item: any) => {
       const birthDate = calendarDateTimestamp(item?.date_of_birth);
-      return item?.status === "Approved" && birthDate !== undefined && birthDate <= Date.now() && typeof item.full_name === "string" && item.full_name.trim();
+      return (rawStatus === "Approved" || item?.status === "Approved") && birthDate !== undefined && birthDate <= Date.now() && typeof item.full_name === "string" && item.full_name.trim();
     });
   const keys = identities.map((item: any) => JSON.stringify([item.full_name.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " "), item.date_of_birth]));
   // This key must remain stable for the lifetime of restricted-account
@@ -1702,11 +1871,6 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   const secret = process.env.RESTRICTED_IDENTITY_HMAC_SECRET || process.env.INVOICE_SECRET;
   const personKey = secret && keys.length && new Set(keys).size === 1 ? createHmac("sha256", secret).update(`dbc-person-v1:${keys[0]}`).digest("hex") : undefined;
   const reportedChecks = verificationChecks(decision);
-  const fieldsByFeature: Record<keyof ReturnType<typeof verificationChecks>, string[]> = {
-    identity: ["id_verifications"],
-    selfie: ["liveness_checks", "face_matches"],
-    address: ["poa_verifications"],
-  };
   const approvedChecks = { ...reportedChecks };
   const providerCheckDiscrepancies: { feature: "identity" | "selfie" | "address"; state: string }[] = [];
   if (rawStatus === "Approved" && !resubmission) {
@@ -1714,19 +1878,13 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
       const observedState = approvedChecks[feature];
       if (observedState !== "approved") providerCheckDiscrepancies.push({ feature, state: observedState });
     }
-    const requiredEvidencePresent = (Object.values(fieldsByFeature) as string[][]).every(fields =>
-      fields.every(field => Array.isArray(decision?.[field]) && decision[field].length > 0));
-    const onlyStaleReviewRows = requiredEvidencePresent && (Object.values(approvedChecks) as string[]).every(state =>
-      state === "approved" || state === "review");
-    if (onlyStaleReviewRows) {
-      // The provider's final approval resolves stale "In Review" feature rows,
-      // but never fills in an omitted, skipped, or failed required check.
-      for (const feature of ["identity", "selfie", "address"] as const)
-        if (approvedChecks[feature] === "review") approvedChecks[feature] = "approved";
-    } else {
-      status = "manual_review";
-      note = "Didit's final decision is missing an approved result for one or more required checks. The rental remains pending while the provider record is reconciled.";
-    }
+    // The final Didit session decision is authoritative. Feature rows can be
+    // omitted or stale after a manual provider decision; keep their original
+    // states in providerCheckDiscrepancies for audit, but do not downgrade a
+    // provider-approved rental or ask the website to repeat Didit's checks.
+    approvedChecks.identity = "approved";
+    approvedChecks.selfie = "approved";
+    approvedChecks.address = "approved";
   }
   const checks = resubmission ? undefined : approvedChecks;
   const resubmissionApprovedFeatures = resubmission?.features.length
@@ -1736,9 +1894,13 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   const requiredChecks = ["identity", "selfie", "address"] as const;
   const checksApproved = !!checks && requiredChecks.every(key => checks[key] === "approved");
   const manualApprovalOverride = rawStatus === "Approved" && checksApproved && decision?.decision_trace?.decided_by === "manual";
-  const decisionAt = typeof decision?.decision_trace?.decided_at === "string"
-    ? Date.parse(decision.decision_trace.decided_at)
-    : NaN;
+  // Didit manual status overrides expose the authoritative reviewer timestamp
+  // as status_override.overridden_at. Some session reads omit
+  // decision_trace.decided_at after a console decision, which previously left
+  // paid rentals pending even though Didit had approved every required check.
+  // Both sources are provider-attested; never replace them with our poll time.
+  const decisionAt = diditDecisionTimestamp(decision?.decision_trace?.decided_at) ??
+    diditDecisionTimestamp(decision?.status_override?.overridden_at);
   return {
     status,
     ...(manualApprovalOverride ? { manualApprovalOverride: true } : {}),
@@ -1749,7 +1911,7 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
     ...(resubmission?.detailsUnavailable ? { resubmissionDetailsUnavailable: true } : {}),
     ...(resubmission?.features.length ? { resubmissionFeatures: resubmission.features } : {}),
     ...(resubmissionApprovedFeatures.length ? { resubmissionApprovedFeatures } : {}),
-    ...(Number.isSafeInteger(decisionAt) && decisionAt > 0 && decisionAt <= Date.now() ? { decisionAt } : {}),
+    ...(decisionAt !== undefined ? { decisionAt } : {}),
     ...(personKey ? { personKey } : {}),
     ...(documentExpiresAt ? { documentExpiresAt } : {}),
   };
@@ -1852,6 +2014,15 @@ export const webhook = internalAction({
       let decision = event.decision;
       let retryReviewEnrichment = false;
       let providerReadFence: ReturnType<typeof diditProviderReadFence> | undefined;
+      // Didit's signed status.updated envelope timestamps the status transition.
+      // It can safely fill a missing decision_trace timestamp for an approval;
+      // data.updated is not a status transition and is deliberately excluded.
+      const webhookApprovedAt = event.webhook_type === "status.updated" && event.status === "Approved"
+        && validDiditDecisionTimestamp(event.created_at * 1000) ? event.created_at * 1000
+        : undefined;
+      const hasProviderDecisionTimestamp = (snapshot: any) =>
+        [snapshot?.decision_trace?.decided_at, snapshot?.status_override?.overridden_at]
+          .some(value => value !== undefined && value !== null && value !== "");
       const reconcileProviderSnapshot = async (booking: any, report: any, readStartedAt: number) => {
         const current = mapDecision(report.status, report);
         if (!current) throw Error("Unknown verification status.");
@@ -1866,6 +2037,9 @@ export const webhook = internalAction({
           expectedLateBlockedEventAt: booking.verificationLateBlockedEventAt ?? null,
           readFence: diditProviderReadFence(booking),
           ...current,
+          ...(webhookApprovedAt !== undefined && report.status === event.status && current.decisionAt === undefined && !hasProviderDecisionTimestamp(report)
+            ? { decisionAt: webhookApprovedAt }
+            : {}),
         });
         if (!saved) throw Error("Verification changed while the provider status was being checked.");
       };
@@ -1876,7 +2050,7 @@ export const webhook = internalAction({
         const readStartedAt = Date.now();
         const report = await retrieveRentalSession(ctx, cfg.apiKey, cfg.workflowId, event.session_id, bookingId, booking.guestEmail);
         if (report.workflow_id !== cfg.workflowId) throw Error("Verification workflow does not match this rental.");
-        if (report.status === "Approved" && !mapDecision(report.status, report)?.decisionAt)
+        if (report.status === "Approved" && !mapDecision(report.status, report)?.decisionAt && (webhookApprovedAt === undefined || hasProviderDecisionTimestamp(report)))
           await ctx.runMutation(internal.bookings.flagDiditProcessingFailure, { bookingId: bookingId as any, sessionId: event.session_id, reason: "missing_decision_time" });
         // data.updated can omit a decision and does not mean the session status
         // changed. Always reconcile the current, session-bound Didit decision.
@@ -1917,7 +2091,7 @@ export const webhook = internalAction({
         const report = await retrieveRentalSession(ctx,cfg.apiKey,cfg.workflowId,event.session_id,bookingId,booking.guestEmail);
         if (report.workflow_id !== cfg.workflowId) throw Error("Verification workflow does not match this rental.");
         providerReadFence=diditProviderReadFence(booking);
-        if (report.status === "Approved" && !mapDecision(report.status, report)?.decisionAt)
+        if (report.status === "Approved" && !mapDecision(report.status, report)?.decisionAt && (webhookApprovedAt === undefined || hasProviderDecisionTimestamp(report)))
           await ctx.runMutation(internal.bookings.flagDiditProcessingFailure, {bookingId:bookingId as any,sessionId:event.session_id,reason:"missing_decision_time"});
         if (report.status !== event.status || booking.diditEventId === event.event_id) {
           await reconcileProviderSnapshot(booking, report, readStartedAt);
@@ -1933,7 +2107,7 @@ export const webhook = internalAction({
           const report = await retrieveRentalSession(ctx,cfg.apiKey,cfg.workflowId,event.session_id,bookingId,booking.guestEmail);
           if (report.workflow_id !== cfg.workflowId) throw Error("Verification workflow does not match this rental.");
           providerReadFence = diditProviderReadFence(booking);
-          if (report.status === "Approved" && !mapDecision(report.status, report)?.decisionAt)
+          if (report.status === "Approved" && !mapDecision(report.status, report)?.decisionAt && (webhookApprovedAt === undefined || hasProviderDecisionTimestamp(report)))
             await ctx.runMutation(internal.bookings.flagDiditProcessingFailure, {bookingId:bookingId as any,sessionId:event.session_id,reason:"missing_decision_time"});
           if (report.status !== event.status || booking.diditEventId === event.event_id) {
             await reconcileProviderSnapshot(booking, report, readStartedAt);
@@ -1946,8 +2120,11 @@ export const webhook = internalAction({
           retryReviewEnrichment = error.providerStatus === undefined || error.providerStatus === 429 || error.providerStatus >= 500;
         }
       }
-      const mapped = mapDecision(event.status, decision, event.resubmit_info);
-      if (!mapped) throw Error("Unsupported verification status");
+      const mappedDecision = mapDecision(event.status, decision, event.resubmit_info);
+      if (!mappedDecision) throw Error("Unsupported verification status");
+      const mapped = webhookApprovedAt !== undefined && mappedDecision.decisionAt === undefined && !hasProviderDecisionTimestamp(decision)
+        ? { ...mappedDecision, decisionAt: webhookApprovedAt }
+        : mappedDecision;
       const applied = await ctx.runMutation(internal.bookings.setDiditResult, {
         bookingId: bookingId as any,
         sessionId: event.session_id,

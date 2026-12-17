@@ -1,16 +1,32 @@
-import { verificationBookingOpen } from "./verificationProgress";
+import { verificationBookingOpen, verificationNoticeBlocked } from "./verificationProgress";
 
-export function needsDiditReviewTab(booking: {
-  status: string;
+export function isActionableDiditReview(booking: {
   verificationProvider?: string | null;
   idVerifyStatus?: string | null;
-  verificationLateBlockedAt?: number | null;
-  verificationLateBlockedProviderStatus?: string | null;
+  diditProviderStatus?: string | null;
+  diditCreationUnknown?: boolean | null;
+  cancellationDecision?: unknown;
+  returnDecision?: unknown;
+  returnedAt?: number | null;
+  noHandoverClosureFence?: unknown;
+  verificationNoticeBlocked?: boolean;
 } | null | undefined) {
   return !!booking &&
-    verificationBookingOpen(booking.status) &&
+    !booking.diditCreationUnknown &&
+    !verificationNoticeBlocked(booking) &&
     booking.verificationProvider === "didit" &&
     booking.idVerifyStatus === "manual_review" &&
+    booking.diditProviderStatus === "In Review";
+}
+
+export function needsDiditReviewTab(booking: (NonNullable<Parameters<typeof isActionableDiditReview>[0]> & {
+  status: string;
+  verificationLateBlockedAt?: number | null;
+  verificationLateBlockedProviderStatus?: string | null;
+}) | null | undefined) {
+  return !!booking &&
+    verificationBookingOpen(booking.status) &&
+    isActionableDiditReview(booking) &&
     !(booking.verificationLateBlockedAt && booking.verificationLateBlockedProviderStatus === "Approved");
 }
 

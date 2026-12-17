@@ -2,6 +2,8 @@ import { savedCardChargeLimit } from "../../../../shared/rentalSecurity";
 import { combineQuotedCartLines } from "../../../../shared/quotedCartLines";
 import { existingRentalEquipmentTarget } from "../../../../shared/gafferBookingContext";
 import { accountAccessDestination } from "../../../../shared/accountAccess";
+import { firstDialablePhone } from "../../../../shared/checkoutPhone";
+import { isVoiceEmail } from "../../../../shared/voiceContact";
 import { contentsText } from "../../../../shared/rentalContents";
 import { explicitlyNoOptionalAddOns, gafferQuotePriceBreakdown, minimumRentalBasketLines, minimumRentalCombinedTotal, minimumRentalNextStep, minimumRentalOfferText } from "../../../../shared/gafferEmailQuote";
 import { NextRequest, NextResponse } from "next/server";
@@ -14,7 +16,7 @@ import { createHash, createHmac } from "node:crypto";
 import { deriveItemType } from "../../../../convex/lib/taxonomy";
 import { equipmentOfferLabel, equipmentRequest, normalizeEquipmentName } from "../../../../shared/equipmentIdentity";
 import { spokenPackingReview, spokenRentalItem } from "@/lib/voiceQuoteFormatting";
-import { PICKUP_SLOTS } from "@/lib/site";
+import { isAllowedReturnTime } from "@/lib/site";
 import { dayMs } from "@/lib/dates";
 import { rateLimit } from "@/lib/ratelimit";
 import { formatRate } from "@/lib/pricing";
@@ -149,14 +151,16 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   const startDate = start?.ok ? start.date : undefined, endDate = end?.ok ? end.date : undefined;
   const pickupTime = String(args.pickupTime ?? args.pickup_time ?? "") || undefined;
   const returnTime = String(args.returnTime ?? args.return_time ?? "") || undefined;
-  if ((pickupTime && !PICKUP_SLOTS.includes(pickupTime)) || (returnTime && !PICKUP_SLOTS.includes(returnTime)))
-    return say("Please choose a pickup and return time on the hour between 09:00 and 22:00 London time.", { needs: "times" });
+  if ((pickupTime && !isAllowedReturnTime(pickupTime)) || (returnTime && !isAllowedReturnTime(returnTime)))
+    return say("Please choose pickup and return times between 09:00 and 22:00 London time.", { needs: "times" });
+  if (!startDate && (endDate || pickupTime || returnTime))
+    return say("What is your pickup date? I need that before I can check the rental period.", { needs: "dates" });
   if (startDate && !args.end && (availabilityOnly || pickupTime || returnTime || Number(args.days) > 1))
     return say("What is your return date and time? I need that to quote the full rental period.", { needs: "dates" });
   if (availabilityOnly && !startDate) return say("What are your pickup and return dates and times?", { needs: "dates" });
   if (endDate && startDate && (endDate < startDate || startDate === endDate && pickupTime && returnTime && returnTime <= pickupTime))
     return say("Return must be after pickup. Please confirm the dates and times.", { needs: "times" });
-  const timed = !!startDate && !!pickupTime && !!returnTime && PICKUP_SLOTS.includes(pickupTime) && PICKUP_SLOTS.includes(returnTime);
+  const timed = !!startDate && !!pickupTime && !!returnTime;
   const first = requests[0];
   const addOnsAllowed = args.allowOptionalAddOns === true && !supplied.some(input => explicitlyNoOptionalAddOns(input?.subject));
   const result = await quoteRentalEnquiry({ ...first, requests, requirementsComplete: args.requirementsComplete !== false,
@@ -197,15 +201,15 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
       const offer = request.minimumRentalOffer!;
       return minimumRentalOfferText(offer, { spoken: true });
     });
-    const message = enquiry.availabilityIssue === "no_common_window"
-      ? `I couldn't find one pickup and return window for all that gear on ${period}. Are your times flexible?`
-      : minimumMessages.length
-        ? `${minimumMessages.join(" ")} ${minimumRentalNextStep(enquiry)}`
-      : unresolved.length
-        ? `I couldn't verify live stock for ${unresolved.map(requestName).join(", ")} on ${period}. Would another time window work?`
-        : unavailable.length || enquiry.stockVerified
-          ? `I couldn't find ${unavailable.length ? unavailable.map(requestName).join(" or ") : "a matching item"} available on ${period}. Would another date work?`
-          : `What pickup and return times suit you on ${period}? I need both to check availability.`;
+    const message = unresolved.length
+      ? `I couldn't verify live stock for ${unresolved.map(requestName).join(", ")} on ${period}. I can recheck the same rental times.`
+      : enquiry.availabilityIssue === "no_common_window"
+        ? `I couldn't find one pickup and return window for all that gear on ${period}. Are your times flexible?`
+        : minimumMessages.length
+          ? `${minimumMessages.join(" ")} ${minimumRentalNextStep(enquiry)}`
+          : unavailable.length || enquiry.stockVerified
+            ? `I couldn't find ${unavailable.length ? unavailable.map(requestName).join(" or ") : "a matching item"} available on ${period}. Would another date work?`
+            : `What pickup and return times suit you on ${period}? I need both to check availability.`;
     return say(message, { needs: "availability", enquiry, items: [] });
   }
   const confirmationSummary = enquiry.requests.map(request => {
@@ -244,7 +248,11 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
       : unavailable
         ? `I couldn't find this package in stock for ${period}.`
         : "I need your pickup and return times before I can check availability.";
-    status = `The ${requestName(configurationConflictRequest)} is listed as ${equipmentOfferLabel(configurationConflict.title)}, which is a different package configuration.${contents} ${stock}`;
+    const fulfilled = configurationConflictRequest.fulfilled;
+    const partial = typeof fulfilled === "number" && fulfilled > 0
+      ? `I can supply ${fulfilled} of the ${configurationConflictRequest.quantity} requested ${requestName(configurationConflictRequest)}. For the rest, `
+      : "";
+    status = `${partial}${partial ? "the" : "The"} ${requestName(configurationConflictRequest)} is listed as ${equipmentOfferLabel(configurationConflict.title)}, which is a different package configuration.${contents} ${stock}`;
   } else if (enquiry.availabilityIssue === "no_common_window") {
     status = `I couldn't find one pickup and return window for all that gear on ${period}.`;
   } else if (enquiry.availabilityIssue === "combined_stock_changed") {
@@ -292,7 +300,7 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   if (minimumPeriodRequests.length) {
     next = minimumRentalNextStep(enquiry);
   }
-  else if (configurationConflict && configurationConflict.availableUnits === 0) next = "Would another date or pickup window work, or should I look for another FX3 configuration?";
+  else if (configurationConflict && configurationConflict.availableUnits === 0) next = "Would another date or pickup window work, or should I check another package with the same model?";
   else if (configurationConflict) next = "Would you accept the included items in that package?";
   else if (requestIssues.some(request => request.availabilityIssue === "stock_check_failed") || enquiry.availabilityIssue === "stock_check_failed") next = "I can recheck the stock if you like.";
   else if (!enquiry.timed && enquiry.availabilityWindow?.suggested) next = "Would those times work? I can confirm availability once you choose them.";
@@ -437,8 +445,9 @@ export async function POST(req: NextRequest) {
       case "log_inquiry":
       case "report_issue": {
         const nm = String(args.name || "Phone caller").slice(0, 60);
-        const phone = String(args.phone || "").slice(0, 40);
-        const email = String(args.email || "").slice(0, 80);
+        const phone = firstDialablePhone(args.phone);
+        const suppliedEmail = typeof args.email === "string" ? args.email.trim() : "";
+        const email = isVoiceEmail(suppliedEmail) ? suppliedEmail : undefined;
         const kind = String(
           args.kind || args.intent ||
           (name === "take_booking" ? "booking" : name === "report_issue" ? "issue" :
@@ -482,7 +491,7 @@ export async function POST(req: NextRequest) {
         // If the caller gave an email address, send a real, item-aware answer
         // from Gaffer after the lead is safely recorded. Never tell the caller
         // it was sent unless the mail transport confirms delivery.
-        if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        if (email) {
           try {
             const callNotes = parts || "No item, dates, or specific question were recorded during the call.";
             const answer: Awaited<ReturnType<typeof handleChat>> = equipmentTarget ? {

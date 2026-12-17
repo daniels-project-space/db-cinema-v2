@@ -17,6 +17,11 @@ async function cleanup() {
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => cleanup().finally(() => process.exit(code)));
 async function main() {
   for (const name of ['convex', 'shared', 'src/lib']) fs.cpSync(path.join(root, name), path.join(workspace, name), { recursive: true });
+  // `convex/adminGaffer.ts` imports this pure search catalog from src. Keep the
+  // isolated Convex fixture self-contained when compiling the real handlers.
+  const accountControlSearch = path.join(workspace, 'src/components/admin/accountControlSearch.ts');
+  fs.mkdirSync(path.dirname(accountControlSearch), { recursive: true });
+  fs.copyFileSync(path.join(root, 'src/components/admin/accountControlSearch.ts'), accountControlSearch);
   for (const name of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'dir');
   fs.rmSync(path.join(workspace, 'convex/crons.ts'), { force: true });
@@ -43,6 +48,19 @@ async function main() {
   assert.equal(saved.storage.length, before.storage.length + 1);
   assert.equal(saved.account.avatarStorageId, saved.account.avatarOwnedStorageId);
   assert.equal(saved.storage[0]._id, saved.account.avatarStorageId);
-  console.log('PASS isolated Convex avatar rollback and real HTTP upload; synthetic data only.');
+  const reviewId = await client.mutation(ref('seedReviewPhotoAndDeleteFile'), { accountId });
+  const listReviews = makeFunctionReference('reviews:listNativePublished');
+  const publishedReview = async () => (await client.query(listReviews, {})).find(review => review._id === reviewId);
+  assert.equal((await publishedReview()).authorImage, null, 'The broken image does not remove its public review');
+  await client.mutation(makeFunctionReference('accounts:setAvatar'), { token: 'avatar-fixture-token' });
+  const removed = await client.query(ref('inspect'), { accountId });
+  assert.equal(removed.account.avatarStorageId, undefined);
+  assert.equal(removed.account.avatarOwnedStorageId, undefined);
+  const replacement = await fetch(endpoint, { method: 'POST', headers: { origin: 'https://dbcinemarentals.com', authorization: 'Bearer avatar-fixture-token', 'content-type': 'image/png' }, body: png });
+  assert.equal(replacement.status, 200);
+  const replaced = await client.query(ref('inspect'), { accountId });
+  assert.notEqual(replaced.account.avatarStorageId, saved.account.avatarStorageId);
+  assert.equal((await publishedReview()).authorImage, null, 'A replacement does not inherit the review’s consent');
+  console.log('PASS isolated Convex avatar rollback, HTTP upload, missing-file removal and review photo consent; synthetic data only.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(cleanup);

@@ -63,6 +63,7 @@
   inset: 0;
   background-image: url("/images/home/rental-flow-atlas-20261103-fixed.webp");
   background-size: auto 200%;
+  background-position: var(--step-image-position);
   background-repeat: no-repeat;
   filter: saturate(0.7) brightness(0.67);
   transform: scale(1.001);
@@ -244,16 +245,31 @@
 }
 
 @media (max-width: 639px) {
-  .grid { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
-  .card { min-height: 300px; }
-  .copy { padding-bottom: 4rem; }
-  .connector,
-  .item:nth-child(2) .connector {
-    top: auto;
-    right: 50%;
-    bottom: -2.4rem;
-    transform: translateX(50%) rotate(90deg);
+  .grid { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; margin-top: 1.5rem; }
+  .card { min-height: 0; border-radius: 1rem; padding: 0.85rem 1rem; }
+  .card[data-active="true"],
+  .card:hover,
+  .card:focus-visible { transform: none; }
+  .image { inset: 0 0 0 auto; width: min(78%, 16rem); background-size: 210% 200%; }
+  .item:nth-child(odd) .image { background-position-x: 0%; }
+  .item:nth-child(even) .image { background-position-x: 100%; }
+  .card:hover .image,
+  .card[data-active="true"] .image,
+  .card:focus-visible .image { transform: none; }
+  .scrim {
+    background: linear-gradient(90deg, #0b0c0e 0%, rgb(10 11 13 / 96%) 29%, rgb(10 11 13 / 55%) 70%, rgb(10 11 13 / 18%) 100%),
+      linear-gradient(0deg, #0b0c0e 0%, transparent 64%);
   }
+  .topline { align-items: center; }
+  .number { font-size: 1.25rem; }
+  .glyph { width: 2rem; height: 2rem; border-radius: 0.65rem; }
+  .glyphIcon { width: 1.25rem; height: 1.25rem; }
+  .copy { margin: 0; padding-top: 0.35rem; }
+  .phrase { display: none; }
+  .copy p { max-width: 27ch; margin-top: 0.3rem; }
+  .progress { margin-top: 0.65rem; }
+  .connector,
+  .item:nth-child(2) .connector { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -262,6 +278,12 @@
   .scrim,
   .connector,
   .connector svg { transition: none; }
+  .card[data-active="true"],
+  .card:hover,
+  .card:focus-visible { transform: none; }
+  .card:hover .image,
+  .card[data-active="true"] .image,
+  .card:focus-visible .image { transform: none; }
   .card[data-active="true"]::after,
   .glyphIcon,
   .connector[data-active="true"] svg { animation: none; }

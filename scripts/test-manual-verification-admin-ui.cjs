@@ -29,6 +29,6 @@ const { renderToStaticMarkup } = require('react-dom/server');
   const gateModule = new Module(path.join(root, 'manual-verification-gate-test.cjs'), module); gateModule.filename = path.join(root, 'manual-verification-gate-test.cjs'); gateModule._compile(gate.outputFiles[0].text, gateModule.filename);
   assert.equal(gateModule.exports.MANUAL_BOOKING_VERIFICATION_READY, false);
   const workspace = require('node:fs').readFileSync(path.join(root, 'src/components/admin/RentalWorkspace.tsx'), 'utf8');
-  assert.match(workspace, /MANUAL_BOOKING_VERIFICATION_READY && b\.verificationProvider === "didit" && <ManualBookingVerification/);
+  assert.match(workspace, /MANUAL_BOOKING_VERIFICATION_READY && showDiditReviewTab && b\.verificationProvider === "didit" && <ManualBookingVerification/);
   console.log('Manual verification admin UI and disabled gate passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

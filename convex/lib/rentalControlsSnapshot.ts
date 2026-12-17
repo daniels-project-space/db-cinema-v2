@@ -16,6 +16,7 @@ export function rentalControlsSnapshot(
     (booking.depositReturnReceipts??[]).map((r:any)=>[r.paymentIntentId,r.stripeRefundId??null,r.status,r.attemptKey??null,r.attemptedAt]),
     booking.depositHoldAmount ?? null,
     booking.depositHoldStatus ?? null,
+    ...(booking.depositHoldReturnReceipts?.length ? [{ capturedRefunds: booking.depositHoldReturnReceipts.map((r:any)=>[r.paymentIntentId,r.stripeRefundId??null,r.status,r.attemptKey??null,r.attemptedAt]) }] : []),
     booking.activeAdditionId ?? null,
     booking.activeDeliveryQuoteId ?? null,
     booking.activeExtensionId ?? null,
@@ -26,6 +27,7 @@ export function rentalControlsSnapshot(
     !!booking.returnDecision,
     booking.pickupTime ?? null,
     booking.returnTime ?? null,
+    ...((booking.discount ?? 0) > 0 ? [{ rentalDiscount: booking.discount }] : []),
     (booking.lineItems ?? []).map((line: any) => [
       String(line.listingId),
       line.qty,
@@ -37,6 +39,11 @@ export function rentalControlsSnapshot(
       ...(line.lineInstanceId === undefined ? [] : [line.lineInstanceId]),
       ...(line.physicalAllocation === undefined ? [] : [line.physicalAllocation]),
       ...(line.title === undefined && line.dailyRate === undefined ? [] : [{ title: line.title ?? null, dailyRate: line.dailyRate ?? null }]),
+      ...(line.lateRateBasis === undefined && !line.checkoutAccessoryOffer && !(line.checkoutAccessoryOfferSaving > 0) ? [] : [{
+        lateRateBasis: line.lateRateBasis ?? null,
+        accessoryOffer: !!line.checkoutAccessoryOffer,
+        accessorySaving: line.checkoutAccessoryOfferSaving ?? 0,
+      }]),
     ]),
     ...(booking.accountId === undefined && booking.guestEmail === undefined ? [] : [{ accountId: booking.accountId ?? null, guestEmail: booking.guestEmail ?? null }]),
     refunds

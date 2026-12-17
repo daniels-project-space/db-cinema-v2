@@ -1,0 +1,25 @@
+.amountPanel {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(8px, 4cqw, 16px);
+  padding: clamp(12px, 6cqw, 16px);
+}
+.amountValue {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 4px;
+  color: #f6d79e;
+  font-size: clamp(17px, 10cqw, 30px);
+  font-weight: 650;
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: -.025em;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.amountValue[data-wide="true"] { font-size: clamp(14px, 8cqw, 28px); }
+@container (max-width: 200px) {
+  .amountPanel { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .amountIcon { display: none; }
+  .amountValue[data-wide="true"] { font-size: clamp(16px, 11cqw, 23px); }
+}

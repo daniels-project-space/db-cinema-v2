@@ -4,9 +4,9 @@ setMock("./lib/rentalSwapAuthority",{checkoutStockAuthorityAvailable:()=>true,sw
 process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL="true";
 const claims=load("convex/bookingStockClaims.ts"),ctx={db};
 const start=Date.UTC(2031,0,1),end=start+86400000;
-const unit=put("inventory_units",{rmv2ItemId:"manager-item-1"});
-const listing=put("listings",{components:[{inventoryUnitId:unit._id,qty:1}]});
-const booking=put("bookings",{_id:"booking-0123456789abcdef",status:"pending_verification",stripeCheckoutSessionId:"cs_fixture",stripePaymentIntentId:"pi_fixture",verificationProvider:"didit",idVerifyStatus:"required",pickupTime:"10:00",lineItems:[{listingId:listing._id,start,end,qty:1}]});
+const unit=put("inventory_units",{rmv2ItemId:"manager-item-1",replacementCost:500});
+const listing=put("listings",{depositAmount:500,components:[{inventoryUnitId:unit._id,qty:1}]});
+const booking=put("bookings",{_id:"booking-0123456789abcdef",guestEmail:"stock-claim-fixture@example.invalid",status:"pending_verification",stripeCheckoutSessionId:"cs_fixture",stripePaymentIntentId:"pi_fixture",verificationProvider:"didit",idVerifyStatus:"required",pickupTime:"10:00",lineItems:[{listingId:listing._id,start,end,qty:1}]});
 const args={bookingId:booking._id,sessionId:"cs_fixture",paymentIntentId:"pi_fixture"};
 (async()=>{
   assert.deepEqual(await claims.prepare.handler(ctx,args),{ready:false});
@@ -56,7 +56,11 @@ const args={bookingId:booking._id,sessionId:"cs_fixture",paymentIntentId:"pi_fix
   assert.equal((await claims.lease.handler(ctx,{id:mappingClaim.id,token:'ambiguous-mapping'})).status,'review','A mapping that becomes ambiguous after preparation cannot reach Manager');
   await db.delete(duplicateAfterPrepare._id);
   const prepared=await claims.prepare.handler(ctx,args);
-  const substitutedUnit=put('inventory_units',{rmv2ItemId:'manager-replacement'});
+  const serializedClaim=await db.get(prepared.id);
+  await db.patch(prepared.id,{items:serializedClaim.items.map(item=>({itemId:item.itemId,quantity:item.quantity,returnAt:item.returnAt,start:item.start}))});
+  assert.equal((await claims.lease.handler(ctx,{id:prepared.id,token:"field-order"})).status,"leased","Claim matching compares item values rather than database object-key order");
+  await claims.releaseLease.handler(ctx,{id:prepared.id,token:"field-order"});
+  const substitutedUnit=put('inventory_units',{rmv2ItemId:'manager-replacement',replacementCost:500});
   const substitutedLine={...booking.lineItems[0],physicalAllocation:{version:'component-allocation-v1',id:'accepted-quote',replacementValuePence:100000,components:[{inventoryUnitId:unit._id,qty:1},{inventoryUnitId:substitutedUnit._id,qty:1}],substitution:{originalName:'Original lens',replacementName:'Replacement lens',priceAdjustmentPence:500,weightGrams:1000}}};
   const substituted=put('bookings',{...booking,_id:'booking-substitution-0123456789',lineItems:[substitutedLine]});
   await assert.rejects(claims.prepare.handler(ctx,{...args,bookingId:substituted._id}),/substitution agreement/i,'Unsigned replacement cannot claim Manager stock');
@@ -90,6 +94,17 @@ const args={bookingId:booking._id,sessionId:"cs_fixture",paymentIntentId:"pi_fix
   assert.equal((await claims.record.handler(ctx,{id:prepared.id,token:"lease-2",receipt:{state:"execution_started",requestId:`booking_${booking._id}`,fingerprint:"fingerprint",executionKey:`booking_execution_${booking._id}`}})).status,"executed");
   assert.equal((tables.get("reservations")??[]).length,0);
   const claim=await claims.assertBookingClaimExecution(ctx,booking,"pi_fixture");
+  const checked=await claims.lease.handler(ctx,{id:prepared.id,token:"check-executed"});
+  assert.equal(checked.request.operation,"checkExecution");
+  claims.assertCurrentBookingStockCheck(booking,claim,checked.executionCheck);
+  booking.rmv2Revision=1;
+  assert.throws(()=>claims.assertCurrentBookingStockCheck(booking,claim,checked.executionCheck),/current check/,"A Manager response cannot confirm after the booking revision changes");
+  booking.rmv2Revision=undefined;
+  booking.verificationEvidenceRevision=1;
+  assert.throws(()=>claims.assertCurrentBookingStockCheck(booking,claim,checked.executionCheck),/current check/,"A changed verification revision needs a fresh stock check");
+  booking.verificationEvidenceRevision=undefined;
+  assert.throws(()=>claims.assertCurrentBookingStockCheck(booking,claim,{...checked.executionCheck,startedAt:Date.now()-31_000}),/current check/);
+  assert.throws(()=>claims.assertCurrentBookingStockCheck(booking,claim,undefined),/current check/);
   booking.lineItems[0].qty=2;
   await assert.rejects(claims.assertBookingClaimExecution(ctx,booking,"pi_fixture"),/reconciliation/);
   booking.lineItems[0].qty=1;
@@ -101,14 +116,25 @@ const args={bookingId:booking._id,sessionId:"cs_fixture",paymentIntentId:"pi_fix
   assert.equal(claim.state,"applied");
   assert.equal(claim.windows[0].managerItemId,"manager-item-1");
   const actionReceipts=[];
+  let actionLeaseAttempts=0;
+  let executionCheck={status:"confirmed",result:{state:"execution_started",replayed:true}};
   const actionContext={runMutation:async(ref,input)=>{
-    if(ref==="bookingStockClaims.lease")return {status:"leased",request:input.token===undefined?null:{operation:"beginExecution",args:{id:`booking_${booking._id}`,fingerprint:"fingerprint",executionKey:`booking_execution_${booking._id}`}}};
+    if(ref==="bookingStockClaims.lease"){
+      const requestArgs={id:`booking_${booking._id}`,fingerprint:"fingerprint",executionKey:`booking_execution_${booking._id}`};
+      return actionLeaseAttempts++===0
+        ? {status:"leased",request:{operation:"beginExecution",args:requestArgs}}
+        : {status:"check_execution",request:{operation:"checkExecution",args:requestArgs}};
+    }
     if(ref==="bookingStockClaims.record"){actionReceipts.push(input.receipt);return {status:"executed"};}
     if(ref==="bookingStockClaims.releaseLease")return;
     throw Error(`unexpected mutation ${ref}`);
-  },runAction:async()=>({status:"confirmed",result:{state:"execution_started",replayed:false}})};
+  },runAction:async(_ref,{request})=>request.operation==="checkExecution"
+    ? executionCheck
+    : {status:"confirmed",result:{state:"execution_started",replayed:false}}};
   assert.equal((await claims.advance.handler(actionContext,{id:prepared.id})).status,"executed");
   assert.deepEqual(actionReceipts,[{state:"execution_started",replayed:false,requestId:`booking_${booking._id}`,fingerprint:"fingerprint",executionKey:`booking_execution_${booking._id}`}],"Validated execution requests carry their identity into the state transition");
+  executionCheck={status:"capacity_conflict"};
+  assert.equal((await claims.advance.handler(actionContext,{id:prepared.id})).status,"capacity_conflict","An executed claim must still pass the Manager capacity check before confirmation");
   for(const change of ["revocation","checks","cancellation"]){
     const next=put("bookings",{...booking,_id:`booking-${change}-0123456789`,status:"pending_verification",idVerifyStatus:"verified",idVerifiedAt:Date.now(),cancellationDecision:undefined});
     const pending=await claims.prepare.handler(ctx,{...args,bookingId:next._id});
@@ -158,6 +184,19 @@ const args={bookingId:booking._id,sessionId:"cs_fixture",paymentIntentId:"pi_fix
   const cancelledClaim=await db.get(cancelled.id);
   await claims.finishRecoveryAttempt.handler(ctx,{id:cancelled.id,expectedState:cancelledClaim.state,expectedRetryAt:cancelledClaim.retryAt,expectedAttempts:cancelledClaim.attempts});
   assert.equal((await db.get(cancelled.id)).state,"review");
+  const safeReviewBooking=put("bookings",{...booking,_id:"booking-safe-review-recovery-0123456789",status:"pending_verification"});
+  const safeReview=await claims.prepare.handler(ctx,{...args,bookingId:safeReviewBooking._id});
+  const safeReviewClaim=await db.get(safeReview.id);
+  await db.patch(safeReview.id,{state:"review",items:safeReviewClaim.items.map(item=>({itemId:item.itemId,quantity:item.quantity,returnAt:item.returnAt,start:item.start}))});
+  const reopened=await claims.reopenSafeReview.handler(ctx,{id:safeReview.id,expectedUpdatedAt:safeReviewClaim.updatedAt});
+  assert.deepEqual(reopened,{ready:true},"An unsubmitted review claim with an unchanged paid, verified booking can safely retry");
+  assert.equal((await db.get(safeReview.id)).state,"acquiring");
+  const sentReviewBooking=put("bookings",{...booking,_id:"booking-sent-review-recovery-0123456789",status:"pending_verification"});
+  const sentReview=await claims.prepare.handler(ctx,{...args,bookingId:sentReviewBooking._id});
+  const sentReviewClaim=await db.get(sentReview.id);
+  await db.patch(sentReview.id,{state:"review",managerRequestId:`booking_${sentReviewBooking._id}`,fingerprint:"remote-fingerprint",reviewRemoteState:"prepared"});
+  assert.deepEqual(await claims.reopenSafeReview.handler(ctx,{id:sentReview.id,expectedUpdatedAt:sentReviewClaim.updatedAt}),{ready:false},"A claim with a manager-side request remains in review for reconciliation");
+  assert.deepEqual(await claims.prepare.handler(ctx,{...args,bookingId:sentReviewBooking._id}),{ready:false},"prepare never presents a blocked review claim as ready");
   const calls=[];
   const recoveryCtx={runQuery:async(ref)=>{assert.equal(ref,"bookingStockClaims.due");return [{_id:"recovery-fixture",bookingId:"booking-fixture",state:"executed",retryAt:1,attempts:0}];},runAction:async(ref)=>{calls.push(ref);if(ref==="bookingStockClaims.advance")return {status:"executed"};if(ref==="checkout.confirmAfterVerification")throw Error("synthetic provider outage");throw Error("unexpected action");},runMutation:async(ref,input)=>{calls.push(ref);assert.equal(ref,"bookingStockClaims.finishRecoveryAttempt");assert.deepEqual(input,{id:"recovery-fixture",expectedState:"executed",expectedRetryAt:1,expectedAttempts:0});}};
   await claims.reconcile.handler(recoveryCtx,{});

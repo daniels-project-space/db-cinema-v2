@@ -98,6 +98,7 @@ function extractToken(html) {
   assert.equal(booking.returnStatementEmailStatus, 'sent');
   const email = sentMail[0];
   assert.equal(email.to, renterEmail);
+  assert.match(email.html, /href="https:\/\/[^"]+\/account#invoices"[^>]*>View return statement<\/a>/, 'The return statement button opens account documents');
   assert(email.html.includes('View damage evidence'));
   assert(email.html.includes('confirm the email used for the rental'));
   assert.equal(email.attachments.length, 1, 'Only the bounded return PDF is attached; evidence bytes stay out of email');

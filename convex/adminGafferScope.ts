@@ -4,6 +4,8 @@ import { v } from "convex/values";
 import { checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession, assertCustomerReadSession } from "./adminAccountSessionV2";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
+import { listingRentalImages } from "./lib/catalogImages";
+import { rentalDeliveryBookingFingerprint } from "../shared/rentalDeliveryQuote";
 
 export async function assertAdminGafferRentalScope(ctx: QueryCtx, args: { token: string; accountId: Id<"accounts">; bookingId: Id<"bookings">; includeArchive: boolean }) {
   const customerScope = process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled";
@@ -25,6 +27,66 @@ export async function assertAdminGafferRentalScope(ctx: QueryCtx, args: { token:
 export const recheck = internalQuery({
   args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), includeArchive: v.boolean() },
   handler: async (ctx, args) => { await assertAdminGafferRentalScope(ctx, args); },
+});
+
+export const selectedHandoverStatus = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    const booking = await assertAdminGafferRentalScope(ctx, { ...args, includeArchive: false });
+    const recordedTime = (value: number | undefined) =>
+      typeof value === "number" && Number.isFinite(value) && value > 0 && value <= Date.now() ? value : null;
+    return {
+      status: booking.status,
+      pickedUpAt: recordedTime(booking.pickedUpAt),
+      actualReturnedAt: recordedTime(booking.actualReturnedAt),
+      returnedAt: recordedTime(booking.returnedAt),
+      estimatedReturn: booking.returnDecision?.returnTimeEstimate?.scheduledAt === booking.actualReturnedAt
+        && booking.returnDecision?.returnTimeEstimate?.source === "scheduled_return",
+      returnInProgress: booking.returnDecision != null && booking.status !== "returned",
+      noHandoverInProgress: booking.noHandoverClosureFence != null && booking.status !== "no_handover_closed",
+    };
+  },
+});
+
+export const deliveryAction = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    const booking = await assertAdminGafferRentalScope(ctx, { ...args, includeArchive: false });
+    return {
+      accountId: args.accountId,
+      bookingId: args.bookingId,
+      sourceAddress: typeof booking.address === "string" ? booking.address : "",
+      bookingFingerprint: rentalDeliveryBookingFingerprint(booking),
+    };
+  },
+});
+
+export const selectedRentalItems = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    const booking = await assertAdminGafferRentalScope(ctx, { ...args, includeArchive: false });
+    const storedLines = Array.isArray(booking.lineItems) ? booking.lineItems : [];
+    const retiredLines = new Set(Array.isArray(booking.retiredLineInstanceIds) ? booking.retiredLineInstanceIds : []);
+    const lines = storedLines.filter((line: any) => typeof line.lineInstanceId !== "string" || !retiredLines.has(line.lineInstanceId));
+    const limit = 12;
+    const items = await Promise.all(lines.slice(0, limit).map(async (line: any) => {
+      const listing = line.listingId ? await ctx.db.get(line.listingId) : null;
+      const cleanTitle = typeof line.title === "string"
+        ? line.title.replace(/[\r\n\t]+/g, " ").trim().slice(0, 120)
+        : "Rental item";
+      const cleanTime = (value: unknown) => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : null;
+      return {
+        title: cleanTitle || "Rental item",
+        qty: Number.isSafeInteger(line.qty) && line.qty > 0 ? Math.min(line.qty, 999) : null,
+        start: Number.isFinite(line.start) ? line.start : null,
+        end: Number.isFinite(line.end) ? line.end : null,
+        pickupTime: cleanTime(line.pickupTime === undefined ? booking.pickupTime : line.pickupTime),
+        returnTime: cleanTime(line.returnTime === undefined ? booking.returnTime : line.returnTime),
+        imageSources: listingRentalImages(listing).slice(0, 4),
+      };
+    }));
+    return { items, totalLines: lines.length, incomplete: lines.length > limit };
+  },
 });
 
 export const encoreAction = internalQuery({

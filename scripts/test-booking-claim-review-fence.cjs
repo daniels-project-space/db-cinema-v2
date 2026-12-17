@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
 
-setMock("./lib/rentalSwapAuthority", { swapAuthorityAvailable: () => true });
+setMock("./lib/rentalSwapAuthority", { swapAuthorityAvailable: () => true, checkoutStockAuthorityAvailable: () => true });
 process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL = "true";
 process.env.SHARED_STOCK_RELEASE_WRITE_FENCE_EXPERIMENTAL = "true";
 const claims = load("convex/bookingStockClaims.ts");

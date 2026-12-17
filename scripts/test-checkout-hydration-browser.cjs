@@ -55,11 +55,15 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert.equal(applySharedTimePair([legacy],[legacy.total],'10:00','18:00')[0].pickupTime,'10:00','A restored historical ISO line supports actual shared-time selection');
   assert.equal(await browser.evaluate(`JSON.parse(localStorage.getItem('dbc_cart_v1')).find(row=>row.title==='Long rental')?.days`),366,'The supported 365-day span retains its inclusive 366-day date-only rate');
   await browser.cmd('Page.navigate',{url:`${base}/robots.txt`});await until(`location.pathname==='/robots.txt'&&document.readyState==='complete'`,'Seed page did not load');
-  await browser.evaluate(`localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify(lines))});localStorage.setItem('dbc_membership_selection_v1','{broken')`);
+  const malformedMembershipBasket=[{...lines[0]}];delete malformedMembershipBasket[0].key;const malformedMembershipRaw=JSON.stringify(malformedMembershipBasket);
+  await browser.evaluate(`localStorage.setItem('dbc_cart_v1',${JSON.stringify(malformedMembershipRaw)});localStorage.setItem('dbc_membership_selection_v1','{broken')`);
   const injection=await browser.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const save=Storage.prototype.setItem;window.__basketWrites=0;Storage.prototype.setItem=function(key,value){if(key==='dbc_cart_v1'){window.__basketWrites++;if(location.search.includes('failstorage=1'))throw new DOMException('Storage full','QuotaExceededError')}return save.call(this,key,value)}})()`});
   await browser.cmd('Page.navigate',{url:`${base}/checkout`});await until(`document.body?.innerText.includes('Hydrated camera')&&window.__basketWrites>0`,'Malformed membership must not prevent basket persistence');
+  assert.equal(await browser.evaluate(`JSON.parse(localStorage.getItem('dbc_cart_v1'))[0].total`),150,'A malformed membership preference cannot discard the valid basket');
+  await browser.cmd('Page.navigate',{url:`${base}/robots.txt`});await until(`location.pathname==='/robots.txt'&&document.readyState==='complete'`,'Seed page did not load');
+  await browser.evaluate(`localStorage.setItem('dbc_cart_v1',${JSON.stringify(malformedMembershipRaw)})`);
   await browser.cmd('Page.navigate',{url:`${base}/checkout?failstorage=1`});await until(`document.body?.innerText.includes('Hydrated camera')&&window.__basketWrites>0`,'Storage write failure must not crash checkout');
-  assert.equal(await browser.evaluate(`JSON.parse(localStorage.getItem('dbc_cart_v1'))[0].total`),150,'A failed save preserves the prior basket');
+  assert.equal(await browser.evaluate(`localStorage.getItem('dbc_cart_v1')===${JSON.stringify(malformedMembershipRaw)}`),true,'A failed repair preserves the exact prior basket bytes');
   await browser.cmd('Page.removeScriptToEvaluateOnNewDocument',{identifier:injection.identifier});
   await browser.evaluate(`localStorage.removeItem('dbc_membership_selection_v1')`);
   for(let iteration=0;iteration<10;iteration++){

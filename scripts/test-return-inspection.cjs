@@ -141,6 +141,20 @@ const ctx={db,scheduler:{runAfter:async()=>{}},storage:{delete:async()=>{}}};
  assert.equal(partialLive.returnDecision,undefined);assert.equal(partialReservation.status,'active','Rejected inspection does not release reserved stock');
  const historical={...partial,returnDecision:{inspection:[{key:'historic',title:'Previously inspected item',condition:'good',details:'',openCase:false}]}};
  assert.equal((await returnInspectionSchedule(ctx,historical,partialRows))[0].key,'historic','A saved inspection remains immutable during settlement recovery');
+ const lensUnit=put('inventory_units',{name:'Uncollected lens fixture',quantityOwned:1});
+ const custodyDay=Date.UTC(2026,9,12);
+ const custodyLines=[
+  {listingId:partial.lineItems[0].listingId,lineInstanceId:'camera-custody',qty:2,start:custodyDay,end:custodyDay,pickupTime:'10:00',returnTime:'17:00'},
+  {listingId:'listing-uncollected-lens',lineInstanceId:'lens-custody',qty:1,start:custodyDay,end:custodyDay,pickupTime:'10:00',returnTime:'17:00'},
+ ];
+ const custody=put('bookings',{status:'active',pickedUpAt:Date.now()-1_000,lineItems:custodyLines});
+ const custodyReservations=custodyLines.map((line,index)=>({...rentalWindow(line,true),status:'active',listingId:line.listingId,
+  lineInstanceId:line.lineInstanceId,qty:line.qty,inventoryUnitId:index===0?unit._id:lensUnit._id}));
+ put('rental_handover_receipts',{bookingId:custody._id,items:[{lineInstanceId:'camera-custody',quantity:1}]});
+ const custodyInspection=await returnInspectionSchedule(ctx,custody,custodyReservations);
+ assert.deepEqual(custodyInspection.map(item=>item.inventoryUnitId),[unit._id],'Only one collected camera is presented for return inspection.');
+ await assert.rejects(returnInspectionSchedule(ctx,custody,[{...custodyReservations[0],lineInstanceId:undefined},custodyReservations[1]]),/custody.*inventory/i,
+  'A partial pickup with ambiguous physical stock cannot silently remove inspection items.');
  const fenced=put('bookings',{status:'confirmed',lineItems:[]}),fencedSwap=put('rental_item_swaps',{bookingId:fenced._id,status:'applied'}),fencedReservation=put('reservations',{bookingId:fenced._id,status:'confirmed'});fenced.activeItemSwapId=fencedSwap._id;
  await assert.rejects(bookings.markReturnedStatus.handler(ctx,{bookingId:fenced._id}),/stock reconciliation/);assert.equal(fenced.status,'confirmed');assert.equal(fencedReservation.status,'confirmed','An in-flight equipment settlement cannot free booked stock');
  for(const field of ['activeAdditionId','activeDeliveryQuoteId','activePriceAdjustmentId','cancellationDecision']){
@@ -151,9 +165,33 @@ const ctx={db,scheduler:{runAfter:async()=>{}},storage:{delete:async()=>{}}};
   assert.equal(competing.status,'active');assert.equal(stock.status,'active',`${field} cannot release stock`);
   await db.patch(competing._id,{[field]:undefined});
   await bookings.markReturnedStatus.handler(ctx,{bookingId:competing._id});
+  const firstReturnRevision=competing.rmv2Revision,firstReturnTime=competing.returnedAt;
+  const delivery=load('convex/rmv2Delivery.ts');
+  const lease=await delivery.claim.handler(ctx,{bookingId:competing._id,revision:firstReturnRevision});
+  assert.ok(lease,'Rental Manager can lease the first terminal revision');
   await bookings.markReturnedStatus.handler(ctx,{bookingId:competing._id});
   assert.equal(competing.status,'returned',`${field} no longer blocks a resolved return or its replay`);
+  assert.equal(competing.rmv2Revision,firstReturnRevision,'A replay cannot supersede the leased terminal revision');
+  assert.equal(competing.returnedAt,firstReturnTime,'A replay preserves the physical return time');
+  await delivery.record.handler(ctx,{bookingId:competing._id,revision:firstReturnRevision,generation:lease.generation,ok:true});
+  assert.equal(competing.rmv2DeliveredRevision,firstReturnRevision,'The original Manager acknowledgement still settles the return');
+  await bookings.markReturnedStatus.handler(ctx,{bookingId:competing._id});
+  assert.equal(competing.rmv2Revision,firstReturnRevision,'A delivered terminal revision requires no new stock release');
+  assert.equal(competing.rmv2SyncStatus,'delivered');
+  assert.equal(stock.status,'returned');
  }
+ const staleReturn=put('bookings',{status:'returned',lineItems:[],returnedAt:Date.now()-1,rmv2Revision:4,rmv2DeliveredRevision:4,rmv2SyncStatus:'delivered'});
+ const staleReturnStock=put('reservations',{bookingId:staleReturn._id,status:'active',source:'site'});
+ await bookings.markReturnedStatus.handler(ctx,{bookingId:staleReturn._id});
+ assert.equal(staleReturnStock.status,'returned','A stale allocation is still repaired');
+ assert.equal(staleReturn.rmv2Revision,5,'Actual stock repair sends one new Manager revision');
+ await bookings.markReturnedStatus.handler(ctx,{bookingId:staleReturn._id});
+ assert.equal(staleReturn.rmv2Revision,5);
+ const unsyncedReturn=put('bookings',{status:'returned',lineItems:[],returnedAt:Date.now()-1});
+ await bookings.markReturnedStatus.handler(ctx,{bookingId:unsyncedReturn._id});
+ assert.equal(unsyncedReturn.rmv2Revision,1,'A historical return without a Manager revision is queued once');
+ await bookings.markReturnedStatus.handler(ctx,{bookingId:unsyncedReturn._id});
+ assert.equal(unsyncedReturn.rmv2Revision,1);
  const orphanedRental=put('bookings',{status:'active',lineItems:[]});
  const orphanedRequest=put('booking_change_requests',{bookingId:orphanedRental._id,type:'extend',status:'awaiting_payment'});
  const orphanedHold=put('reservations',{bookingId:orphanedRental._id,extensionRequestId:orphanedRequest._id,status:'hold',source:'site'});
@@ -182,13 +220,13 @@ const ctx={db,scheduler:{runAfter:async()=>{}},storage:{delete:async()=>{}}};
  let mail;setMock('./lib/mailer',{sendMail:async(...args)=>{mail=args.at(-1);return true},sendBusinessMailTracked:async value=>{mail=value;return {sent:true,resendEmailId:'resend-return-fixture',ambiguous:false}}});
  const worker=load('convex/invoice.ts'),originalFetch=global.fetch;
  process.env.INVOICE_SECRET='isolated-invoice-test-secret-123456789';process.env.INBOUND_REPLY_ADDRESS='support@example.invalid';process.env.CONVEX_SITE_URL='https://convex.example.invalid';global.fetch=async()=>new Response('%PDF-isolated-worker-fixture',{headers:{'content-type':'application/pdf'}});
- try{await worker.returnSettlementEmail.handler({runMutation:async(ref)=>ref==="emailInbox.prepareReturnStatementEmail"?{ok:true,state:"prepared",deliveryKey:"return-email-fixture",replyTo:"support@example.invalid"}:true,runQuery:async(ref)=>ref==="bookings.returnStatementContext"?{statement}:ref==="bookings.returnStatementEvidenceContext"?null:(()=>{throw Error(`Unexpected query ${ref}`)})()},{bookingId:b._id})}finally{global.fetch=originalFetch}
+ try{await worker.returnSettlementEmail.handler({runMutation:async(ref)=>ref==="emailInbox.prepareReturnStatementEmail"?{ok:true,state:"prepared",deliveryKey:"return-email-fixture",replyTo:"support@example.invalid"}:true,runQuery:async(ref)=>ref==="bookings.returnStatementContext"?{statement}:ref==="bookings.returnStatementEvidenceContext"?null:ref==="emailInbox.returnStatementDispatchCurrent"?true:(()=>{throw Error(`Unexpected query ${ref}`)})()},{bookingId:b._id})}finally{global.fetch=originalFetch}
  assert(mail.html.includes('Equipment inspection'));assert(mail.html.includes('damage case opened'));assert(mail.html.includes('Damaged battery casing'));
  assert(mail.html.includes('&lt;evidence&gt;'),'Escape evidence in customer email');assert(!mail.html.includes('<evidence>'));
  assert.equal(mail.attachments.length,1);
  const fs=require('node:fs'),ts=require('typescript'),renderer=await import('@react-pdf/renderer');
  const source=ts.transpileModule(fs.readFileSync('src/lib/invoice/InvoiceDocument.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
- const module={exports:{}};new Function('require','module','exports',source)(name=>name==='@react-pdf/renderer'?renderer:name==='../site'?load('src/lib/site.ts'):name==='../../../shared/rentalSecurity'?load('shared/rentalSecurity.ts'):name==='../../../shared/pickupLocation'?load('shared/pickupLocation.ts'):require(name),module,module.exports);
+ const module={exports:{}};new Function('require','module','exports',source)(name=>name==='@react-pdf/renderer'?renderer:name==='../site'?load('src/lib/site.ts'):name.startsWith('../../../shared/')?load(name.slice('../../../'.length)+'.ts'):name==='../../../convex/lib/pickupLocation'?load('convex/lib/pickupLocation.ts'):require(name),module,module.exports);
  const React=require('react');const pdf=await renderer.renderToBuffer(React.createElement(module.exports.ReturnStatementDocument,{data:statement}));assert.equal(pdf.subarray(0,5).toString(),'%PDF-','Actual return PDF renders the expanded inspection record');
  const cardHoldPdf=await renderer.renderToBuffer(React.createElement(module.exports.ReturnStatementDocument,{data:{...statement,securityPolicyVersion:'2026-11-card-hold-v1',holdAmount:50,holdStatus:'released'}}));assert.equal(cardHoldPdf.subarray(0,5).toString(),'%PDF-','Historic card-hold return statements render their temporary authorisation separately from cash deposits');
  console.log('PASS physical item schedule, exact protected photo projection, kit/pack fallback, immutable inspection identity, quantity/extension handling, explicit conditions, zero-deduction issues, frozen retry-safe inspection, account-linked cases, admin resolution and case-aware retention.');

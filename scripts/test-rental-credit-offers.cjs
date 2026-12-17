@@ -9,7 +9,7 @@ class Stripe {
  constructor(){this.paymentIntents={retrieve:async id=>id==='hold'?{id,status:'requires_capture'}:{id,status:'succeeded',currency:'gbp',amount_received:12000},cancel:async()=>{releases++;return {status:'canceled'}}};this.refunds={list:()=>({async *[Symbol.asyncIterator](){}}),create:async()=>{refunds++;throw Error('Credit path must not refund cash')}}}
 }
 setMock('stripe',{default:Stripe});process.env.STRIPE_SECRET_KEY='sk_test_fixture';process.env.CUSTOMER_BOOKING_ACTIONS='true';process.env.ADMIN_TOKEN='owner-fixture';
-const bookingFns=load('convex/bookings.ts'),offers=load('convex/rentalCreditOffers.ts'),checkout=load('convex/checkout.ts'),accounts=load('convex/accounts.ts'),cancellationRecovery=load('convex/cancellationRecovery.ts');
+const bookingFns=load('convex/bookings.ts'),offers=load('convex/rentalCreditOffers.ts'),checkout=load('convex/checkout.ts'),accounts=load('convex/accounts.ts'),accountCredits=load('convex/accountCredits.ts'),cancellationRecovery=load('convex/cancellationRecovery.ts');
 const account=put('accounts',{email:'credit@rental-test.invalid',normalizedEmail:'credit@rental-test.invalid',emailVerifiedAt:fixtureNow}),foreign=put('accounts',{email:'foreign@rental-test.invalid'});
 const spentCredit=put('credits',{accountId:account._id,currency:'GBP',kind:'refund',amount:30,remaining:0,status:'spent',reason:'rental_refund:fixture',createdAt:fixtureNow-86400000,expiresAt:fixtureNow+86400000});
 put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
@@ -21,7 +21,7 @@ put('messages',{accountId:account._id,bookingId:b._id,sender:'bot',text:'The tea
 const thread=put('chat_threads',{accountId:account._id,bookingId:b._id,gafferReplyTo:cancellationQuestion._id,gafferGeneration:1,updatedAt:fixtureNow-1});
 const source={sourceMessageId:cancellationQuestion._id,expectedGeneration:1};
 const ctx={db,storage:{getUrl:async()=>null},scheduler:{runAfter:async()=>{}},runQuery:async(ref,args)=>{
- const [module,name]=ref.split('.');return ({bookings:bookingFns,rentalCreditOffers:offers,accounts})[module][name].handler(ctx,args);
+ const [module,name]=ref.split('.');return ({bookings:bookingFns,rentalCreditOffers:offers,accounts,accountCredits})[module][name].handler(ctx,args);
 },runMutation:async(ref,args)=>{
  const [module,name]=ref.split('.');
  return ({bookings:bookingFns,rentalCreditOffers:offers,cancellationRecovery})[module][name].handler(ctx,args);

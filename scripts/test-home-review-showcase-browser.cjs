@@ -50,6 +50,7 @@ async function removeChromeProfileWithRetry(directory) {
 (async () => {
   const siteHeader = fs.readFileSync(path.join(root, "src/components/SiteHeader.tsx"), "utf8");
   const homePage = fs.readFileSync(path.join(root, "src/app/page.tsx"), "utf8");
+  const hyggloTile = fs.readFileSync(path.join(root, "src/components/HyggloProfileTile.tsx"), "utf8");
   const hero = fs.readFileSync(path.join(root, "src/components/HeroCinematic.tsx"), "utf8");
   assert.doesNotMatch(siteHeader, /href:\s*["']\/#reviews["'][^\n]*label:\s*["']Reviews["']/, "Reviews are not duplicated into the top navigation");
   assert.match(hero, /href="\/#reviews"[\s\S]*?data-testid="hero-review-link"[\s\S]*?aria-label=\{`Rated \$\{rating\.ratingValue\.toFixed\(2\)\} out of 5 from \$\{rating\.reviewCountLabel\} renter reviews; read all reviews`\}[\s\S]*?data-testid="hero-review-summary"[\s\S]*?rating\.reviewCountLabel/, "The hero restores the precise rating-and-review-count link to the existing review section");
@@ -62,11 +63,15 @@ async function removeChromeProfileWithRetry(directory) {
   const reviewCarousel = homePage.indexOf("<ReviewCarousel", reviewSection);
   const stats = homePage.indexOf("<HomeStats", reviewSection);
   const filmFund = homePage.indexOf("<FilmFundInvite", reviewSection);
-  const hyggloProfile = homePage.indexOf('id="hygglo-profile-title"', reviewSection);
+  const hyggloProfile = homePage.indexOf("<HyggloProfileTile", reviewSection);
   assert(catalogue >= 0 && reviewSection > catalogue, "The full reviews section remains below the catalogue");
   assert(reviewSection >= 0 && reviewCarousel > reviewSection && stats > reviewCarousel, "The rating and review totals remain after the reviews carousel");
-  assert(filmFund > stats && hyggloProfile > filmFund, "Film Fund remains before the Hygglo profile link at the bottom");
-  assert(homePage.includes('href="https://hygglo.com/uk/users/dbcinemarentals"') && homePage.includes("Explore our Hygglo profile"), "Keep the dedicated bottom tile linked to the public profile as the review-source path");
+  assert(filmFund > stats && hyggloProfile > filmFund && homePage.indexOf("<HomeClosingAperture", hyggloProfile) > hyggloProfile, "Film Fund stays before the dedicated Hygglo profile tile, with the closing gear CTA last");
+  assert.match(homePage, /const rating = \{ ratingValue: 4\.73, reviewCount: 1300, reviewCountLabel: "1,300\+" \}/, "The public profile rating and renter-review total use the approved figures");
+  assert.match(homePage, /const publicItemCount = 175/);
+  assert.match(homePage, /<HomeStats ratingValue=\{rating\.ratingValue\} reviewCount=\{rating\.reviewCount\} itemCount=\{publicItemCount\} \/>/, "The homepage count-up uses the approved 175-item figure, independent of catalogue category counts");
+  assert(hyggloTile.includes('href={profileUrl}') && hyggloTile.includes('const profileUrl = "https://hygglo.com/uk/users/dbcinemarentals"'), "The bottom tile links to the public Hygglo profile where renters can read its reviews");
+  assert(hyggloTile.includes("We also rent through Hygglo") && /Browse Hygglo\s*<svg/.test(hyggloTile) && hyggloTile.includes("reviewCountLabel"), "The tile clearly says DB Cinema also rents on Hygglo and shows the approved review count");
 
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-review-showcase-"));
   const mocks = {
@@ -78,7 +83,7 @@ async function removeChromeProfileWithRetry(directory) {
         const modules = {
           "next/image": `import React from "react";export default function Image({fill,sizes,style,...props}){return React.createElement("img",{...props,style:fill?{position:"absolute",inset:0,width:"100%",height:"100%",objectFit:"cover",...style}:style})}`,
           "next/link": `import React from "react";export default function Link({href,children,...props}){return React.createElement("a",{href,...props},children)}`,
-          "convex/react": `export function useQuery(){return globalThis.__nativeReviews}`,
+          "convex/react": `import{useSyncExternalStore}from"react";const subscribe=fn=>{window.addEventListener("fixture-reviews",fn);return()=>window.removeEventListener("fixture-reviews",fn)};export function useQuery(){return useSyncExternalStore(subscribe,()=>globalThis.__nativeReviews)}`,
           "@cvx/_generated/api": `export const api={reviews:{listNativePublished:"reviews:listNativePublished"}}`,
           icons: `import React from "react";const make=(glyph)=>function Icon(props){return React.createElement("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",...props},React.createElement("path",{d:glyph}))};export const IconStar=make("M12 2l3 7h7l-5.5 4.5 2 8L12 17l-6.5 4.5 2-8L2 9h7z");export const IconChevronLeft=make("M15 18l-6-6 6-6");export const IconChevronRight=make("M9 18l6-6-6-6")`,
         };
@@ -91,10 +96,13 @@ async function removeChromeProfileWithRetry(directory) {
   const globalsCss = fs.readFileSync(globalsPath, "utf8");
   const panelRule = globalsCss.match(/\.hygglo-trust-review-panel\s*\{[^}]+\}/)?.[0];
   assert(panelRule, "The review panel defines the frosted glass surface");
+  const nativeCarousel = fs.readFileSync(path.join(root, "src/components/ReviewCarousel.tsx"), "utf8");
+  assert.match(nativeCarousel, /setInterval\(\(\) => \{ if \(document\.visibilityState === "visible"\)/, "The native renter carousel auto-advances while the page is visible");
+  assert.doesNotMatch(nativeCarousel, /onMouseEnter|onPointerEnter|pauseReviews/i, "The native renter carousel does not stop or expose a pause control on hover");
   const minifiedPanel = minifyCss({ filename: globalsPath, code: Buffer.from(panelRule), minify: true }).code.toString();
   assert.match(minifiedPanel, /[;{]backdrop-filter:blur\(/, "The production CSS minifier preserves standard backdrop blur for the review panel");
   const css = await postcss([require("@tailwindcss/postcss")({ base: root })]).process(globalsCss, { from: globalsPath });
-  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;background:#08080a;color:white}</style></head><body><div id="root"></div><script>if(new URLSearchParams(location.search).get("view")==="320"){const original=requestAnimationFrame,seen=new WeakSet();window.requestAnimationFrame=callback=>original(time=>{const first=!seen.has(callback);seen.add(callback);callback(first?time-100:time)});window.__negativeCounts=[];new MutationObserver(()=>{document.querySelectorAll(\'[aria-label="Rental and review figures"] [aria-hidden="true"]\').forEach(node=>{if(node.textContent.includes("-"))window.__negativeCounts.push(node.textContent)})}).observe(document.getElementById("root"),{subtree:true,childList:true,characterData:true})}</script><script src="/fixture.js"></script></body></html>';
+  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;background:#08080a;color:white}</style></head><body><div id="root"></div><script>if(new URLSearchParams(location.search).get("view")==="320"){const original=requestAnimationFrame,seen=new WeakSet();window.requestAnimationFrame=callback=>original(time=>{const first=!seen.has(callback);seen.add(callback);callback(first?time-100:time)});window.__negativeCounts=[];new MutationObserver(()=>{document.querySelectorAll(\'[aria-label="Rental and review figures"] [aria-hidden="true"]\').forEach(node=>{if(node.textContent.includes("-"))window.__negativeCounts.push(node.textContent)})}).observe(document.getElementById("root"),{subtree:true,childList:true,characterData:true})}</script><script>{const nativeInterval=window.setInterval.bind(window),fast=new URLSearchParams(location.search).get("fastReviewRotation")==="1";window.setInterval=(callback,delay,...args)=>nativeInterval(callback,delay===12000&&fast?250:delay===4000&&!fast?60000:delay,...args)}</script><script src="/fixture.js"></script></body></html>';
   const image = path.join(root, "public/images/home/maintained-cinema-gear-20261028.webp");
   let brokenPhotoRequests = 0;
   let brokenNativePhotoRequests = 0;
@@ -113,7 +121,7 @@ async function removeChromeProfileWithRetry(directory) {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const chromeDir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-review-chrome-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${chromeDir}`, "about:blank"], { stdio: "ignore" });
+  const chrome = spawn(process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${chromeDir}`, "about:blank"], { stdio: "ignore" });
   let browser;
   try {
     let port;
@@ -133,9 +141,50 @@ async function removeChromeProfileWithRetry(directory) {
     await browser.cmd("Network.enable");
     await browser.cmd("Network.setCacheDisabled", { cacheDisabled: true });
     await browser.cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
-    for (const [width, height] of [[320, 1250], [359, 1250], [360, 1250], [390, 1250], [420, 1250], [639, 1250], [640, 1200], [1024, 1200], [1440, 1200], [2560, 1440]]) {
+    if (process.env.DBC_REVIEW_PHOTO_REVALIDATION_ONLY === "1") {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 1250, deviceScaleFactor: 1, mobile: true });
+      await navigateToFreshDocument(browser, `http://127.0.0.1:${server.address().port}/`);
+      await waitForCondition(() => browser.evaluate(`!!document.querySelector('[data-testid="review-carousel"] figcaption')`), "native review");
+      await browser.evaluate(`document.querySelector('[data-testid="review-carousel"]').scrollIntoView();window.__nativeReviews=window.__nativeReviews.map((review,index)=>index?review:{...review,authorImage:"/images/home/maintained-cinema-gear-20261028.webp"});window.dispatchEvent(new Event('fixture-reviews'))`);
+      const avatar = `document.querySelector('[data-testid="review-carousel"] figcaption img')`;
+      await waitForCondition(() => browser.evaluate(`${avatar}?.naturalWidth > 0`), "the opt-in photo loads");
+      const originalDocument = await browser.evaluate("performance.timeOrigin");
+      await browser.evaluate(`window.__nativeReviews=window.__nativeReviews.map((review,index)=>index?review:{...review,authorImage:null});window.dispatchEvent(new Event('fixture-reviews'))`);
+      await waitForCondition(() => browser.evaluate(`!${avatar}`), "the removed image leaves the open carousel");
+      assert.equal(await browser.evaluate("performance.timeOrigin"),originalDocument);
+      assert.match(await browser.evaluate(`document.querySelector('[data-testid="review-carousel"] figcaption').textContent`),/^CCrew member 1/);
+      console.log("PASS a live photo withdrawal removes the already loaded image from the open native carousel without reloading the review.");
+      return;
+    }
+    if (process.env.DBC_HYGGLO_PROFILE_LAYOUT_ONLY === "1") {
+      for (const [width, height] of [[320, 568], [390, 700], [768, 900], [1440, 900]]) {
+        await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+        await navigateToFreshDocument(browser, `http://127.0.0.1:${server.address().port}/`);
+        const selector = '[data-testid="hygglo-profile-tile"]';
+        await waitForCondition(() => browser.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`), "Hygglo profile tile");
+        await browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'start',behavior:'instant'})`);
+        const sizes = await browser.evaluate(`(()=>{
+          const section=document.querySelector(${JSON.stringify(selector)}),card=section.querySelector('.group'),
+            cta=section.querySelector('a'),rating=section.querySelectorAll('.font-poster');
+          const [first,second]=[...rating].map(value=>value.parentElement.getBoundingClientRect());
+          const ctaBox=cta.getBoundingClientRect(),cardBox=card.getBoundingClientRect();
+          const labelRange=new Range();
+          labelRange.selectNode(cta.firstChild);
+          return {height:cardBox.height,ctaHeight:ctaBox.height,labelLines:labelRange.getClientRects().length,ctaFits:ctaBox.left>=cardBox.left&&ctaBox.right<=cardBox.right,
+            sameRow:Math.abs(first.top-second.top)<2,figuresFit:[...rating].every(value=>value.scrollWidth<=value.clientWidth+1),copy:section.textContent};
+        })()`);
+        const image=await browser.cmd("Page.captureScreenshot",{format:"png"});
+        fs.writeFileSync(`/tmp/dbc-profile-land-${process.env.DBC_HYGGLO_CAPTURE || 'after'}-${width}.png`,Buffer.from(image.data,"base64"));
+        assert(sizes.ctaHeight>=44&&sizes.labelLines===1&&sizes.ctaFits&&sizes.sameRow&&sizes.figuresFit,`Profile link and figures fit at ${width}px: ${JSON.stringify(sizes)}`);
+        if (width<600) assert(sizes.height<=480,`The profile card fits a short phone without repeating the call to action: ${JSON.stringify(sizes)}`);
+      }
+      console.log("PASS Hygglo profile card fits at 320, 390, 768 and 1440 px.");
+      return;
+    }
+    for (const [width, height] of [[320, 1250], [359, 1250], [360, 1250], [390, 1250], [420, 1250], [639, 1250], [640, 1200], [768, 1200], [1024, 1200], [1280, 1200], [1440, 1200], [2560, 1440]]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: width < 768 ? 3 : 1, mobile: width < 768 });
-      const url = `http://127.0.0.1:${server.address().port}/?view=${width}`;
+      const fastReviewRotation = width === 390 ? "&fastReviewRotation=1" : "";
+      const url = `http://127.0.0.1:${server.address().port}/?view=${width}${fastReviewRotation}`;
       const priorPhotoRequests = brokenPhotoRequests;
       const priorNativePhotoRequests = brokenNativePhotoRequests;
       await navigateToFreshDocument(browser, url);
@@ -151,14 +200,27 @@ async function removeChromeProfileWithRetry(directory) {
       assert.equal(emptyReviewFallback.label, "Explore renter reviews", `The empty-feed fallback is truthfully labelled at ${width}px`);
       assert.match(emptyReviewFallback.copy, /Real stories from London crews/);
       assert(emptyReviewFallback.eye, `The empty-feed fallback preserves the standalone eye mark at ${width}px`);
-      await browser.evaluate(`document.querySelector('${featuredCard}')?.scrollIntoView({block:"center",behavior:"instant"})`);
-      await waitForCondition(
-        () => browser.evaluate(`!!document.querySelector('${featuredCard} [data-testid="reviewer-avatar-fallback"]') && !document.querySelector('${featuredCard} img[src^="/broken-review-photo.jpg"]')`),
-        `the featured tile's broken-photo fallback at ${width}px`,
-      );
+      await browser.evaluate(`(()=>{const tile=document.querySelector('${featuredCard}');tile?.querySelector('img[src^="/broken-review-photo.jpg"]')?.setAttribute('loading','eager');tile?.scrollIntoView({block:"center",behavior:"instant"})})()`);
+      try {
+        await waitForCondition(
+          () => browser.evaluate(`(()=>{const fallback=document.querySelector('${featuredCard} [data-testid="reviewer-avatar-fallback"]'),images=[...document.querySelectorAll('${featuredCard} img[src^="/broken-review-photo.jpg"]')],rect=fallback?.getBoundingClientRect();return fallback?.getAttribute('aria-hidden')==='true'&&fallback.textContent.trim()==='R'&&rect?.width>0&&rect?.height>0&&images.every(image=>Number(getComputedStyle(image).opacity)===0)})()`),
+          `the featured tile's broken-photo fallback at ${width}px`,
+        );
+      } catch (error) {
+        const debug = await browser.evaluate(`(()=>{const tile=document.querySelector('${featuredCard}'),fallback=tile?.querySelector('[data-testid="reviewer-avatar-fallback"]'),images=[...tile?.querySelectorAll('img')??[]];return{width:innerWidth,tileText:tile?.innerText,fallbackAriaHidden:fallback?.getAttribute('aria-hidden'),fallbackText:fallback?.textContent,images:images.map(image=>({src:image.getAttribute('src'),complete:image.complete,naturalWidth:image.naturalWidth,opacity:getComputedStyle(image).opacity,loading:image.loading})),markup:tile?.innerHTML.slice(-1200),allReviewerFallbacks:[...document.querySelectorAll('[data-testid="reviewer-avatar-fallback"]')].slice(0,4).map(node=>({text:node.textContent,hidden:node.getAttribute('aria-hidden')}))}})()`);
+        throw new Error(`${error.message}; photo state: ${JSON.stringify({ debug, brokenPhotoRequests, priorPhotoRequests })}`);
+      }
       assert(brokenPhotoRequests > priorPhotoRequests, `The browser requests the intentionally missing reviewer photo at ${width}px`);
+      // The shared photo hook gets one delayed recovery attempt. Let that attempt
+      // finish before asserting the stable fallback, or a wide viewport can catch
+      // the transient reinserted image between the first and final failure.
+      await delay(1700);
+      await waitForCondition(
+        () => browser.evaluate(`(()=>{const fallback=document.querySelector('${featuredCard} [data-testid="reviewer-avatar-fallback"]'),images=[...document.querySelectorAll('${featuredCard} img[src^="/broken-review-photo.jpg"]')],rect=fallback?.getBoundingClientRect();return fallback?.getAttribute('aria-hidden')==='true'&&fallback.textContent.trim()==='R'&&rect?.width>0&&rect?.height>0&&images.every(image=>Number(getComputedStyle(image).opacity)===0)})()`),
+        `the settled reviewer initials after the one recovery attempt at ${width}px`,
+      );
       assert(await browser.evaluate(`!!document.querySelector('${featuredCard} [data-testid="reviewer-avatar-fallback"]')`), `The featured tile's missing source photo falls back to reviewer initials at ${width}px`);
-      assert.equal(await browser.evaluate(`document.querySelectorAll('${featuredCard} img[src^="/broken-review-photo.jpg"]').length`), 0, `The featured tile replaces its failed source image rather than showing a broken-image icon at ${width}px`);
+      assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('${featuredCard} img[src^="/broken-review-photo.jpg"]')).some(image=>Number(getComputedStyle(image).opacity)>0)`), false, `The featured tile never shows a broken-image icon at ${width}px`);
       await browser.evaluate('document.querySelector("[data-testid=review-carousel]")?.scrollIntoView({block:"center",behavior:"instant"})');
       await waitForCondition(() => brokenNativePhotoRequests > priorNativePhotoRequests, `the native review's broken-photo request at ${width}px`);
       assert(brokenNativePhotoRequests > priorNativePhotoRequests, `The native review carousel requests its failed-photo fixture at ${width}px`);
@@ -173,6 +235,19 @@ async function removeChromeProfileWithRetry(directory) {
         return nativeAvatar?.initials === "C" && nativeAvatar.hasImage === false;
       }, `the native review card's initials fallback at ${width}px`);
       assert.deepEqual(nativeAvatar, { hasImage: false, initials: "C" }, `A failed native reviewer photo safely falls back to initials at ${width}px`);
+      if (width === 390) {
+        const carouselBeforeHover = await browser.evaluate(`(() => {const root=document.querySelector('[data-testid="review-carousel"]'),quote=root?.querySelector('[data-testid="review-card"] blockquote'),rect=root?.getBoundingClientRect();return{quote:quote?.textContent?.trim(),x:rect?rect.left+rect.width/2:0,y:rect?rect.top+rect.height/2:0,height:root?.getBoundingClientRect().height}})()`);
+        assert(carouselBeforeHover.quote, "The native renter carousel has an initial visible review at 390px");
+        await browser.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: carouselBeforeHover.x, y: carouselBeforeHover.y });
+        await waitForCondition(async () => {
+          const current = await browser.evaluate(`document.querySelector('[data-testid="review-carousel"] [data-testid="review-card"] blockquote')?.textContent?.trim() ?? ""`);
+          return current && current !== carouselBeforeHover.quote;
+        }, "the native renter carousel advances while the pointer hovers over it", 2000);
+        const carouselAfterHover = await browser.evaluate(`(() => {const root=document.querySelector('[data-testid="review-carousel"]');return{quote:root?.querySelector('[data-testid="review-card"] blockquote')?.textContent?.trim(),height:root?.getBoundingClientRect().height,pause:root?.querySelector('[aria-label*="Pause" i]')!==null}})()`);
+        assert.notEqual(carouselAfterHover.quote, carouselBeforeHover.quote, "The native renter review continues moving while hovered");
+        assert.equal(carouselAfterHover.height, carouselBeforeHover.height, "Rotating renter reviews does not change carousel height");
+        assert.equal(carouselAfterHover.pause, false, "The renter review carousel has no pause button");
+      }
       const card = '[data-testid="hygglo-trust-card"]';
       const initial = await browser.evaluate(`(() => {const tile=document.querySelector('${card}'),eye=tile.querySelector('[data-testid="review-eye-glyph"]'),label=tile.querySelector('span.inline-flex'),panel=tile.querySelector('.hygglo-trust-review-panel'),quote=tile.querySelector('blockquote'),r=tile.getBoundingClientRect(),e=eye.getBoundingClientRect(),l=label.getBoundingClientRect();return{href:tile.getAttribute('href'),height:r.height,eye:{width:e.width,height:e.height,left:e.left,right:e.right},label:{text:label.textContent.trim(),left:l.left,right:l.right,width:label.clientWidth,scrollWidth:label.scrollWidth},tile:{left:r.left,right:r.right},blur:getComputedStyle(panel).backdropFilter,lineClamp:getComputedStyle(quote).webkitLineClamp,rows:document.querySelectorAll('[data-testid=hygglo-review-row]').length,trackState:getComputedStyle(document.querySelector('.hygglo-review-track')).animationPlayState}})()`);
       assert.equal(initial.href, "/#reviews", `Featured tile links to the review section at ${width}px`);
@@ -186,10 +261,27 @@ async function removeChromeProfileWithRetry(directory) {
       assert.equal(initial.rows, 3, `All 100 source reviews render into three marquee rows at ${width}px`);
       assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-review-card"]')).some(card=>/hygglo/i.test(card.textContent))`), false, `Individual review cards do not display the marketplace name at ${width}px`);
       assert.equal(initial.trackState, "running", `The review marquee starts moving at ${width}px`);
+      if (width === 390) {
+        const point = await browser.evaluate(`(() => {
+          const row = document.querySelector('[data-testid="hygglo-review-row"]');
+          row.scrollIntoView({block:'center',behavior:'instant'});
+          const bounds = row.getBoundingClientRect();
+          return {x:Math.floor(bounds.left+bounds.width/2),y:Math.floor(bounds.top+bounds.height/2)};
+        })()`);
+        await browser.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+        const motionSample = `(() => {
+          const track = document.querySelector('.hygglo-review-track');
+          return {x:new DOMMatrix(getComputedStyle(track).transform).m41,state:getComputedStyle(track).animationPlayState};
+        })()`;
+        const beforeHover = await browser.evaluate(motionSample);
+        assert.equal(beforeHover.state, "running");
+        await waitForCondition(async () => Math.abs((await browser.evaluate(motionSample)).x - beforeHover.x) > 2,
+          "the Hygglo review rail continues translating while hovered");
+      }
       await browser.evaluate(`document.querySelectorAll('[data-testid="hygglo-review-card"] img[src="/images/home/maintained-cinema-gear-20261028.webp"]').forEach(img=>img.loading='eager')`);
       await waitForCondition(() => browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-review-card"] img[src="/images/home/maintained-cinema-gear-20261028.webp"]')).some(img=>img.complete && img.naturalWidth>0 && Number(getComputedStyle(img).opacity)===1)`), `a successfully loaded review photo at ${width}px`);
       assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-review-card"] img')).every(img=>Number(getComputedStyle(img).opacity)===0 || (img.complete && img.naturalWidth>0))`), true, `Loading or broken review photos never show a broken-image icon at ${width}px`);
-      if ([320, 390, 1024, 1440, 2560].includes(width)) {
+      if ([320, 390, 768, 1024, 1280, 1440, 2560].includes(width)) {
         const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
         fs.writeFileSync(`/tmp/dbcinema-home-review-${width}.png`, Buffer.from(screenshot.data, "base64"));
       }
@@ -216,28 +308,80 @@ async function removeChromeProfileWithRetry(directory) {
       assert(hoveredAvatar.panelInside && hoveredAvatar.avatarInside, `The frosted review panel and renter avatar stay within their card bounds on hover at ${width}px: ${JSON.stringify(hoveredAvatar)}`);
       assert(hoveredAvatar.avatarSquare && Number.parseFloat(hoveredAvatar.avatarRound) >= Math.min(hoveredAvatar.avatarWidth, hoveredAvatar.avatarHeight) / 2, `The renter photo remains a circular, non-distorting avatar at ${width}px: ${JSON.stringify(hoveredAvatar)}`);
       if (hoveredAvatar.avatarFit !== "fallback") assert.equal(hoveredAvatar.avatarFit, "cover", `The source reviewer photo keeps its intended crop at ${width}px`);
-      const rail = await browser.evaluate(`(() => {const track=document.querySelector('.hygglo-review-track'),row=document.querySelector('[data-testid=hygglo-review-row]'),rect=row.getBoundingClientRect();return{x:rect.left+rect.width/2,y:rect.top+rect.height/2}})()`);
-      await browser.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: rail.x, y: rail.y });
-      assert.equal(await browser.evaluate('getComputedStyle(document.querySelector(".hygglo-review-track")).animationPlayState'), "running", `The marquee does not pause when hovered at ${width}px`);
+      if (width === 390 || width === 1440) {
+        const railPoint = await browser.evaluate(`(() => {
+          const row = document.querySelector('[data-testid="hygglo-review-row"]');
+          row.scrollIntoView({ block: 'center', behavior: 'instant' });
+          row.focus({ preventScroll: true });
+          const rect = row.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        })()`);
+        if (width === 1440) await browser.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", ...railPoint });
+        const railState = `(() => {
+          const row = document.querySelector('[data-testid="hygglo-review-row"]');
+          const track = row.querySelector('.hygglo-review-track');
+          return { hovered: row.matches(':hover'), focused: document.activeElement === row,
+            state: getComputedStyle(track).animationPlayState, x: new DOMMatrix(getComputedStyle(track).transform).m41 };
+        })()`;
+        const beforeMotion = await browser.evaluate(railState);
+        assert.equal(beforeMotion.focused, true, `The visible review rail has keyboard focus at ${width}px`);
+        if (width === 1440) assert.equal(beforeMotion.hovered, true, "The pointer visibly hovers over the below-fold review rail");
+        assert.equal(beforeMotion.state, "running", `The focused marquee continues running at ${width}px`);
+        await waitForCondition(async () => {
+          const afterMotion = await browser.evaluate(railState);
+          return afterMotion.focused && (width !== 1440 || afterMotion.hovered) && Math.abs(afterMotion.x - beforeMotion.x) > 3;
+        }, `the rendered review rail moves while focused${width === 1440 ? " and hovered" : ""} at ${width}px`);
+      }
       await browser.evaluate(`document.querySelector('[aria-label="Rental and review figures"]').scrollIntoView({block:"center",behavior:"instant"})`);
-      await delay(1600);
+      await waitForCondition(async () => {
+        const values = await browser.evaluate(`Array.from(document.querySelectorAll('[aria-label="Rental and review figures"] [aria-hidden="true"].tabular-nums')).map(node=>node.textContent)`);
+        return JSON.stringify(values) === JSON.stringify(["4.73", "1,300+", "175"]);
+      }, `the public count-up reaches 4.73 / 1,300+ / 175 at ${width}px`);
       const figures = await browser.evaluate(`Array.from(document.querySelectorAll('[aria-label="Rental and review figures"] [aria-hidden="true"].tabular-nums')).map(node=>node.textContent)`);
       assert.deepEqual(figures, ["4.73", "1,300+", "175"], `The visible profile rating, review lower bound, and item count finish counting at ${width}px`);
+      if ([320, 390, 768, 1024, 1280, 1440].includes(width)) {
+        const profileBounds = await browser.evaluate(`(() => {const tile=document.querySelector('[data-testid="hygglo-profile-tile"]'),link=tile?.querySelector('[data-testid="hygglo-profile-link"]'),rect=tile?.getBoundingClientRect();return tile&&link&&rect?{href:link.href,copy:tile.textContent,scrollWidth:tile.scrollWidth,clientWidth:tile.clientWidth,left:rect.left,right:rect.right,linkHeight:link.getBoundingClientRect().height}:null})()`);
+        assert(profileBounds, `The bottom Hygglo profile tile renders at ${width}px`);
+        assert(profileBounds.href.startsWith("https://hygglo.com/uk/users/dbcinemarentals"), `The profile CTA keeps its public destination at ${width}px`);
+        assert.match(profileBounds.copy, /We also rent through Hygglo/);
+        assert.match(profileBounds.copy, /1,300\+/);
+        const profileFigures = await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-profile-tile"] .font-poster')).map(node=>node.textContent?.trim())`);
+        assert.deepEqual(profileFigures, ["4.73/5", "1,300+"], `The Hygglo tile does not repeat a lower or stale aggregate at ${width}px`);
+        assert(profileBounds.right <= width && profileBounds.left >= 0 && profileBounds.scrollWidth <= profileBounds.clientWidth + 1, `The Hygglo tile stays within the viewport at ${width}px: ${JSON.stringify(profileBounds)}`);
+        assert(profileBounds.linkHeight >= 44, `The Hygglo link remains easy to tap at ${width}px`);
+        const statBounds = await browser.evaluate(`(() => [...document.querySelectorAll('[data-testid="hygglo-profile-tile"] .font-poster')].map(value=>{const card=value.parentElement,rect=card.getBoundingClientRect(),valueRect=value.getBoundingClientRect();return{card:{left:rect.left,right:rect.right},value:{left:valueRect.left,right:valueRect.right,scrollWidth:value.scrollWidth,clientWidth:value.clientWidth}}}))()`);
+        assert.equal(statBounds.length, 2, `Both public profile figures render in the Hygglo tile at ${width}px`);
+        assert(statBounds.every(stat => stat.value.left >= stat.card.left && stat.value.right <= stat.card.right && stat.value.scrollWidth <= stat.value.clientWidth + 1), `Rating and full review count fit inside their individual cards at ${width}px: ${JSON.stringify(statBounds)}`);
+        await browser.evaluate(`document.querySelector('[data-testid="hygglo-profile-tile"]').scrollIntoView({block:"center",behavior:"instant"})`);
+        await delay(100);
+        const profileScreenshot = await browser.cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(`/tmp/dbcinema-hygglo-profile-${width}.png`, Buffer.from(profileScreenshot.data, "base64"));
+        await browser.evaluate(`document.querySelector('[aria-label="Rental and review figures"]').scrollIntoView({block:"center",behavior:"instant"})`);
+        await delay(100);
+        const settledStatsScreenshot = await browser.cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(`/tmp/dbcinema-home-review-stats-${width}.png`, Buffer.from(settledStatsScreenshot.data, "base64"));
+      }
     }
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 3, mobile: true });
     await browser.cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-    await navigateToFreshDocument(browser, `http://127.0.0.1:${server.address().port}/?view=390&motion=reduced`);
+    await navigateToFreshDocument(browser, `http://127.0.0.1:${server.address().port}/?view=390&motion=reduced&fastReviewRotation=1`);
     await waitForCondition(() => browser.evaluate(`!!document.querySelector('[data-testid="hygglo-trust-card"]')`), "the reduced-motion mobile review tile");
     const reducedMotionBefore = await browser.evaluate(`(() => {const tile=document.querySelector('[data-testid="hygglo-trust-card"]'),eye=tile.querySelector('[data-testid="review-eye-glyph"]'),quote=tile.querySelector('blockquote'),panel=tile.querySelector('.hygglo-trust-review-panel'),tileRect=tile.getBoundingClientRect(),panelRect=panel.getBoundingClientRect();return{text:quote.textContent,width:tileRect.width,height:tileRect.height,panelTop:panelRect.top,panelHeight:panelRect.height,eyeAnimation:getComputedStyle(eye).animationName,irisAnimation:getComputedStyle(eye.querySelector('.review-eye-iris')).animationName,quoteAnimation:getComputedStyle(quote).animationName,edgeAnimation:getComputedStyle(tile,'::after').animationName}})()`);
     assert.equal(reducedMotionBefore.eyeAnimation, "none", "Reduced motion disables the eye pulse");
     assert.equal(reducedMotionBefore.irisAnimation, "none", "Reduced motion disables eye movement");
     assert.equal(reducedMotionBefore.quoteAnimation, "none", "Reduced motion disables the quote entrance transition");
     assert.equal(reducedMotionBefore.edgeAnimation, "none", "Reduced motion disables the tile-edge animation");
+    const nativeQuote = `document.querySelector('[data-testid="review-carousel"] blockquote')?.textContent`;
+    const nativeBefore = await browser.evaluate(nativeQuote);
+    assert(nativeBefore, "The native renter reviews are visible in reduced motion");
     const reducedMotionScreenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
     fs.writeFileSync("/tmp/dbcinema-home-review-390-reduced.png", Buffer.from(reducedMotionScreenshot.data, "base64"));
     await delay(4200);
     const reducedMotionAfter = await browser.evaluate(`(() => {const tile=document.querySelector('[data-testid="hygglo-trust-card"]'),quote=tile.querySelector('blockquote'),panel=tile.querySelector('.hygglo-trust-review-panel'),tileRect=tile.getBoundingClientRect(),panelRect=panel.getBoundingClientRect();return{text:quote.textContent,width:tileRect.width,height:tileRect.height,panelTop:panelRect.top,panelHeight:panelRect.height}})()`);
     assert.equal(reducedMotionAfter.text, reducedMotionBefore.text, "Reduced motion leaves the featured review stable instead of auto-rotating");
+    assert.equal(await browser.evaluate(nativeQuote), nativeBefore, "Native renter reviews remain still with reduced motion");
+    await browser.evaluate(`document.querySelector('[aria-label="Next reviews"]').click()`);
+    await waitForCondition(async () => (await browser.evaluate(nativeQuote)) !== nativeBefore, "manual review paging remains available");
     for (const key of ["width", "height", "panelTop", "panelHeight"])
       assert(Math.abs(reducedMotionAfter[key] - reducedMotionBefore[key]) < 1, `The reduced-motion tile remains geometrically stable: ${JSON.stringify({reducedMotionBefore,reducedMotionAfter})}`);
     console.log("PASS home review showcase fixture: frosted featured card, standalone eye, clamped quote, full moving reviews, count-up figures, section order, and no top-nav Reviews link.");

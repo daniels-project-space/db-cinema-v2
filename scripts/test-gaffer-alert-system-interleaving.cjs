@@ -20,18 +20,18 @@ Date.now = () => now;
 const account = put("accounts", { email: "gaffer-alert-interleaving@example.invalid" });
 const booking = put("bookings", { accountId: account._id, status: "confirmed", lineItems: [] });
 
-async function answeredQuestion(text) {
+async function answeredQuestion(text, owner = account, rental = booking) {
   const renterMessageId = await rentalChat.postRentalMessage(ctx, {
-    accountId: account._id,
-    bookingId: booking._id,
+    accountId: owner._id,
+    bookingId: rental._id,
     sender: "renter",
     text,
     deferOwnerAlert: true,
   });
-  const thread = await rentalChat.rentalThread(ctx, account._id, booking._id);
+  const thread = await rentalChat.rentalThread(ctx, owner._id, rental._id);
   assert.equal(await chat._postBot.handler(ctx, {
-    accountId: account._id,
-    bookingId: booking._id,
+    accountId: owner._id,
+    bookingId: rental._id,
     replyTo: renterMessageId,
     generation: thread.gafferGeneration ?? 0,
     text: "Here is the answer.",
@@ -97,13 +97,57 @@ function addSystemMessageAfter(job, text) {
     const failedSchedule = await db.get(recoveryJob.scheduledId);
     failedSchedule.state = { kind: "failed" };
     recoveryJob.checkAt = now - 1;
+    const start = scheduled.length;
     await chat.recoverGafferAlerts.handler(ctx, {});
+    for (const [, fn, args] of scheduled.slice(start)) {
+      if (fn === "chat.recoverGafferAlertJob") await chat.recoverGafferAlertJob.handler(ctx, args);
+    }
     assert.equal(recoveryJob.state, "pending", "recovery preserves a valid alert when only system activity followed the answer");
     assert.equal(recoveryJob.attempts, 2, "a failed scheduled check is retried through the bounded recovery path");
     assert.notEqual(recoveryJob.scheduledId, failedSchedule._id, "recovery creates a replacement timer");
     now = recoveryJob.dueAt;
     assert.deepEqual(await chat.delayedGafferInquiry.handler(ctx, { id: recoveryJob._id }), { notified: true },
       "the recovered timer still notifies after the original 10-minute quiet period");
+
+    now += 1;
+    const failingJob = await answeredQuestion("One job will hit a read fault.");
+    now += 1;
+    const healthyAccount = put("accounts", { email: "gaffer-alert-healthy@example.invalid" });
+    const healthyBooking = put("bookings", { accountId: healthyAccount._id, status: "confirmed", lineItems: [] });
+    const healthyJob = await answeredQuestion("Another resolved question must still notify the team.", healthyAccount, healthyBooking);
+    // Both rows are deliberately visible to the watchdog, even though their original timers are gone.
+    for (const job of [failingJob, healthyJob]) {
+      await db.patch(job.scheduledId, { state: { kind: "failed" } });
+      await db.patch(job._id, { checkAt: now - 1 });
+    }
+    now = healthyJob.dueAt + 1;
+    const firstRecovery = scheduled.length;
+    await chat.recoverGafferAlerts.handler(ctx, {});
+    const recoveries = scheduled.slice(firstRecovery).filter(([, fn]) => fn === "chat.recoverGafferAlertJob");
+    const [, , failingRecovery] = recoveries.find(([, , args]) => args.id === failingJob._id);
+    const [, , healthyRecovery] = recoveries.find(([, , args]) => args.id === healthyJob._id);
+    const failingDb = Object.create(db);
+    failingDb.get = async id => {
+      if (id === failingJob.renterMessageId) throw Error("Injected recovery worker read fault");
+      return db.get(id);
+    };
+    await assert.rejects(chat.recoverGafferAlertJob.handler({ ...ctx, db: failingDb }, failingRecovery), /Injected recovery worker read fault/);
+    await chat.recoverGafferAlertJob.handler(ctx, healthyRecovery);
+    assert.equal(healthyJob.attempts, 2, "A different recovered job still gets its replacement timer");
+    assert.deepEqual(await chat.delayedGafferInquiry.handler(ctx, { id: healthyJob._id }), { notified: true });
+    const staleRecovery = scheduled.length;
+    await chat.recoverGafferAlertJob.handler(ctx, healthyRecovery);
+    assert.equal(scheduled.length, staleRecovery, "A replay cannot schedule a second timer after recovery");
+    assert.equal(failingJob.checkAt, failingRecovery.recoveryAt, "The failed worker stays reserved until the next eligible sweep");
+    now = failingRecovery.recoveryAt + 1;
+    await chat.recoverGafferAlerts.handler(ctx, {});
+    const retryRecovery = scheduled.findLast(([, fn, args]) => fn === "chat.recoverGafferAlertJob" && args.id === failingJob._id)[2];
+    assert.notEqual(retryRecovery.recoveryAt, failingRecovery.recoveryAt);
+    await chat.recoverGafferAlertJob.handler(ctx, failingRecovery);
+    assert.equal(failingJob.state, "pending", "An old worker cannot replace the next recovery attempt");
+    await chat.recoverGafferAlertJob.handler(ctx, retryRecovery);
+    assert.equal(failingJob.attempts, 2, "The original enquiry can recover once its read fault clears");
+    assert.deepEqual(await chat.delayedGafferInquiry.handler(ctx, { id: failingJob._id }), { notified: true });
 
     console.log("PASS Gaffer quiet-period alerts: system updates do not suppress follow-up; renter replies cancel it; failed timers recover idempotently.");
   } finally {

@@ -3,8 +3,8 @@
 .header { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; gap: 20px; padding: 24px; background: #20211f; border-bottom: 1px solid #ffffff15; }
 .header h4 { font-family: Georgia, serif; font-size: 29px; font-weight: 400; line-height: 1.25; }
 .header p { margin-top: 7px; color: #a4a39e; font-size: 12px; line-height: 1.7; }
-.header button { font-size: 25px; color: #c4beb5; align-self: start; min-width: 38px; height: 38px; display: grid; place-items: center; border-radius: 6px; }
-.header button:hover { background: #ffffff08; }
+.header button { flex: 0 0 44px; font-size: 25px; line-height: 1; color: #e4c09a; align-self: start; min-width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid #e4c09a38; border-radius: 12px; background: #ffffff08; }
+.header button:hover { background: #e4c09a18; }
 .body { padding: 24px; font-size: 13px; line-height: 1.7; }
 .sectionHeading { display: flex; justify-content: space-between; gap: 16px; align-items: start; }
 .sectionHeading h5, .summary h5 { font-size: 14px; font-weight: 600; }
@@ -54,8 +54,10 @@
 .review h4 {font-size:14px;font-weight:600;margin:0;color:#ece7df;}
 .settlementColumns, .previewCards {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:16px;align-items:start;}
 .settlementColumns > section, .previewCards > section {min-width:0;border:1px solid #ffffff18;border-radius:8px;padding:18px;background:#171817;}
-.paymentSummary dl {margin:14px 0;border-bottom:1px solid #ffffff14;padding-bottom:14px;}
-.paymentSummary dl > div, .reviewAmounts > div {display:flex;align-items:start;justify-content:space-between;gap:16px;margin-top:12px;}
+.paymentSummary dl {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:14px 0;border-bottom:1px solid #ffffff14;padding-bottom:14px;}
+.paymentSummary dl > div, .reviewAmounts > div {display:flex;align-items:start;justify-content:space-between;gap:12px;}
+.paymentSummary dt,.reviewAmounts dt {min-width:0;overflow-wrap:anywhere;}
+.paymentSummary dl > div + div {border-top:1px solid #ffffff14;padding-top:8px;}
 .paymentSummary dd {margin:0;font-size:13px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums;}
 .paymentSummary label {display:block;font-size:12px;color:#c7c1b7;margin-top:16px;}
 .paymentSummary label.damageClaim {display:flex;align-items:center;gap:10px;min-height:42px;padding:9px 11px;border:1px solid #ffffff18;border-radius:8px;background:#ffffff04;color:#e7dfd4;}

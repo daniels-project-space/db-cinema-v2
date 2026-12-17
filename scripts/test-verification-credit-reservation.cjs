@@ -4,7 +4,7 @@ const {availableCreditRows,creditPlan,checkoutCreditReadyForConfirmation,consume
 const credits=load('convex/credits.ts');
 const account=put('accounts',{email:'renter@example.invalid'});
 const now=Date.now();
-const credit=put('credits',{accountId:account._id,status:'active',kind:'refund',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+10000});
+const credit=put('credits',{accountId:account._id,status:'active',kind:'refund',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+120000});
 const booking=put('bookings',{accountId:account._id,guestEmail:account.email,status:'pending_verification',creditApplied:20,checkoutCreditState:'unspent',creditAllocations:[{creditId:credit._id,amount:20,kind:'refund'}],_creationTime:now-5000});
 const ctx={db,scheduler:{runAfter:async()=>{}}};
 (async()=>{
@@ -32,7 +32,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  await funding.releaseRentalCredit(ctx,'delivery',String(quote._id));await credits.expire.handler(ctx,{});assert.equal(operationCredit.status,'expired','expiry resumes after operation release');
  await assert.rejects(funding.consumeRentalCredit(ctx,'delivery',String(quote._id)),/no longer available/,'a late settlement cannot spend an already released and expired allocation');
  assert.equal(operationCredit.remaining,5,'the late settlement does not debit or revive expired credit');
- const paidAccount=put('accounts',{email:'underdebit-paid@example.invalid',emailVerifiedAt:now}),source=put('credits',{accountId:paidAccount._id,status:'active',kind:'refund',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+10000});
+ const paidAccount=put('accounts',{email:'underdebit-paid@example.invalid',emailVerifiedAt:now}),source=put('credits',{accountId:paidAccount._id,status:'active',kind:'refund',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+120000});
  const paidBooking=put('bookings',{accountId:paidAccount._id,guestEmail:paidAccount.email,status:'pending_payment',checkoutPaidAt:now,checkoutPaymentStatus:'paid',stripePaymentIntentId:'pi_underdebit',creditApplied:20,checkoutCreditState:'unspent',creditAllocations:[{creditId:source._id,amount:5,kind:'refund'}],lineItems:[],_creationTime:now-5000});
  const hold=put('reservations',{bookingId:paidBooking._id,status:'hold',source:'site'}),bookings=load('convex/bookings.ts');
  for(let attempt=0;attempt<2;attempt++){
@@ -43,7 +43,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  }
  assert.equal((tables.get('admin_notifications')??[]).filter(row=>row.eventKey===`checkout-credit-review:${paidBooking._id}`).length,1,'replays retain one owner notice');
  for(const fault of ['expired_status','spent_status','future_issue','expired_before_booking']){
-  const owner=put('accounts',{email:`credit-${fault}@example.invalid`,emailVerifiedAt:now}),wallet=put('credits',{accountId:owner._id,status:'active',kind:'refund',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+10000});
+  const owner=put('accounts',{email:`credit-${fault}@example.invalid`,emailVerifiedAt:now}),wallet=put('credits',{accountId:owner._id,status:'active',kind:'refund',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+120000});
   const rental=put('bookings',{accountId:owner._id,guestEmail:owner.email,status:'pending_payment',checkoutPaidAt:now,checkoutPaymentStatus:'paid',stripePaymentIntentId:`pi_${fault}`,creditApplied:5,checkoutCreditState:'unspent',creditAllocations:[{creditId:wallet._id,amount:5,kind:'refund'}],lineItems:[],_creationTime:now-5000});
   if(fault==='expired_status')wallet.status='expired';if(fault==='spent_status')wallet.status='spent';if(fault==='future_issue')wallet.createdAt=now-4000;if(fault==='expired_before_booking')wallet.expiresAt=now-6000;
   assert.equal(await checkoutCreditReadyForConfirmation(ctx,rental),false,`${fault}: frozen source is not valid for confirmation`);
@@ -52,7 +52,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  const validExpiredOwner=put('accounts',{email:'credit-expired-after-booking@example.invalid'}),validExpired=put('credits',{accountId:validExpiredOwner._id,status:'active',kind:'refund',remaining:5,amount:5,createdAt:now-10000,expiresAt:now-1000});
  const validExpiredBooking=put('bookings',{accountId:validExpiredOwner._id,guestEmail:validExpiredOwner.email,status:'pending_payment',creditApplied:5,creditAllocations:[{creditId:validExpired._id,amount:5,kind:'refund'}],_creationTime:now-5000});
  assert.equal(await checkoutCreditReadyForConfirmation(ctx,validExpiredBooking),true,'credit valid at booking remains eligible after its wall-clock expiry');
- const sharedOwner=put('accounts',{email:'credit-shared-reservation@example.invalid',emailVerifiedAt:now}),sharedCredit=put('credits',{accountId:sharedOwner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+10000});
+ const sharedOwner=put('accounts',{email:'credit-shared-reservation@example.invalid',emailVerifiedAt:now}),sharedCredit=put('credits',{accountId:sharedOwner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+120000});
  const sharedTarget=put('bookings',{accountId:sharedOwner._id,guestEmail:sharedOwner.email,status:'pending_payment',checkoutPaidAt:now,checkoutPaymentStatus:'paid',stripePaymentIntentId:'pi_shared_credit',creditApplied:5,checkoutCreditState:'unspent',creditAllocations:[{creditId:sharedCredit._id,amount:5,kind:'refund'}],lineItems:[],_creationTime:now-5000});
  const competingBooking=put('bookings',{accountId:sharedOwner._id,guestEmail:sharedOwner.email,status:'pending_payment',creditApplied:6,checkoutCreditState:'unspent',creditAllocations:[{creditId:sharedCredit._id,amount:6,kind:'refund'}],_creationTime:now-5000});
  assert.equal(await checkoutCreditReadyForConfirmation(ctx,sharedTarget),false,'a competing booking cannot over-reserve the same source');
@@ -65,7 +65,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  otherReservation.state='released';assert.equal(await checkoutCreditReadyForConfirmation(ctx,sharedTarget),true,'released operation credit no longer counts');
  const many=Array.from({length:100},()=>put('bookings',{accountId:sharedOwner._id,guestEmail:sharedOwner.email,status:'pending_payment',creditApplied:0,checkoutCreditState:'unspent',creditAllocations:[]}));
  assert.equal(await checkoutCreditReadyForConfirmation(ctx,sharedTarget),false,'bounded scans fail closed rather than overlook reservations');for(const row of many)row.status='cancelled';
- const legacyAccount=put('accounts',{email:'legacy-confirm@example.invalid'}),legacyCredit=put('credits',{accountId:legacyAccount._id,status:'active',kind:'refund',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+10000});
+ const legacyAccount=put('accounts',{email:'legacy-confirm@example.invalid'}),legacyCredit=put('credits',{accountId:legacyAccount._id,status:'active',kind:'refund',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+120000});
  const legacyBooking=put('bookings',{accountId:legacyAccount._id,guestEmail:legacyAccount.email,status:'pending_payment',creditApplied:20,_creationTime:now-5000});
  assert.equal(await checkoutCreditReadyForConfirmation(ctx,legacyBooking),true,'an isolated legacy allocation with sufficient sources remains confirmable');
  const competing=put('rental_credit_reservations',{accountId:legacyAccount._id,bookingId:legacyBooking._id,operationType:'extension',operationId:'competing-credit',state:'reserved',amountPence:500,allocations:[{creditId:legacyCredit._id,amountPence:500,kind:'refund'}],createdAt:now,updatedAt:now});
@@ -73,8 +73,8 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  competing.state='released';legacyCredit.remaining=5;
  assert.equal(await checkoutCreditReadyForConfirmation(ctx,legacyBooking),false,'an underfunded legacy checkout requires review');
  const mixedOwner=put('accounts',{email:'legacy-mixed@example.invalid'});
- const earned=put('credits',{accountId:mixedOwner._id,status:'active',kind:'earned',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+10000});
- const refund=put('credits',{accountId:mixedOwner._id,status:'active',kind:'refund',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+20000});
+ const earned=put('credits',{accountId:mixedOwner._id,status:'active',kind:'earned',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+120000});
+ const refund=put('credits',{accountId:mixedOwner._id,status:'active',kind:'refund',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+120000});
  const mixedBooking=put('bookings',{accountId:mixedOwner._id,guestEmail:mixedOwner.email,status:'pending_payment',creditApplied:20,_creationTime:now-5000});
  await assert.rejects(availableCreditRows(ctx,mixedOwner._id),/reservation needs reconciliation/,'unattributed mixed-kind credit is unavailable rather than misrepresented');
  await assert.rejects(creditPlan(ctx,mixedOwner._id,20,0),/reservation needs reconciliation/);
@@ -90,7 +90,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  for(const operationType of ['addition','extension','delivery','swap']){
   const owner=put('accounts',{email:`direct-redeem-${operationType}@example.invalid`});
   const rental=put('bookings',{accountId:owner._id,status:'confirmed'});
-  const wallet=put('credits',{accountId:owner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+10000});
+  const wallet=put('credits',{accountId:owner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+120000});
   put('rental_credit_reservations',{accountId:owner._id,bookingId:rental._id,operationType,operationId:`direct-${operationType}`,state:'reserved',amountPence:700,allocations:[{creditId:wallet._id,amountPence:700,kind:'refund'}],createdAt:now,updatedAt:now});
   assert.equal(await credits._balance.handler(ctx,{accountId:owner._id}),3,`${operationType}: direct balance excludes reserved money`);
   assert.equal(await bookings.availableCheckoutCredit.handler(ctx,{accountId:owner._id}),3,`${operationType}: total checkout balance excludes reserved money`);
@@ -103,7 +103,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
   assert.equal(wallet.remaining,7);
  }
  const checkoutOwner=put('accounts',{email:'direct-checkout-reservation@example.invalid'});
- const checkoutWallet=put('credits',{accountId:checkoutOwner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+10000});
+ const checkoutWallet=put('credits',{accountId:checkoutOwner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+120000});
  put('bookings',{accountId:checkoutOwner._id,guestEmail:checkoutOwner.email,status:'pending_payment',creditApplied:8,creditAllocations:[{creditId:checkoutWallet._id,amount:8,kind:'refund'}]});
  assert.equal(await credits._balance.handler(ctx,{accountId:checkoutOwner._id}),2,'checkout reservations also reduce direct balance');
  assert.equal(await bookings.availableCheckoutCredit.handler(ctx,{accountId:checkoutOwner._id}),2,'checkout reservation reduces total checkout balance');
@@ -118,7 +118,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
   ['fractional penny',id=>[{creditId:id,amount:4.999,kind:'refund'}],5],
  ]){
   const owner=put('accounts',{email:`bad-checkout-${name}@example.invalid`});
-  const wallet=put('credits',{accountId:owner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+10000});
+  const wallet=put('credits',{accountId:owner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+120000});
   const badBooking=put('bookings',{accountId:owner._id,guestEmail:owner.email,status:'pending_payment',creditApplied:applied,creditAllocations:makeAllocations(wallet._id)});
   await assert.rejects(availableCreditRows(ctx,owner._id),/reservation needs reconciliation/,`${name}: malformed pending allocation fails closed`);
   await assert.rejects(bookings.availableCheckoutCredit.handler(ctx,{accountId:owner._id}),/reservation needs reconciliation/,`${name}: total checkout balance fails closed too`);
@@ -132,15 +132,15 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
   assert.equal(wallet.remaining,10);
  }
  const foreignOwner=put('accounts',{email:'foreign-checkout-credit@example.invalid'});
- const foreign=put('credits',{accountId:foreignOwner._id,status:'active',kind:'refund',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+10000});
+ const foreign=put('credits',{accountId:foreignOwner._id,status:'active',kind:'refund',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+120000});
  const victim=put('accounts',{email:'foreign-checkout-victim@example.invalid'});
  const foreignBooking=put('bookings',{accountId:victim._id,guestEmail:victim.email,status:'pending_payment',creditApplied:5,creditAllocations:[{creditId:foreign._id,amount:5,kind:'refund'}]});
  await assert.rejects(availableCreditRows(ctx,victim._id),/reservation needs reconciliation/,'foreign checkout allocation fails closed');
  assert.equal(await checkoutCreditReadyForConfirmation(ctx,foreignBooking),false,'confirmation rejects a foreign credit source');
  assert.equal(await checkoutCreditReadyForConfirmation(ctx,{creditApplied:0,creditAllocations:[{creditId:foreign._id,amount:5,kind:'refund'}]}),false,'zero-credit checkout cannot hide allocations');
  const currencyOwner=put('accounts',{email:'currency@example.invalid'});
- const usd=put('credits',{accountId:currencyOwner._id,status:'active',kind:'refund',currency:'USD',remaining:50,amount:50,createdAt:now-10000,expiresAt:now+5000});
- const gbp=put('credits',{accountId:currencyOwner._id,status:'active',kind:'refund',currency:'gbp',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+10000});
+ const usd=put('credits',{accountId:currencyOwner._id,status:'active',kind:'refund',currency:'USD',remaining:50,amount:50,createdAt:now-10000,expiresAt:now+120000});
+ const gbp=put('credits',{accountId:currencyOwner._id,status:'active',kind:'refund',currency:'gbp',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+120000});
  assert.equal(await bookings.availableCheckoutCredit.handler(ctx,{accountId:currencyOwner._id}),5,'total checkout balance excludes non-GBP credit');
  assert.equal(await credits._balance.handler(ctx,{accountId:currencyOwner._id}),5,'foreign currency does not count as GBP wallet balance');
  assert.equal((await credits.redeem.handler(ctx,{accountId:currencyOwner._id,amount:10})).redeemed,5,'direct redemption cannot spend foreign currency');

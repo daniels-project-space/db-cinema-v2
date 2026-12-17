@@ -29,7 +29,7 @@ export default async function FAQPage() {
     <>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
       <SiteHeader />
-      <main className="section-window mx-auto max-w-2xl px-6 py-14">
+      <main className="section-window mx-auto max-w-2xl px-4 py-10 sm:px-6 sm:py-14">
         <PageHero
           eyebrow="FAQ"
           lead="Questions,"
@@ -44,10 +44,9 @@ export default async function FAQPage() {
           title="Not answered here?"
           blurb="Talk it through with Gaffer. Say what's gone wrong and it'll work out whether it's a settings issue, a fault, or something we need to sort at our end."
         />
-        <div className="mt-8 text-center text-sm text-white/40">
-          Still stuck?{" "}
-          <Link href="/account" className="arrow-link text-accent-400 hover:text-accent-300">
-            Message us in your account <span className="arrow">→</span>
+        <div className="mt-6 text-center">
+          <Link href="/account" className="inline-flex min-h-11 items-center gap-2 rounded-full border border-white/15 px-4 text-sm text-accent-300 transition hover:border-accent-300/40 hover:text-white">
+            Message us in your account <span aria-hidden="true">→</span>
           </Link>
         </div>
       </main>

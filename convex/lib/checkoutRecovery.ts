@@ -17,7 +17,9 @@ export function recoveryBookingState(
   if (
     booking.status === "cancelled" &&
     booking.checkoutExpiredAt &&
-    !booking.stripePaymentIntentId
+    booking.checkoutPaidAt == null &&
+    booking.checkoutPaymentStatus == null &&
+    booking.stripePaymentIntentId == null
   )
     return "recoverable";
   return "stopped";

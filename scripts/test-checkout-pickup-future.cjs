@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const harness = require('./lib/rentalTestHarness.cjs');
 const { assertNewRentalPickups } = harness.load('shared/newRentalDates.ts');
 const { checkoutQuoteError } = harness.load('shared/checkoutQuoteError.ts');
+const { londonRentalInstant } = harness.load('shared/rentalWindow.ts');
 harness.setMock('../shared/rentalAgreementRelease', { RENTAL_DRAFT_RELEASE_READY: true });
 harness.setMock('./lib/rentalSwapAuthority', { checkoutStockAuthorityAvailable: () => true });
 harness.setMock('./lib/diditCapacity', { assertDiditCheckoutCapacity: async () => {} });
@@ -33,7 +34,8 @@ const { currentRentalSecurityPolicy } = harness.load('shared/rentalSecurity.ts')
       STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_WEBHOOK_SECRET: 'fixture',
       STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'fixture', INVOICE_SECRET: 'fixture',
       APP_URL: 'https://fixture.invalid', BUSINESS_LEGAL_NAME: 'Fixture supplier', BUSINESS_INVOICE_ADDRESS: 'Fixture address',
-      RESEND_API_KEY: 'fixture', RESEND_FROM: 'DB Cinema Rentals <bookings@dbcinemarentals.com>',
+      RESEND_API_KEY: 'fixture', RESEND_FROM: 'DB Cinema Rentals <bookings@dbcinemarentals.com>', INBOUND_REPLY_ADDRESS: "gaffer@example.invalid",
+      PRIVATE_VERIFICATION_EMAIL_ENABLED: 'false',
     };
     const envKeys = [...Object.keys(checkoutFixtureEnv), 'GUEST_BASKET_CHECKOUT_ENABLED'];
     const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
@@ -43,6 +45,7 @@ const { currentRentalSecurityPolicy } = harness.load('shared/rentalSecurity.ts')
       const readRefs = [];
       const checkoutReadContext = { ...noCheckoutWork, runQuery: async ref => {
         readRefs.push(ref);
+        if (ref === 'gmailConnection.canSendTransactional') return false;
         if (ref === 'settings.get') return { acceptingOrders: true };
         if (ref === 'bookings.checkoutAttempt') return null;
         throw Error('Unexpected checkout query');
@@ -92,7 +95,35 @@ const { currentRentalSecurityPolicy } = harness.load('shared/rentalSecurity.ts')
     };
     advanceClock(now);
     const slotCtx = { db: harness.db };
+    const currentMonth = new Date(today);
+    const monthStart = Date.UTC(currentMonth.getUTCFullYear(), currentMonth.getUTCMonth());
+    const todayLabel = currentMonth.toISOString().slice(0, 10);
+    const calendar = async () => (await availability.forCalendar.handler(slotCtx, {
+      listingId: listing._id,
+      monthStart,
+      items: [],
+    }))[todayLabel];
+    const currentCalendarDay = await calendar();
+    assert(!currentCalendarDay.pickupSlots.includes('10:00'), 'A stock calendar must omit pickup slots at or before the current London time');
+    assert(currentCalendarDay.pickupSlots.includes('11:00'), 'The stock calendar keeps future slots available today');
+    const initialClock = now;
+    advanceClock(londonRentalInstant(today, '21:00'));
+    assert.equal((await calendar()).ok, false, 'A same-day rental is unavailable when no future pickup and return pair remains');
+    const preciseCursor = synced.cursor;
+    synced.cursor = undefined;
+    assert.equal((await calendar()).ok, false, 'Date-only stock must not reopen an elapsed pickup window');
+    synced.cursor = preciseCursor;
+    advanceClock(initialClock);
     const demand = (start, end = start) => ({ listingId: listing._id, start, end, qty: 1 });
+    const recovery = async (item) => (await availability.nextAvailableForCart.handler(slotCtx, {
+      items: [item], lineIndices: [0],
+    }))[0];
+    const elapsedPickup = await recovery({ ...demand(today), pickupTime: '10:00', returnTime: '18:00' });
+    assert.equal(elapsedPickup.currentlyAvailable, false, 'A saved pickup that has just elapsed cannot suppress next-time recovery');
+    assert.equal(elapsedPickup.suggestion?.start, today, 'Recovery can keep the same date when later slots are available');
+    assert.equal(elapsedPickup.suggestion?.pickupTime, '11:00');
+    assert.equal(elapsedPickup.suggestion?.returnTime, '18:00', 'Recovery keeps a viable return time');
+    assert.equal((await recovery({ ...demand(today), pickupTime: '11:00', returnTime: '18:00' })).currentlyAvailable, true);
     const single = (item, args = {}) => availability.forTimeSlots.handler(slotCtx, { ...item, items: [], ...args });
     const shared = (items, args = {}) => availability.forCheckoutTimeSlots.handler(slotCtx, { items, ...args });
     for (const fetchSlots of [(item, args) => single(item, args), (item, args) => shared([item], args)]) {

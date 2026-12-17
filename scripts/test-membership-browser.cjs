@@ -25,7 +25,7 @@ async function connect(url, existingId) {
       const p = pending.get(m.id);
       pending.delete(m.id);
       if (p) clearTimeout(p.timer);
-      if (m.error) p?.reject(Error(m.error.message));
+      if (m.error) p?.reject(Error(`${p?.method ?? 'Browser command'} failed: ${m.error.message}${p?.method === 'Runtime.evaluate' ? ` (${p?.params?.expression?.slice(0,240) ?? ''})` : ''}`));
       else p?.resolve(m.result);
     } else for (const fn of listeners) fn(m);
   });
@@ -36,7 +36,7 @@ async function connect(url, existingId) {
         pending.delete(id);
         reject(Error('Browser command timed out: '+method+(method==='Runtime.evaluate'?' '+params.expression?.slice(0,240):'')));
       }, 30000);
-      pending.set(id, { resolve, reject, timer });
+      pending.set(id, { resolve, reject, timer, method, params });
       ws.send(JSON.stringify({ id, method, params }));
     });
   return {
@@ -146,8 +146,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   // selection, restored baskets and quote loading. No invented alternatives.
   await c.cmd("Page.addScriptToEvaluateOnNewDocument", {source: `
     new MutationObserver(() => {
-      const heading = document.querySelector('[data-testid="membership-upsell"] h3, [data-testid="membership-upsell"] [data-testid="potential-membership-savings"]');
-      if (heading && !/^Subscribe to save £\\d+\\.\\d{2}$/.test(heading.textContent.trim())) {
+      const heading = document.querySelector('[data-testid="membership-upsell"] .membership-savings-amount, [data-testid="membership-upsell"] [data-testid="potential-membership-savings"]');
+      if (heading && !/^£\\d+\\.\\d{2}$/.test(heading.textContent.trim())) {
         window.__dbcMembershipHeadlineRegression = heading.textContent;
       }
     }).observe(document, {subtree:true, childList:true, characterData:true});
@@ -159,7 +159,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     for (let i = 0; i < 100; i++) {
       try {
         if (await c.evaluate(expr)) {
-          assert.equal(await c.evaluate('window.__dbcMembershipHeadlineRegression || null'),null,'Use exactly Subscribe to save £X in all card states');
+          assert.equal(await c.evaluate('window.__dbcMembershipHeadlineRegression || null'),null,'Keep one authoritative currency amount in the savings ring');
           return;
         }
       } catch (e) {
@@ -278,10 +278,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   async function removeAndReadd(scope, name) {
     const card = `document.querySelector(${JSON.stringify(scope+'[data-testid="membership-upsell"]')})`;
     await until(`!!(${card})?.querySelector('[data-testid="applied-membership-savings"]')`);
-    const hook = await c.evaluate(`(${card}).querySelector('h3').innerText`);
+    const hook = await c.evaluate(`(${card}).querySelector('.membership-savings-amount').innerText`);
     // Observe the entire transition. Waiting for the card to return and then
     // scrolling to it hid the disappearing-card defect in the older test.
-    await c.evaluate(`(()=>{window.__missingMembershipOffer=false;window.__membershipOfferObserver=new MutationObserver(()=>{const card=(${card});if(!card||card.querySelector('h3')?.innerText!==${JSON.stringify(hook)})window.__missingMembershipOffer=true});window.__membershipOfferObserver.observe(document.body,{childList:true,subtree:true,characterData:true})})()`);
+    await c.evaluate(`(()=>{window.__missingMembershipOffer=false;window.__membershipOfferObserver=new MutationObserver(()=>{const card=(${card});if(!card||card.querySelector('.membership-savings-amount')?.innerText!==${JSON.stringify(hook)})window.__missingMembershipOffer=true});window.__membershipOfferObserver.observe(document.body,{childList:true,subtree:true,characterData:true})})()`);
     if (name === 'checkout') await c.evaluate(`(${card}).querySelector('input[type="checkbox"]').click()`);
     else await nativeClick(name === 'drawer' ? `(${card}).querySelector('[data-testid="remove-membership"]')` : `(${card}).querySelector('input[type="checkbox"]')`);
     if (name === 'checkout') {
@@ -302,7 +302,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await shot(name+'-removed-no-rescroll');
     await wait(1200);
     assert.equal(await c.evaluate('window.__missingMembershipOffer'),false, name+': the exact savings hook must stay present throughout removal and repricing');
-    await nativeClick(`(${card}).querySelector('h3')`);
+    await nativeClick(`(${card}).querySelector('.membership-savings-amount')`);
     await until(`(${card})?.dataset.membershipSelected==='true'`);
     await wait(1200);
     assert.equal(await c.evaluate('window.__missingMembershipOffer'),false,name+': re-adding must retain the real savings heading');
@@ -347,17 +347,17 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     );
     await shot("offer-" + width);
   }
-  assert.equal(await c.evaluate(`document.querySelector('[data-testid="potential-membership-savings"]').innerText`),`Subscribe to save £${potential.toFixed(2)}`,'Use the exact requested hook and authoritative basket saving');
-  assert.equal(await c.evaluate(`(()=>{const h=document.querySelector('[data-testid="potential-membership-savings"]');return h.tagName==='H3'&&h===h.parentElement.firstElementChild&&parseFloat(getComputedStyle(h).fontSize)>=30})()`),true,'Basket savings must be the large first heading, above plan and credit details');
+  assert.equal(await c.evaluate(`document.querySelector('[data-testid="potential-membership-savings"]').innerText`),`£${potential.toFixed(2)}`,'Show the authoritative basket saving as the ring focal point');
+  assert.equal(await c.evaluate(`(()=>{const h=document.querySelector('[data-testid="potential-membership-savings"]'),card=h?.closest('[data-membership-design]');return !!card&&/Save|Saved/.test(card.innerText)&&parseFloat(getComputedStyle(h).fontSize)>=20})()`),true,'The savings ring labels its amount and basket context clearly');
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"]').innerText.includes('Includes £')`),false,'Joining credit is in the canonical headline saving, without an includes-credit line');
   await c.cmd("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
   await nativeClick(`document.querySelector('[data-testid="potential-membership-savings"]')`);
   await until(`document.querySelector('[data-testid="membership-upsell"]').dataset.membershipSelected==='true'`);
   assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="membership-celebration"] .membership-confetti').length`),36,'Whole headline click starts one real confetti burst');
   assert.equal(await c.evaluate(`document.querySelector('.membership-confetti').getAnimations().some(a=>a.playState==='running')`),true,'Confetti is animated, not a static decoration');
-  assert.equal(await c.evaluate(`(()=>{const card=document.querySelector('[data-testid="membership-upsell"]'),benefits=card.querySelector('[data-testid="membership-pitch-benefits"]'),consent=card.querySelector('input[type="checkbox"]');return card.dataset.membershipCompact==='true'&&card.getBoundingClientRect().height<420&&consent.checked&&parseFloat(getComputedStyle(benefits).fontSize)>=12&&parseFloat(getComputedStyle(consent.closest('label')).fontSize)>=12;})()`),true,'The compact tile keeps recurring consent checked and its benefits and terms readable');
+  assert.equal(await c.evaluate(`(()=>{const card=document.querySelector('[data-testid="membership-upsell"]'),benefits=card.querySelector('[data-testid="membership-pitch-benefits"]'),consent=card.querySelector('input[type="checkbox"]');return card.dataset.membershipCompact==='true'&&card.getBoundingClientRect().height<500&&consent.checked&&parseFloat(getComputedStyle(benefits).fontSize)>=12&&parseFloat(getComputedStyle(consent.closest('label')).fontSize)>=12;})()`),true,'The compact tile keeps recurring consent checked and its benefits and terms readable');
   await wait(350);
-  assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"] h3')?.innerText`),`Subscribe to save £${potential.toFixed(2)}`,'The exact hook stays unchanged throughout the selection burst');
+  assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"] .membership-savings-amount')?.innerText`),`£${potential.toFixed(2)}`,'The savings amount stays stable throughout the selection burst');
   await shot('selection-confetti-mobile');
   await until(`!document.querySelector('[data-testid="membership-celebration"]')`);
   await nativeClick(`document.querySelector('[data-testid="membership-benefits"]')`);
@@ -368,7 +368,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="membership-celebration"]')`),false,'Clicking a confirmed card never replays confetti');
   await c.cmd("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"reduce"}]});
   await until(
-    `!![...document.querySelectorAll('button')].find(b=>b.innerText==='Remove membership')`,
+    `!![...document.querySelectorAll('button')].find(b=>b.innerText==='Remove')`,
   );
   // The same one-click flow is also reachable from the header's slide-out basket.
   await removeAndReadd('', 'cart');
@@ -382,7 +382,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   );
   assert.equal(
     await c.evaluate(
-      `document.querySelector('aside[aria-hidden="false"]').innerText.includes('Delivery and saved-card permission are calculated at checkout.')&&!document.querySelector('aside[aria-hidden="false"]').innerText.includes('Separate card hold · not charged')`,
+      `(()=>{const text=document.querySelector('aside[aria-hidden="false"]').innerText;return text.includes('Estimated basket total')&&!/saved-card permission|separate card hold/i.test(text)})()`,
     ),
     true,
   );
@@ -390,11 +390,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     `document.querySelector('aside[aria-hidden="false"] [data-testid="add-membership"]').click()`,
   );
   await until(
-    `!![...document.querySelectorAll('aside[aria-hidden="false"] button')].find(b=>b.innerText==='Remove membership')`,
+    `!![...document.querySelectorAll('aside[aria-hidden="false"] button')].find(b=>b.innerText==='Remove')`,
   );
   assert.equal(await c.evaluate(`(()=>{const a=document.querySelector('aside[aria-hidden="false"]'),u=a.querySelector('[data-testid="membership-upsell"]'),cards=[...a.querySelectorAll('[data-cart-dates]')];return cards.length>0&&cards.every(el=>!!(el.compareDocumentPosition(u)&Node.DOCUMENT_POSITION_FOLLOWING))&&!u.innerText.includes('first week free')})()`),true,'Subscription pitch follows all gear and has no rental trial offer');
   await until(`!!document.querySelector('aside[aria-hidden="false"] [data-testid="joining-credit-applied"]')`);
-  assert.equal(await c.evaluate(`(()=>{const h=document.querySelector('aside[aria-hidden="false"] [data-testid="membership-upsell"] h3');return h===h.parentElement.firstElementChild&&parseFloat(getComputedStyle(h).fontSize)>=30&&/^Subscribe to save £\\d+\\.\\d{2}$/.test(h.innerText)})()`),true,'Side basket uses the same large, first savings heading');
+  assert.equal(await c.evaluate(`(()=>{const h=document.querySelector('aside[aria-hidden="false"] [data-testid="membership-upsell"] .membership-savings-amount'),card=h?.closest('[data-membership-design]');return !!card&&/Save|Saved/.test(card.innerText)&&parseFloat(getComputedStyle(h).fontSize)>=20})()`),true,'Side basket uses the same savings ring and clear basket label');
   await shot("drawer-mobile");
   await removeAndReadd('aside[aria-hidden="false"] ', 'drawer');
   await c.evaluate(
@@ -458,7 +458,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     }).format(Math.round((paid.combinedTotalDue-paid.depositAmount)*100)/100),
   );
   await c.evaluate(
-    `[...document.querySelectorAll('button')].find(b=>b.innerText==='See the subscription benefits').click()`,
+    `document.querySelector('[data-testid="membership-benefits"]').click()`,
   );
   await until(
     `!!document.querySelector('[role="dialog"][aria-label="Subscription benefits"]')`,
@@ -506,7 +506,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     return;
   }
   await until(
-    `!![...document.querySelectorAll('button')].find(b=>b.innerText==='Remove membership')`,
+    `!![...document.querySelectorAll('button')].find(b=>b.innerText==='Remove')`,
   );
   assert.equal(
     await c.evaluate(
@@ -515,7 +515,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     true,
   );
   await until(
-    `document.querySelector('[data-testid="membership-upsell"]').innerText.includes('First rental: verify & save a card. Perks start next booking.')`,
+    `document.querySelector('[data-testid="membership-upsell"]').innerText.includes('Future perks start on your next rental.')`,
   );
   await until(`document.querySelector('[data-testid="checkout-due"]')?.textContent===${JSON.stringify(new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP"}).format(paid.combinedTotalDue))}`);
   assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="checkout-rental-after-credits"]')`),false,'Checkout shows a single final total');
@@ -573,7 +573,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     `document.querySelector('[data-testid="membership-upsell"]').scrollIntoView({block:'center'})`,
   );
   await until(
-    `document.querySelector('[data-testid="membership-upsell"]').innerText.includes('Subscribe to save £')`,
+    `document.querySelector('[data-testid="membership-upsell"] [data-testid="potential-membership-savings"]')?.getAttribute('aria-label')?.includes('Subscribe to save £')`,
   );
   await c.cmd("Emulation.setDeviceMetricsOverride", {
     width: 390,
@@ -590,10 +590,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     true,
     "The Agreements-step membership CTA is visible and fits the mobile viewport",
   );
-  assert.equal(await c.evaluate(`(()=>{const h=document.querySelector('[data-testid="potential-membership-savings"]');return h.tagName==='H3'&&h===h.parentElement.firstElementChild&&parseFloat(getComputedStyle(h).fontSize)>=30})()`),true,'Checkout keeps a large top savings heading');
+  assert.equal(await c.evaluate(`(()=>{const h=document.querySelector('[data-testid="potential-membership-savings"]'),card=h?.closest('[data-membership-design]');return !!card&&/Save|Saved/.test(card.innerText)&&parseFloat(getComputedStyle(h).fontSize)>=20})()`),true,'Checkout keeps the clear savings ring');
   assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="membership-chooser"], [data-testid^="membership-plan-"]').length`),0,'Checkout offers only its recommendation, never a plan chooser');
   await shot("checkout-offer-mobile");
-  const rentalHook = `Subscribe to save £${potential.toFixed(2)}`;
+  const rentalHook = `£${potential.toFixed(2)}`;
   await c.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
   await until(`!!document.getElementById('co-delivery-address')`);
   await wait(700);
@@ -612,7 +612,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="membership-celebration"]')&&getComputedStyle(document.querySelector('[data-testid="membership-celebration"]')).display!=='none'`),true,'One card click visibly celebrates selection');
   await shot('checkout-selection-confetti-mobile');
   await c.cmd("Emulation.setEmulatedMedia", {features: [{name:"prefers-reduced-motion",value:"reduce"}]});
-  assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"]').innerText.includes('consent confirmed')`),true,'One-click checkout opt-in confirms monthly terms');
+  assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"]').innerText.includes('Monthly terms accepted')`),true,'One-click checkout opt-in confirms monthly terms');
   await until(`document.querySelector('[data-testid="checkout-summary"]').innerText.includes('One-time joining credit')`);
   // A large weekday kit must now offer first-month credit in this checkout.
   const weekdayStart = start + 3 * 86400000,
@@ -641,7 +641,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let transitionItems=transitionGear.map((g,n)=>({...bigWeekdayItem,key:'tier-transition-'+n,listingId:g._id,title:g.title,slug:g.slug,heroImage:g.heroImage,deposit:g.depositAmount,end:new Date(weekdayEnd).toISOString().slice(0,10),days:1,total:100,perDay:100}));
   await c.evaluate(`localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify(transitionItems))});localStorage.removeItem('dbc_membership_selection_v1');true`);
   await navigate(root+'/cart');
-  await until(`document.querySelector('[data-testid="membership-upsell"]')?.textContent.includes('Studio subscription')&&!!document.querySelector('[data-testid="potential-membership-savings"]')`);
+  await until(`document.querySelector('[data-testid="membership-upsell"]')?.textContent.includes('Studio MEMBERSHIP')&&!!document.querySelector('[data-testid="potential-membership-savings"]')`);
   for(const expectedTier of ['pro','plus']){
     const previousHeight=await c.evaluate(`document.querySelector('[data-testid="membership-upsell"]').getBoundingClientRect().height`);
     // Observe the pending render before clicking: polling after a fast real
@@ -656,8 +656,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const transitionQuote=await cv.action(api.checkout.priceQuote,{...bigWeekdayArgs,items:transitionItems.map(i=>({...bigWeekdayArgs.items[0],end:weekdayEnd,listingId:i.listingId,title:i.title}))});
     const offer=transitionQuote.recommendations.find(r=>r.netSaving>0);
     assert.equal(offer.tier,expectedTier);
-    await until(`document.querySelector('[data-testid="potential-membership-savings"]')?.innerText===${JSON.stringify('Subscribe to save £'+offer.netSaving.toFixed(2))}`);
-    assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"]').textContent.includes(${JSON.stringify(offer.name+' subscription')})`),true,'The lower plan and savings update together from the new quote');
+    await until(`document.querySelector('[data-testid="potential-membership-savings"]')?.innerText===${JSON.stringify('£'+offer.netSaving.toFixed(2))}`);
+    assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"]').textContent.includes(${JSON.stringify(offer.name+' MEMBERSHIP')})`),true,'The lower plan and savings update together from the new quote');
   }
   // Compact checkout enrolment includes explicit recurring terms in the checkbox.
   // Below £100 there must be no unsolicited subscription offer.
@@ -714,7 +714,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await until(`document.querySelector('[data-testid="basket-due"]')?.textContent===${JSON.stringify(noSavingDue)}`);
   assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="applied-membership-savings"]')`),false,"Stored preference must not apply subscription credit");
   assert.equal(await c.evaluate(`localStorage.getItem('dbc_membership_selection_v1')`),null,"Stale preference is removed");
-  assert.equal(await c.evaluate(`!![...document.querySelectorAll('button')].find(b=>b.innerText==='Remove membership')`),false,"No subscription selected after reload");
+  assert.equal(await c.evaluate(`!![...document.querySelectorAll('button')].find(b=>b.innerText==='Remove')`),false,"No subscription selected after reload");
   await shot("no-savings-mobile");
   // Edit one of two independently dated copies of a listing. Other lines must
   // survive, and the stored base price must come from the real pricing action.

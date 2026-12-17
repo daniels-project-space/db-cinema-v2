@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, '..'), directory = fs.mkdtempSync(path.join
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + ';return connect;')(require);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-let server, chrome, browser;
+let server, chrome, browser, guestTab;
 async function main() {
   const entry = `import React,{useState} from 'react';import{createRoot}from'react-dom/client';import{GuestChatHandoff}from'./src/components/account/GuestChatHandoff';function App(){const [account,setAccount]=useState('a');return <><button onClick={()=>setAccount('b')}>Switch account</button><GuestChatHandoff token={account} email={account+'@example.invalid'}/></>}createRoot(document.getElementById('root')).render(<App/>);`;
   const mocks = { 'convex/react': `export const useMutation=()=>async value=>{window.calls.push(value);if(window.fail)throw Error('offline');if(window.pause)await new Promise(resolve=>window.resume=resolve)};`, '@cvx/_generated/api': `export const api={chat:{importGuestHistory:'import'}};` };
@@ -52,6 +52,53 @@ async function main() {
   await browser.evaluate('window.pause=false;Array.from(document.querySelectorAll("button")).find(b=>b.textContent.includes("Save and")).click()');await sleep(100);
   assert.equal(await browser.evaluate('localStorage.getItem("dbc_guest_chat_handoff_v1")'),null);
   assert.equal(await browser.evaluate('window.opened'),true,'Only a successful transfer opens the alert setup');
-  console.log('PASS guest handoff browser: explicit confirmation, cancel, retry, account switch, and alert setup.');
+  const stageGuestChat = `(requestId, transcript) => {
+    localStorage.setItem('dbc_guest_chat_handoff_v1', JSON.stringify({ requestId, transcript }));
+  }`;
+  guestTab = await connect(`http://127.0.0.1:${server.address().port}/`);
+  await browser.evaluate('window.opened=false');
+  for (let attempt=0; attempt<40 && !await guestTab.evaluate('location.protocol==="http:"'); attempt++) await sleep(25);
+  await guestTab.evaluate(`(${stageGuestChat})('guest_2222222222222222', 'Guest: Original question')`);
+  for (let attempt=0; attempt<40 && !await browser.evaluate('!!document.querySelector("section")'); attempt++) await sleep(25);
+  assert.match(await browser.evaluate('document.querySelector("section")?.textContent || ""'), /Guest: Original question/,
+    'A guest chat staged from another tab appears in the account already open');
+  await browser.evaluate('window.pause=true; document.querySelector("section button").click()');
+  for (let attempt=0; attempt<40 && !await browser.evaluate('window.calls.length===4'); attempt++) await sleep(25);
+  assert.equal(await browser.evaluate('window.calls[3].transcript'), 'Guest: Original question');
+  await guestTab.evaluate(`(${stageGuestChat})('guest_3333333333333333', 'Guest: New question')`);
+  await browser.evaluate('window.resume()');
+  for (let attempt=0; attempt<40 && !await browser.evaluate('document.querySelector("section button") && !document.querySelector("section button").disabled'); attempt++) await sleep(25);
+  assert.match(await browser.evaluate('document.querySelector("section")?.textContent || ""'), /Guest: New question/,
+    'Completion of the original import leaves the replacement chat visible');
+  assert.equal(await browser.evaluate('window.opened'),false,'Alerts wait until the visible handoff is saved');
+  await browser.evaluate('window.pause=false; document.querySelector("section button").click()');
+  for (let attempt=0; attempt<40 && !await browser.evaluate('window.opened'); attempt++) await sleep(25);
+  assert.equal(await browser.evaluate('window.calls[4].requestId'), 'guest_3333333333333333');
+  assert.equal(await browser.evaluate('localStorage.getItem("dbc_guest_chat_handoff_v1")'),null);
+  assert.equal(await browser.evaluate('window.opened'),true);
+  await browser.evaluate('window.opened=false');
+  await guestTab.evaluate(`(${stageGuestChat})('guest_4444444444444444', 'Guest: Recover this chat')`);
+  for (let attempt=0; attempt<40 && !await browser.evaluate('!!document.querySelector("section")'); attempt++) await sleep(25);
+  await browser.evaluate(`{
+    const timer=window.setTimeout;
+    window.setTimeout=(callback,delay,...args)=>timer(callback,delay===45000?100:delay,...args);
+    window.pause=true;
+    const button=document.querySelector("section button");
+    button.click(); button.click();
+  }`);
+  for (let attempt=0; attempt<60 && !await browser.evaluate('!!document.querySelector("[role=alert]")'); attempt++) await sleep(25);
+  assert.match(await browser.evaluate('document.querySelector("[role=alert]")?.textContent'),/try again safely/i);
+  assert.equal(await browser.evaluate('window.calls.length'),6,'A stalled double click starts only one import');
+  assert.equal(await browser.evaluate('document.querySelector("section button").disabled'),false,'A stalled request releases the save control');
+  await browser.evaluate('window.resume()');
+  await sleep(100);
+  assert(await browser.evaluate('localStorage.getItem("dbc_guest_chat_handoff_v1")'),'A late acknowledgement does not clear the local copy');
+  assert.equal(await browser.evaluate('window.opened'),false,'A late acknowledgement does not open notification setup');
+  await browser.evaluate('window.pause=false;document.querySelector("section button").click()');
+  for (let attempt=0; attempt<40 && !await browser.evaluate('window.opened'); attempt++) await sleep(25);
+  assert.equal(await browser.evaluate('window.calls[5].requestId===window.calls[6].requestId'),true,'Retry uses the same server deduplication identity');
+  assert.equal(await browser.evaluate('localStorage.getItem("dbc_guest_chat_handoff_v1")'),null);
+  assert.equal(await browser.evaluate('window.opened'),true);
+  console.log('PASS guest handoff browser: confirmation, timeout and safe retry, account switch, cross-tab replacement, and alert setup.');
 }
-main().catch(error=>{console.error(error);process.exitCode=1}).finally(async()=>{if(browser){try{await Promise.race([browser.cmd('Browser.close'),sleep(1000)])}catch{}try{browser.close()}catch{}}if(chrome){chrome.kill();await sleep(300)}if(server)server.closeAllConnections(),server.close();try{fs.rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100})}catch{}});
+main().catch(error=>{console.error(error);process.exitCode=1}).finally(async()=>{guestTab?.close();if(browser){try{await Promise.race([browser.cmd('Browser.close'),sleep(1000)])}catch{}try{browser.close()}catch{}}if(chrome){chrome.kill();await sleep(300)}if(server)server.closeAllConnections(),server.close();try{fs.rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100})}catch{}});

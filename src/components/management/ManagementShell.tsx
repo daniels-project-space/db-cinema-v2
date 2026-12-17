@@ -1,11 +1,11 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import styles from "./ManagementShell.module.css";
 import { CheckoutResumeControl } from "@/components/CheckoutResumeControl";
 import { useRecoverablePhoto } from "@/components/account/useRecoverablePhoto";
 import { IconMenu } from "@/components/icons";
-import { SITE_NAVIGATION } from "@/lib/siteNavigation";
+import { RENTER_PROFILE_DESTINATIONS, SITE_NAVIGATION } from "@/lib/siteNavigation";
 
 export type ManagementNav = { key: string; label: string; icon?: string; badge?: number };
 const icons: Record<string, string> = {
@@ -25,10 +25,31 @@ function HeaderAvatar({ url, name }: { url?: string | null; name: string }) {
   const photo = useRecoverablePhoto(url);
   return url && !photo.failed ? <img ref={photo.imageRef} data-testid="account-header-avatar" src={url} alt="" referrerPolicy="no-referrer" onError={photo.onError} /> : name.slice(0, 1).toUpperCase();
 }
+const ProfileMenuContext = createContext<{
+  open: boolean;
+  toggle: (trigger: HTMLButtonElement) => void;
+} | null>(null);
+
+export function ManagementProfileMenuTrigger({ children, verified }: { children: ReactNode; verified: boolean }) {
+  const menu = useContext(ProfileMenuContext);
+  return <button
+    type="button"
+    className="relative inline-flex shrink-0 cursor-pointer rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-400"
+    data-testid="account-profile-avatar"
+    aria-label={verified ? "Account menu, identity verified" : "Account menu"}
+    aria-expanded={menu?.open ?? false}
+    aria-controls={menu?.open ? "renter-profile-menu" : undefined}
+    onClick={(event) => menu?.toggle(event.currentTarget)}
+  >
+    {children}
+  </button>;
+}
+
 export function ManagementShell({ role, title, name, email, avatarUrl, subtitle, nav, active, onNavigate, actions, menuActions, profileMenuActions, children, screenOverride, breadcrumb }: { screenOverride?: string; breadcrumb?: ReactNode; role: "renter" | "admin"; title: string; name: string; email?: string; avatarUrl?: string | null; subtitle?: string; nav: ManagementNav[]; active: string; onNavigate: (key: string) => void; actions?: ReactNode; menuActions?: ReactNode; profileMenuActions?: ReactNode; children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [siteMenuOpen, setSiteMenuOpen] = useState(false);
-  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [profileMenuOpener, setProfileMenuOpener] = useState<HTMLButtonElement | null>(null);
+  const profileMenuOpen = profileMenuOpener !== null;
   const managementRef = useRef<HTMLDivElement>(null);
   const siteNavigationRef = useRef<HTMLDivElement>(null);
   const siteMenuRootRef = useRef<HTMLDivElement>(null);
@@ -36,12 +57,14 @@ export function ManagementShell({ role, title, name, email, avatarUrl, subtitle,
   const sidebarRef = useRef<HTMLElement>(null);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const profileMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const profilePopoverRef = useRef<HTMLDivElement>(null);
   const menuWasOpenRef = useRef(false);
   const mobileDrawerOpen = menuOpen;
   const screen = screenOverride ?? (active === "inbox" || active === "chat" ? "messages" : active === "bookings" ? "rentals" : active);
   const secondaryNav = screen === "documents" ? nav.filter(item => ["enquiries","calls","fund","stories"].includes(item.key)) : [];
   const primaryNavBase = screen === "documents" ? nav.filter(item => !secondaryNav.includes(item)) : nav;
-  const primaryNav = role === "renter" ? primaryNavBase.filter(item => item.key !== "profile") : primaryNavBase;
+  const primaryNav = primaryNavBase;
+  const unreadMessages = nav.find(item => item.key === "chat")?.badge ?? 0;
   useEffect(() => {
     const header = siteNavigationRef.current;
     if (!header) return;
@@ -52,14 +75,14 @@ export function ManagementShell({ role, title, name, email, avatarUrl, subtitle,
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    if (!menuOpen && !siteMenuOpen && !profileMenuOpen) return;
+    if (!menuOpen && !siteMenuOpen && !profileMenuOpener) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing) {
         event.preventDefault();
         setMenuOpen(false);
         setSiteMenuOpen(false);
-        setProfileMenuOpen(false);
-        if (!menuOpen) window.requestAnimationFrame(() => (profileMenuOpen ? profileMenuTriggerRef.current : menuTriggerRef.current)?.focus());
+        setProfileMenuOpener(null);
+        if (!menuOpen) window.requestAnimationFrame(() => (profileMenuOpener ?? menuTriggerRef.current)?.focus());
         return;
       }
       if (event.key !== "Tab" || !menuOpen) return;
@@ -72,7 +95,7 @@ export function ManagementShell({ role, title, name, email, avatarUrl, subtitle,
     };
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);
-  }, [menuOpen, siteMenuOpen, profileMenuOpen, role]);
+  }, [menuOpen, siteMenuOpen, profileMenuOpener]);
   useEffect(() => {
     if (!mobileDrawerOpen) return;
     const frame = window.requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLButtonElement>('[aria-label="Close account menu"]')?.focus());
@@ -114,17 +137,26 @@ export function ManagementShell({ role, title, name, email, avatarUrl, subtitle,
     return () => viewport.removeEventListener("change", closeResponsiveMenu);
   }, [siteMenuOpen]);
   useEffect(() => {
-    if (!siteMenuOpen && !profileMenuOpen) return;
+    if (!siteMenuOpen && !profileMenuOpener) return;
     const closeOutside = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Node && siteMenuOpen && !siteMenuRootRef.current?.contains(target)) setSiteMenuOpen(false);
-      if (target instanceof Node && profileMenuOpen && !profileMenuRootRef.current?.contains(target)) setProfileMenuOpen(false);
+      if (target instanceof Node && profileMenuOpener && !profileMenuRootRef.current?.contains(target) && !profileMenuOpener.contains(target)) setProfileMenuOpener(null);
     };
     document.addEventListener("pointerdown", closeOutside);
     return () => document.removeEventListener("pointerdown", closeOutside);
-  }, [siteMenuOpen, profileMenuOpen]);
+  }, [siteMenuOpen, profileMenuOpener]);
+  useEffect(() => {
+    if (!profileMenuOpener || profileMenuOpener === profileMenuTriggerRef.current) return;
+    profilePopoverRef.current?.querySelector<HTMLElement>('button:not([disabled]), a[href]')?.focus();
+  }, [profileMenuOpener]);
+  const toggleProfileMenu = (trigger: HTMLButtonElement) => {
+    setMenuOpen(false);
+    setSiteMenuOpen(false);
+    setProfileMenuOpener(opener => opener === trigger ? null : trigger);
+  };
   const toggleNavigation = () => {
-    setProfileMenuOpen(false);
+    setProfileMenuOpener(null);
     if (role === "renter" && !window.matchMedia(mobileNavigationQuery).matches) {
       setMenuOpen(false);
       setSiteMenuOpen(value => !value);
@@ -136,13 +168,28 @@ export function ManagementShell({ role, title, name, email, avatarUrl, subtitle,
   return <div ref={managementRef} className={styles.management}>
     <div ref={siteNavigationRef} className={styles.siteNavigation} inert={mobileDrawerOpen} aria-hidden={mobileDrawerOpen || undefined}>
       <header className={styles.managementHeader}>
-        <div className={styles.navigationMenuRoot} ref={siteMenuRootRef}>
+        <div className={styles.navigationMenuRoot} ref={siteMenuRootRef} onBlur={(event) => {
+          if (siteMenuOpen && event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setSiteMenuOpen(false);
+        }}>
       <button ref={menuTriggerRef} type="button" aria-label={role === "renter" ? "Open account and site navigation" : "Toggle account menu"} data-testid="management-navigation-toggle" aria-expanded={menuOpen || siteMenuOpen} aria-controls={menuOpen ? "management-navigation-dialog" : siteMenuOpen ? "renter-site-links-menu" : undefined} onClick={toggleNavigation} className={styles.menuButton} data-site-nav-trigger={role === "renter" ? "true" : undefined}>
             {role === "renter" ? <IconMenu aria-hidden="true" className="h-5 w-5" /> : "☰"}
           </button>
-          {role === "renter" && siteMenuOpen && <nav id="renter-site-links-menu" aria-label="Site pages" className={styles.siteLinksPopover}>
-            {SITE_NAVIGATION.map(item => <Link key={item.href} href={item.href} onClick={() => setSiteMenuOpen(false)}>{item.label}<span aria-hidden="true">↗</span></Link>)}
-          </nav>}
+          {role === "renter" && siteMenuOpen && <div id="renter-site-links-menu" className={styles.siteLinksPopover}>
+            <nav aria-label="Account pages" className={styles.siteMenuSection}>
+              <p className={styles.siteMenuHeading}>Your account</p>
+              <div className={styles.siteAccountGrid}>
+                {primaryNav.map(item => <button key={item.key} type="button" data-testid={`renter-site-menu-account-${item.key}`} aria-current={active === item.key ? "page" : undefined} onClick={() => { onNavigate(item.key); setSiteMenuOpen(false); }}>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d={icons[item.icon ?? item.key] ?? icons.rentals} /></svg>
+                  <span>{item.label}</span>
+                  {!!item.badge && <b>{item.badge > 99 ? "99+" : item.badge}</b>}
+                </button>)}
+              </div>
+            </nav>
+            <nav aria-label="Site pages" className={`${styles.siteMenuSection} ${styles.sitePublicLinks}`}>
+              <p className={styles.siteMenuHeading}>Explore DB Cinema</p>
+              {SITE_NAVIGATION.map(item => <Link key={item.href} href={item.href} onClick={() => setSiteMenuOpen(false)}>{item.label}<span aria-hidden="true">↗</span></Link>)}
+            </nav>
+          </div>}
         </div>
         <Link href="/" className={styles.headerLogo} aria-label="DB Cinema Rentals home"><span>DB</span> <span>CINEMA</span><small>RENTALS</small></Link>
         <nav aria-label="Breadcrumb" className={styles.breadcrumb}>
@@ -150,15 +197,28 @@ export function ManagementShell({ role, title, name, email, avatarUrl, subtitle,
           {breadcrumb ?? <><button type="button" onClick={() => { onNavigate(role === "admin" ? "overview" : "rentals"); setMenuOpen(false); }}>{role === "admin" ? "Management" : "My account"}</button><i aria-hidden="true">/</i><strong aria-current="page">{title}</strong></>}
         </nav>
         <div className={styles.actor}>
-          {role === "renter" ? <div ref={profileMenuRootRef} className={styles.profileMenuRoot}>
-            <button ref={profileMenuTriggerRef} type="button" className={styles.profileMenuTrigger} data-testid="account-profile-menu-trigger" aria-label={`Account menu for ${name}`} aria-expanded={profileMenuOpen} aria-controls={profileMenuOpen ? "renter-profile-menu" : undefined} onClick={() => { setMenuOpen(false); setSiteMenuOpen(false); setProfileMenuOpen(value => !value); }}>
+          {role === "renter" ? <div ref={profileMenuRootRef} className={styles.profileMenuRoot} onBlur={(event) => {
+            if (profileMenuOpen && event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget) && !profileMenuOpener?.contains(event.relatedTarget)) setProfileMenuOpener(null);
+          }}>
+            <button ref={profileMenuTriggerRef} type="button" className={styles.profileMenuTrigger} data-testid="account-profile-menu-trigger" aria-label={`Account menu for ${name}`} aria-expanded={profileMenuOpen} aria-controls={profileMenuOpen ? "renter-profile-menu" : undefined} onClick={(event) => toggleProfileMenu(event.currentTarget)}>
               <span className={`${styles.avatar} ${styles.profileAvatar}`} data-testid="account-header-avatar-wrap"><HeaderAvatar key={avatarUrl ?? ""} url={avatarUrl} name={name} /></span>
               <span className={styles.profileTriggerText}>{name}<small>Renter</small></span>
               <svg aria-hidden="true" viewBox="0 0 16 16" className={styles.profileChevron}><path d="m4 6 4 4 4-4" /></svg>
             </button>
-            {profileMenuOpen && <div id="renter-profile-menu" className={styles.profilePopover}>
+            {profileMenuOpen && <div id="renter-profile-menu" ref={profilePopoverRef} className={styles.profilePopover}>
               <div className={styles.profilePopoverIdentity}><strong>{name}</strong>{email && <span>{email}</span>}</div>
-              <button type="button" data-testid="account-profile-menu" aria-current={active === "profile" ? "page" : undefined} onClick={() => { onNavigate("profile"); setProfileMenuOpen(false); }}>Profile settings</button>
+              {RENTER_PROFILE_DESTINATIONS.map(destination => {
+                if (destination.key === "messages") {
+                  return <button key={destination.key} type="button" data-testid="account-profile-menu-messages" data-href={destination.href} aria-current={active === "chat" ? "page" : undefined} disabled={active === "chat"} onClick={() => { onNavigate("chat"); setProfileMenuOpener(null); }}>
+                    {destination.label}
+                    {unreadMessages > 0 && <span className={styles.profileUnreadBadge}>{unreadMessages}</span>}
+                  </button>;
+                }
+                if (destination.key === "account") {
+                  return <button key={destination.key} type="button" data-testid="account-profile-menu" aria-current={active === "profile" ? "page" : undefined} onClick={() => { onNavigate("profile"); setProfileMenuOpener(null); }}>Profile settings</button>;
+                }
+                return <Link key={destination.key} data-testid={`account-profile-menu-${destination.key}`} href={destination.href} onClick={() => setProfileMenuOpener(null)}>{destination.label}</Link>;
+              })}
               {profileMenuActions && <div className={styles.profileActions}>{profileMenuActions}</div>}
             </div>}
           </div> : <><span className={styles.avatar}>{name.slice(0, 1).toUpperCase()}</span><span>{name}<small>Administrator</small></span></>}
@@ -195,7 +255,9 @@ export function ManagementShell({ role, title, name, email, avatarUrl, subtitle,
     <div className={styles.workspace} inert={mobileDrawerOpen} aria-hidden={mobileDrawerOpen || undefined}>
       <main className={styles.content}>
         <div className={styles.heading}><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div></div>
-        {children}
+        <ProfileMenuContext.Provider value={{ open: profileMenuOpen, toggle: toggleProfileMenu }}>
+          {children}
+        </ProfileMenuContext.Provider>
       </main>
     </div>
     </div>

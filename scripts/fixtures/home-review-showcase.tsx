@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { HyggloReviewRows, HyggloTrustTile, type VerifiedHyggloHighlight } from "../../src/components/HyggloReviewShowcase";
 import { HomeStats } from "../../src/components/HomeStats";
 import { ReviewCarousel } from "../../src/components/ReviewCarousel";
+import { HyggloProfileTile } from "../../src/components/HyggloProfileTile";
 
 const hyggloReviews: VerifiedHyggloHighlight[] = Array.from({ length: 100 }, (_, index) => ({
   _id: `home-fixture-${index}`,
@@ -40,6 +41,7 @@ createRoot(document.getElementById("root")!).render(
       <ReviewCarousel />
       <HomeStats ratingValue={4.73} reviewCount={1300} itemCount={175} />
     </section>
+    <HyggloProfileTile ratingValue={4.73} reviewCountLabel="1,300+" />
     <section data-testid="empty-review-fallback" className="mx-auto max-w-sm">
       <HyggloTrustTile reviews={[]} />
     </section>

@@ -15,7 +15,7 @@ const { IosNotificationSteps } = fixture.exports;
 const renter = renderToStaticMarkup(React.createElement(IosNotificationSteps));
 const admin = renderToStaticMarkup(React.createElement(IosNotificationSteps, { admin: true }));
 for (const html of [renter, admin]) {
-  for (const phrase of ["Safari", "Share", "Add to Home Screen", "Edit Actions", "Open as Web App", "Allow"]) assert.ok(html.includes(phrase), phrase);
+  for (const phrase of ["Safari", "Share", "Add to Home Screen", "Edit Actions", "Open as Web App", "Allow", "iOS/iPadOS 16.4 or later"]) assert.ok(html.includes(phrase), phrase);
   assert.equal((html.match(/<li>/g) || []).length, 4);
   assert.equal((html.match(/<svg/g) || []).length, 2);
 }

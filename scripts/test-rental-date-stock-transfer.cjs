@@ -13,8 +13,12 @@ Object.assign(process.env, {
 });
 const operations = h.load("convex/rentalOperations.ts");
 const { rentalControlsSnapshot } = h.load("convex/lib/rentalControlsSnapshot.ts");
+const { stockAllocationFingerprint } = h.load("shared/stockAllocationFingerprint.ts");
+const { paidPendingStockItems, paidPendingStockFingerprint } = h.load("convex/lib/paidPendingStockItems.ts");
+const { confirm, recordPaidCheckoutReceipt } = h.load("convex/bookings.ts");
+const { bookingReadyForStockClaim } = h.load("convex/lib/bookingStockClaim.ts");
 const day = 86_400_000;
-const start = Date.UTC(2030, 0, 12);
+const start = (Math.floor(Date.now() / day) + 10) * day;
 const jobs = [];
 const ctx = {
   db: h.db,
@@ -52,12 +56,15 @@ function bookingFixture() {
   return { booking, original };
 }
 
-async function stage() {
-  const fixture = bookingFixture();
-  const result = await operations.reschedule.handler(ctx, {
-    token: process.env.ADMIN_TOKEN, bookingId: fixture.booking._id, start: start + day,
-    reason: "Agreed new collection date", expectedSnapshot: rentalControlsSnapshot(fixture.booking, []),
+function reschedule(booking) {
+  return operations.reschedule.handler(ctx, {
+    token: process.env.ADMIN_TOKEN, bookingId: booking._id, start: start + day,
+    reason: "Agreed new collection date", expectedSnapshot: rentalControlsSnapshot(booking, []),
   });
+}
+
+async function stage(fixture = bookingFixture()) {
+  const result = await reschedule(fixture.booking);
   assert.equal(result.status, "pending");
   const operation = h.tables.get("rental_date_stock_transfers").find(row => row.operationId === result.operationId);
   const candidates = h.tables.get("reservations").filter(row => row.bookingId === fixture.booking._id && row.externalRef);
@@ -71,7 +78,7 @@ function fingerprint(windows) {
   return JSON.stringify(windows.map(({ itemId, start, end, quantity }) => [itemId, start, end, quantity]));
 }
 
-function installManager(fixture, { loseFirstCommit = false, capacityConflict = false, corruptPrepare = false } = {}) {
+function installManager(fixture, { loseFirstCommit = false, loseFirstAbort = false, capacityConflict = false, corruptPrepare = false, beforeCommitResponse } = {}) {
   const { booking, original, candidate, operation } = fixture;
   const phases = [];
   let immutablePayload;
@@ -90,11 +97,15 @@ function installManager(fixture, { loseFirstCommit = false, capacityConflict = f
     immutablePayload ??= payload;
     assert.deepEqual(payload, immutablePayload, "Every phase and replay must send the same frozen booking");
     assert.equal(booking.lineItems[0].start, start, "The website keeps the original dates until the exact commit response");
-    assert.equal(original.status, "confirmed");
+    assert.equal(original.status, operation.paidDiditDateCorrection ? "hold" : "confirmed");
+    assert.equal(transfer.version, operation.paidDiditDateCorrection ? 2 : 1);
     assert.equal(candidate.status, "hold");
     phases.push(phase);
     if (loseFirstCommit && phase === "commit" && phases.filter(value => value === "commit").length === 1) {
       throw new Error("Synthetic response lost after commit could have been applied");
+    }
+    if (loseFirstAbort && phase === "abort" && phases.filter(value => value === "abort").length === 1) {
+      throw new Error("Synthetic abort acknowledgement lost");
     }
     const base = { ok: true, version: 1, bookingId: booking._id, receivedRevision: 8, appliedRevision: phase === "commit" ? 8 : 7 };
     if (capacityConflict && phase === "prepare") {
@@ -102,9 +113,11 @@ function installManager(fixture, { loseFirstCommit = false, capacityConflict = f
     }
     const state = { prepare: "prepared", commit: "committed", abort: "aborted" }[phase];
     const outcome = { prepare: "date_transfer_prepared", commit: loseFirstCommit ? "unchanged" : "applied", abort: "date_transfer_aborted" }[phase];
+    if (phase === "commit") beforeCommitResponse?.();
     return Response.json({
       ...base, outcome, dateStockTransferAcknowledgement: {
-        version: 1, state, operationId: corruptPrepare && phase === "prepare" ? "other-operation" : operation.operationId,
+        version: operation.paidDiditDateCorrection ? 2 : 1, state, operationId: corruptPrepare && phase === "prepare" ? "other-operation" : operation.operationId,
+        ...(operation.paidDiditDateCorrection ? { paidClaimFingerprint: paidPendingStockFingerprint(paidPendingStockItems(payload.physicalReservations)) } : {}),
         sourceRevision: 7, bookingRevision: 8,
         oldFingerprint: fingerprint(transfer.oldWindows), newFingerprint: fingerprint(transfer.newWindows),
       },
@@ -120,13 +133,59 @@ async function runWorker(fixture) {
 (async () => {
   const priorFetch = global.fetch;
   try {
+    const paid = bookingFixture();
+    const paidAt = Date.now() - 2000, verifiedAt = Date.now() - 1000;
+    Object.assign(paid.booking, { status: "pending_verification", verificationProvider: "didit", idVerifyStatus: "verified", idVerificationSource: "didit",
+      idVerifiedAt: verifiedAt, diditDecisionAt: verifiedAt, verificationExpiresAt: start + 5 * day, verificationConfirmationIssue: "rental_window_expired",
+      verificationChecks: { identity: "approved", selfie: "approved", address: "approved" }, currency: "GBP", checkoutPaidAt: paidAt,
+      checkoutPaymentAmountPence: 5000, checkoutPaymentCurrency: "GBP", checkoutPaymentStatus: "paid", stripeCheckoutSessionId: "cs_paid_date", stripePaymentIntentId: "pi_paid_date" });
+    paid.original.status = "hold";
+    paid.booking.stockHoldFingerprint = stockAllocationFingerprint(paid.booking, [paid.original]);
+    await assert.rejects(reschedule(paid.booking), /not enabled for paid date corrections/);
+    process.env.DBCINEMA_PAID_PENDING_DATE_TRANSFER_ENABLED = "true";
+    const oldItems = paidPendingStockItems([{ rmv2ItemId: "fixture-camera", start, end: start + day, qty: 1, pickupTime: "10:00", returnTime: "18:00" }]);
+    const checkoutClaim = h.put("booking_stock_claims", { bookingId: paid.booking._id, sessionId: paid.booking.stripeCheckoutSessionId,
+      paymentIntentId: paid.booking.stripePaymentIntentId, state: "executed", managerRequestId: `booking_${paid.booking._id}`,
+      items: oldItems, fingerprint: paidPendingStockFingerprint(oldItems), attempts: 0, createdAt: paidAt, updatedAt: paidAt });
+    const paidTransfer = await stage(paid);
+    const paidReceipt = { bookingId: paid.booking._id, sessionId: paid.booking.stripeCheckoutSessionId,
+      paymentIntentId: paid.booking.stripePaymentIntentId, amountTotalPence: 5000, currency: "GBP", paymentStatus: "paid" };
+    assert.equal((await recordPaidCheckoutReceipt.handler(ctx, paidReceipt)).dateStockTransferPending, true);
+    assert.equal((await confirm.handler(ctx, { bookingId: paidReceipt.bookingId, paymentIntentId: paidReceipt.paymentIntentId })).dateStockTransferPending, true);
+    assert.equal(bookingReadyForStockClaim(paid.booking, paidReceipt.sessionId, paidReceipt.paymentIntentId), false);
+    const paidPhases = installManager(paidTransfer, { loseFirstCommit: true });
+    const paidJobOffset = jobs.length;
+    await runWorker(paidTransfer);
+    await runWorker(paidTransfer);
+    await runWorker(paidTransfer);
+    assert.equal(paid.booking.status, "pending_verification");
+    assert.equal(paid.original.status, "hold");
+    await operations.resumeDateStockTransfer.handler(ctx, { token: process.env.ADMIN_TOKEN, bookingId: paid.booking._id, operationId: paidTransfer.operation.operationId });
+    await runWorker(paidTransfer);
+    await runWorker(paidTransfer);
+    assert.deepEqual(paidPhases, ["prepare", "commit", "commit"]);
+    assert.equal(paidTransfer.operation.status, "committed");
+    assert.equal(paid.booking.status, "pending_verification");
+    assert.equal(paid.booking.lineItems[0].start, start + day);
+    assert.equal(paid.booking.verificationConfirmationIssue, undefined);
+    assert.equal(paid.original.status, "cancelled");
+    const paidHolds = h.tables.get("reservations").filter(row => row.bookingId === paid.booking._id && row.status === "hold");
+    assert.equal(paidHolds.length, 1);
+    assert.equal(paid.booking.stockHoldFingerprint, stockAllocationFingerprint(paid.booking, paidHolds));
+    assert.equal(checkoutClaim.items[0].start, oldItems[0].start + day);
+    assert.equal(checkoutClaim.bookingRevision, 8);
+    assert.equal(checkoutClaim.fingerprint, paidPendingStockFingerprint(checkoutClaim.items));
+    assert(jobs.slice(paidJobOffset).some(([,ref]) => ref === "checkout.confirmAfterVerification"));
+    assert(!jobs.slice(paidJobOffset).some(([,ref]) => ref === "notify.changeEmail"));
+
     const success = await stage();
     const phases = installManager(success, { loseFirstCommit: true });
     const jobOffset = jobs.length;
     await runWorker(success);
     assert.equal(success.operation.status, "prepared");
+    success.operation.deltaWindows = success.operation.deltaWindows.map(({ end, itemId, quantity, start }) => ({ end, itemId, quantity, start }));
     await runWorker(success);
-    assert.equal(success.operation.status, "commit_pending");
+    assert.equal(success.operation.status, "commit_pending", "Window identity survives Convex's persisted object field order");
     await runWorker(success);
     assert.equal(success.operation.status, "commit_pending");
     assert.equal(success.candidate.status, "hold");
@@ -144,7 +203,11 @@ async function runWorker(fixture) {
     assert.equal(success.booking.activeDateStockTransferId, undefined);
     assert.equal(success.original.status, "cancelled");
     assert.equal(success.candidate.status, "cancelled");
-    assert.equal(jobs.slice(jobOffset).filter(([, ref]) => ref === "notify.changeEmail").length, 1);
+    const dateEmails = jobs.slice(jobOffset).filter(([, ref]) => ref === "notify.changeEmail");
+    const { rentalItemDateFingerprint: committedDateFingerprint } = h.load("convex/lib/rentalEmailQueue.ts");
+    assert.equal(dateEmails.length, 1);
+    assert.equal(dateEmails[0][2].expectedAccountId, success.booking.accountId);
+    assert.equal(dateEmails[0][2].rescheduleDates, committedDateFingerprint(success.booking));
 
     const blocked = await stage();
     const rejectedPhases = installManager(blocked, { capacityConflict: true });
@@ -156,6 +219,25 @@ async function runWorker(fixture) {
     assert.equal(blocked.booking.lineItems[0].start, start);
     assert.equal(blocked.booking.activeDateStockTransferId, undefined);
 
+    const interruptedAbort = await stage();
+    const abortPhases = installManager(interruptedAbort, { capacityConflict: true, loseFirstAbort: true });
+    await runWorker(interruptedAbort);
+    assert.equal(interruptedAbort.operation.status, "aborting");
+    assert.equal(interruptedAbort.operation.safeError, "manager_conflict", "Transport retry keeps the original reason the date change could not proceed");
+    assert.equal(interruptedAbort.original.status, "confirmed");
+    assert.equal(interruptedAbort.candidate.status, "hold");
+    interruptedAbort.operation.dueAt = Date.now();
+    await runWorker(interruptedAbort);
+    assert.deepEqual(abortPhases, ["prepare", "abort", "abort"]);
+    assert.equal(interruptedAbort.operation.status, "aborted");
+    assert.equal(interruptedAbort.operation.safeError, "manager_conflict");
+    assert.equal(interruptedAbort.original.status, "confirmed");
+    assert.equal(interruptedAbort.candidate.status, "cancelled");
+    assert.equal(interruptedAbort.booking.activeDateStockTransferId, undefined);
+    const abortMessages = (h.tables.get("messages") ?? []).filter(row => row.bookingId === interruptedAbort.booking._id);
+    assert.equal(abortMessages.length, 1, "The renter is notified only when Manager acknowledges the abort");
+    assert.match(abortMessages[0].text, /original booking dates.*equipment is unavailable.*choose another time/i);
+
     const changedHold = await stage();
     const changedHoldPhases = installManager(changedHold);
     await runWorker(changedHold);
@@ -166,6 +248,27 @@ async function runWorker(fixture) {
     assert.equal(changedHold.candidate.status, "hold", "A modified local ledger is preserved for reconciliation");
     assert.equal(changedHold.original.status, "confirmed");
     assert.equal(changedHold.booking.lineItems[0].start, start);
+    const reviewAlerts = fixture => (h.tables.get("admin_notifications") ?? []).filter(row =>
+      row.eventKey === `rental-date-stock-transfer:${fixture.operation.operationId}:review`);
+    const {currentAdminNotification}=h.load("convex/adminNotifications.ts");
+    assert.equal(reviewAlerts(changedHold).length, 1, "An aborted transfer with a changed local hold alerts the team");
+    assert(await currentAdminNotification(ctx,reviewAlerts(changedHold)[0]),"An unresolved Manager receipt stays actionable");
+    const changedDuringCommit = await stage();
+    const commitPhases = installManager(changedDuringCommit, {
+      beforeCommitResponse: () => { changedDuringCommit.candidate.qty += 1; },
+    });
+    await runWorker(changedDuringCommit);
+    await runWorker(changedDuringCommit);
+    await runWorker(changedDuringCommit);
+    await runWorker(changedDuringCommit);
+    assert.deepEqual(commitPhases, ["prepare", "commit"]);
+    assert.equal(changedDuringCommit.operation.status, "review");
+    assert.equal(changedDuringCommit.operation.receipt.state, "committed");
+    assert.equal(changedDuringCommit.original.status, "confirmed");
+    assert.equal(changedDuringCommit.candidate.status, "hold");
+    assert.equal(changedDuringCommit.booking.lineItems[0].start, start);
+    assert.equal(reviewAlerts(changedDuringCommit).length, 1, "A confirmed Manager commit that could not be saved locally alerts once");
+    assert.match(reviewAlerts(changedDuringCommit)[0].body, /confirmed the new dates/);
 
     const badReceipt = await stage();
     const wrongPhases = installManager(badReceipt, { corruptPrepare: true });
@@ -175,6 +278,8 @@ async function runWorker(fixture) {
     assert.equal(badReceipt.candidate.status, "hold");
     assert.equal(badReceipt.original.status, "confirmed");
     assert.equal(badReceipt.booking.activeDateStockTransferId, badReceipt.operation.operationId);
+    await runWorker(badReceipt);
+    assert.equal(reviewAlerts(badReceipt).length, 1, "Unexpected receipt alerts once even if the worker runs again");
 
     const interrupted = await stage();
     interrupted.operation.attempts = 11;
@@ -190,13 +295,55 @@ async function runWorker(fixture) {
     assert.equal(unavailableAttempts, 1, "After the retry limit a scheduled recovery cannot keep calling Rental Manager");
     assert.equal(interrupted.original.status, "confirmed");
     assert.equal(interrupted.candidate.status, "hold");
+    const retryNotice=h.tables.get("admin_notifications").find(row=>row.eventKey===`rental-date-stock-transfer:${interrupted.operation.operationId}:retry-limit`);
+    assert.match((await currentAdminNotification(ctx,retryNotice)).body,/retry the same change/);
+    assert.equal(await currentAdminNotification(ctx,{...retryNotice,bookingId:changedHold.booking._id}),null,"A retry notice cannot route to a different rental");
     const resumedPhases = installManager(interrupted);
     await operations.resumeDateStockTransfer.handler(ctx, {
       token: process.env.ADMIN_TOKEN, bookingId: interrupted.booking._id, operationId: interrupted.operation.operationId,
     });
+    assert.equal(await currentAdminNotification(ctx,retryNotice),null,"Resuming the exact transfer clears the exhausted retry notice");
     await runWorker(interrupted);
     assert.deepEqual(resumedPhases, ["prepare"], "An admin can retry the same saved operation");
     assert.equal(interrupted.operation.status, "prepared");
-    console.log("PASS real Website date transfer handlers: exact HTTP phases, old stock during lost acknowledgement, idempotent finalization, exact conflict abort, and mismatched receipt protection. Controlled HTTP, storage and scheduler.");
+    assert(await h.db.get(retryNotice._id),"The suppressed retry notice survives in the audit");
+    const { booking: projectedBooking } = bookingFixture();
+    projectedBooking.lineItems[0].pickupTime = undefined;
+    projectedBooking.pickupTime = "11:00";
+    projectedBooking.lineItems[0].returnTime = null;
+    projectedBooking.returnTime = "20:00";
+    projectedBooking.fulfilment = "delivery";
+    projectedBooking.deliveryLegs = "round_trip";
+    const { rentalItemDateFingerprint } = h.load("convex/lib/rentalEmailQueue.ts");
+    const directChat = h.load("convex/chat.ts"), rentalChat = h.load("convex/rentalChat.ts");
+    const session = h.put("sessions", { token: "date-transfer-chat", accountId: projectedBooking.accountId, expiresAt: Date.now() + day });
+    const notice = h.put("messages", { bookingId: projectedBooking._id, accountId: projectedBooking.accountId, sender: "system",
+      text: "Dates updated", at: Date.now(), meta: { kind: "rental_dates_updated", dateFingerprint: rentalItemDateFingerprint(projectedBooking) } });
+    const args = { token: session.token, bookingId: projectedBooking._id };
+    for (const loadPage of [
+      () => directChat.myThread.handler(ctx, args),
+      async () => (await rentalChat.messages.handler(ctx, { ...args, paginationOpts: { numItems: 10, cursor: null } })).page,
+    ]) {
+      const current = (await loadPage()).find(message => message._id === notice._id).rentalDateUpdate;
+      assert.equal(current.current, true);
+      assert.equal(current.items[0].start, projectedBooking.lineItems[0].start);
+      assert.equal(current.items[0].pickupTime, "11:00", "The display uses the booking fallback for legacy item clocks");
+      assert.equal(current.items[0].returnTime, null, "An explicitly unknown item clock stays unknown");
+      assert.equal(current.delivery, true);
+      assert.equal(current.courierCollection, true);
+      projectedBooking.activeDateStockTransferId = "pending-transfer";
+      assert.deepEqual((await loadPage()).find(message => message._id === notice._id).rentalDateUpdate, { current: false });
+      delete projectedBooking.activeDateStockTransferId;
+      notice.meta.dateFingerprint = "old-fingerprint";
+      assert.deepEqual((await loadPage()).find(message => message._id === notice._id).rentalDateUpdate, { current: false });
+      notice.meta.dateFingerprint = rentalItemDateFingerprint(projectedBooking);
+    }
+    const restoredDateNotice = h.put("messages", { bookingId: projectedBooking._id, accountId: projectedBooking.accountId, sender: "system",
+      text: "Previous dates restored", at: notice.at + 1, meta: { ...notice.meta } });
+    const messages = await directChat.myThread.handler(ctx, args);
+    assert.deepEqual(messages.find(message => message._id === notice._id).rentalDateUpdate, { current: false });
+    assert.equal(messages.find(message => message._id === restoredDateNotice._id).rentalDateUpdate.current, true,
+      "Only the newest occurrence is current when the same rental dates are restored");
+    console.log("PASS real Website date transfer handlers and both chat readers: exact HTTP phases, old stock during lost acknowledgement, idempotent finalization, exact conflict abort, and mismatched receipt protection. Controlled HTTP, storage and scheduler.");
   } finally { global.fetch = priorFetch; }
 })().catch(error => { console.error(error); process.exitCode = 1; });

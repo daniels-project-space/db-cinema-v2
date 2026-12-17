@@ -65,7 +65,10 @@ export function CameraDeconstruct() {
         }
       }
       if (captionRef.current) {
-        const r = smooth(0.34, 0.72, p);
+        // Bring the caption to readable contrast before the camera fills the
+        // lower third; a long, half-opacity fade made it disappear over the
+        // detailed teardown at ordinary mid-scroll positions.
+        const r = smooth(0.28, 0.48, p);
         captionRef.current.style.opacity = r.toFixed(3);
         captionRef.current.style.transform = `translateY(${((1 - r) * 14).toFixed(2)}px)`;
       }

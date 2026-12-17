@@ -20,6 +20,51 @@ const deliver = (type, session, signature = "fixture-signature") => checkout.str
 
 (async () => {
   currentSession = { id: "cs_fixture", status: "complete", payment_status: "paid", amount_total: 1200, currency: "gbp", metadata: { itemSwapId: "rental_item_swaps-fixture" } };
+  const swapSession = currentSession;
+  currentSession = { ...swapSession, metadata: { priceAdjustmentId: "price-fixture", bookingId: "bookings-fixture" } };
+  for (const [closed, expectedStatus] of [[false, "applied"], [true, "not_applied"]]) {
+    const result = await checkout.finalize.handler({
+      runAction: async (ref, args) => {
+        assert.equal(ref, "rentalPricePayments.finalize");
+        assert.deepEqual(args, { sessionId: currentSession.id });
+        return { bookingId: "bookings-fixture", paid: true, closed };
+      },
+    }, { sessionId: currentSession.id });
+    assert.deepEqual(result, { bookingId: "bookings-fixture", paid: true, priceAdjustmentStatus: expectedStatus });
+  }
+  currentSession = { ...swapSession, metadata:{bookingId:'bookings-fixture',pendingAdditionId:'draft-addition'} };
+  for (const [status,closed] of [['refund_pending',false],['refunded',true]]) {
+    const finalizeCalls=[];
+    const result=await checkout.finalize.handler({
+      runAction:async(ref,args)=>{
+        finalizeCalls.push(ref);
+        assert.equal(ref,'rentalAdditions.finalizePaid');
+        assert.equal(args.id,'draft-addition');
+        return {bookingId:'bookings-fixture',status,closed};
+      },
+    },{sessionId:currentSession.id});
+    assert.deepEqual(finalizeCalls,['rentalAdditions.finalizePaid']);
+    assert.deepEqual(result,{bookingId:'bookings-fixture',paid:true,closed,holdStatus:status,holdClientSecret:undefined,additionId:'draft-addition'},'An unapplied draft payment cannot fall through to original rental confirmation');
+  }
+  const deferredDraftCalls=[];
+  const deferredDraftContext={
+    runAction: async(ref,args)=>{
+      deferredDraftCalls.push(ref);
+      assert.equal(ref,'rentalAdditions.finalizePaid');
+      assert.equal(args.id,'draft-addition');
+      return {bookingId:'bookings-fixture',status:'refund_pending',closed:false};
+    },
+    runQuery: async(ref)=>{
+      assert.equal(ref,'bookings.pendingCheckoutSessions','Unapplied draft is not eligible for base-rental confirmation');
+      return {page:[{bookingId:'bookings-fixture',sessionId:currentSession.id}],isDone:true};
+    },
+  };
+  assert.equal(await checkout.stripeWebhook.handler(deferredDraftContext,{
+    body:JSON.stringify({type:'checkout.session.completed',data:{object:currentSession}}),sig:'fixture-signature',
+  }),true);
+  assert.deepEqual(await checkout.reconcilePendingPayments.handler(deferredDraftContext,{}),{checked:1,confirmed:0,expired:0,failures:1});
+  assert.deepEqual(deferredDraftCalls,['rentalAdditions.finalizePaid','rentalAdditions.finalizePaid']);
+  currentSession = swapSession;
   assert.equal(await deliver("checkout.session.completed", currentSession, "invalid"), false);
   assert.equal(calls.length, 0);
   assert.equal(await deliver("checkout.session.completed", currentSession), true);

@@ -39,11 +39,14 @@ const rentals=Array.from({length:61},()=>h.put('bookings',{verificationReusedFro
    if(retry===0)assert.equal(await worker.recoverPage.handler(ctx,{shadowId:shadow._id,eventRevision:3,generation:pendingGeneration,cursor:null,dueAt:firstDeadline}),false,'a duplicate watchdog cannot multiply retries');
  }
  assert.equal(shadow.projectionAttempts,6);assert.equal(shadow.projectionDueAt,undefined,'permanent failures stop retrying');
- assert((h.tables.get('admin_notifications')??[]).some(row=>row.eventKey===`didit-shadow-projection:${shadow._id}:${pendingGeneration}`),'exhausted recovery alerts the team');
+ const {currentAdminNotification}=h.load('convex/adminNotifications.ts');
+ const projectionAlert=(h.tables.get('admin_notifications')??[]).find(row=>row.eventKey===`didit-shadow-projection:${shadow._id}:${pendingGeneration}`);
+ assert(await currentAdminNotification(ctx,projectionAlert),'exhausted recovery alerts the team');
  assert.equal(source.diditProviderPendingRevision,3,'failed projection never clears authoritative suspension');Date.now=realNow;
  assert.equal(await shadowApi.markPromotedReconciled.handler(ctx,{shadowId:shadow._id,sessionId:shadow.sessionId,eventRevision:2}),false,'older provider read cannot clear the source fence');
  assert.equal(await shadowApi.markPromotedReconciled.handler(ctx,{shadowId:shadow._id,sessionId:shadow.sessionId,eventRevision:3}),true);
  assert.equal(source.diditProviderPendingRevision,undefined);assert(shadow.projectionGeneration>pendingGeneration,'reconciliation schedules a fresh projection generation');
+ assert.equal(await currentAdminNotification(ctx,projectionAlert),null,'a fresh projection generation withdraws the obsolete alert');
  assert.equal(await worker.projectPage.handler(ctx,{shadowId:shadow._id,eventRevision:3,generation:pendingGeneration,cursor:null}),false,'old pending projections cannot replay after reconciliation');
  source.idVerifyStatus='rejected';for(const rental of rentals)if(rental.verificationReusedFrom===source._id)rental.idVerifyStatus='verified';
  assert.equal(await worker.queueShadowRevocation(ctx,shadow._id,3),true);
@@ -51,12 +54,22 @@ const rentals=Array.from({length:61},()=>h.put('bookings',{verificationReusedFro
  const originalNow=Date.now,revocationDeadline=shadow.revocationDueAt;Date.now=()=>revocationDeadline;
  assert.equal(await worker.recoverRevocation.handler(ctx,{...revokeFirst,dueAt:revocationDeadline}),true,'a missed revocation page is retried');
  assert.equal(await worker.recoverRevocation.handler(ctx,{...revokeFirst,dueAt:revocationDeadline}),false,'a duplicate revocation watchdog cannot multiply retries');Date.now=originalNow;
+ try {
+   for(let retry=1;retry<6;retry++){
+     const dueAt=shadow.revocationDueAt;
+     Date.now=()=>dueAt;
+     assert.equal(await worker.recoverRevocation.handler(ctx,{...revokeFirst,dueAt}),true);
+   }
+ } finally { Date.now=originalNow; }
+ const revocationAlert=(h.tables.get('admin_notifications')??[]).find(row=>row.eventKey===`didit-shadow-revocation:${shadow._id}:${revokeFirst.generation}`);
+ assert(await currentAdminNotification(ctx,revocationAlert),'exhausted revocation stays visible');
  assert.equal(await worker.revokePage.handler(ctx,revokeFirst),true);
  assert.equal(rentals.filter(row=>row.idVerifyStatus==='requires_input').length,25,'revocation updates no more than one page');
  assert.equal(await worker.revokePage.handler(ctx,revokeFirst),false,'committed revocation pages cannot replay');
  const nextCursor=shadow.revocationCursor;source.idVerifyStatus='verified';
  assert.equal(await worker.revokePage.handler(ctx,{...revokeFirst,cursor:nextCursor}),false,'an old decline job cannot revoke after reapproval');source.idVerifyStatus='rejected';
  let revocationPages=1;while(shadow.revocationCursor!==undefined){assert.equal(await worker.revokePage.handler(ctx,{...revokeFirst,cursor:shadow.revocationCursor}),true);assert(++revocationPages<=4);}
+ assert.equal(await currentAdminNotification(ctx,revocationAlert),null,'finishing the old exhausted page clears its warning');
  assert.equal(rentals.filter(row=>row.idVerifyStatus==='requires_input').length,60);assert.equal(rentals[26].verificationReusedFrom,'bookings-another','reassigned rental is never revoked');
  assert.equal((h.tables.get('verification_archive_links')??[]).length,60,'each revoked rental retains its verification archive link');
  console.log('PASS bounded shadow projections: 25-item pages, replay, changed event, reassignment and completion.');

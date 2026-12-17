@@ -199,7 +199,16 @@ export async function renterExposure(ctx: any, renter: any, lines = renter.lineI
   const windows = normalizedWindows(requestedWindows);
   const excludeBookingId = retryExcludedBooking(ctx, renter, lines, retryCapability);
   const { rows, personKey } = await renterValueBookings(ctx, renter);
-  const relevant = rows.filter(b => b._id !== renter._id && b._id !== excludeBookingId);
+  // A checkout draft is not equipment out with the renter. Only count a
+  // pending booking after the internal receipt mutation has recorded its
+  // verified payment (including a validated zero-due credit checkout).
+  // `checkoutPaidAt` is written only after Stripe receipt/amount validation;
+  // this also covers the short interval before a paid booking advances from
+  // pending_payment to pending_verification. Confirmed and active rentals
+  // remain included as before.
+  const relevant = rows.filter(b => b._id !== renter._id && b._id !== excludeBookingId &&
+    (b.status === "confirmed" || b.status === "active" ||
+      (["pending_payment", "pending_verification"].includes(b.status) && Number.isSafeInteger(b.checkoutPaidAt) && b.checkoutPaidAt > 0)));
   const all = await Promise.all(relevant.map(async b => {
     if (!Array.isArray(b.lineItems) || b.lineItems.some((line: any) => !line || typeof line !== "object")) throw Error("Rental equipment details need a team check.");
     let proposed = b.lineItems;
@@ -290,17 +299,34 @@ export async function assertRenterExposure(ctx: any, renter: any, lines = renter
   return exposure;
 }
 
-/** Recheck physical exposure once Didit links a paid rental to a known person. */
+function verifiedPersonKey(personKey: unknown) {
+  return typeof personKey === "string" && /^[a-f0-9]{64}$/.test(personKey);
+}
+
+/** Recheck paid exposure for the same renter, including any Didit-linked accounts. */
 export async function paidBookingExposureIssue(ctx: any, booking: any) {
   if (booking.verificationProvider !== "didit" || !["pending_payment", "pending_verification"].includes(booking.status)) return null;
-  if (typeof booking.renterPersonKey !== "string" || !/^[a-f0-9]{64}$/.test(booking.renterPersonKey))
-    return booking.verificationConfirmationIssue === "renter_exposure_review" ? "unavailable" : null;
+  const recordedScope = booking.verificationConfirmationIssue === "renter_exposure_review"
+    ? booking.verificationExposureReviewScope ?? "person"
+    : null;
+  let scope: "account" | "account_person" | "person" = recordedScope ?? "person";
   try {
+    // A previous person-level review cannot clear if its cross-account proof
+    // is missing on the booking. Older bookings may rely on the same proof
+    // stored on their account, so retain which record authorized the scope.
+    const account = booking.accountId ? await ctx.db.get(booking.accountId) : null;
+    const effectiveScope = verifiedPersonKey(booking.renterPersonKey) ? "person"
+      : verifiedPersonKey(booking.renterPersonKey ?? account?.renterPersonKey) ? "account_person" : "account";
+    if (recordedScope === "person" && effectiveScope !== "person")
+      return { status: "unavailable", scope: "person" } as const;
+    if (recordedScope === "account_person" && effectiveScope === "account")
+      return { status: "unavailable", scope: "account_person" } as const;
+    scope = effectiveScope;
     const windows = bookingStockLines(booking);
     const exposure = await renterExposure(ctx, booking, booking.lineItems, windows);
-    return exposure.peakPence > RENTAL_VALUE_CAP_PENCE ? "limit_exceeded" : null;
+    return exposure.peakPence > RENTAL_VALUE_CAP_PENCE ? { status: "limit_exceeded", scope } as const : null;
   } catch {
-    return "unavailable";
+    return { status: "unavailable", scope } as const;
   }
 }
 

@@ -12,7 +12,7 @@ const { assertRenterExposure, extensionExposureWindows, paidBookingExposureIssue
     const account = put('accounts', { email: 'precise-exposure@example.invalid' });
     const line = (listing, pickupTime, returnTime, day = wallDay) => ({ listingId: listing._id, qty: 1, start: day, end: day, pickupTime, returnTime });
     const owner = { accountId: account._id, guestEmail: account.email, renterPersonKey: 'a'.repeat(64) };
-    const first = put('bookings', { ...owner, status: 'pending_payment', lineItems: [line(camera, undefined, undefined)], pickupTime: '09:00', returnTime: '11:00' });
+    const first = put('bookings', { ...owner, status: 'pending_payment', checkoutPaidAt: Date.now(), lineItems: [line(camera, undefined, undefined)], pickupTime: '09:00', returnTime: '11:00' });
     const next = { ...owner, status: 'pending_payment', verificationProvider: 'didit', lineItems: [line(lens, '12:00', '14:00')] };
     assert.equal((await assertRenterExposure({ db }, next)).peakPence, 800000, 'Concurrent same-day checkouts with disjoint signed times are allowed');
     assert.equal(await paidBookingExposureIssue({ db }, next), null, 'Paid verification uses the same exact window');
@@ -20,7 +20,7 @@ const { assertRenterExposure, extensionExposureWindows, paidBookingExposureIssue
     await assertRenterExposure({ db }, next);
     next.lineItems = [line(lens, '10:59', '14:00')];
     await assert.rejects(assertRenterExposure({ db }, next), /12,000/, 'A one-minute overlap is still capped');
-    assert.equal(await paidBookingExposureIssue({ db }, next), 'limit_exceeded');
+    assert.deepEqual(await paidBookingExposureIssue({ db }, next), { status: 'limit_exceeded', scope: 'person' });
 
     next.lineItems = [line(lens, '12:00', '14:00')];
     Date.now = () => Date.UTC(2031, 5, 1, 9, 15);
@@ -45,14 +45,14 @@ const { assertRenterExposure, extensionExposureWindows, paidBookingExposureIssue
     const existing = await db.get(first._id);
     const windows = extensionExposureWindows(existing, extendTo, [0]);
     assert.deepEqual(windows, [{ start: Date.UTC(2031, 5, 1, 10), end: Date.UTC(2031, 5, 1, 11, 1), endExclusive: true }], 'Same-day extension approval and settlement check the actual added London hours');
-    const other = put('bookings', next);
+    const other = put('bookings', { ...next, checkoutPaidAt: Date.now() });
     await assert.rejects(assertRenterExposure({ db }, existing, extendTo, windows), /12,000/);
     await db.patch(other._id, { status: 'cancelled' });
     await db.patch(first._id, { activeExtensionId: undefined });
 
     const swap = put('rental_item_swaps', { bookingId: first._id, status: 'awaiting_payment', changes: [{ action: 'replace', lineIndex: 0, oldLine: existing.lineItems[0], newLine: line(camera, '12:30', '14:00') }] });
     await db.patch(first._id, { activeItemSwapId: swap._id });
-    assert.equal(await paidBookingExposureIssue({ db }, next), 'limit_exceeded', 'A concurrent replacement reserves its own clock even when the previous item window is disjoint');
+    assert.deepEqual(await paidBookingExposureIssue({ db }, next), { status: 'limit_exceeded', scope: 'person' }, 'A concurrent replacement reserves its own clock even when the previous item window is disjoint');
     next.lineItems = [line(lens, '11:00', '12:30')];
     await assertRenterExposure({ db }, next);
     console.log('PASS precise London renter exposure in checkout, paid confirmation, legacy clocks and concurrent changes.');

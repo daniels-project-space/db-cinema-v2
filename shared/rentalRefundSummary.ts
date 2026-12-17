@@ -28,6 +28,7 @@ export function rentalRefundSummary(
   rentalTotal: number,
   securityAmount: number,
   refunds: RentalRefundRecord[],
+  accountCreditIssuedPence = 0,
 ) {
   const rentalAmountPence = Math.max(
     0,
@@ -41,11 +42,15 @@ export function rentalRefundSummary(
     (total, refund) => total + pendingRentalRefundPence(refund),
     0,
   );
-  const refundCapacityReservedPence = confirmedRefundedPence + pendingRefundPence;
+  const safeAccountCreditIssuedPence = Number.isSafeInteger(accountCreditIssuedPence) && accountCreditIssuedPence > 0
+    ? accountCreditIssuedPence
+    : 0;
+  const refundCapacityReservedPence = confirmedRefundedPence + pendingRefundPence + safeAccountCreditIssuedPence;
   return {
     rentalAmountPence,
     confirmedRefundedPence,
     pendingRefundPence,
+    accountCreditIssuedPence: safeAccountCreditIssuedPence,
     remainingRefundCapPence: Math.max(0, rentalAmountPence - refundCapacityReservedPence),
   };
 }

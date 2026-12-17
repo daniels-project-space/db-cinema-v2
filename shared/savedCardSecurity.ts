@@ -23,9 +23,15 @@ export function immediateClaimConsentText(limit:number,legalVersion=IMMEDIATE_CL
   if(![50,100,200].includes(limit))throw Error("Invalid historical future security payment limit.");
   return `I authorise DB Cinema Rentals to save my card through Stripe for later off-session, one-time payments for itemised and evidenced late-return charges or material, permanent cosmetic damage or loss beyond fair wear, up to £${limit.toFixed(2)} combined for this rental. No security deposit is charged and no funds are reserved at checkout or pickup. A saved card is not a bank hold or a guarantee that a later payment will be approved; my bank may decline it or require authentication. No amount is automatically charged on an on-time return without a reported issue. If an authorised team member records a permitted amount, reason and supporting evidence after return, DB Cinema will send an itemised notice and may attempt that amount immediately using this saved card. Fair wear, pre-existing defects, minor removable marks and damage attributable to DB are excluded. Insurance claims or excess are separate under the insurance terms and are not charged under this permission. Any amount above this limit requires a separate agreement; statutory and bank dispute rights remain unchanged.`;
  }
+  if(legalVersion==="2026-12-v36")return `I authorise DB Cinema Rentals to save my card for later off-session payments for documented late-return charges or material, permanent cosmetic damage or loss beyond fair wear, up to £${limit.toFixed(2)} for this rental. The allowance uses this rental’s total equipment replacement value: below £1,000 it is £50; from £1,000 to below £4,000 it is £100; at £4,000 it is £200, then it rises continuously by £100 per additional £1,000 (for example, £4,500 gives £250 and £8,000 gives £600). No deposit is charged and no money is reserved at checkout or pickup. Nothing is charged for an on-time return without a reported issue. An authorised team member must record the claim reason, amount and evidence and send an itemised invoice. DB applies the remaining card allowance first and may make no more than one saved-card attempt up to that allowance within 30 days after return. Any supported amount above the remaining allowance is billed on a separate itemised Stripe invoice due within seven days of issue; no additional saved-card attempt is made for that excess without separate consent. Your bank may decline the card payment or require authentication. Fair wear, pre-existing defects, minor removable marks and damage attributable to DB are excluded. Insurance claims or excess are separate under the insurance terms. You may query or dispute a claim at any time; statutory and bank dispute rights remain unchanged.`;
  return `I authorise DB Cinema Rentals to save my card through Stripe for later off-session, one-time payments for itemised and evidenced late-return charges or material, permanent cosmetic damage or loss beyond fair wear, up to £${limit.toFixed(2)} combined for this rental. No security deposit is charged and no funds are reserved at checkout or pickup. A saved card is not a bank hold or a guarantee that a later payment will be approved; my bank may decline it or require authentication. No amount is automatically charged on an on-time return without a reported issue. DB may decide at its discretion whether to pursue a permitted claim and how much to claim, but only for a supported amount actually due under the agreed rental terms and never above this ceiling. Before any card attempt, DB will send a final itemised claim invoice describing the late fee or damage, loss, repair or reasonable replacement, showing its calculation and including supporting evidence. An authorised team member records the reason, evidence and amount. After sending that invoice, DB may make one off-session collection attempt using this saved card within 30 days after the recorded return. You may query or dispute the assessment at any time. Fair wear, pre-existing defects, minor removable marks and damage attributable to DB are excluded. Insurance claims or excess are separate under the insurance terms and are not charged under this permission. Any amount above this limit requires a separate agreement; statutory and bank dispute rights remain unchanged.`;
 }
 export function isSavedCardRental(b: any) { return [SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, ASSESSMENT_SECURITY_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION, PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(b?.securityPolicyVersion); }
+/** Excess claims may only be invoiced for a rental signed under the explicit v36 terms. */
+export function allowsExcessInvoice(b:any) {
+  if(!isImmediateClaimSecurityPolicy(b?.securityPolicyVersion))return false;
+  return readAgreementSnapshot(b?.agreementSnapshot)?.version===IMMEDIATE_CLAIM_LEGAL_VERSION;
+}
 export function savedCardRentalValue(b: any) {
   const identified=b.lineItems.filter((line:any)=>line.lineInstanceId!==undefined).map((line:any)=>line.lineInstanceId);
   if(new Set(identified).size!==identified.length)throw Error("The retained equipment replacement value needs review.");
@@ -35,6 +41,10 @@ export function savedCardRentalValue(b: any) {
     return sum+value*line.qty/100;
   },0);
 }
+export function securityAmendmentTermsSnapshot(priorDeposit:number|undefined,deposit:number,priorLimit:number|undefined,limit:number|undefined,policy:string|undefined) {
+ return JSON.stringify([priorDeposit,deposit,priorLimit,limit,policy]);
+}
+
 export function securityAmendmentConsentText(limit:number,deposit:number,priorLimit:number,priorDeposit:number,policy?:string) {
   if(policy===ASSESSMENT_SECURITY_POLICY_VERSION)return `I accept this equipment change and authorise the future card payments in the linked rental terms. Total refundable deposit £${deposit.toFixed(2)}, with £${(deposit-priorDeposit).toFixed(2)} extra due. `+assessmentConsentText(deposit);
   const permission=savedCardConsentText(limit,deposit).replace(`A refundable deposit of £${deposit.toFixed(2)} is included in today’s payment;`,`The total refundable deposit for this rental is £${deposit.toFixed(2)}; £${(deposit-priorDeposit).toFixed(2)} extra is due with this equipment update;`);
@@ -122,9 +132,22 @@ export function retainedDepositPence(b: any) {
     throw Error("The recorded retained deposit requires review before further collection.");
   return pence;
 }
+export function retainedReturnSecurityPence(b: any) {
+  const cashPence = retainedDepositPence(b);
+  const capturedPence = b?.returnDecision?.capturedHoldDamagePence ?? 0;
+  const keptPence = cashPence + capturedPence;
+  if (!Number.isSafeInteger(capturedPence) || capturedPence < 0 || !Number.isSafeInteger(keptPence) ||
+      capturedPence > 0 && (
+        b.depositHoldCapturedForDamage !== capturedPence / 100 || !b.depositHoldRefundState ||
+        !["captured","partially_refunded","refund_awaiting_approval","refund_failed"].includes(b.depositHoldStatus)
+      ) ||
+      b?.returnDecision && Number.isFinite(b.returnDecision.damageKept) && keptPence > Math.round(b.returnDecision.damageKept * 100))
+    throw Error("The recorded retained security requires review before further collection.");
+  return keptPence;
+}
 export function assertSavedCardCollection(b: any, now = Date.now()) {
   assertSavedCardConsent(b);
-  retainedDepositPence(b);
+  retainedReturnSecurityPence(b);
   if (hasCashDepositPolicy(b.securityPolicyVersion) && b.depositAmount > 0 && !cashDepositSettlementConfirmed(b))
     throw Error("Finish the refundable deposit settlement before preparing or collecting a later card charge.");
   if (b.status !== "returned" || !Number.isSafeInteger(b.actualReturnedAt) || b.actualReturnedAt <= 0 || b.actualReturnedAt > now ||

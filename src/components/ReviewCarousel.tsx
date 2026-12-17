@@ -23,12 +23,27 @@ export function ReviewCarousel() {
   const [page, setPage] = useState(0);
   const [fade, setFade] = useState(true);
   const changeTimer = useRef<number | null>(null);
+  const [reduceMotion, setReduceMotion] = useState(true);
 
   useEffect(() => {
     const set = () => setPerPage(window.innerWidth < 768 ? 1 : 3);
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const syncMotion = () => {
+      setReduceMotion(motion.matches);
+      if (motion.matches && changeTimer.current !== null) {
+        window.clearTimeout(changeTimer.current);
+        changeTimer.current = null;
+        setFade(true);
+      }
+    };
     set();
+    syncMotion();
     window.addEventListener("resize", set);
-    return () => window.removeEventListener("resize", set);
+    motion.addEventListener("change", syncMotion);
+    return () => {
+      window.removeEventListener("resize", set);
+      motion.removeEventListener("change", syncMotion);
+    };
   }, []);
 
   const pages = Math.max(1, Math.ceil(reviews.length / perPage));
@@ -36,19 +51,25 @@ export function ReviewCarousel() {
 
   const change = useCallback((next: (p: number) => number) => {
     if (changeTimer.current !== null) window.clearTimeout(changeTimer.current);
+    if (reduceMotion) {
+      changeTimer.current = null;
+      setPage((p) => next(Math.min(p, pages - 1)) % pages);
+      setFade(true);
+      return;
+    }
     setFade(false);
     changeTimer.current = window.setTimeout(() => {
       setPage((p) => next(Math.min(p, pages - 1)) % pages);
       setFade(true);
       changeTimer.current = null;
     }, 200);
-  }, [pages]);
+  }, [pages, reduceMotion]);
 
   useEffect(() => {
-    if (reviews.length <= perPage) return;
+    if (reduceMotion || reviews.length <= perPage) return;
     const t = window.setInterval(() => { if (document.visibilityState === "visible") change((p) => (p + 1) % pages); }, 12000);
     return () => window.clearInterval(t);
-  }, [change, reviews.length, perPage, pages]);
+  }, [change, reviews.length, perPage, pages, reduceMotion]);
 
   useEffect(() => () => {
     if (changeTimer.current !== null) window.clearTimeout(changeTimer.current);
@@ -61,8 +82,8 @@ export function ReviewCarousel() {
     <div data-testid="review-carousel">
       <h3 className="mb-4 text-center font-display text-xl font-semibold text-white">Reviews from our renters</h3>
       <div
-        className={`grid min-h-[232px] gap-3 transition-[opacity,transform] duration-300 md:min-h-[240px] md:grid-cols-3 md:gap-4 ${
-          fade ? "translate-y-0 opacity-100" : "translate-y-1.5 opacity-0"
+        className={`grid min-h-[232px] gap-3 transition-[opacity,transform] duration-300 motion-reduce:transition-none md:min-h-[240px] md:grid-cols-3 md:gap-4 ${
+          fade || reduceMotion ? "translate-y-0 opacity-100" : "translate-y-1.5 opacity-0"
         }`}
       >
         {slice.map((r) => (

@@ -41,7 +41,7 @@ export default defineSchema({
     attemptId:v.optional(v.string()),leaseUntil:v.optional(v.number()),dispatchedAt:v.optional(v.number()),contactEmail:v.optional(v.string()),proposalStart:v.optional(v.number()),
     candidateBinding:v.optional(v.string()),
     providerStatus:v.optional(v.string()),providerEventId:v.optional(v.string()),providerEventAt:v.optional(v.number()),providerEventRevision:v.optional(v.number()),
-    needsReconciliation:v.optional(v.boolean()),reconciledAt:v.optional(v.number()),decisionAt:v.optional(v.number()),
+    needsReconciliation:v.optional(v.boolean()),reconciledAt:v.optional(v.number()),decisionAt:v.optional(v.number()),reviewAlertRevision:v.optional(v.number()),
     mappedStatus:v.optional(v.union(v.literal("processing"),v.literal("manual_review"),v.literal("requires_input"),v.literal("rejected"),v.literal("verified"))),
     checks:v.optional(v.object({identity:v.string(),selfie:v.string(),address:v.string()})),
     promotedAt:v.optional(v.number()),
@@ -78,7 +78,9 @@ export default defineSchema({
   }).index("by_booking_request", ["bookingId", "requestId"]),
   gmail_connections: defineTable({
     email: v.string(), encryptedRefreshToken: v.string(), historyId: v.string(),
+    senderAliasEmail: v.optional(v.string()), senderAliasVerifiedAt: v.optional(v.number()),
     connectedAt: v.number(), updatedAt: v.number(), lastSyncAt: v.optional(v.number()),
+    lastCompletedInboundSyncAt: v.optional(v.number()),
     lastSyncError: v.optional(v.string()), syncLeaseUntil: v.optional(v.number()),
     syncGeneration: v.optional(v.number()), credentialGeneration: v.optional(v.number()),
     syncStartHistoryId: v.optional(v.string()), syncPageToken: v.optional(v.string()),
@@ -92,6 +94,7 @@ export default defineSchema({
   }),
   gmail_send_attempts: defineTable({
     keyDigest: v.string(), payloadDigest: v.string(), messageId: v.string(), privacyClass: v.optional(v.literal("account_security")), signInLinkId: v.optional(v.id("account_access_links")), verificationDeliveryId:v.optional(v.id("rental_email_deliveries")),verificationGeneration:v.optional(v.number()),verificationSecretHash:v.optional(v.string()),
+    ownerReplyContentDigest: v.optional(v.string()),
     state: v.union(v.literal("claimed"), v.literal("dispatching"), v.literal("failed_before_dispatch"), v.literal("uncertain"), v.literal("accepted")),
     generation: v.number(), owner: v.string(), leaseUntil: v.number(), credentialConnectionId: v.optional(v.id("gmail_connections")), credentialGeneration: v.optional(v.number()),
     createdAt: v.number(), updatedAt: v.number(), providerMessageId: v.optional(v.string()), providerThreadId: v.optional(v.string()),
@@ -146,8 +149,8 @@ export default defineSchema({
     mode: v.optional(v.string()), refundAmount: v.optional(v.number()), creditAmount: v.optional(v.number()),
     changeDetail:v.optional(v.string()), changeSchedule:v.optional(v.string()), changeKind:v.optional(v.union(v.literal("pickup"),v.literal("return"))),
     state: v.union(v.literal("pending"),v.literal("sending"),v.literal("sent"),v.literal("skipped"),v.literal("failed"),v.literal("uncertain")),
-    attempts: v.number(), generation: v.number(), dueAt: v.number(), createdAt: v.number(), updatedAt: v.number(), sentAt: v.optional(v.number()),
-    lastError: v.optional(v.string()), payloadStorageId:v.optional(v.id("_storage")), recipientEmail:v.optional(v.string()), preparedPromotional:v.optional(v.boolean()),preparedCleanReturnRequired:v.optional(v.boolean()), reviewChatCompanion: v.optional(v.boolean()), privateVerificationPayloadVersion:v.optional(v.literal(1)),privateVerificationGmailKey:v.optional(v.string()),plainTextVersion:v.optional(v.literal(1)),
+    attempts: v.number(), generation: v.number(), dueAt: v.number(), createdAt: v.number(), updatedAt: v.number(), sentAt: v.optional(v.number()), dispatchFailures:v.optional(v.number()),
+    lastError: v.optional(v.string()), payloadStorageId:v.optional(v.id("_storage")), recipientEmail:v.optional(v.string()), confirmationRecipient:v.optional(v.object({accountId:v.union(v.id("accounts"),v.null()),email:v.string()})), preparedPromotional:v.optional(v.boolean()),preparedCleanReturnRequired:v.optional(v.boolean()), reviewChatCompanion: v.optional(v.boolean()), privateVerificationPayloadVersion:v.optional(v.literal(1)),privateVerificationGmailKey:v.optional(v.string()),plainTextVersion:v.optional(v.literal(1)),
     transport:v.optional(v.union(v.literal("resend"),v.literal("gmail"))),gmailMessageId:v.optional(v.string()),gmailThreadId:v.optional(v.string()),gmailRfcMessageId:v.optional(v.string()),
     providerMessageId:v.optional(v.string()),providerRfcMessageId:v.optional(v.string()),providerDeliveryStatus:v.optional(v.string()),providerCheckDueAt:v.optional(v.number()),providerCheckGeneration:v.optional(v.number()),
   }).index("by_key",["key"]).index("by_booking_kind",["bookingId","kind"]).index("by_booking_kind_day",["bookingId","kind","reminderDay"]).index("by_refund",["refundId"]).index("by_state_due",["state","dueAt"]).index("by_provider_check",["state","providerCheckDueAt"]),
@@ -156,6 +159,17 @@ export default defineSchema({
     adminReason: v.optional(v.string()), legacy: v.boolean(), status: v.union(v.literal("processing"), v.literal("attention"), v.literal("succeeded")),
     receipts: v.array(cancellationReceipt), generation: v.number(), leaseUntil: v.number(), retryAt: v.optional(v.number()), updatedAt: v.number(),
   }).index("by_booking", ["bookingId"]).index("by_retry", ["retryAt"]),
+  admin_cancellation_settlements: defineTable({
+    bookingId:v.id("bookings"), accountId:v.optional(v.id("accounts")), requestId:v.string(), reason:v.string(),
+    choice:v.union(v.literal("refund"),v.literal("credit"),v.literal("split"),v.literal("no_refund")),
+    requestedRefundPence:v.optional(v.number()), requestedCreditPence:v.optional(v.number()),
+    rentalRefundPence:v.optional(v.number()), securityRefundPence:v.optional(v.number()), creditPence:v.optional(v.number()),
+    currency:v.optional(v.string()), state:v.union(v.literal("quoting"),v.literal("accepted"),v.literal("refund_pending"),v.literal("attention"),v.literal("settled")),
+    creditStatus:v.union(v.literal("pending"),v.literal("issued"),v.literal("not_required")),
+    providerStatus:v.union(v.literal("not_started"),v.literal("pending"),v.literal("awaiting_approval"),v.literal("attention"),v.literal("succeeded")),
+    holdStatus:v.union(v.literal("not_started"),v.literal("released"),v.literal("pending"),v.literal("attention")),
+    creditIssueRequestId:v.optional(v.string()), createdAt:v.number(), updatedAt:v.number(),
+  }).index("by_booking",["bookingId"]).index("by_request",["requestId"]).index("by_state_updated",["state","updatedAt"]),
   rental_damage_cases: defineTable({
     bookingId: v.id("bookings"), accountId: v.optional(v.id("accounts")),
     itemKey: v.string(), title: v.string(), inventoryUnitId: v.optional(v.id("inventory_units")),
@@ -163,7 +177,7 @@ export default defineSchema({
     details: v.string(), status: v.union(v.literal("open"), v.literal("closed")),
     openedAt: v.number(), closedAt: v.optional(v.number()), resolution: v.optional(v.string()), requestId: v.optional(v.string()), lifecycleVersion:v.optional(v.number()),
     claimAmountPence:v.optional(v.number()), claimReason:v.optional(v.string()), claimBasis:v.optional(v.union(v.literal("loss"),v.literal("severe_cosmetic_damage"))), claimEvidenceIds:v.optional(v.array(v.id("chat_attachment_attempts"))),
-  }).index("by_booking", ["bookingId"]).index("by_account", ["accountId"]).index("by_booking_request", ["bookingId", "requestId"]).index("by_booking_item", ["bookingId", "itemKey"]).index("by_opened", ["openedAt"]),
+  }).index("by_booking", ["bookingId"]).index("by_account", ["accountId"]).index("by_booking_account", ["bookingId", "accountId"]).index("by_booking_request", ["bookingId", "requestId"]).index("by_booking_item", ["bookingId", "itemKey"]).index("by_opened", ["openedAt"]),
   rental_case_identity_links: defineTable({ caseId:v.id("rental_damage_cases"), bookingId:v.id("bookings"), personKey:v.string(), verifiedAt:v.number(), source:v.union(v.literal("didit"),v.literal("reused_didit")), revokedAt:v.optional(v.number()), createdAt:v.number() }).index("by_case", ["caseId"]).index("by_person", ["personKey"]),
   rental_case_identity_jobs: defineTable({ bookingId:v.id("bookings"), state:v.union(v.literal("pending"),v.literal("complete"),v.literal("attention")), generation:v.number(), attempts:v.number(), dueAt:v.number(), cursor:v.optional(v.string()), createdAt:v.number(), updatedAt:v.number() }).index("by_booking", ["bookingId"]).index("by_state_due", ["state", "dueAt"]),
   rental_case_identity_rechecks: defineTable({ linkId:v.id("rental_case_identity_links"), personKey:v.string(), state:v.union(v.literal("pending"),v.literal("complete"),v.literal("attention")), generation:v.number(), attempts:v.number(), dueAt:v.number(), stage:v.number(), cursor:v.optional(v.string()), createdAt:v.number(), updatedAt:v.number() }).index("by_link", ["linkId"]).index("by_state_due", ["state", "dueAt"]),
@@ -171,7 +185,7 @@ export default defineSchema({
   rental_case_identity_cleanups: defineTable({ bookingId:v.id("bookings"), personKey:v.string(), state:v.union(v.literal("pending"),v.literal("attention")), generation:v.number(), attempts:v.number(), dueAt:v.number(), cursor:v.optional(v.string()), createdAt:v.number(), updatedAt:v.number() }).index("by_booking_person", ["bookingId", "personKey"]).index("by_state_due", ["state", "dueAt"]),
   rental_case_identity_match_states: defineTable({ bookingId:v.id("bookings"), linkId:v.id("rental_case_identity_links"), active:v.boolean(), generation:v.number(), eventKey:v.optional(v.string()), updatedAt:v.number() }).index("by_booking_link", ["bookingId", "linkId"]),
   rental_case_identity_backfill: defineTable({ key:v.string(), cursor:v.optional(v.string()), completedAt:v.optional(v.number()), generation:v.optional(v.number()), attempts:v.optional(v.number()), attentionAt:v.optional(v.number()), updatedAt:v.number() }).index("by_key", ["key"]),
-  chat_case_archives: defineTable({caseId:v.id("rental_damage_cases"),bookingId:v.id("bookings"),accountId:v.optional(v.id("accounts")),threadId:v.optional(v.id("chat_threads")),archivedAt:v.number()}).index("by_case",["caseId"]).index("by_booking",["bookingId"]).index("by_account",["accountId"]),
+  chat_case_archives: defineTable({caseId:v.id("rental_damage_cases"),bookingId:v.id("bookings"),accountId:v.optional(v.id("accounts")),threadId:v.optional(v.id("chat_threads")),archivedAt:v.number()}).index("by_case",["caseId"]).index("by_booking",["bookingId"]).index("by_booking_account",["bookingId","accountId"]).index("by_account",["accountId"]).index("by_booking_thread_account",["bookingId","threadId","accountId"]),
   chat_case_archive_backfill: defineTable({key:v.string(),cursor:v.optional(v.string()),completedAt:v.optional(v.number()),updatedAt:v.number()}).index("by_key",["key"]),
   rental_case_updates: defineTable({caseId:v.id("rental_damage_cases"),bookingId:v.id("bookings"),details:v.string(),fingerprint:v.string(),requestId:v.optional(v.string()),addedAt:v.number()}).index("by_case",["caseId"]).index("by_case_fingerprint",["caseId","fingerprint"]).index("by_case_request",["caseId","requestId"]),
   rental_case_reopens: defineTable({caseId:v.id("rental_damage_cases"),bookingId:v.id("bookings"),requestId:v.string(),reason:v.string(),previousClosedAt:v.number(),previousResolution:v.string(),previousVersion:v.number(),reopenedAt:v.number()}).index("by_case",["caseId"]).index("by_case_request",["caseId","requestId"]),
@@ -317,7 +331,8 @@ export default defineSchema({
     status: v.optional(v.union(v.literal("pending"), v.literal("approved"), v.literal("declined"))),
     decisionNote: v.optional(v.string()), decidedAt: v.optional(v.number()), decisionMessageId: v.optional(v.id("messages")),
     execution: v.optional(v.object({ operation: v.union(v.literal("reschedule"), v.literal("cancellation"), v.literal("handover")), operationKey: v.string(), status: v.union(v.literal("processing"), v.literal("applied")), startedAt: v.number(), appliedAt: v.optional(v.number()), detail: v.optional(v.string()) })),
-  }).index("by_request", ["requestId"]).index("by_account", ["accountId"]).index("by_booking", ["bookingId"]),
+  }).index("by_request", ["requestId"]).index("by_account", ["accountId"]).index("by_booking", ["bookingId"])
+    .index("by_message", ["messageId"]),
   manager_checkout_stock: defineTable({key:v.string(),revision:v.number(),payload:v.string(),generatedAt:v.optional(v.number()),deliveredRevision:v.optional(v.number()),attempts:v.number(),dueAt:v.number(),error:v.optional(v.string()),leaseToken:v.optional(v.string()),leaseUntil:v.optional(v.number())}).index("by_key",["key"]),
   reservations: defineTable({
     inventoryUnitId: v.id("inventory_units"),
@@ -388,6 +403,7 @@ export default defineSchema({
     rentalPaidPence: v.optional(v.number()),
     accountCreatedAtCheckout: v.optional(v.boolean()),
     checkoutPhotoAutoAdopt: v.optional(v.boolean()),
+    checkoutPhotoProfileConsent: v.optional(v.boolean()),
     checkoutPhotoExpectedAvatarRevision: v.optional(v.number()),
     accountBootstrapDueAt: v.optional(v.number()),
     accountBootstrapAttempts: v.optional(v.number()),
@@ -408,6 +424,7 @@ export default defineSchema({
     checkoutExpiredAt: v.optional(v.number()),
     checkoutCreationRejectedAt: v.optional(v.number()),
     checkoutLocalStockStatus: v.optional(v.union(v.literal("allocated_local"),v.literal("capacity_conflict"),v.literal("unknown"))),
+    checkoutReplacementTimingRetrySince: v.optional(v.number()),
     activeAdditionId:v.optional(v.id("rental_additions")),
     activeDeliveryQuoteId:v.optional(v.id("rental_delivery_quotes")),
     activeExtensionId:v.optional(v.id("booking_change_requests")),
@@ -416,6 +433,7 @@ export default defineSchema({
     activeDateStockTransferId:v.optional(v.string()),
     activeExchangeProposalId:v.optional(v.id("active_exchange_proposals")),
     fundingIdentityVersion:v.optional(v.literal("line-id-v1")),
+    draftCreditSettlement:v.optional(v.object({version:v.literal(1),additionId:v.id("rental_additions"),reservationId:v.id("rental_credit_reservations"),sessionId:v.string(),paymentIntentId:v.optional(v.string()),amountTotalPence:v.number(),creditAppliedPence:v.number(),state:v.union(v.literal("reserved"),v.literal("spent")),createdAt:v.number(),settledAt:v.optional(v.number())})),
     checkoutLineFunding:v.optional(v.array(v.object({lineInstanceId:v.optional(v.string()),listingId:v.id("listings"),start:v.number(),end:v.number(),qty:v.number(),gross:v.number(),discount:v.number(),membershipCredit:v.number(),accountCredit:v.number(),card:v.number()}))),
     itemPaymentLedgerVersion:v.optional(v.literal(1)),
     itemPaymentLedger:v.optional(v.array(v.object({listingId:v.id("listings"),qty:v.number(),sources:v.array(v.object({paymentIntentId:v.string(),amountPence:v.number()}))}))),
@@ -429,11 +447,14 @@ export default defineSchema({
     chatUpdatedAt:v.optional(v.number()),chatUnreadOwner:v.optional(v.number()),chatUnreadRenter:v.optional(v.number()),
     cancellationDecision:v.optional(v.object({
       kind:v.union(v.literal("full_refund"),v.literal("store_credit"),v.literal("no_refund")),createdAt:v.number(),
+      unpaidCustomerCheckout:v.optional(v.literal(true)),
+      unpaidCheckoutRecoveryNeedsReview:v.optional(v.literal(true)),
       customerChoice:v.optional(v.union(v.literal("refund"),v.literal("credit"))),
       inventoryConflictRefund:v.optional(v.boolean()),
       inventoryConflictReason:v.optional(v.string()),
       fullCreditOfferId: v.optional(v.id("rental_credit_offers")),
       operatorOfferId:v.optional(v.id("operator_cancellation_offers")),
+      adminSettlementId:v.optional(v.id("admin_cancellation_settlements")),
       changeRequestId: v.optional(v.id("rental_change_requests")),
       quote:v.optional(v.object({mode:v.union(v.literal("none"),v.literal("refund"),v.literal("credit"),v.literal("no_refund")),refundAmount:v.number(),creditAmount:v.number(),bonusCreditAmount:v.optional(v.number()),paymentIntentId:v.optional(v.string()),sourceVersion:v.optional(v.union(v.literal(1),v.literal(2))),allocations:v.optional(v.array(v.object({paymentIntentId:v.string(),amountPence:v.number()})))})),
     })),
@@ -447,8 +468,18 @@ export default defineSchema({
       v.literal("active"),
       v.literal("returned"),
       v.literal("cancelled"),
+      v.literal("no_handover_closed"),
     ),
-    noHandoverClosureFence: v.optional(v.object({ decisionId:v.string(), decidedAt:v.number() })),
+    noHandoverClosureFence: v.optional(v.object({
+      decisionId: v.string(), decidedAt: v.number(),
+      evidence: v.optional(v.object({
+        candidateDigest: v.string(), bookingRevision: v.number(), managerMirrorId: v.string(), allocationFingerprint: v.string(),
+        providerSessionId: v.string(), providerStatus: v.union(v.literal("Declined"), v.literal("Expired"), v.literal("Abandoned")),
+        providerReadStartedAt: v.number(), observationRequestId: v.string(), reason: v.string(),
+        items: v.array(v.object({ itemId: v.string(), start: v.number(), returnAt: v.number(), quantity: v.number() })),
+      })),
+      releasedAt: v.optional(v.number()),
+    })),
     lineItems: v.array(
       v.object({
         listingId: v.id("listings"),
@@ -474,6 +505,9 @@ export default defineSchema({
     kitReplacements: v.optional(v.array(v.object({ requestId:v.string(), lineIndex:v.number(), oldListingId:v.id("listings"), newListingId:v.id("listings"), qty:v.number(), start:v.number(), end:v.number(), appliedAt:v.number() }))),
     removedItems: v.optional(v.array(v.object({ listingId: v.id("listings"), title: v.string(), start: v.number(), end: v.number(), qty: v.number(), lineTotal: v.number(),pickupTime:v.optional(v.union(v.string(),v.null())),returnTime:v.optional(v.union(v.string(),v.null())), removedAt: v.number(), reason: v.string(), requestId: v.string() }))),
     stockHoldFingerprint:v.optional(v.string()),
+    replacementManagerStockFingerprint:v.optional(v.string()),
+    checkoutSubstitutionStockPending:v.optional(v.boolean()),
+    replacementManagerStockUnits:v.optional(v.array(v.object({inventoryUnitId:v.id("inventory_units"),rmv2ItemId:v.string()}))),
     cancellationPolicyStart: v.optional(v.number()),
     fulfilment: v.union(v.literal("pickup"), v.literal("delivery")),
     deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
@@ -498,6 +532,10 @@ export default defineSchema({
     savedCardChargePaidPence: v.optional(v.number()),
     savedCardDamageAssessed: v.optional(v.number()),
     depositHoldStatus: v.optional(v.string()),
+    depositHoldRefundAmount: v.optional(v.number()),
+    depositHoldRefundState: v.optional(v.string()),
+    depositHoldReturnReceipts: v.optional(v.array(depositReturnReceipt)),
+    depositHoldReturnReceiptHistory: v.optional(v.array(depositReturnReceipt)),
     securityHoldPolicyVersion: v.optional(v.string()),
     securityHoldDueAt: v.optional(v.number()),
     securityHoldPickupAt: v.optional(v.number()),
@@ -585,6 +623,8 @@ export default defineSchema({
     diditReadGeneration: v.optional(v.number()),
     diditSuccessfulReadGeneration: v.optional(v.number()),
     diditSuccessfulReadSessionId: v.optional(v.string()),
+    diditMissingEmailSessionId: v.optional(v.string()),
+    diditMissingEmailGeneration: v.optional(v.number()),
     verificationProvider: v.optional(v.string()),
     verificationNote: v.optional(v.string()),
     identityRiskNotice: v.optional(v.string()),
@@ -598,6 +638,9 @@ export default defineSchema({
     verificationLateBlockedProviderStatus: v.optional(v.string()),
     idVerifyStatus: v.optional(v.string()),
     verificationConfirmationIssue: v.optional(v.union(v.literal("inventory_unavailable"),v.literal("manager_capacity_conflict"),v.literal("provider_confirmation_failed"),v.literal("credit_reconciliation"),v.literal("rental_window_expired"),v.literal("renter_exposure_review"))),
+    verificationExposureReviewScope: v.optional(v.union(v.literal("account"), v.literal("account_person"), v.literal("person"))),
+    verificationConfirmationRetryAvailableAt: v.optional(v.number()),
+    verificationConfirmationRetryRequestedAt: v.optional(v.number()),
     droneLicenceStorageId: v.optional(v.id("_storage")),
     droneLicenceDocumentId: v.optional(v.id("verification_documents")),
     droneLicenceStatus: v.optional(v.union(v.literal("review"), v.literal("approved"), v.literal("requires_input"))),
@@ -650,6 +693,7 @@ export default defineSchema({
     adminCancellationReason: v.optional(v.string()),
     refundAmount: v.optional(v.number()),
     creditIssuedId: v.optional(v.id("credits")),
+    cancellationCreditSettlement: v.optional(v.object({ issuedPence: v.number(), offsetPence: v.number() })),
     creditApplied: v.optional(v.number()), // store credit redeemed at checkout (decremented on confirm)
     checkoutCreditState: v.optional(v.union(v.literal("unspent"), v.literal("spent"))),
     membershipCreditApplied: v.optional(v.number()), // first paid invoice credit spent in this checkout
@@ -669,6 +713,11 @@ export default defineSchema({
       actualReturnedAt: v.number(), damageKept: v.number(), depositKept: v.optional(v.number()), claimBasis: v.optional(v.union(v.literal("loss"), v.literal("severe_cosmetic_damage"))), expectedSnapshot: v.optional(v.string()),
       damageNote: v.optional(v.string()), claimItemKey:v.optional(v.string()), claimEvidenceIds:v.optional(v.array(v.id("chat_attachment_attempts"))), claimCaseId:v.optional(v.id("rental_damage_cases")), chargeLate: v.boolean(),
       lateWaiverReason: v.optional(v.string()), lateClaimReason: v.optional(v.string()), lateClaimPolicyVersion: v.optional(v.string()),
+      lateClaimCustody: v.optional(v.array(v.object({ lineInstanceId: v.string(), handedOver: v.number() }))),
+      capturedHoldDamagePence: v.optional(v.number()),
+      capturedHoldRefunds: v.optional(v.array(v.object({ paymentIntentId: v.string(), amountPence: v.number() }))),
+      /** Explicit provenance when the admin records the accepted London return slot as an estimate. */
+      returnTimeEstimate: v.optional(v.object({ source: v.literal("scheduled_return"), scheduledAt: v.number() })),
       /** Timestamp receipt that the owner-only claim token was checked before freezing a money claim. Never stores the token. */
       ownerClaimAuthorizedAt: v.optional(v.number()), startedAt: v.number(),
       legacyRefundTracked: v.optional(v.boolean()), legacyRefundPence: v.optional(v.number()), sendReviewRequest: v.optional(v.boolean()),
@@ -701,13 +750,14 @@ export default defineSchema({
     lateFeeBreakdown: v.optional(v.array(v.object({ title: v.string(), days: v.number(), dailyRate: v.number(), amount: v.number() }))),
     returnStatement: v.optional(v.object({
       number: v.string(), issuedAt: v.number(), actualReturnedAt: v.number(),
+      returnTimeEstimate: v.optional(v.object({ source: v.literal("scheduled_return"), scheduledAt: v.number() })),
       agreedReturnTime: v.optional(v.string()),
       supplierName: v.string(), supplierAddress: v.optional(v.string()),
       customerName: v.optional(v.string()), customerEmail: v.string(), billingAddress: v.optional(v.string()),
       lineItems: v.array(v.object({ title: v.string(), start: v.number(), end: v.number(), qty: v.number(), lineTotal: v.number(), returnTime: v.optional(v.string()) })),
       subtotal: v.number(), discount: v.number(), deliveryFee: v.number(), sameDayFee:v.optional(v.number()), creditApplied: v.number(),
       checkoutPaid: v.number(), rentalRefunded:v.optional(v.number()), securityPaid: v.number(), securityRefunded: v.number(),
-      holdStatus: v.optional(v.string()), holdAmount: v.optional(v.number()),
+      holdStatus: v.optional(v.string()), holdAmount: v.optional(v.number()), holdRefundAmount:v.optional(v.number()), holdRefundState:v.optional(v.string()),
       damageTotal: v.number(), damageFromHold: v.number(), damageNote: v.optional(v.string()),
       securityPolicyVersion:v.optional(v.string()),savedCardLimit:v.optional(v.number()),damageAssessed:v.optional(v.number()),depositRefundState:v.optional(v.string()),securityRefundedConfirmed:v.optional(v.number()),
       inspection: v.optional(v.array(inspectionRecord)),
@@ -732,6 +782,8 @@ export default defineSchema({
     .index("by_owner_unread_updated",["chatUnreadOwner","chatUpdatedAt"])
     .index("by_status", ["status"])
     .index("by_checkout_paid_at", ["checkoutPaidAt"])
+    .index("by_status_checkout_paid_at", ["status", "checkoutPaidAt"])
+    .index("by_status_stock_review_paid_at", ["status", "checkoutLocalStockStatus", "checkoutPaidAt"])
     .index("by_security_hold_due", ["securityHoldPolicyVersion", "securityHoldRetryAt"])
     .index("by_verificationProvider_status", ["verificationProvider", "status"])
     .index("by_verificationProvider_status_returnedAt", ["verificationProvider", "status", "returnedAt"])
@@ -743,6 +795,7 @@ export default defineSchema({
     .index("by_guestEmail", ["guestEmail"])
     .index("by_guestEmail_status", ["guestEmail", "status"]).index("by_account_status",["accountId","status"])
     .index("by_account_guest_didit_status",["accountId","accountAccessRequired","verificationProvider","status"])
+    .index("by_account_guest_proof", ["accountId", "accountAccessRequired", "accountAccessEmailVerifiedAt"])
     .index("by_account_verification_review",["accountId","idVerifyStatus","verificationProvider","status"])
     .index("by_account_person_approval_source",["accountId","renterPersonKey","idVerificationSource","idVerifyStatus"])
     .index("by_guest_verification_review",["guestEmail","accountId","idVerifyStatus","verificationProvider","status"])
@@ -781,12 +834,14 @@ export default defineSchema({
     moderationStatus: v.optional(v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"))),
     moderationAt: v.optional(v.number()),
     moderationNote: v.optional(v.string()),
+    moderationNoteShared: v.optional(v.boolean()),
     sourceRatingVerified: v.optional(v.boolean()),
     sourceRating: v.optional(v.number()),
     sourceRatingVerifiedAt: v.optional(v.number()),
     sourcePhotoVerified: v.optional(v.boolean()),
     sourcePhotoVerifiedAt: v.optional(v.number()),
     authorImagePublic: v.optional(v.boolean()),
+    authorImageStorageId: v.optional(v.id("_storage")),
     incentivized: v.optional(v.boolean()),encoreReward:v.optional(v.boolean()),prizeEntry:v.optional(v.boolean()),
   })
     .index("by_listing", ["listingId"])
@@ -1005,6 +1060,7 @@ export default defineSchema({
     phone: v.optional(v.string()),
     address: v.optional(v.string()),
     marketingEmails: v.optional(v.boolean()),
+    profileWriteRevision: v.optional(v.number()),
     accountTermsVersion: v.optional(v.string()),
     accountTermsAcceptedAt: v.optional(v.number()),
     privacyNoticeVersion: v.optional(v.string()),
@@ -1082,6 +1138,9 @@ export default defineSchema({
     .index("by_account", ["accountId"])
     .index("by_unread", ["sender", "readByOwner"])
     .index("by_booking_at", ["bookingId", "at"])
+    .index("by_booking_sender_kind_at", ["bookingId", "sender", "meta.kind", "at"])
+    .index("by_booking_sender_kind_leg_at", ["bookingId", "sender", "meta.kind", "meta.leg", "at"])
+    .index("by_booking_account_replacement_open", ["bookingId", "accountId", "meta.replacementOpenLineKey"])
     .index("by_booking_verification_revision", ["bookingId", "meta.verificationRevision"])
     .index("by_booking_account_at", ["bookingId", "accountId", "at"])
     .index("by_booking_account_sender_at", ["bookingId", "accountId", "sender", "at"])
@@ -1092,7 +1151,7 @@ export default defineSchema({
 
   chat_send_abandonments: defineTable({ accountId: v.id("accounts"), requestId: v.string(), bookingId: v.optional(v.id("bookings")), sender: v.union(v.literal("renter"), v.literal("owner")), createdAt: v.number() })
     .index("by_account_request", ["accountId", "requestId"]),
-  chat_send_attempts: defineTable({ accountId: v.id("accounts"), bookingId: v.optional(v.id("bookings")), sender: v.union(v.literal("renter"), v.literal("owner")), requestId: v.string(), textDigest: v.string(), renterAction: v.optional(v.object({ kind: v.union(v.literal("items"), v.literal("dates"), v.literal("handover"), v.literal("delivery"), v.literal("cancel"), v.literal("refund"), v.literal("extension")), handoverKind: v.optional(v.union(v.literal("pickup"), v.literal("return"))) })), state: v.union(v.literal("pending"), v.literal("sent")), messageId: v.optional(v.id("messages")), separateFromEmailMessageId: v.optional(v.id("email_messages")), createdAt: v.number() })
+  chat_send_attempts: defineTable({ accountId: v.id("accounts"), bookingId: v.optional(v.id("bookings")), sender: v.union(v.literal("renter"), v.literal("owner")), requestId: v.string(), textDigest: v.string(), renterAction: v.optional(v.object({ kind: v.union(v.literal("items"), v.literal("replacement"), v.literal("dates"), v.literal("handover"), v.literal("delivery"), v.literal("cancel"), v.literal("refund"), v.literal("extension")), handoverKind: v.optional(v.union(v.literal("pickup"), v.literal("return"))) })), state: v.union(v.literal("pending"), v.literal("sent")), messageId: v.optional(v.id("messages")), separateFromEmailMessageId: v.optional(v.id("email_messages")), createdAt: v.number() })
     .index("by_scope", ["accountId", "bookingId", "sender"])
     .index("by_account_request", ["accountId", "requestId"]),
 
@@ -1102,6 +1161,7 @@ export default defineSchema({
   renter_push_subscriptions: defineTable({
     accountId: v.id("accounts"), sessionId: v.id("sessions"), deviceId: v.string(), endpoint: v.string(), p256dh: v.string(), auth: v.string(),
     enabled: v.boolean(), messagesEnabled: v.boolean(), bookingEnabled: v.boolean(), createdAt: v.number(), updatedAt: v.number(), lastError: v.optional(v.string()),
+    messagesGeneration: v.optional(v.number()), bookingGeneration: v.optional(v.number()),
   }).index("by_device", ["deviceId"]).index("by_endpoint", ["endpoint"]).index("by_account_enabled", ["accountId", "enabled"]).index("by_session", ["sessionId"]),
   renter_notifications: defineTable({
     eventKey: v.string(), kind: v.union(v.literal("messages"), v.literal("booking")), accountId: v.id("accounts"), bookingId: v.optional(v.id("bookings")),
@@ -1110,6 +1170,7 @@ export default defineSchema({
   }).index("by_event", ["eventKey"]),
   renter_push_deliveries: defineTable({
     notificationId: v.id("renter_notifications"), subscriptionId: v.id("renter_push_subscriptions"), subscriptionUpdatedAt: v.number(),
+    preferenceGeneration: v.optional(v.number()),
     status: v.string(), attempts: v.number(), nextAttemptAt: v.number(), updatedAt: v.number(), claimId: v.optional(v.string()), claimedAt: v.optional(v.number()), lastError: v.optional(v.string()),
   }).index("by_status_due", ["status", "nextAttemptAt"]),
 
@@ -1130,6 +1191,7 @@ export default defineSchema({
   admin_notifications: defineTable({
     eventKey: v.string(), kind: v.string(), accountId: v.optional(v.id("accounts")), bookingId: v.optional(v.id("bookings")), emailThreadId: v.optional(v.id("email_threads")),
     title: v.string(), body: v.string(), createdAt: v.number(), read: v.boolean(),
+    diditReviewEventId: v.optional(v.string()),
     income: v.optional(v.object({ gross: v.number(), net: v.number(), currency: v.string() })),
     managerStatus: v.optional(v.string()), managerAttempts: v.optional(v.number()),
     managerDueAt: v.optional(v.number()), managerGeneration: v.optional(v.number()),
@@ -1139,6 +1201,7 @@ export default defineSchema({
     telegramLastError: v.optional(v.string()), telegramMessageId: v.optional(v.number()), telegramOutcomeUncertain: v.optional(v.boolean()), handoffGeneration: v.optional(v.number()),
   }).index("by_event", ["eventKey"]).index("by_read_created", ["read", "createdAt"])
     .index("by_kind_read_created", ["kind", "read", "createdAt"])
+    .index("by_kind_read_title_created", ["kind", "read", "title", "createdAt"])
     .index("by_account_booking_read", ["accountId", "bookingId", "read"])
     .index("by_account_booking_kind_read_created", ["accountId", "bookingId", "kind", "read", "createdAt"])
     .index("by_booking_kind_read_created", ["bookingId", "kind", "read", "createdAt"])
@@ -1236,6 +1299,7 @@ export default defineSchema({
     status: v.string(),
     cursor: v.optional(v.string()),
     note: v.optional(v.string()),
+    stockMappingRefreshRequired: v.optional(v.boolean()),
     stockCheckSequence: v.optional(v.number()),
     stockCheckFailureSequence: v.optional(v.number()),
     stockCheckSuccessSequence: v.optional(v.number()),
@@ -1271,7 +1335,7 @@ export default defineSchema({
     status: v.union(v.literal("offered"), v.literal("accepted")),
     acceptedAt: v.optional(v.number()),
   }).index("by_booking", ["bookingId"]),
-  credit_issues: defineTable({requestId:v.string(),accountId:v.id("accounts"),creditId:v.id("credits"),bookingId:v.optional(v.id("bookings")),summaryRequestId:v.optional(v.string()),amountPence:v.number(),bonusPence:v.optional(v.number()),reason:v.string(),createdAt:v.number(),expiresAt:v.number()}).index("by_request",["requestId"]).index("by_account_created",["accountId","createdAt"]).index("by_booking",["bookingId"]),
+  credit_issues: defineTable({requestId:v.string(),accountId:v.id("accounts"),creditId:v.id("credits"),bookingId:v.optional(v.id("bookings")),summaryRequestId:v.optional(v.string()),amountPence:v.number(),bonusPence:v.optional(v.number()),lineAllocation:v.optional(v.object({lineIndex:v.number(),listingId:v.id("listings"),start:v.number(),end:v.number(),qty:v.number(),paymentIntentId:v.string(),cardPence:v.number()})),reason:v.string(),createdAt:v.number(),expiresAt:v.number()}).index("by_request",["requestId"]).index("by_account_created",["accountId","createdAt"]).index("by_booking",["bookingId"]),
   admin_credit_grant_states: defineTable({accountId:v.id("accounts"),revision:v.number(),pendingIssueId:v.optional(v.id("credit_issues"))}).index("by_account",["accountId"]),
   credit_expiry_state: defineTable({key:v.string(),cursor:v.union(v.string(),v.null()),cutoffAt:v.optional(v.number()),updatedAt:v.number()}).index("by_key",["key"]),
   extension_credit_expiry_jobs: defineTable({requestId:v.id("booking_change_requests"),attempt:v.number(),status:v.union(v.literal("queued"),v.literal("done"),v.literal("attention")),leaseUntil:v.number(),updatedAt:v.number()}).index("by_request",["requestId"]),
@@ -1295,7 +1359,7 @@ export default defineSchema({
     .index("by_status", ["status"]),
 
   rental_credit_reservations: defineTable({
-    accountId:v.id("accounts"),bookingId:v.id("bookings"),operationType:v.union(v.literal("addition"),v.literal("extension"),v.literal("delivery"),v.literal("swap")),operationId:v.string(),
+    accountId:v.id("accounts"),bookingId:v.id("bookings"),operationType:v.union(v.literal("addition"),v.literal("extension"),v.literal("delivery"),v.literal("swap")),operationId:v.string(),checkoutFundingBookingId:v.optional(v.id("bookings")),
     state:v.union(v.literal("reserved"),v.literal("consumed"),v.literal("released"),v.literal("restored")),requestedPence:v.optional(v.number()),amountPence:v.number(),bindingProtocol:v.optional(v.number()),
     allocations:v.array(v.object({creditId:v.id("credits"),amountPence:v.number(),kind:v.union(v.literal("refund"),v.literal("earned")),membershipGrantId:v.optional(v.id("membership_credit_grants")),membershipInvoiceId:v.optional(v.string())})),
     createdAt:v.number(),updatedAt:v.number(),expiresAt:v.optional(v.number()),consumedAt:v.optional(v.number()),releasedAt:v.optional(v.number()),restoredAt:v.optional(v.number()),restoredPence:v.optional(v.number()),restoredAllocations:v.optional(v.array(v.object({creditId:v.id("credits"),amountPence:v.number()}))),
@@ -1317,12 +1381,25 @@ export default defineSchema({
     sessionId:v.optional(v.string()),previousPaymentSessionId:v.optional(v.string()),paymentUrl:v.optional(v.string()),paymentIntentId:v.optional(v.string()),checkoutProtocolVersion:v.optional(v.number()),sessionCreationPending:v.optional(v.boolean()),membershipLineProtocol:v.optional(v.number()),recoveryNeedsReview:v.optional(v.boolean()),paidRecoveryAlertedAt:v.optional(v.number()),
     creditReviewReceipt:v.optional(v.object({sessionId:v.string(),paymentIntentId:v.optional(v.string()),amountTotalPence:v.number(),paymentStatus:v.union(v.literal("paid"),v.literal("no_payment_required"))})),
     draftPaymentReceipt:v.optional(v.object({sessionId:v.string(),paymentIntentId:v.optional(v.string()),amountTotalPence:v.number(),paymentStatus:v.union(v.literal("paid"),v.literal("no_payment_required"))})),
+    draftFundingPreflight:v.optional(v.object({version:v.literal(1),amountTotalPence:v.number(),creditAppliedPence:v.number(),createdAt:v.number(),sessionId:v.optional(v.string())})),
     withdrawalRequestedAt:v.optional(v.number()),withdrawalRefundAttemptWindowStartedAt:v.optional(v.number()),withdrawalRefundExactAmount:v.optional(v.boolean()),withdrawalRefundId:v.optional(v.string()),withdrawalRefundStatus:v.optional(v.string()),
     legacyRefundReceipt:v.optional(v.object({paymentIntentId:v.string(),amountPence:v.number(),attemptedAt:v.number(),stripeRefundId:v.optional(v.string()),approvalRequestId:v.optional(v.string()),approvalUrl:v.optional(v.string()),status:v.union(v.literal("unknown"),v.literal("awaiting_approval"),v.literal("pending"),v.literal("succeeded"),v.literal("failed"))})),
     legacyRefundDueAt:v.optional(v.number()),legacyRefundAttempts:v.optional(v.number()),legacyRefundLeaseUntil:v.optional(v.number()),legacyRefundCurrency:v.optional(v.literal("gbp")),
     withdrawalMembershipSubscriptionId:v.optional(v.string()),
     securityCreationPending:v.optional(v.boolean()),securityCreationPreparedAt:v.optional(v.number()),securityCreationParams:v.optional(v.string()),
     holdIntentId:v.optional(v.string()),holdExpiresAt:v.optional(v.number()),
+    managerAdditionStock:v.optional(v.object({
+      sourceRevision:v.number(), fundingSnapshot:v.string(), requestJson:v.string(),
+      fingerprint:v.optional(v.string()), sessionId:v.optional(v.string()),
+      settlementJson:v.optional(v.string()), acknowledgedAt:v.optional(v.number()),
+    })),
+    managerCreditSwitchSessionId:v.optional(v.string()),
+    supplementalInvoice:v.optional(v.object({
+      version:v.literal(1),bookingId:v.id("bookings"),additionId:v.id("rental_additions"),number:v.string(),issuedAt:v.number(),originalInvoiceNumber:v.optional(v.string()),currency:v.literal("GBP"),
+      customerName:v.optional(v.string()),customerEmail:v.optional(v.string()),billingAddress:v.optional(v.string()),
+      title:v.string(),qty:v.number(),start:v.number(),end:v.number(),rentalAmountPence:v.number(),undiscountedRentalAmountPence:v.number(),discountPence:v.number(),accountCreditAppliedPence:v.number(),cardPaidPence:v.number(),rentalPaidByCardPence:v.number(),
+      securityChargePence:v.number(),securityAuthorizationPence:v.number(),securityAuthorizationStatus:v.union(v.literal("held"),v.literal("scheduled"),v.literal("not_required")),membershipFeePence:v.number(),totalDuePence:v.number(),paymentIntentId:v.optional(v.string()),sessionId:v.optional(v.string()),
+    })),
   }).index("by_booking",["bookingId"]).index("by_request",["requestId"]).index("by_session",["sessionId"]).index("by_payment_intent",["paymentIntentId"]).index("by_draft_receipt_intent",["draftPaymentReceipt.paymentIntentId"]).index("by_credit_receipt_intent",["creditReviewReceipt.paymentIntentId"]).index("by_status",["status"]).index("by_status_updated",["status","updatedAt"]).index("by_status_recovery_updated",["status","recoveryNeedsReview","updatedAt"]).index("by_legacy_refund_due",["status","legacyRefundDueAt"]),
 
   rental_delivery_quotes: defineTable({
@@ -1333,7 +1410,7 @@ export default defineSchema({
     termsVersion:v.string(),termsText:v.string(),createdAt:v.number(),updatedAt:v.number(),expiresAt:v.number(),acceptedAt:v.optional(v.number()),
     checkoutSessionId:v.optional(v.string()),paymentUrl:v.optional(v.string()),paymentIntentId:v.optional(v.string()),paidAt:v.optional(v.number()),paymentMessageId:v.optional(v.id("messages")),paymentReviewRequired:v.optional(v.boolean()),
     creditOptIn:v.optional(v.boolean()),creditReservationId:v.optional(v.id("rental_credit_reservations")),creditAppliedPence:v.optional(v.number()),cardDuePence:v.optional(v.number()),cardPaidPence:v.optional(v.number()),
-  }).index("by_booking",["bookingId"]).index("by_request",["bookingId","requestId"]).index("by_payment_intent",["paymentIntentId"]).index("by_payment_message",["paymentMessageId"]).index("by_status_updated",["status","updatedAt"]).index("by_status_recovery_updated",["status","recoveryAutoCheckedAt","updatedAt"]),
+  }).index("by_booking",["bookingId"]).index("by_booking_account_status_expiry",["bookingId","accountId","status","expiresAt"]).index("by_request",["bookingId","requestId"]).index("by_payment_intent",["paymentIntentId"]).index("by_payment_message",["paymentMessageId"]).index("by_status_updated",["status","updatedAt"]).index("by_status_recovery_updated",["status","recoveryAutoCheckedAt","updatedAt"]),
 
   rental_delivery_receipts: defineTable({
     quoteId:v.id("rental_delivery_quotes"),bookingId:v.id("bookings"),accountId:v.id("accounts"),recipientEmail:v.optional(v.string()),
@@ -1345,6 +1422,7 @@ export default defineSchema({
   rental_refund_abandoned_attempts: defineTable({ bookingId: v.id("bookings"), requestId: v.string(), createdAt: v.number() }).index("by_request", ["requestId"]),
   rental_refunds: defineTable({
     bookingId:v.id("bookings"),expectedAccountId:v.optional(v.id("accounts")),expectedRecipientEmail:v.optional(v.string()),requestId:v.string(),amountPence:v.number(),reason:v.string(),
+    itemTitle: v.optional(v.string()),
     lineAllocation:v.optional(v.object({lineIndex:v.number(),listingId:v.id("listings"),start:v.number(),end:v.number(),qty:v.number(),paymentIntentId:v.string(),amountPence:v.number(),sourceCaps:v.optional(v.array(v.object({paymentIntentId:v.string(),amountPence:v.number()})))})),
     status:v.union(v.literal("prepared"),v.literal("pending"),v.literal("succeeded"),v.literal("failed")),
     refundReceipts:v.optional(v.array(depositReturnReceipt)),
@@ -1400,7 +1478,7 @@ export default defineSchema({
     oldLine:v.any(),newLine:v.any(),changes:v.optional(v.array(v.object({lineIndex:v.number(),action:v.optional(v.union(v.literal("replace"),v.literal("remove"))),oldListingId:v.id("listings"),newListingId:v.id("listings"),oldLine:v.any(),newLine:v.any()}))),quote:v.any(),status:v.union(v.literal("awaiting_acceptance"),v.literal("accepted"),v.literal("awaiting_payment"),v.literal("refund_pending"),v.literal("refund_compensating"),v.literal("review"),v.literal("applied"),v.literal("refunded"),v.literal("withdrawn"),v.literal("declined"),v.literal("expired")),
     createdAt:v.number(),updatedAt:v.number(),expiresAt:v.number(),acceptedAt:v.optional(v.number()),acceptanceText:v.optional(v.string()),acceptedEmail:v.optional(v.string()),creditOptIn:v.optional(v.boolean()),creditReservationId:v.optional(v.id("rental_credit_reservations")),creditAppliedPence:v.optional(v.number()),cardDuePence:v.optional(v.number()),
     sessionId:v.optional(v.string()),paymentUrl:v.optional(v.string()),paymentIntentId:v.optional(v.string()),paymentConfirmedAt:v.optional(v.number()),paymentSessionState:v.optional(v.union(v.literal("not_started"),v.literal("creating"),v.literal("created"),v.literal("closed"))),paymentSessionCreateStartedAt:v.optional(v.number()),expiredSessionEvidence:v.optional(v.object({sessionId:v.string(),status:v.literal("expired"),paymentStatus:v.literal("unpaid"),checkedAt:v.number(),expiresAt:v.number()})),asyncPaymentFailureAt:v.optional(v.number()),asyncPaymentFailureResolvedAt:v.optional(v.number()),asyncPaymentFailureEvidence:v.optional(v.object({sessionId:v.string(),sessionStatus:v.literal("complete"),paymentStatus:v.literal("unpaid"),paymentIntentId:v.string(),paymentIntentStatus:v.literal("canceled"),amountPence:v.number(),amountReceivedPence:v.literal(0),currency:v.literal("gbp"),checkedAt:v.number()})),settlementPlan:v.optional(v.any()),refundJobId:v.optional(v.id("rental_refunds")),stockAppliedAt:v.optional(v.number()),creditsRestoredAt:v.optional(v.number()),compensationStartedAt:v.optional(v.number()),compensationReason:v.optional(v.string()),compensationReceipt:v.optional(depositReturnReceipt),reconcileAfter:v.optional(v.number()),reconcileAttempts:v.optional(v.number()),reconcileError:v.optional(v.string()),
-  }).index("by_booking",["bookingId"]).index("by_booking_status",["bookingId","status"]).index("by_booking_account",["bookingId","accountId"]).index("by_request",["bookingId","requestId"]).index("by_payment_intent",["paymentIntentId"]).index("by_status_due",["status","reconcileAfter"]).index("by_status_error_due",["status","reconcileError","reconcileAfter"]),
+  }).index("by_booking",["bookingId"]).index("by_booking_status",["bookingId","status"]).index("by_booking_account",["bookingId","accountId"]).index("by_request",["bookingId","requestId"]).index("by_linked_request_status",["bookingId","linkedChangeRequestId","status"]).index("by_payment_intent",["paymentIntentId"]).index("by_status_due",["status","reconcileAfter"]).index("by_status_error_due",["status","reconcileError","reconcileAfter"]),
 
   rental_date_stock_transfers: defineTable({
     bookingId:v.id("bookings"), operationId:v.string(), requestKey:v.string(), sourceRevision:v.number(), targetRevision:v.number(),
@@ -1414,9 +1492,12 @@ export default defineSchema({
     targetReservationRows:v.array(v.object({inventoryUnitId:v.id("inventory_units"),listingId:v.id("listings"),lineInstanceId:v.optional(v.string()),start:v.number(),end:v.number(),endExclusive:v.optional(v.boolean()),stockWindowVersion:v.optional(v.number()),turnaroundBufferMinutes:v.optional(v.number()),qty:v.number(),status:v.union(v.literal("hold"),v.literal("confirmed"))})),
     status:v.union(v.literal("pending_prepare"),v.literal("preparing"),v.literal("prepared"),v.literal("applying"),v.literal("commit_pending"),v.literal("committing"),v.literal("aborting"),v.literal("review"),v.literal("committed"),v.literal("aborted")),
     phase:v.union(v.literal("prepare"),v.literal("commit"),v.literal("abort")),
-    receipt:v.optional(v.object({version:v.literal(1),state:v.union(v.literal("prepared"),v.literal("committed"),v.literal("aborted")),operationId:v.string(),sourceRevision:v.number(),bookingRevision:v.number(),oldFingerprint:v.string(),newFingerprint:v.string()})),
+    receipt:v.optional(v.object({version:v.union(v.literal(1),v.literal(2),v.literal(3)),state:v.union(v.literal("prepared"),v.literal("committed"),v.literal("aborted")),operationId:v.string(),sourceRevision:v.number(),bookingRevision:v.number(),oldFingerprint:v.string(),newFingerprint:v.string(),paidClaimFingerprint:v.optional(v.string())})),
     safeError:v.optional(v.union(v.literal("manager_conflict"),v.literal("manager_unavailable"),v.literal("manager_not_prepared"),v.literal("manager_terminal"),v.literal("receipt_mismatch"),v.literal("source_changed"),v.literal("stock_hold_missing"),v.literal("verification_expired"),v.literal("stale_snapshot"),v.literal("transport_error"))),
-    changeRequestId:v.optional(v.id("rental_change_requests")), legacyRequestId:v.optional(v.id("booking_change_requests")), paidDiditDateCorrection:v.optional(v.boolean()),
+    changeRequestId:v.optional(v.id("rental_change_requests")), legacyRequestId:v.optional(v.id("booking_change_requests")), paidDiditDateCorrection:v.optional(v.boolean()), checkoutClaimSnapshot:v.optional(v.string()), sourcePaidEvidence:v.optional(v.string()),
+    activeReturn:v.optional(v.object({custodySnapshot:v.string(),updates:v.array(v.object({id:v.id("reservations"),start:v.number(),end:v.number(),turnaroundBufferMinutes:v.optional(v.number())}))})),
+    handover:v.optional(v.object({ requestId:v.string(), fingerprint:v.string(), kind:v.union(v.literal("pickup"),v.literal("return")), time:v.string(),
+      lineIndexes:v.array(v.number()), detail:v.string(), pickupTime:v.optional(v.string()), returnTime:v.optional(v.string()), legacyPickup:v.optional(v.boolean()) })),
     attempts:v.number(), dueAt:v.number(), leaseToken:v.optional(v.string()), leaseUntil:v.optional(v.number()), lastAttemptAt:v.optional(v.number()),
     createdAt:v.number(), updatedAt:v.number(), completedAt:v.optional(v.number()),
   }).index("by_operation_id",["operationId"]).index("by_booking_created",["bookingId","createdAt"]).index("by_booking_request_key",["bookingId","requestKey"]).index("by_status_due",["status","dueAt"]),
@@ -1493,6 +1574,11 @@ export default defineSchema({
     benefitSaving:v.optional(v.number()),
     approvedAt:v.optional(v.number()),
     approvalReason:v.optional(v.string()),
+    managerExtensionStock: v.optional(v.object({
+      sourceRevision: v.number(), fundingSnapshot: v.string(), requestJson: v.string(),
+      fingerprint: v.optional(v.string()), sessionId: v.optional(v.string()),
+      settlementJson: v.optional(v.string()), acknowledgedAt: v.optional(v.number()),
+    })),
     expiresAt:v.optional(v.number()),
     paymentIntentId:v.optional(v.string()),
     refundId:v.optional(v.string()),
@@ -1519,6 +1605,14 @@ export default defineSchema({
     paidAt: v.optional(v.number()),
     settlementKind: v.optional(v.union(v.literal("stripe"), v.literal("approved_zero"),v.literal("account_credit"))),
     settledAt: v.optional(v.number()),
+    supplementalInvoice:v.optional(v.object({
+      bookingId:v.string(),extensionId:v.string(),number:v.string(),issuedAt:v.number(),originalInvoiceNumber:v.optional(v.string()),currency:v.literal("GBP"),
+      customerName:v.optional(v.string()),customerEmail:v.optional(v.string()),billingAddress:v.optional(v.string()),
+      lines:v.array(v.object({title:v.string(),qty:v.number(),start:v.number(),end:v.number(),amountPence:v.number()})),
+      totalDuePence:v.number(),cardPaidPence:v.number(),accountCreditAppliedPence:v.number(),securityAuthorizationPence:v.number(),
+      securityAuthorizationStatus:v.string(),
+      paymentIntentId:v.optional(v.string()),sessionId:v.optional(v.string()),
+    })),
     createdAt: v.number(),
     resolvedAt: v.optional(v.number()),
   })
@@ -1591,6 +1685,7 @@ export default defineSchema({
     lastHumanActivityAt: v.optional(v.number()),
     gafferResumeRecoveryAt: v.optional(v.number()),
     gafferResumeRecoveryAttempts: v.optional(v.number()),
+    gafferResumeSuspendedGeneration: v.optional(v.number()),
     tgMessageId: v.optional(v.number()), // the Telegram alert msg id (admin replies to it → thread)
     tgChatId: v.optional(v.string()),
     closedAt: v.optional(v.number()),
@@ -1689,11 +1784,15 @@ export default defineSchema({
     quarantineReason: v.optional(v.string()),
   })
     .index("by_email_updated", ["email", "updatedAt"])
+    .index("by_unread_updated", ["unreadOwner", "updatedAt"])
+    .index("by_email_unread_updated", ["email", "unreadOwner", "updatedAt"])
     .index("by_reply_key", ["replyKey"])
     .index("by_account_updated", ["accountId", "updatedAt"])
     .index("by_account_booking_updated", ["accountId", "bookingId", "updatedAt"])
     .index("by_updated", ["updatedAt"]),
   email_messages: defineTable({
+    ownerPlainTextVersion: v.optional(v.literal(1)),
+    ownerGeneralChatLink: v.optional(v.boolean()),
     threadId: v.id("email_threads"),
     bookingId: v.optional(v.id("bookings")),
     direction: v.union(v.literal("in"), v.literal("out")),
@@ -1709,7 +1808,15 @@ export default defineSchema({
     transport: v.optional(v.union(v.literal("resend"),v.literal("gmail"))),
     providerThreadId: v.optional(v.string()),
     resendEmailId: v.optional(v.string()),
+    // Generic inbox emails fall back to a bounded Resend status poll when the
+    // account has not wired the delivery webhooks. Rental transactional emails
+    // use their separate delivery outbox poller and are excluded here.
+    providerDeliveryCheckDueAt: v.optional(v.number()),
+    providerDeliveryCheckStartedAt: v.optional(v.number()),
+    providerDeliveryCheckGeneration: v.optional(v.number()),
+    providerDeliveryCheckAttempts: v.optional(v.number()),
     gmailMessageId: v.optional(v.string()),
+    gmailOwnerReplyAttempt: v.optional(v.id("gmail_send_attempts")),
     messageId: v.optional(v.string()),
     recipientDeliveryStatuses: v.optional(v.array(v.object({
       recipient: v.string(),
@@ -1732,9 +1839,10 @@ export default defineSchema({
     state: v.union(v.literal("received"), v.literal("processing"), v.literal("replied"), v.literal("handoff"), v.literal("failed"), v.literal("sent"), v.literal("uncertain"), v.literal("superseded")),
     leaseUntil: v.optional(v.number()),
     automaticReplyClaimToken: v.optional(v.string()),
+    automaticReplyResolvedInquiry: v.optional(v.boolean()),
     automaticReplyContextEvidence: v.optional(v.string()),
     automaticReplyRegenerations: v.optional(v.number()),
-    followUpDispatchStartedAt: v.optional(v.number()),
+    followUpDispatchStartedAt: v.optional(v.union(v.number(), v.null())),
     profileMessageId: v.optional(v.id("messages")),
     replyToProviderId: v.optional(v.string()),
     humanRequested: v.boolean(),
@@ -1742,10 +1850,14 @@ export default defineSchema({
   })
     .index("by_provider", ["providerId"])
     .index("by_resend_email_id", ["resendEmailId"])
+    .index("by_gmail_message_id", ["gmailMessageId"])
+    .index("by_gmail_owner_reply_attempt", ["gmailOwnerReplyAttempt"])
     .index("by_message_id", ["messageId"])
     .index("by_thread_at", ["threadId", "at"])
+    .index("by_thread_direction_at", ["threadId", "direction", "at"])
     .index("by_thread_inbound_source", ["threadId", "direction", "providerReceivedAt"])
     .index("by_thread_state", ["threadId", "state"])
+    .index("by_provider_delivery_check", ["direction", "state", "providerDeliveryCheckDueAt"])
     .index("by_reply_to_provider", ["replyToProviderId"]),
   // Only unmatched delivery events are buffered here. They can arrive before
   // the send action persists Resend's email ID; finalization links and deletes
@@ -1802,6 +1914,7 @@ export default defineSchema({
     deliveredAt: v.optional(v.number()),
     leaseUntil: v.optional(v.number()),
     attempts: v.optional(v.number()),
+    deliveryTransport: v.optional(v.union(v.literal("gmail"), v.literal("resend"))),
     firstSendRiskAt: v.optional(v.number()),
     firstRiskLease: v.optional(v.boolean()),
     deliveryReviewAt: v.optional(v.number()),
@@ -1812,6 +1925,7 @@ export default defineSchema({
     lines: v.array(v.object({ listingId: v.id("listings"), qty: v.number() })),
     start: v.optional(v.number()), end: v.optional(v.number()),
     shareKey: v.optional(v.string()), updatedAt: v.number(),
+    createRequestId: v.optional(v.string()), createFingerprint: v.optional(v.string()),
   }).index("by_account", ["accountId"]).index("by_share", ["shareKey"]),
   checkout_recoveries: defineTable({
     accountId: v.optional(v.id("accounts")), guestEmail: v.optional(v.string()), guestSessionId: v.optional(v.string()), purgeAt: v.optional(v.number()),
@@ -1819,17 +1933,24 @@ export default defineSchema({
     consentAt: v.number(), updatedAt: v.number(), dueAt: v.number(), expiresAt: v.number(),
     state: v.union(v.literal("waiting"), v.literal("pending_confirmation"), v.literal("sent"), v.literal("stopped"), v.literal("ambiguous")),
     leaseUntil: v.optional(v.number()), attempts: v.number(), attemptStartedAt: v.optional(v.number()), dispatchStartedAt: v.optional(v.number()), deliveredAt: v.optional(v.number()),
+    activityDuringDispatchAt: v.optional(v.number()),
     emailFollowupConsentAt: v.optional(v.number()),
+    // Transport is pinned for the lifecycle of each outbound reminder. Legacy
+    // rows with prior attempts are lazily pinned to Resend before retrying.
+    deliveryTransport: v.optional(v.union(v.literal("gmail"), v.literal("resend"))),
+    guestConfirmationTransport: v.optional(v.union(v.literal("gmail"), v.literal("resend"))),
     guestConfirmationLeaseUntil: v.optional(v.number()), guestConfirmationDueAt: v.optional(v.number()), guestConfirmationAttempts: v.optional(v.number()), guestConfirmationStartedAt: v.optional(v.number()),
     guestConfirmationSentAt: v.optional(v.number()), guestConfirmationAmbiguousAt: v.optional(v.number()),
     consentRevision: v.optional(v.number()), basketRevision: v.optional(v.number()),
     followupStage: v.optional(v.union(v.literal("day_one"), v.literal("week_one"), v.literal("complete"))),
     bookingId: v.optional(v.id("bookings")),
-  }).index("by_account", ["accountId"]).index("by_guest_email", ["guestEmail"]).index("by_guest_session", ["guestSessionId"]).index("by_purge", ["purgeAt"]).index("by_state_due", ["state", "dueAt"]),
+  }).index("by_account", ["accountId"]).index("by_guest_email", ["guestEmail"]).index("by_guest_session", ["guestSessionId"]).index("by_purge", ["purgeAt"]).index("by_state_due", ["state", "dueAt"])
+    .index("by_guest_confirmation_due", ["state", "guestConfirmationDueAt"]),
+  recovery_code_issues: defineTable({ email: v.string(), issuedAt: v.number() }).index("by_email", ["email"]),
   didit_guest_claim_fences: defineTable({accountId:v.id("accounts"),bookingId:v.id("bookings"),createdAt:v.number()}).index("by_account",["accountId"]).index("by_account_booking",["accountId","bookingId"]),
   account_codes: defineTable({email:v.string(),name:v.optional(v.string()),phone:v.optional(v.string()),purpose:v.union(v.literal("setup"),v.literal("reset")),challengeHash:v.string(),codeHash:v.string(),attempts:v.number(),expiresAt:v.number(),verifiedAt:v.optional(v.number()),setupHash:v.optional(v.string()),usedAt:v.optional(v.number()),cartKey:v.optional(v.string()),pendingAvatarId:v.optional(v.id("_storage")),avatarUploadLeaseUntil:v.optional(v.number()),avatarUploadLeaseKey:v.optional(v.string()),gmailAttemptKey:v.optional(v.string()),deliveryTransport:v.optional(v.union(v.literal("gmail"),v.literal("resend"))),deliveryState:v.optional(v.union(v.literal("sending"),v.literal("sent"),v.literal("failed"),v.literal("uncertain")))}).index("by_challenge",["challengeHash"]).index("by_setup",["setupHash"]).index("by_email",["email"]).index("by_gmail_attempt",["gmailAttemptKey"]),
   checkout_carts: defineTable({shareKey:v.string(),email:v.string(),accountId:v.optional(v.id("accounts")),lines:v.array(v.object({listingId:v.id("listings"),qty:v.optional(v.number()),start:v.optional(v.number()),end:v.optional(v.number()),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string())})),adminChatMessageId:v.optional(v.id("messages")),createdAt:v.number(),expiresAt:v.number()}).index("by_share",["shareKey"]).index("by_expiry",["expiresAt"]),
-  account_access_links: defineTable({accountId:v.id("accounts"),bookingId:v.optional(v.id("bookings")),secretHash:v.string(),purpose:v.optional(v.literal("signup")),credentialHash:v.optional(v.string()),expiresAt:v.number(),usedAt:v.optional(v.number()),createdAt:v.number(),gmailAttemptKey:v.optional(v.string()),signInOutbox:v.optional(v.object({nonce:v.string(),keyVersion:v.literal(1),transport:v.literal("gmail"),recipientEmail:v.string(),origin:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),destinationBookingId:v.optional(v.id("bookings"))}))}).index("by_hash",["secretHash"]).index("by_booking",["bookingId"]).index("by_account",["accountId"]).index("by_gmail_attempt",["gmailAttemptKey"]),
+  account_access_links: defineTable({accountId:v.id("accounts"),bookingId:v.optional(v.id("bookings")),secretHash:v.string(),purpose:v.optional(v.union(v.literal("signup"),v.literal("guest_recovery"))),credentialHash:v.optional(v.string()),expiresAt:v.number(),usedAt:v.optional(v.number()),createdAt:v.number(),gmailAttemptKey:v.optional(v.string()),signInOutbox:v.optional(v.object({nonce:v.string(),keyVersion:v.literal(1),transport:v.literal("gmail"),recipientEmail:v.string(),origin:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"),v.literal("invoices"))),destinationBookingId:v.optional(v.id("bookings"))}))}).index("by_hash",["secretHash"]).index("by_booking",["bookingId"]).index("by_account",["accountId"]).index("by_gmail_attempt",["gmailAttemptKey"]),
   film_fund_rounds: defineTable({
     slug:v.string(),name:v.string(),state:v.union(v.literal("coming_soon"),v.literal("open"),v.literal("closed")),
     opensAt:v.number(),deadline:v.number(),announcementAt:v.number(),updatedAt:v.number(),closedAt:v.optional(v.number()),
@@ -1901,6 +2022,12 @@ export default defineSchema({
   rental_security_charges: defineTable({
     bookingId:v.id("bookings"),accountId:v.id("accounts"),requestId:v.string(),
     kind:v.union(v.literal("damage"),v.literal("late")),claimBasis:v.optional(v.union(v.literal("loss"),v.literal("severe_cosmetic_damage"))),itemKey:v.optional(v.string()),evidenceIds:v.optional(v.array(v.id("chat_attachment_attempts"))),caseId:v.optional(v.id("rental_damage_cases")),returnAssessment:v.optional(v.object({damageAmountPence:v.number(),damageOffsetPence:v.number(),damageReason:v.string(),lateAmountPence:v.number(),lateReason:v.string()})),amountPence:v.number(),reason:v.string(),
+    cardAmountPence:v.optional(v.number()),excessInvoicePence:v.optional(v.number()),excessInvoiceDamagePence:v.optional(v.number()),excessInvoiceLatePence:v.optional(v.number()),
+    excessInvoiceStatus:v.optional(v.union(v.literal("pending"),v.literal("creating"),v.literal("open"),v.literal("paid"),v.literal("blocked"),v.literal("uncertain"),v.literal("attention"))),
+    excessInvoiceId:v.optional(v.string()),excessInvoiceHostedUrl:v.optional(v.string()),excessInvoiceDueAt:v.optional(v.number()),excessInvoiceCreatedAt:v.optional(v.number()),excessInvoicePaidAt:v.optional(v.number()),
+    excessInvoiceAttemptedAt:v.optional(v.number()),excessInvoiceLeaseUntil:v.optional(v.number()),excessInvoiceNextAt:v.optional(v.number()),excessInvoiceError:v.optional(v.string()),
+    excessInvoiceEmailStatus:v.optional(v.union(v.literal("pending"),v.literal("sending"),v.literal("sent"),v.literal("failed"))),excessInvoiceEmailLeaseUntil:v.optional(v.number()),excessInvoiceEmailSentAt:v.optional(v.number()),
+    excessInvoiceReceiptSentAt:v.optional(v.number()),
     customerId:v.string(),paymentMethodId:v.string(),consentSnapshot:v.string(),
     state:v.string(),createdAt:v.number(),updatedAt:v.number(),noticeAt:v.optional(v.number()),
     collectAfter:v.optional(v.number()),noticeLeaseUntil:v.optional(v.number()),
@@ -1915,6 +2042,7 @@ export default defineSchema({
     stripeDisputeId:v.optional(v.string()),stripeDisputeStatus:v.optional(v.string()),stripeDisputeReason:v.optional(v.string()),
     stripeDisputeEventId:v.optional(v.string()),stripeDisputeUpdatedAt:v.optional(v.number()),
     error:v.optional(v.string()),receiptNoticeAt:v.optional(v.number()),receiptLeaseUntil:v.optional(v.number()),
+    receiptRetryAt:v.optional(v.number()),receiptAttempts:v.optional(v.number()),
     refundReason:v.optional(v.string()),refundedPence:v.optional(v.number()),refundLeaseUntil:v.optional(v.number()),
     refundNonce:v.optional(v.number()),
     refundNoticeSequence:v.optional(v.number()),refundEmailStatus:v.optional(v.union(v.literal("queued"),v.literal("sending"),v.literal("sent"),v.literal("failed"))),refundEmailAt:v.optional(v.number()),refundEmailError:v.optional(v.string()),
@@ -1925,7 +2053,9 @@ export default defineSchema({
       stripeRefundId:v.optional(v.string()),approvalRequestId:v.optional(v.string()),approvalUrl:v.optional(v.string()),
       status:v.union(v.literal("unknown"),v.literal("awaiting_approval"),v.literal("pending"),v.literal("succeeded"),v.literal("failed"))}))),
   }).index("by_booking",["bookingId"]).index("by_request",["bookingId","requestId"]).index("by_intent",["intentId"])
-    .index("by_state_updated",["state","updatedAt"]).index("by_reconcile",["reconcileNextAt"]).index("by_refund_reconcile",["refundReconcileAt"]),
+    .index("by_excess_invoice",["excessInvoiceId"]).index("by_excess_invoice_due",["excessInvoiceStatus","excessInvoiceNextAt"])
+    .index("by_state_updated",["state","updatedAt"]).index("by_reconcile",["reconcileNextAt"]).index("by_refund_reconcile",["refundReconcileAt"])
+    .index("by_receipt_retry",["receiptRetryAt"]),
 
   revenue_provider_scans: defineTable({
     requestId:v.string(),accountId:v.string(),livemode:v.boolean(),from:v.number(),through:v.number(),cursor:v.optional(v.string()),
@@ -1959,8 +2089,8 @@ export default defineSchema({
   }).index("by_addition", ["additionId"]).index("by_payment_intent", ["paymentIntentId"]).index("by_succeeded_at", ["succeededAt"]),
 
   rental_operation_payment_receipts: defineTable({
-    operation: v.literal("delivery"),
-    operationId: v.id("rental_delivery_quotes"),
+    operation: v.union(v.literal("delivery"), v.literal("extension")),
+    operationId: v.union(v.id("rental_delivery_quotes"), v.id("booking_change_requests")),
     bookingId: v.id("bookings"), sessionId: v.string(), paymentIntentId: v.string(),
     eventId: v.string(), succeededAt: v.number(), amountPence: v.number(),
     currency: v.literal("GBP"), livemode: v.boolean(),

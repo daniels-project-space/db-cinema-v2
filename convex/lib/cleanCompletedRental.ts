@@ -2,7 +2,7 @@ import { returnInspectionSchedule } from "./returnInspection";
 import { sameReturnInspection } from "../../shared/returnInspection";
 import { belongsToRentalAccount } from "./rentalAccount";
 import { hasCashDepositPolicy } from "../../shared/rentalSecurity";
-import { cashDepositSettlementConfirmed } from "../../shared/depositRefundStatus";
+import { cashDepositSettlementConfirmed, depositRefundState } from "../../shared/depositRefundStatus";
 
 export function checkoutCreditFullyCoversDue(booking:any){
   if(booking?.sameDayFee!=null&&(!Number.isFinite(booking.sameDayFee)||booking.sameDayFee<0))return false;
@@ -41,12 +41,22 @@ export function expectedCheckoutPaymentPence(booking:any):number{
   return Number.isSafeInteger(expected)?expected:Number.NaN;
 }
 
-export async function cleanCompletedRental(ctx:any,booking:any,account:any){
+export function hasLegacyConfirmedCardPaymentProof(booking:any,expectedPaidPence:number){
+  return Number.isSafeInteger(booking?.paidConfirmedAt)&&booking.paidConfirmedAt>0&&booking.paidConfirmedAt<=Date.now()&&
+    Number.isSafeInteger(expectedPaidPence)&&expectedPaidPence>0&&
+    typeof booking.stripePaymentIntentId==="string"&&!!booking.stripePaymentIntentId.trim()&&
+    ["checkoutPaidAt","checkoutPaymentAmountPence","checkoutPaymentCurrency","checkoutPaymentStatus"]
+      .every(key=>booking[key]===undefined);
+}
+
+export async function cleanCompletedRental(ctx:any,booking:any,account:any,allowLegacyCardReceipt=false){
   const decision=booking?.returnDecision;
   const statement=booking?.returnStatement;
   const inspection=decision?.inspection;
   const expectedPaidPence=expectedCheckoutPaymentPence(booking);
-  const paymentProof=hasCheckoutPaymentProof(booking,expectedPaidPence);
+  const paymentProof=hasCheckoutPaymentProof(booking,expectedPaidPence)||
+    (allowLegacyCardReceipt&&typeof booking?.currency==="string"&&booking.currency.toUpperCase()==="GBP"&&
+      hasLegacyConfirmedCardPaymentProof(booking,expectedPaidPence));
   if(!booking||booking.status!=="returned"||!belongsToRentalAccount(booking,account)||
       !Number.isSafeInteger(booking.paidConfirmedAt)||booking.paidConfirmedAt<=0||booking.paidConfirmedAt>Date.now()||!Number.isSafeInteger(booking.actualReturnedAt)||
       !Number.isSafeInteger(booking.pickedUpAt)||booking.pickedUpAt<=0||booking.pickedUpAt>Date.now()||
@@ -89,9 +99,16 @@ export async function cleanCompletedRental(ctx:any,booking:any,account:any){
   if((booking.depositAmount??0)>0&&(!booking.depositRefunded||hasCashDepositPolicy(booking.securityPolicyVersion)&&!cashDepositSettlementConfirmed(booking)||
       Math.round((booking.depositRefundAmount??0)*100)!==Math.round(booking.depositAmount*100)||
       Math.round((statement.securityRefunded??0)*100)!==Math.round((statement.securityPaid??0)*100)))return false;
-  if((booking.depositHoldAmount??0)>0&&
-      (!( ["released","canceled","not_applicable"].includes(statement.holdStatus??booking.depositHoldStatus??"") )||
-        (booking.depositHoldCapturedForDamage??0)>0))return false;
+  if((booking.depositHoldAmount??0)>0){
+    const holdStatus=statement.holdStatus??booking.depositHoldStatus??"";
+    const refundPence=Math.round((booking.depositHoldRefundAmount??0)*100);
+    const capturedHoldWasFullyRefunded=holdStatus==="refunded"&&refundPence>0&&
+      booking.depositHoldRefundState==="succeeded"&&statement.holdRefundState==="succeeded"&&
+      Math.round((statement.holdRefundAmount??0)*100)===refundPence&&
+      depositRefundState(booking.depositHoldReturnReceipts??[],refundPence)==="succeeded";
+    if((!( ["released","canceled","not_applicable"].includes(holdStatus) )&&!capturedHoldWasFullyRefunded)||
+      (booking.depositHoldCapturedForDamage??0)>0)return false;
+  }
 
   const cases=await ctx.db.query("rental_damage_cases")
     .withIndex("by_booking",(q:any)=>q.eq("bookingId",booking._id)).take(1);

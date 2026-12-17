@@ -17,6 +17,42 @@ export type EmailRecipientDeliveryStatus = {
   reason?: string;
 };
 
+export function ownerReplyFailureTitle(status: ResendDeliveryStatus | undefined) {
+  switch (status) {
+    case "bounced": return "Email reply bounced";
+    case "complained": return "Email reply marked as spam";
+    case "suppressed": return "Email reply blocked";
+    case "failed": return "Email reply could not be delivered";
+    default: return null;
+  }
+}
+
+export const GENERIC_EMAIL_PROVIDER_CHECK_MAX_AGE_MS = 24 * 60 * 60_000;
+export const GENERIC_EMAIL_PROVIDER_CHECK_MAX_ATTEMPTS = 24;
+export const OWNER_REPLY_DELIVERY_UNCONFIRMED = "Email reply delivery unconfirmed";
+
+type EmailDeliveryCheck = {
+  direction: "in" | "out";
+  state?: string;
+  transport?: string;
+  resendEmailId?: string;
+  recipient: string;
+  providerDeliveryCheckStartedAt?: number;
+  providerDeliveryCheckAttempts?: number;
+  providerDeliveryCheckDueAt?: number;
+  recipientDeliveryStatuses?: EmailRecipientDeliveryStatus[];
+};
+
+export function genericEmailDeliveryUnconfirmed(message: EmailDeliveryCheck, now = Date.now()) {
+  const startedAt = message.providerDeliveryCheckStartedAt;
+  const exhausted = (message.providerDeliveryCheckAttempts ?? 0) >= GENERIC_EMAIL_PROVIDER_CHECK_MAX_ATTEMPTS ||
+    (startedAt !== undefined && now - startedAt >= GENERIC_EMAIL_PROVIDER_CHECK_MAX_AGE_MS);
+  const recipient = message.recipient.trim().toLowerCase();
+  return message.direction === "out" && message.state === "sent" && message.transport !== "gmail" &&
+    !!message.resendEmailId && message.providerDeliveryCheckDueAt === undefined && exhausted &&
+    !message.recipientDeliveryStatuses?.some(result => result.recipient === recipient && result.status !== "delivery_delayed");
+}
+
 const STATUS_PRIORITY: Record<ResendDeliveryStatus, number> = {
   delivery_delayed: 1,
   delivered: 2,
@@ -64,4 +100,15 @@ export function emailDeliveryStatusLabel(status: ResendDeliveryStatus): string {
     case "failed": return "Failed";
     case "complained": return "Spam complaint";
   }
+}
+export function rentalContextEmailUncertainCopy(providerId: unknown) {
+  if (typeof providerId !== "string") return null;
+  const kind = /^rental-context:rental-(security|late|return|hold|change|invoice):/.exec(providerId)?.[1];
+  if (!kind) return null;
+  const labels: Record<string, string> = { security: "Rental security", late: "Late return", return: "Rental return", hold: "Card hold", change: "Rental change", invoice: "Rental invoice" };
+  const label = labels[kind];
+  return {
+    title: `${label} email delivery unconfirmed`,
+    body: "The email may have reached the renter. Check its delivery before sending it again.",
+  };
 }

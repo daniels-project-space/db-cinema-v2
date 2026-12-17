@@ -2,15 +2,18 @@ import { internalAction, internalMutation, internalQuery } from "./_generated/se
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
-import { gafferHandledStillCurrent, isOwnerChatNotification } from "./lib/adminPush";
+import { gafferHandledStillCurrent, isOwnerChatNotification, managerPrimaryAlert, queueOwnerDeviceDeliveries } from "./lib/adminPush";
 import { isCanonicalRmv2SyncIncidentNotification, isRmv2SyncProgressNotice } from "./lib/rmv2SyncQueue";
+import { currentAdminNotification } from "./adminNotifications";
+import { isAggregateCheckoutFailure } from "../shared/adminNotificationPresentation";
 
 const LEASE_MS = 60_000;
 const MAX_ATTEMPTS = 3;
 function hasStableManagerEventKey(notification: any) {
   try {
     const payload = JSON.parse(notification.managerPayload ?? "");
-    return payload.version === 1 && payload.eventKey === notification.eventKey;
+    return payload.version === 1 && payload.eventKey === notification.eventKey &&
+      (!isAggregateCheckoutFailure(notification) || payload.conversationId === "system:messages");
   } catch {
     return false;
   }
@@ -26,6 +29,18 @@ export const claim = internalMutation({
         managerStatus: uncertain ? "review" : "skipped",
         managerOutcomeUncertain: uncertain,
         managerLastError: uncertain ? "A duplicate incident alert was superseded; the earlier send outcome may be uncertain. Check Aria before acting." : n.managerLastError,
+      });
+      return null;
+    }
+    const currentNotification = await currentAdminNotification(ctx, n);
+    if (!currentNotification) {
+      const priorSendUncertain = n.managerStatus === "sending" || n.managerOutcomeUncertain === true;
+      await ctx.db.patch(n._id, {
+        managerStatus: "skipped",
+        managerOutcomeUncertain: priorSendUncertain,
+        managerLastError: priorSendUncertain
+          ? "Alert is no longer current. An earlier send may have reached Aria."
+          : "Alert is no longer current.",
       });
       return null;
     }
@@ -48,9 +63,16 @@ export const claim = internalMutation({
     if (n.read && ["renter_message", "human_request", "gaffer_resumed", "gaffer_handled", "gaffer_provider_failure"].includes(n.kind)) {
       await ctx.db.patch(n._id, { managerStatus: "skipped" }); return null;
     }
-    if ((n.managerAttempts ?? 0) >= MAX_ATTEMPTS) { await ctx.db.patch(n._id, { managerStatus: "review" }); return null; }
-    const accountId = n.kind === "gaffer_resume_failure" ? undefined : n.accountId;
-    const bookingId = n.kind === "gaffer_resume_failure" ? undefined : n.bookingId;
+    if ((n.managerAttempts ?? 0) >= MAX_ATTEMPTS) {
+      await ctx.db.patch(n._id, {
+        managerStatus: "review",
+        managerLastError: n.managerLastError ?? "Manager delivery stopped after 3 attempts. Check Aria and the Rental Manager bridge before retrying.",
+      });
+      return null;
+    }
+    const systemMessage = n.kind === "gaffer_resume_failure" || isAggregateCheckoutFailure(n);
+    const accountId = systemMessage ? undefined : n.accountId;
+    const bookingId = systemMessage ? undefined : n.bookingId;
     const account = accountId ? await ctx.db.get(accountId) : null;
     if (accountId && !account) { await ctx.db.patch(n._id, { managerStatus: "review", managerLastError: "Account no longer exists" }); return null; }
     if (n.accountId && n.bookingId && isOwnerChatNotification(n.kind)) {
@@ -64,14 +86,20 @@ export const claim = internalMutation({
       await ctx.db.patch(n._id, { managerStatus: "skipped" }); return null;
     }
     const generation = (n.managerGeneration ?? 0) + 1;
-    let payload = n.kind === "gaffer_resume_failure" ? undefined : n.managerPayload;
+    const waitlistReview = n.kind === "email_failure" && n.eventKey.startsWith("waitlist-send-review:");
+    const cancellationEvent = n.kind === "booking_cancelled" && n.eventKey.startsWith("cancelled:");
+    const paidRentalEvent = n.kind === "booking_paid" && n.eventKey.startsWith("paid:");
+    let payload = systemMessage || waitlistReview || (cancellationEvent || paidRentalEvent) && !n.managerAttempts ? undefined : n.managerPayload;
     if (!payload) {
       const booking = bookingId ? await ctx.db.get(bookingId) : null;
       const itemName = booking?.lineItems?.map(line=>line.title).filter(Boolean).join(" + ").slice(0, 1900) || undefined;
       const renterName = (account?.name?.trim() || booking?.guestName?.trim() || "Renter").replace(/\s+/g, " ").slice(0, 120);
       payload = JSON.stringify({ version: 1, eventKey: n.eventKey, kind: n.kind,
-        conversationId: bookingId ?? (accountId ? `support:${accountId}` : n.kind === "gaffer_resume_failure" ? "system:messages" : "system:verification"), createdAt: n.createdAt,
-        title: n.title, body: n.body, renterName, itemName, income: n.income });
+        conversationId: bookingId ?? (accountId ? `support:${accountId}` : systemMessage ? "system:messages" : "system:verification"), createdAt: n.createdAt,
+        ...(cancellationEvent
+          ? { title: "Rental cancelled", body: "Open the rental for the current refund, account credit and stock status." }
+          : paidRentalEvent ? { title: "Booking payment received", body: "Payment was recorded. Open the rental for current booking and handover details." }
+          : { title: currentNotification.title, body: currentNotification.body }), renterName, itemName, income: n.income });
     }
     await ctx.db.patch(n._id, { managerStatus: "sending", managerOutcomeUncertain: false, managerAttempts: (n.managerAttempts ?? 0) + 1,
       managerGeneration: generation, managerDueAt: now + LEASE_MS, managerPayload: payload });
@@ -83,7 +111,17 @@ export const beforeDelivery = internalQuery({
   handler: async (ctx, { notificationId, generation }) => {
     const notification = await ctx.db.get(notificationId);
     if (!notification || notification.managerStatus !== "sending" || notification.managerGeneration !== generation) return null;
-    if (isRmv2SyncProgressNotice(notification) || !await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) return null;
+    const currentNotification = await currentAdminNotification(ctx, notification);
+    if (isRmv2SyncProgressNotice(notification) || !currentNotification || !await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) return null;
+    if (isAggregateCheckoutFailure(notification) && !hasStableManagerEventKey(notification)) return null;
+    if (notification.kind === "email_failure" && notification.eventKey.startsWith("waitlist-send-review:")) {
+      try {
+        const payload = JSON.parse(notification.managerPayload ?? "");
+        if (payload.title !== currentNotification.title || payload.body !== currentNotification.body) return null;
+      } catch {
+        return null;
+      }
+    }
     if (notification.kind === "gaffer_resume_failure" && !await gafferHandledStillCurrent(ctx, notification)) return null;
     return { payload: notification.managerPayload };
   },
@@ -94,8 +132,19 @@ export const finish = internalMutation({
     const n = await ctx.db.get(a.notificationId);
     if (!n || n.managerStatus !== "sending" || n.managerGeneration !== a.generation) return false;
     const review = a.result === "review" || a.result === "uncertain" || a.result === "retry" && (n.managerAttempts ?? 0) >= MAX_ATTEMPTS;
+    const exhaustedAmbiguousRetry = a.result === "retry" && (n.managerAttempts ?? 0) >= MAX_ATTEMPTS;
     await ctx.db.patch(n._id, { managerStatus: review ? "review" : a.result === "sent" ? "sent" : a.result === "skipped" ? "skipped" : "queued",
-      managerOutcomeUncertain: a.result === "uncertain", managerDueAt: Date.now() + 30_000 * 2 ** (n.managerAttempts ?? 1), managerLastError: a.error });
+      managerOutcomeUncertain: a.result === "uncertain" || exhaustedAmbiguousRetry,
+      managerDueAt: Date.now() + 30_000 * 2 ** (n.managerAttempts ?? 1), managerLastError: exhaustedAmbiguousRetry
+        ? "No receipt arrived after 3 safe retries. Check Aria before retrying; no duplicate alert was sent to your device."
+        : a.error });
+    // A definite rejection (for example an explicit 401/403) means Aria did
+    // not accept the alert, so send one device fallback. A missing receipt or
+    // transport timeout is ambiguous and must not fan out a duplicate.
+    if (a.result === "review" && !a.error?.includes("may have reached") &&
+        managerPrimaryAlert(n.kind) && !n.read && await currentAdminNotification(ctx, n)) {
+      await queueOwnerDeviceDeliveries(ctx, n._id, n.kind, true);
+    }
     return true;
   },
 });

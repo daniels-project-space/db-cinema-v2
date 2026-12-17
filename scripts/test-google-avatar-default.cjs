@@ -1,9 +1,10 @@
 const assert = require("node:assert/strict");
 const { generateKeyPairSync, sign, webcrypto } = require("node:crypto");
-const { load, db, tables } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
 
 global.crypto ??= webcrypto;
 process.env.GOOGLE_CLIENT_ID = "dbc-google-avatar-fixture";
+put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
 
 const accounts = load("convex/accounts.ts");
 const googleAuth = load("convex/googleAuth.ts");

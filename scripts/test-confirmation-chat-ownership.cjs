@@ -21,7 +21,7 @@ const camera = put('listings', { title: 'FX3 camera', reviewedImageUrls: ['https
 const lens = put('listings', { title: '24–70 lens', reviewedImageUrls: ['https://example.invalid/lens.jpg'] });
 const firstStart = Date.now() + 86400000;
 const booking = put('bookings', {
-  accountId: owner._id, guestEmail: owner.email, status: 'confirmed', paidConfirmedAt: Date.now(),
+  accountId: owner._id, guestEmail: owner.email, status: 'confirmed', paidConfirmedAt: Date.now(), handoverEmailAllowed:true,
   verificationProvider: 'didit', idVerifyStatus: 'verified', idVerificationSource: 'didit',
   idVerifiedAt: Date.now(), verificationChecks: { identity: 'approved', selfie: 'approved', address: 'approved' },
   pickupTime: '10:00', returnTime: '17:00', lineItems: [
@@ -53,10 +53,28 @@ const other = put('bookings', { accountId: owner._id, guestEmail: owner.email, s
   await assert.rejects(chat.send.handler(ctx, { token: 'stranger', bookingId: booking._id, text: 'Can I see the kit?' }), /not found|unauthorized|rental/i, 'a foreign account cannot write into the linked conversation');
   const conversation = await rental.getConversation.handler(ctx, { token: 'owner', bookingId: booking._id });
   assert.deepEqual(conversation.items.map(item => item.title), [camera.title, lens.title]);
+  const { paymentLinkSafeMessage } = load("convex/lib/deliveryPaymentMessage.ts");
+  const confirmation = { sender:"system",bookingId:booking._id,meta:{kind:"booking_confirmation",bookingId:booking._id,invoiceAvailable:true} };
+  assert.equal((await paymentLinkSafeMessage(ctx,confirmation,booking)).meta.invoiceAvailable,true);
+  assert.equal((await paymentLinkSafeMessage(ctx,confirmation,{...booking,status:"pending_verification"})).meta.invoiceAvailable,undefined);
+  assert.equal((await paymentLinkSafeMessage(ctx,confirmation,{...booking,checkoutSubstitutionStockPending:true})).meta.invoiceAvailable,undefined);
+  assert.equal((await paymentLinkSafeMessage(ctx,confirmation,{...booking,priceAdjustmentCharges:[{}]})).meta.invoiceAvailable,undefined);
+  assert.equal((await paymentLinkSafeMessage(ctx,confirmation,other)).meta.invoiceAvailable,undefined);
+  assert.equal((await paymentLinkSafeMessage(ctx,{...confirmation,confirmationSuperseded:true},booking)).meta.invoiceAvailable,undefined);
+  for (const status of ["returned","cancelled"])
+    assert.equal((await paymentLinkSafeMessage(ctx,{...confirmation,confirmationSuperseded:true},{...booking,status})).meta.invoiceAvailable,true);
   const sent = await chat.send.handler(ctx, { token: 'owner', bookingId: booking._id, text: 'What is in my booking?', requestId: 'confirmation-test-message-0001' });
   assert.equal(sent.handledByHuman, false);
   assert(scheduled.some(job => job.args.bookingId === booking._id && job.args.messageId === sent.messageId), 'the first message schedules the exact rental for Gaffer');
   const facts = await chat._gafferContext.handler(ctx, { accountId: owner._id, focusBookingId: booking._id });
+  assert.equal(facts.booking.returnStatementIssued,false);
+  const issuedAt = Date.now() - 1000;
+  for (const [status, issued, expected] of [["returned",issuedAt,true],["returned",undefined,false],["returned",Date.now()+60_000,false],["active",issuedAt,false]]) {
+    await db.patch(booking._id,{status,returnStatement:{issuedAt:issued}});
+    const documentFacts = await chat._gafferContext.handler(ctx,{accountId:owner._id,focusBookingId:booking._id});
+    assert.equal(documentFacts.booking.returnStatementIssued,expected);
+  }
+  await db.patch(booking._id,{status:"confirmed",returnStatement:undefined});
   assert.deepEqual(facts.booking.items.map(item => [item.title, item.qty]), [[camera.title, 1], [lens.title, 2]], 'Gaffer sees all and only the linked rental items');
   assert.deepEqual(facts.booking.items.map(item => [item.pickupTime, item.returnTime]), [['10:00', '17:00'], ['12:00', '16:00']], 'per-item times override booking defaults');
   assert(facts.messages.some(message => message._id === sent.messageId && message.text === 'What is in my booking?'));
@@ -116,6 +134,40 @@ const other = put('bookings', { accountId: owner._id, guestEmail: owner.email, s
   const uncertainCancellation = await chat._gafferContext.handler(ctx, { accountId: owner._id, focusBookingId: booking._id });
   assert.equal(uncertainCancellation.booking.cancellation.policy, null, 'a nonexistent London pickup time cannot produce a guessed refund window');
   await db.patch(booking._id, { lineItems: originalLines, pickupTime: '10:00' });
+  await db.patch(booking._id,{status:"returned",returnStatement:{issuedAt}});
+  const documentRequest = await chat.send.handler(ctx, { token:"owner", bookingId:booking._id, text:"Can I download my return statement?", requestId:"return-document-test-0001" });
+  await gaffer.gafferReply.handler({
+    runQuery: async (_,args) => chat._gafferContext.handler(ctx,args),
+    runMutation: async (_,args) => chat._postBot.handler(ctx,args),
+  }, {accountId:owner._id,bookingId:booking._id,messageId:documentRequest.messageId});
+  const widgetHistory = () => chat.myThread.handler(ctx,{token:"owner",bookingId:booking._id});
+  const rentalHistory = async () => (await rental.messages.handler(ctx,{token:"owner",bookingId:booking._id,paginationOpts:{numItems:10,cursor:null}})).page;
+  for (const read of [widgetHistory,rentalHistory]) {
+    const reply = (await read()).find(row => row.meta?.kind === "gaffer_return_statement");
+    assert.equal(reply?.returnStatementReady,true);
+    assert.equal(reply?.meta.issuedAt,issuedAt);
+    assert.doesNotMatch(reply.text,/\/api\/invoice|token=/);
+  }
+  await db.patch(booking._id,{returnStatement:{issuedAt:issuedAt+1}});
+  for (const read of [widgetHistory,rentalHistory])
+    assert.equal((await read()).find(row => row.meta?.kind === "gaffer_return_statement")?.returnStatementReady,undefined);
+  const wrongRental = load("convex/lib/returnStatementDelivery.ts").isCurrentReturnStatementMessage;
+  assert.equal(wrongRental(booking,{bookingId:other._id,sender:"bot",meta:{kind:"gaffer_return_statement",issuedAt:issuedAt+1}},Date.now()),false);
+  const invoiceRequest = await chat.send.handler(ctx,{token:"owner",bookingId:booking._id,text:"Can I download my invoice?",requestId:"invoice-document-test-0001"});
+  await gaffer.gafferReply.handler({
+    runQuery: async (_,args) => chat._gafferContext.handler(ctx,args),
+    runMutation: async (_,args) => chat._postBot.handler(ctx,args),
+  },{accountId:owner._id,bookingId:booking._id,messageId:invoiceRequest.messageId});
+  for (const read of [widgetHistory,rentalHistory]) {
+    const reply = (await read()).find(row => row.meta?.kind === "gaffer_rental_invoice");
+    assert.equal(reply?.meta.bookingId,booking._id);
+    assert.equal(reply?.meta.invoiceAvailable,true);
+    assert.doesNotMatch(reply.text,/\/api\/invoice|token=/);
+  }
+  await db.patch(booking._id,{priceAdjustmentCharges:[{}]});
+  for (const read of [widgetHistory,rentalHistory])
+    assert.equal((await read()).find(row => row.meta?.kind === "gaffer_rental_invoice")?.meta.invoiceAvailable,undefined);
+  assert.equal((await paymentLinkSafeMessage(ctx,{sender:"bot",bookingId:other._id,meta:{kind:"gaffer_rental_invoice",bookingId:booking._id,invoiceAvailable:true}},booking)).meta.invoiceAvailable,undefined);
   assert.notEqual(other._id, booking._id);
   console.log('PASS confirmation email link, ownership and first-message Gaffer context for a multi-item rental; no messages sent externally.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

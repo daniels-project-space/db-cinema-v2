@@ -1,11 +1,19 @@
 "use client";
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 
 export function AttachmentAdminControls({token,id}:{token:string;id:string}) {
+  return <ScopedAttachmentAdminControls key={JSON.stringify([token, id])} token={token} id={id} />;
+}
+
+function ScopedAttachmentAdminControls({token,id}:{token:string;id:string}) {
   const [open,setOpen]=useState(false),[reason,setReason]=useState(""),[confirmedRevision,setConfirmedRevision]=useState<number|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
-  const retention=useQuery(api.chatAttachments.retention,open?{token,id:id as any}:"skip");
+  const [readAttempt, setReadAttempt] = useState(0);
+  const { data: retention, failed } = useOptionalConvexQuery(api.chatAttachments.retention, open ? { token, id: id as any, ...(readAttempt ? { readAttempt } : {}) } : "skip");
+  const timedOut = useChatReadTimeout(open && retention === undefined && !failed ? String(readAttempt) : null);
   const confirmed=retention!=null&&confirmedRevision!==null&&retention.holdRevision===confirmedRevision;
   const hold=useMutation(api.chatAttachments.setRetentionHold),remove=useMutation(api.chatAttachments.removePublished);
   async function run(action:"hold"|"release"|"remove") {
@@ -23,7 +31,10 @@ export function AttachmentAdminControls({token,id}:{token:string;id:string}) {
     <details className="mt-2 text-xs" onToggle={event => { const next = event.currentTarget.open; setOpen(next); if (!next) setConfirmedRevision(null); else setMessage(""); }}>
       <summary className="cursor-pointer underline underline-offset-4">Manage attachment</summary>
       {open && <div className="mt-2 space-y-2 rounded-2xl border border-white/[.09] bg-white/[.035] p-3 backdrop-blur-xl">
-        {retention === undefined ? <p className="text-white/60">Checking retention…</p> : retention === null ? <p className="text-white/60">Attachment unavailable.</p> : <>
+        {failed || timedOut ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p role="status" className="text-amber-100/85">Couldn’t check file retention.</p>
+          <button type="button" className="min-h-11 underline underline-offset-4" onClick={() => { setConfirmedRevision(null); setReadAttempt(attempt => attempt + 1); }}>Retry retention check</button>
+        </div> : retention === undefined ? <p role="status" className="text-white/60">Checking retention…</p> : retention === null ? <p className="text-white/60">Attachment unavailable.</p> : <>
           {retention.caseArchived ? <p className="text-white/70">Permanent case archive · file kept with the rental chat.</p> : <>
             <p className="text-white/70">{retention.needsReview ? "Retention review needed" : "No open cases"}</p>
             {retention.holdReason && <p className="text-amber-100/75">On hold · {retention.holdReason}</p>}

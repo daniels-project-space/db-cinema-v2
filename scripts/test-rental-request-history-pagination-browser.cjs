@@ -15,7 +15,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const bundle = await esbuild.build({ stdin: { contents: entry, resolveDir: root, loader: "tsx" }, bundle: true, write: false, outdir: path.join(root, ".tmp-request-pagination-test"), platform: "browser", format: "iife", jsx: "automatic", plugins: [{ name: "fixtures", setup(build) {
     build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|@\/lib\/cancellationPolicy|@\/lib\/renterFacingError|\.\/RentalRequestApply)$/ }, args => ({ path: args.path, namespace: "fixture" }));
     build.onLoad({ filter: /.*/, namespace: "fixture" }, args => {
-      if (args.path === "convex/react") return { loader: "jsx", resolveDir: root, contents: `import {useState} from 'react';export const useQuery=()=>({ready:true,any:false,dates:false,cancel:false,handover:false});export const useMutation=()=>async()=>{};export const useAction=()=>async()=>{};export function usePaginatedQuery(){const[more,setMore]=useState(false);return {results:more?[{_id:'extension',kind:'extension',status:'pending',detail:'Extension',createdAt:0},{_id:'older',kind:'refund',status:'pending',detail:'Please review my refund',createdAt:0},{_id:'legacy-cancel',kind:'cancel',status:'pending',detail:'Legacy cancellation',createdAt:0,cancellationKindAtRequest:'full_refund',cancellationTermsVersion:'legacy'},{_id:'current-cancel',kind:'cancel',status:'pending',detail:'Current cancellation',createdAt:0,cancellationKindAtRequest:'full_refund',cancellationTermsVersion:'current'},{_id:'invalid-dates',kind:'dates',status:'pending',detail:'Please change my dates',createdAt:0,requestedStart:9000000000000000,requestedEnd:9000000000000000,requestedSnapshot:'saved'},...['reschedule','handover','cancellation'].map((operation,index)=>({_id:operation,kind:['dates','handover','cancel'][index],status:'approved',detail:operation,createdAt:0,execution:{status:'processing',operation}}))]:[{_id:'extension',kind:'extension',status:'pending',detail:'Extension',createdAt:0}],status:more?'Exhausted':'CanLoadMore',loadMore:()=>{window.loads++;setMore(true)}}}` };
+      if (args.path === "convex/react") return { loader: "jsx", resolveDir: root, contents: `import {useState} from 'react';export const useQuery=()=>({ready:true,any:false,dates:false,cancel:false,handover:false});export const useMutation=()=>async args=>{window.decisionCalls.push(args);return await new Promise(resolve=>{window.finishDecision=resolve})};export const useAction=()=>async()=>{};export function usePaginatedQuery(ref,args){const[more,setMore]=useState(false);if(location.search.includes('stall')&&!args.readAttempt)return {results:[],status:'LoadingFirstPage',loadMore:()=>{}};return {results:more?[{_id:'extension',kind:'extension',status:'pending',detail:'Extension',createdAt:0},{_id:'older',kind:'refund',status:'pending',detail:'Please review my refund',createdAt:0},{_id:'legacy-cancel',kind:'cancel',status:'pending',detail:'Legacy cancellation',createdAt:0,cancellationKindAtRequest:'full_refund',cancellationTermsVersion:'legacy'},{_id:'current-cancel',kind:'cancel',status:'pending',detail:'Current cancellation',createdAt:0,cancellationKindAtRequest:'full_refund',cancellationTermsVersion:'current'},{_id:'invalid-dates',kind:'dates',status:'pending',detail:'Please change my dates',createdAt:0,requestedStart:9000000000000000,requestedEnd:9000000000000000,requestedSnapshot:'saved'},...['reschedule','handover','cancellation'].map((operation,index)=>({_id:operation,kind:['dates','handover','cancel'][index],status:'approved',detail:operation,createdAt:0,execution:{status:'processing',operation}}))]:[{_id:'extension',kind:'extension',status:'pending',detail:'Extension',createdAt:0}],status:more?'Exhausted':'CanLoadMore',loadMore:()=>{window.loads++;setMore(true)}}}` };
       if (args.path.endsWith("_generated/api")) return { loader: "js", contents: `export const api={rentalRequests:{list:'list',blockingActions:'blockers',review:'review',approveAndApply:'apply'}};` };
       if (args.path.endsWith("cancellationPolicy")) return { loader: "js", contents: `export const cancellationTimingBasis=()=>'';export const isNoRefundWithin48HoursCancellationVersion=version=>version==='current';` };
       if (args.path.endsWith("renterFacingError")) return { loader: "js", contents: `export const renterFacingError=(_,fallback)=>fallback;` };
@@ -26,7 +26,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const css = bundle.outputFiles.find(file => file.path.endsWith(".css"))?.text || "";
   const server = http.createServer((request, response) => {
     if (request.url === "/bundle.js") { response.setHeader("content-type", "text/javascript"); return response.end(javascript); }
-    response.setHeader("content-type", "text/html"); response.end(`<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#111;color:white;font:14px system-ui}${css}</style><div id="root"></div><script>window.loads=0</script><script src="/bundle.js"></script>`);
+    response.setHeader("content-type", "text/html"); response.end(`<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#111;color:white;font:14px system-ui}${css}</style><div id="root"></div><script>window.loads=0;window.decisionCalls=[]</script><script src="/bundle.js"></script>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-request-pagination-"));
@@ -82,6 +82,36 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.match(text, /The date change is processing/);
     assert.match(text, /The pickup or return time change is processing/);
     assert.equal((text.match(/Cancellation and settlement are processing/g) || []).length, 1, "only cancellation displays cancellation settlement");
+    const saveRefund = `document.querySelector('[data-testid="approve-request-submit-refund"]')`;
+    await client.evaluate(`(()=>{
+      document.querySelector('[data-testid="approve-request-refund-older"]').click();
+      const set=window.setTimeout;
+      window.setTimeout=(callback,delay,...args)=>set(callback,delay===45000&&window.decisionCalls.length===1?150:delay,...args);
+    })()`);
+    await client.evaluate(`(()=>{
+      const field=(${saveRefund}).closest('form').querySelector('textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Review the original item payment.');
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await client.evaluate(`(${saveRefund}).click()`);
+    for(let i=0;i<60&&!await client.evaluate(`(${saveRefund})?.disabled===false`);i++)await wait(30);
+    assert.match(await client.evaluate(`document.querySelector('section[aria-label="Review customer requests"]').textContent`),/couldn’t confirm the decision/i);
+    assert.equal(await client.evaluate(`(${saveRefund}).closest('form').querySelector('textarea').value`),'Review the original item payment.');
+    await client.evaluate(`window.finishDecision({ok:true,status:'approved',messageId:'old'});(${saveRefund}).click()`);
+    assert.equal(await client.evaluate(`window.decisionCalls.length`),2);
+    assert.deepEqual(...await client.evaluate('window.decisionCalls'));
+    await client.evaluate(`window.finishDecision({ok:true,status:'approved',messageId:'current'})`);
+    for(let i=0;i<60&&await client.evaluate(`!!(${saveRefund})`);i++)await wait(30);
+    assert.match(await client.evaluate(`document.querySelector('section[aria-label="Review customer requests"]').textContent`),/Decision saved and shared/);
+    const install=await client.cmd("Page.addScriptToEvaluateOnNewDocument",{source:`if(location.search.includes("stall")){const timer=window.setTimeout.bind(window);window.setTimeout=(fn,ms,...args)=>timer(fn,ms===15000?100:ms,...args)}`});
+    await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?stall`});
+    for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-testid="rental-request-history-read-error"] button')`);i++)await wait(30);
+    assert.match(await client.evaluate('document.body.innerText'),/request history took too long to load/i);
+    await client.evaluate(`{const button=document.querySelector('[data-testid="rental-request-history-read-error"] button');button.focus();button.click()}`);
+    for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-testid="rental-customer-requests"]')`);i++)await wait(30);
+    assert.equal(await client.evaluate(`document.activeElement?.textContent`),"Customer requests");
+    assert.equal(await client.evaluate('window.decisionCalls.length'),0);
+    await client.cmd("Page.removeScriptToEvaluateOnNewDocument",{identifier:install.identifier});
     console.log("PASS admin filtered request history keeps pagination reachable and older actions visible; synthetic browser fixture.");
   } finally {
     if (client) client.close();

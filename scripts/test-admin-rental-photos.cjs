@@ -4,6 +4,8 @@ const Module = require("node:module");
 const { buildSync } = require("esbuild");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
+const { load } = require("./lib/rentalTestHarness.cjs");
+const { summarizeRentalKitPhotos } = load("src/lib/rentalKit.ts");
 
 const bundled = buildSync({
   entryPoints: ["src/components/rentals/RentalKit.tsx"],
@@ -35,6 +37,22 @@ assert.equal((html.match(/<img /g) ?? []).length, 6, "All distinct listings rend
 assert.match(html, /×2/);
 assert.match(html, /overflow-x-auto/);
 assert.doesNotMatch(html, /\+2 more/);
+const duplicatePaidAdditionSummary = summarizeRentalKitPhotos([
+  { listingId: "sony-fx3", title: "Sony FX3", qty: 1, heroImage: "/fx3.jpg", start: 100, end: 200 },
+  { listingId: "sony-fx3", title: "Sony FX3", qty: 1, heroImage: "/fx3.jpg", start: 100, end: 200 },
+]);
+assert.equal(duplicatePaidAdditionSummary.photos.length, 1, "A paid addition to the same period adds quantity without creating a second listing image");
+assert.equal(duplicatePaidAdditionSummary.photos[0].qty, 2, "Same-period paid additions preserve the combined reserved quantity");
+assert.equal(duplicatePaidAdditionSummary.unitCount, 2, "The dashboard unit caption matches the visible ×2 badge");
+assert.equal(duplicatePaidAdditionSummary.listingCount, 1, "The dashboard listing caption matches the one visible image");
+const splitPeriodSummary = summarizeRentalKitPhotos([
+  { listingId: "sony-fx3", title: "Sony FX3", qty: 1, heroImage: "/fx3.jpg", start: 100, end: 200 },
+  { listingId: "sony-fx3", title: "Sony FX3", qty: 1, heroImage: "/fx3.jpg", start: 300, end: 400 },
+]);
+assert.equal(splitPeriodSummary.photos.length, 1, "Split periods keep one catalogue image per listing");
+assert.equal(splitPeriodSummary.photos[0].qty, 1, "Non-overlapping periods do not add their quantities together");
+assert.equal(splitPeriodSummary.unitCount, 1, "The split-period caption follows the visible maximum simultaneous quantity");
+assert.equal(splitPeriodSummary.listingCount, 1);
 const compactBundle = buildSync({ entryPoints: ["src/components/admin/CompactRentalImages.tsx"], bundle: true, platform: "node", format: "cjs", jsx: "automatic", packages: "external", write: false });
 const compactModule = new Module(`${process.cwd()}/compact-rental-images-test.cjs`, module);
 compactModule.filename = `${process.cwd()}/compact-rental-images-test.cjs`;
@@ -63,7 +81,15 @@ assert.match(adminRentalData, /imageSources = listingRentalImages\(/);
 const renterChatData = fs.readFileSync("convex/rentalChat.ts", "utf8");
 assert.match(renterChatData, /imageSources: listingRentalImages\(l\)/);
 const adminDashboard = fs.readFileSync("src/components/admin/AdminDashboard.tsx", "utf8");
-assert.match(adminDashboard, /groupRentalKitPhotos\(rental\.kit\)/, "Dashboard cards show one actual catalogue photo per listing across separate rental periods");
+assert.match(adminDashboard, /summarizeRentalKitPhotos\(rental\.kit\)/, "Dashboard cards derive their image strip and caption from the same deduped grouping");
+assert.match(adminDashboard, /kitSummary\.unitCount[^]*?kitSummary\.listingCount/, "Dashboard captions cannot count duplicate raw rental lines as separate listings");
+assert.match(adminDashboard, /combineOperationalCalendarRentals\(\s*summary\.ongoing,\s*summary\.awaitingCollection,\s*paidPendingVerification,?\s*\)/, "The operations calendar includes paid-pending stock reservations without mixing unpaid baskets");
 const operationsCalendar = fs.readFileSync("src/components/admin/OperationsCalendar.tsx", "utf8");
 assert.match(operationsCalendar, /groupCalendarLinesByPeriod\(rental\.calendarLines\)/, "The operations calendar renders one event per booking and shared rental period");
+assert.match(operationsCalendar, /data-rental-status=\{event\.rental\.status\}/, "Calendar events expose the authoritative booking status for distinct styling");
+assert.match(operationsCalendar, /Paid · waiting for verification/, "Paid pending rentals are not visually presented as confirmed");
+const operationsCalendarStyles = fs.readFileSync("src/components/admin/AdminDashboard.module.css", "utf8");
+assert.match(operationsCalendarStyles, /data-rental-status="pending_verification"/, "Pending stock reservations have their own calendar color");
+assert.match(operationsCalendarStyles, /data-rental-status="active"/, "Active rentals have a separate calendar color");
+assert.match(operationsCalendarStyles, /data-rental-status="confirmed"/, "Confirmed rentals have a separate calendar color");
 console.log("Rental photos use each listing's real catalogue images in the inbox, account workspace, and renter chat.");

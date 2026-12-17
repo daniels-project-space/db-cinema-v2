@@ -1,7 +1,9 @@
+const reachesRenter = String.raw`(?:(?:call|phone|ring|email|contact|help|assist|reply to|get back to)\s+(?:me|us)|give\s+(?:me|us)\s+a\s+(?:call|ring))\b`;
+
 export function requestsHumanIntroductionOrCallback(text: string): boolean {
-  const person = String.raw`(?:(?:a|an|the|real|actual)\s+)*(?:human|person|representative|agent|someone|somebody|team member|member of (?:the|your) team)`;
-  return new RegExp(String.raw`\b(?:please\s+|(?:can|could|would)\s+you\s+(?:please\s+)?)put\s+me\s+in\s+(?:touch|contact)\s+with\s+${person}\b`, "i").test(text)
-    || new RegExp(String.raw`\b(?:please\s+|(?:can|could|would)\s+you\s+(?:please\s+)?)get\s+${person}\s+to\s+(?:call|phone|ring|email|contact|help|assist|reply to)\s+me\b`, "i").test(text);
+  const person = String.raw`(?:(?:a|an|the|real|actual)\s+)*(?:(?:someone|somebody)(?:\s+from\s+(?:the|your)\s+team)?|human|person|representative|agent|team member|member of (?:the|your) team)`;
+  return new RegExp(String.raw`\b(?:please\s+|(?:can|could|would)\s+you\s+(?:please\s+)?)put\s+(?:me|us)\s+in\s+(?:touch|contact)\s+with\s+${person}\b`, "i").test(text)
+    || new RegExp(String.raw`\b(?:please\s+|(?:can|could|would)\s+you\s+(?:please\s+)?)get\s+${person}\s+to\s+${reachesRenter}`, "i").test(text);
 }
 
 export function explicitlyRequestsHuman(message: string): boolean {
@@ -10,13 +12,15 @@ export function explicitlyRequestsHuman(message: string): boolean {
 }
 
 function requestsHumanInClause(text: string): boolean {
+  if (/^\s*(?:what if\b|what (?:happens|would happen) if\b|suppose\b|imagine\b|if\s+(?:i|we)\s+(?:say|said|ask|asked|want|wanted|need|needed|were to)\b)/.test(text)) return false;
   const callbackDenied = /\b(?:do not|don't|dont|never|not|no need to|avoid)\b.{0,45}\b(?:call|phone|ring)\s+me\b/.test(text);
   const callbackHypothetical = /\b(?:what if|what happens if|suppose|imagine|if (?:i|we) (?:say|said|ask|asked))\b/.test(text);
   const namingRequest = /\bcall\s+me\s+(?:by\s+my\s+name|(?!(?:back|today|tomorrow|tonight|now|later|soon|again|please|asap|urgently|immediately|anytime|directly|quickly|shortly|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)[a-z]{2,30})(?:\s+please)?\s*$/.test(text)
     || /\bcall\s+me\s+(?!(?:back|today|tomorrow|tonight|now|later|soon|again|please|asap|urgently|immediately|anytime|directly|quickly|shortly|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)[a-z]{2,30}\s+when\s+(?:you\s+)?(?:reply|writ(?:e|ing)|respond)\b/.test(text);
   const callbackRequested = !callbackDenied && !callbackHypothetical && !namingRequest && /(?:\bplease\s+(?:call|phone|ring)\s+me\b|\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:call|phone|ring)\s+me\b|\b(?:i|we)\s+(?:want|need|would like)\s+you\s+to\s+(?:call|phone|ring)\s+me\b|^\s*(?:call|phone|ring)\s+me\s+back\b)(?!\s+(?:a|an|the)\s+(?:taxi|cab|car|ride|uber)\b)/.test(text);
-  const target = '(?:(?:someone|somebody) from (?:the|your) team|member of (?:the|your) team|human|person|representative|agent|staff|team|manager|operator|someone|somebody|customer service|customer support|support|daniel|dan)';
+  const target = '(?:(?:someone|somebody) from (?:the|your) team|member of (?:the|your) team|human|person|representative|agent|staff|team member|team|manager|operator|someone|somebody|customer service|customer support|support|daniel|dan)';
   const contactTarget = `(?:${target}|leo(?!\\s+(?:light|lights|lighting|camera|cameras|lens|lenses|kit|equipment|gear)\\b))`;
+  const preference = new RegExp(`^\\s*(?:i'd\\s+(?:rather|prefer\\s+to)|(?:i|we)\\s+would\\s+(?:rather|prefer\\s+to))\\s+(?:speak|talk|chat)\\s+(?:to|with)\\s+(?:(?:a|an|the|real|actual)\\s+)*${contactTarget}\\b(?!'s\\b)`);
   const negated = new RegExp(`\\b(?:(?:do not|don't|dont|no longer|not|never)\\s+(?:want|need|require|wish|ask for|speak to|talk to|have|ask)|(?:can|could|would)\\s+you\\s+not\\s+(?:have|ask))(?:(?:\\s+to\\s+(?:speak|talk|chat|connect)\\s+(?:to|with))|(?:\\s+(?:help|assistance|support)\\s+from))?\\s+(?:(?:a|the|any|an|real)\\s+)*${contactTarget}\\b`);
   const declinedHandoff = new RegExp(`\\b(?:(?:do not|don't|dont|never)|(?:can|could|would)\\s+you\\s+(?:please\\s+)?not)\\s+(?:connect|transfer|put|pass|hand|get|contact|reach|notify|alert)\\b.{0,55}\\b${contactTarget}\\b`);
   const declinedDelegation = new RegExp(`\\b(?:do not|don't|dont|never)\\s+(?:want|need|wish)\\s+(?:you|anyone)\\s+to\\s+(?:connect|transfer|put|pass|hand|get|contact|reach|notify|alert)\\b.{0,55}\\b${contactTarget}\\b`);
@@ -25,11 +29,11 @@ function requestsHumanInClause(text: string): boolean {
   const request = new RegExp(`\\b(?:please\\s+(?:connect|transfer|put|pass|hand|contact|reach)|(?:can|could|would|may)\\s+(?:i|you)\\s+(?:please\\s+)?(?:speak|talk|chat|connect|transfer|contact|reach|have|get\\s+me)|(?:connect|transfer|put|pass|hand)\\s+me)\\b.{0,55}\\b${contactTarget}\\b|^\\s*(?:please\\s+)?(?:speak|talk|chat)\\s+(?:to|with)\\b.{0,55}\\b${contactTarget}\\b`);
   const direct = new RegExp(`^\\s*(?:(?:a|an|the|real|actual)\\s+)*${contactTarget}\\s+(?:please|now)\\s*$`);
   const standalone = new RegExp(`^\\s*(?:a\\s+|real\\s+)?${contactTarget}\\s*[.!?]*\\s*$`);
-  const callback = new RegExp(`\\b(?:(?:can|could|would)\\s+(?:(?:a|an|the|real)\\s+)*${contactTarget}|please\\s+(?:have|ask)\\s+(?:(?:a|an|the|real)\\s+)*${contactTarget})\\s+(?:please\\s+|to\\s+)?(?:call|phone|ring|email|contact|reply to|help|assist)\\s+me\\b`);
+  const callback = new RegExp(`\\b(?:(?:can|could|would)\\s+(?:(?:a|an|the|real)\\s+)*${contactTarget}|please\\s+(?:have|ask)\\s+(?:(?:a|an|the|real)\\s+)*${contactTarget})\\s+(?:please\\s+|to\\s+)?${reachesRenter}`);
   const introduction = new RegExp(`\\b(?:can|could|would)\\s+you\\s+(?:please\\s+)?put\\s+me\\s+in\\s+(?:touch|contact)\\s+with\\s+(?:(?:a|an|the|real|actual)\\s+)*${contactTarget}\\b`);
   const continuedRequest = new RegExp(`\\band\\s+(?:want|need|would like)\\s+to\\s+(?:speak|talk|chat)\\s+(?:to|with)\\s+(?:(?:a|an|the|real|actual)\\s+)*${contactTarget}\\b`);
   const directTakeover = !callbackHypothetical && !/\b(?:automatically|automatic|automated|bot|ai)\b/i.test(text) && !/\b(?:my|our|his|her|their)\s+(?:friend|colleague|coworker|manager|partner|client|customer)(?:'s)?\b/i.test(text) && /\b(?:can|could|would|will)\s+(?:(?:a|an|the|real|actual)\s+)*(?:human|person|team\s+member|(?:someone|somebody)\s+from\s+(?:the|your)\s+team)\s+(?:please\s+)?(?:take\s+over|reply|respond|get\s+back\s+to\s+me)\b/i.test(text) && !/\b(?:not|never|don['’]?t|do\s+not)\b[^.!?]{0,45}\b(?:take\s+over|reply|respond|get\s+back)\b/i.test(text);
-  return callbackRequested || personalRequest.test(text) || request.test(text) || direct.test(text) || standalone.test(text) || callback.test(text) || introduction.test(text) || continuedRequest.test(text) || directTakeover || requestsHumanIntroductionOrCallback(text);
+  return callbackRequested || preference.test(text) || personalRequest.test(text) || request.test(text) || direct.test(text) || standalone.test(text) || callback.test(text) || introduction.test(text) || continuedRequest.test(text) || directTakeover || requestsHumanIntroductionOrCallback(text);
 }
 
 export function explicitlyRequestsRentalCancellation(message: string, selectedBooking = false): boolean {

@@ -79,7 +79,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       window.cart={
         items:shared?[item,{...item,key:'lens',listingId:'lens',end:mixed?item.start:item.end}]:hasAccessory?[item,accessory]:[item],
         membership:null,promo:null,checkoutScope:'guest',
-        async removeManyAsync(keys,expected){assertReplacementSnapshot(window.cart.items,expected.basket);if(expected.scope!=='guest'||keys.join(',')!=='cage')throw Error('wrong recovery basket');setHasAccessory(false)},
+        async removeManyAsync(keys,expected){assertReplacementSnapshot(window.cart.items,expected.basket);if(expected.scope!=='guest'||keys.join(',')!=='cage')throw Error('wrong recovery basket');window.removeCalls=(window.removeCalls??0)+1;if(window.delayRemove)await new Promise(resolve=>window.finishRemoval=resolve);setHasAccessory(false)},
         async updateDatesAsync(key,start,end,total,pickupTime,returnTime,notice){save(start,end,total,pickupTime,returnTime,notice)},
         async updateAllTimesAsync(pickupTime,returnTime,totals,notice){save(item.start,item.end,totals[0],pickupTime,returnTime,notice)},
       };
@@ -99,15 +99,16 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
         return {stockStatus:'fresh',available:1,pickupSlots:['09:00','10:00','11:00','12:00'],returnSlots:['10:00','11:00','12:00','13:00'],validPairs:[{pickupTime:'09:00',returnTime:'10:00'},{pickupTime:'10:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'13:00'},{pickupTime:'12:00',returnTime:'13:00'}]};
       };
       export const useConvex=()=>({query:async()=>null});
+      export const useQueries=requests=>Object.fromEntries(Object.entries(requests).map(([key,{query,args}])=>[key,useQuery(query,args)]));
       export const useAction=()=>async args=>{
         window.quotes=(window.quotes||0)+1;window.lastQuote=args;
         if(location.search.includes('elapsed-clocks'))assertNewRentalPickups(args.items, Date.parse('2030-11-06T10:15:00Z'));
         if(window.delayQuote)await new Promise(resolve=>window.resolveQuote=resolve);
         const accessory=args.items.findIndex(item=>item.offerType==='checkout-accessory-v1');
         if(accessory>=0&&args.items[0].returnTime!==args.items[accessory].returnTime)throw Object.assign(Error('Server Error'),{data:{code:'ACCESSORY_OFFER_CHANGED',message:'A selected accessory no longer matches the equipment or rental times.',lineIndices:[accessory]}});
-        return{items:args.items.map(item=>({...item,total:180}))};
+        return{items:args.items.map((item,index)=>({...item,listingId:window.wrongQuote&&index===0?'other-listing':item.listingId,total:180}))};
       }`,
-    '@cvx/_generated/api': `export const api={checkout:{priceQuote:'quote'},availability:{forTimeSlots:'slots'}}`,
+    '@cvx/_generated/api': `export const api={checkout:{priceQuote:'quote'},availability:{forTimeSlots:'slots'},sync:{refreshCartDurationStock:'refreshStock'}}`,
     './CartProvider': `export const useCart=()=>window.cart`,
     '@/components/account/AccountProvider': `export const useAccount=()=>({token:null,me:null})`,
     '@/components/SmartImage': `export function SmartImage(){return null}`,
@@ -128,7 +129,8 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     process.env.DBC_CDP_URL='http://127.0.0.1:'+fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];
     browser=await connect(); await browser.cmd('Page.enable'); await browser.cmd('Runtime.enable');
     async function until(expression){for(let attempt=0;attempt<100;attempt++){if(await browser.evaluate(expression))return;await wait(50)}throw Error('Timed out: '+expression+'; error: '+await browser.evaluate('window.fixtureError || document.body.innerText')+'; pickers: '+JSON.stringify(await browser.evaluate(`[...document.querySelectorAll('[role=combobox]')].map(button=>({id:button.id,disabled:button.disabled,expanded:button.getAttribute('aria-expanded')}))`)))}
-    async function select(index,time){await browser.evaluate(`document.querySelectorAll('[role=combobox]')[${index}].click()`);await until(`!!document.querySelector('[role=listbox]')`);await browser.evaluate(`[...document.querySelectorAll('[role=option]')].find(node=>node.textContent==='${time}').click()`)}
+    async function select(index,time){await browser.evaluate(`(()=>{const picker=document.querySelectorAll('[role=combobox]')[${index}];if(!picker)throw new Error('No time picker at index ${index}; visible pickers: '+document.querySelectorAll('[role=combobox]').length);picker.click()})()`);await until(`!!document.querySelector('[role=listbox]')`);await browser.evaluate(`(()=>{const option=[...document.querySelectorAll('[role=option]')].find(node=>node.textContent==='${time}');if(!option)throw new Error('No time option ${time}; available: '+[...document.querySelectorAll('[role=option]')].map(node=>node.textContent).join(','));option.click()})()`)}
+    async function selectItem(itemKey,labelPrefix,time){await browser.evaluate(`(()=>{const line=document.querySelector('[data-checkout-item-times="${itemKey}"]');if(!line)throw new Error('No checkout line ${itemKey}');const controls=[...line.querySelectorAll('[role=combobox]')];const labelOf=node=>(node.getAttribute('aria-labelledby')||'').split(' ').map(id=>document.getElementById(id)?.textContent.trim()||'').join(' ');const picker=controls.find(node=>labelOf(node).startsWith(${JSON.stringify(labelPrefix)}));if(!picker)throw new Error('No ${labelPrefix} time picker for ${itemKey}; found: '+controls.map(labelOf).join(' | '));picker.click()})()`);await until(`!!document.querySelector('[role=listbox]')`);await browser.evaluate(`(()=>{const option=[...document.querySelectorAll('[role=option]')].find(node=>node.textContent==='${time}');if(!option)throw new Error('No time option ${time}; available: '+[...document.querySelectorAll('[role=option]')].map(node=>node.textContent).join(','));option.click()})()`)}
     for (const [scenario, labels] of [
       ['pickup-labels', ['Pickup · 6 Nov', 'Return · 7 Nov']],
       ['delivery=one_way', ['Delivery · 6 Nov', 'Return · 7 Nov']],
@@ -138,6 +140,27 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       await until(`location.search===${JSON.stringify('?' + scenario)}&&document.querySelectorAll('[role=combobox]').length===2`);
       const actual = await browser.evaluate(`[...document.querySelectorAll('[role=combobox]')].map(button=>document.getElementById(button.getAttribute('aria-labelledby').split(' ')[0]).textContent)`);
       assert.deepEqual(actual, labels, `The ${scenario} time controls identify who handles each leg`);
+      if (scenario === 'pickup-labels') {
+        const picker = `document.querySelector('[role=combobox]')`;
+        await browser.evaluate(`${picker}.focus()`);
+        await browser.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'End',code:'End'});
+        await until(`${picker}.getAttribute('aria-expanded')==='true'`);
+        const active = await browser.evaluate(`(() => {
+          const button=${picker};
+          const options=[...document.querySelectorAll('[role="option"]:not([aria-disabled="true"])')];
+          return {id:button.getAttribute('aria-activedescendant'),last:options.at(-1)?.id,optionCount:options.length,focused:document.activeElement===button};
+        })()`);
+        assert(active.optionCount>1,'The keyboard fixture has multiple available hours');
+        assert.equal(active.id,active.last,'End from the closed combobox opens on the last available hour');
+        assert(active.focused,'The time trigger keeps keyboard focus');
+        await browser.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+        await until(`${picker}.getAttribute('aria-expanded')==='false'`);
+        await browser.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Home',code:'Home'});
+        await until(`${picker}.getAttribute('aria-expanded')==='true'`);
+        assert.equal(await browser.evaluate(`document.getElementById(${picker}.getAttribute('aria-activedescendant')).id`),
+          await browser.evaluate(`document.querySelector('[role="option"]:not([aria-disabled="true"])').id`),'Home from the closed combobox opens on the first available hour');
+        assert.equal(await browser.evaluate('window.quotes||0'),0,'Keyboard navigation alone does not submit a time or quote');
+      }
     }
     for(const first of ['pickup','return']){
       await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?${first}`});await until(`document.querySelectorAll('[role=combobox]').length===2`);
@@ -151,6 +174,31 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       assert.equal(await browser.evaluate('window.lastQuote.items[0].title'),'Camera | Search tags: FX 3, cinema','The original listing title remains unchanged in the pricing request');
       assert.equal(await browser.evaluate('window.lastQuote.customerEmail'),'guest@example.com','Time changes use the guest checkout email');
     }
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?keyboard-save`});
+    await until(`document.querySelectorAll('[role=combobox]').length===2`);
+    await select(0,'10:00');
+    await until(`window.saved?.pickupTime==='10:00'&&!document.querySelectorAll('[role=combobox]')[1]?.disabled`);
+    await browser.evaluate('window.wrongQuote=true');
+    await select(1,'12:00');
+    await until(`document.querySelector('[data-checkout-item-times] [role=alert]')?.textContent.includes('does not match the items in your kit')`);
+    assert.equal(await browser.evaluate('window.saved?.returnTime || null'),null,'A same-length quote for another listing cannot overwrite the saved selection');
+    await browser.evaluate('window.wrongQuote=false');
+    await browser.evaluate(`document.querySelectorAll('[role=combobox]')[1].focus()`);
+    for (const key of ['ArrowDown','End','Enter']) {
+      await browser.cmd('Input.dispatchKeyEvent',{type:'keyDown',key});
+      await browser.cmd('Input.dispatchKeyEvent',{type:'keyUp',key});
+      if(key==='ArrowDown')await until(`!!document.querySelector('[role=listbox]')`);
+    }
+    await until(`window.saved?.returnTime==='13:00'&&document.querySelector('[data-checkout-item-times] > button')?.getAttribute('aria-expanded')==='false'`);
+    assert.equal(await browser.evaluate(`document.activeElement===document.querySelector('[data-checkout-item-times] > button')`),true,'After saving and collapsing the time controls, keyboard focus returns to the rental row');
+    await browser.evaluate(`document.querySelector('[data-checkout-item-times] > button').click();window.delayQuote=true`);
+    await until(`document.querySelectorAll('[role=combobox]').length===2`);
+    await browser.evaluate(`document.querySelectorAll('[role=combobox]')[1].focus()`);
+    await select(1,'12:00');
+    await until('!!window.resolveQuote');
+    await browser.evaluate(`(()=>{const later=document.createElement('button');later.id='later-control';document.body.append(later);later.focus();window.resolveQuote()})()`);
+    await until(`window.saved?.returnTime==='12:00'&&document.querySelector('[data-checkout-item-times] > button')?.getAttribute('aria-expanded')==='false'`);
+    assert.equal(await browser.evaluate(`document.activeElement.id`),'later-control','A delayed schedule save does not steal focus from the renter’s new control');
     for (const scenario of ['same-day', 'shared-mixed']) {
       await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?${scenario}`});
       await until(`document.querySelectorAll('[role=combobox]').length===2`);
@@ -183,7 +231,19 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await until(`document.querySelector('[data-testid="checkout-accessory-recovery"]')?.innerText.includes('Discounted cage')`);
     assert.equal(await browser.evaluate(`window.cart.items[0].returnTime`),'13:00','A rejected proposed time keeps the current valid basket');
     assert.equal(await browser.evaluate(`window.cart.items.length`),2,'The incompatible edit cannot remove an accessory');
-    await browser.evaluate(`document.querySelector('[data-testid="checkout-accessory-recovery"] button').click()`);
+    await browser.evaluate(`window.delayRemove=true;const schedule=window.setTimeout;window.setTimeout=(fn,ms,...args)=>schedule(fn,ms===45000?90:ms,...args);document.querySelector('[data-testid="checkout-accessory-recovery"] button').click()`);
+    await until(`document.querySelector('[data-testid="checkout-accessory-recovery"] button')?.textContent.includes('Checking basket')`);
+    assert(await browser.evaluate(`document.querySelector('[data-testid="checkout-accessory-recovery"] button').disabled&&window.removeCalls===1&&window.cart.items.length===2`),'A slow accessory removal is shown once while its original result is pending');
+    for (const width of [320,1280]) {
+      await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:820,deviceScaleFactor:1,mobile:width<600});
+      const card=await browser.evaluate(`(()=>{
+        const element=document.querySelector('[data-testid="checkout-accessory-recovery"]');
+        const bounds=element.getBoundingClientRect();
+        return {fits:bounds.left>=0&&bounds.right<=innerWidth&&element.scrollWidth<=element.clientWidth+1,label:document.getElementById(element.getAttribute('aria-labelledby'))?.textContent};
+      })()`);
+      assert.deepEqual(card,{fits:true,label:'Accessory offer changed'});
+    }
+    await browser.evaluate('window.finishRemoval()');
     await until(`window.cart.items.length===1&&window.cart.items[0].key==='camera'`);
     await select(1,'12:00');
     await until(`window.saved?.returnTime==='12:00'&&window.saved.total===180`);
@@ -193,13 +253,25 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await browser.evaluate(`window.changeEmail('other@example.com')`);await wait(100);await browser.evaluate('window.resolveQuote()');
     await until(`document.body.innerText.includes('Your checkout details changed')`);
     assert.notEqual(await browser.evaluate('window.saved?.total'),180,'An old email quote cannot overwrite the basket');
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?race`});
+    await until(`document.querySelectorAll('[role=combobox]').length===2`);
+    await select(0,'10:00');await until(`window.saved?.pickupTime==='10:00'`);
+    await browser.evaluate(`window.delayQuote=true;window.originalQuoteTimeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>window.originalQuoteTimeout(fn,ms===20000?140:ms,...args)`);
+    await select(1,'12:00');
+    await until(`document.body.innerText.includes('Checking the price took too long')`);
+    assert.notEqual(await browser.evaluate('window.saved?.returnTime'),'12:00','A stalled quote preserves the last saved times');
+    await browser.evaluate(`window.setTimeout=window.originalQuoteTimeout;window.delayQuote=false`);
+    await select(1,'13:00');
+    await until(`window.saved?.returnTime==='13:00'`);
+    await browser.evaluate('window.resolveQuote()');
+    assert.equal(await browser.evaluate('window.saved?.returnTime'),'13:00','The late quote cannot replace the saved retry');
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?old-clocks`});
     await until(`window.cart?.items[0]?.pickupTime===undefined&&window.cart?.items[0]?.returnTime==='12:00'&&window.cart?.items[1]?.pickupTime==='11:00'&&window.cart?.items[1]?.returnTime===undefined`);
     assert.deepEqual(await browser.evaluate('window.clockRepairs'),['camera','lens'],'Old clocks are cleared sequentially using a fresh basket snapshot');
     assert.equal(await browser.evaluate('window.quotes||0'),0,'Clearing old times does not claim an updated price');
     await select(0,'10:00');
     await until(`window.cart.items[0].pickupTime==='10:00'`);
-    await select(3,'13:00');
+    await selectItem('lens','Return','13:00');
     await until(`window.cart.items[1].returnTime==='13:00'`);
     assert.deepEqual(await browser.evaluate(`window.lastQuote.items.map(({pickupTime,returnTime})=>({pickupTime,returnTime}))`),[{pickupTime:'10:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'13:00'}],'Both lines can be repriced once one valid clock replaces each old time');
     for (const scenario of ['elapsed-clocks','elapsed-clocks-open-tab']) {
@@ -215,15 +287,15 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       assert.equal(await browser.evaluate('window.quotes||0'),0,'Automatic repair never quotes the elapsed schedule');
       await select(0,'12:00');
       await until(`window.cart.items[0].pickupTime==='12:00'`);
-      await select(2,'11:00');
+      await selectItem('lens','Pickup','11:00');
       await until(`window.cart.items[1].pickupTime==='11:00'`);
       assert.equal(await browser.evaluate('window.quotes'),2,'Individual quotes now succeed without any shared pair');
     }
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?elapsed-clocks-no-more-slots`});
-    await until(`window.cart?.items.every(line=>line.pickupTime===undefined)&&document.body.innerText.includes('No pickup time is available on these dates')`);
+    await until(`window.cart?.items.every(line=>line.pickupTime===undefined)&&document.body?.innerText.includes('No pickup time is available on these dates')`);
     assert.equal(await browser.evaluate(`[...document.querySelectorAll('a[href="/cart"]')].some(link=>link.textContent==='Change dates in your basket')`),true);
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?past-dates`});
-    await until(`document.body.innerText.includes('This pickup date has passed')`);
+    await until(`document.body?.innerText.includes('This pickup date has passed')`);
     assert.equal(await browser.evaluate('window.cart.items[0].pickupTime'),'09:00','The elapsed date remains explicit for manual rescheduling');
     assert.equal(await browser.evaluate('window.clockRepairs'),undefined,'An elapsed date does not get rewritten automatically');
     console.log('PASS individual checkout times: fulfilment labels, same-day return guards, overnight returns, stale quotes, old-clock repair, and recovery from elapsed pickups with disjoint times.');

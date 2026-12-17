@@ -5,22 +5,49 @@ harness.setMock('convex/server',{...require('convex/server'),httpRouter:()=>({ro
 harness.load('convex/http.ts');
 const webhook=routes.find(route=>route.path==='/telegram'&&route.method==='POST').handler;
 const changes = harness.load('convex/changes.ts');
+const notifications = harness.load('convex/adminNotifications.ts');
 const extensions = harness.load('convex/rentalExtensions.ts');
 const snapshot = harness.load('shared/extensionDecisionSnapshot.ts').extensionDecisionSnapshot;
 const previous = Object.fromEntries(['TELEGRAM_BOT_TOKEN','TELEGRAM_ADMIN_CHAT_ID','TELEGRAM_WEBHOOK_SECRET'].map(key => [key,process.env[key]]));
 const oldFetch = global.fetch;
-let serial = Promise.resolve(), sent, decisions = 0;
-const ctx = { db:harness.db, scheduler:{runAfter:async()=>{}},
+let serial = Promise.resolve(), sent, decisions = 0, scheduled = [], callbackReply;
+const ctx = { db:harness.db, scheduler:{runAfter:async(...job)=>scheduled.push(job)},
   runQuery:async(ref,args)=>changes[ref.split('.')[1]].handler(ctx,args),
   runMutation:(ref,args)=>{const task=serial.then(()=>ref.startsWith('changes.') ? changes[ref.split('.')[1]].handler(ctx,args) : extensions[ref.split('.')[1]].handler(ctx,args));serial=task.catch(()=>{});return task},
   runAction:async(ref,args)=>{assert.equal(ref,'rentalExtensionPayments.approveFromOwnerWebhook');decisions++;assert.equal(args.expectedDecisionSnapshot,snapshot(await harness.db.get(args.requestId)))} };
 async function main(){
   process.env.TELEGRAM_BOT_TOKEN='123456:fixture';process.env.TELEGRAM_ADMIN_CHAT_ID='-100123';process.env.TELEGRAM_WEBHOOK_SECRET='fixture-secret';
-  global.fetch=async(url,options)=>{const body=JSON.parse(options.body);if(url.endsWith('/sendMessage')){sent=body;return {ok:true,json:async()=>({ok:true,result:{message_id:77,chat:{id:-100123},text:body.text}})}}return {ok:true,json:async()=>({ok:true})}};
-  const account=harness.put('accounts',{email:'review@example.invalid'}), booking=harness.put('bookings',{accountId:account._id,guestEmail:account.email,lineItems:[{title:'Camera'}]});
-  const request=harness.put('booking_change_requests',{bookingId:booking._id,accountId:account._id,type:'extend',status:'pending',createdAt:Date.now(),extraDays:1,lineItemIndexes:[0],requestedReturnTime:'18:00',priceDelta:20,cardDuePence:2000,quoteItems:[{lineIndex:0,title:'Camera',qty:1,end:Date.UTC(2035,0,1),lineTotal:20}]});
-  await changes._changeAlert.handler(ctx,{requestId:request._id});
-  assert.match(sent.text,/Camera.*2035-01-01.*18:00.*£20.00/);assert.match(sent.text,/Card due: £20.00/);
+  global.fetch=async(url,options)=>{const body=JSON.parse(options.body);if(url.endsWith('/sendMessage')){sent=body;return {ok:true,json:async()=>({ok:true,result:{message_id:77,chat:{id:-100123},text:body.text}})}}callbackReply=body;return {ok:true,json:async()=>({ok:true})}};
+  harness.putFreshSharedStock();
+  const day=86400000,start=Math.floor(Date.now()/day)*day+10*day;
+  const unit=harness.put('inventory_units',{name:'Camera',quantityOwned:1});
+  const listing=harness.put('listings',{title:'Camera',active:true,depositAmount:100,pricing:{daily:20},components:[{inventoryUnitId:unit._id,qty:1}]});
+  async function requestedRental(key,rentalStart){
+    const account=harness.put('accounts',{email:`${key}@fixture.invalid`}), renterToken=`renter-${key}`;
+    harness.put('sessions',{accountId:account._id,token:renterToken,expiresAt:Date.now()+3600000});
+    const line={listingId:listing._id,title:'Camera',qty:1,start:rentalStart,end:rentalStart+day,pickupTime:'10:00',returnTime:'18:00',lineTotal:40};
+    const booking=harness.put('bookings',{accountId:account._id,guestEmail:account.email,status:'confirmed',lineItems:[line],paidConfirmedAt:Date.now()-1000,
+      verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:Date.now()-1000,
+      verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
+    harness.put('reservations',{bookingId:booking._id,listingId:listing._id,inventoryUnitId:unit._id,start:line.start,end:line.end,qty:1,status:'confirmed',source:'site'});
+    const baseArgs={token:renterToken,bookingId:booking._id,extraDays:1,lineItemIndexes:[0],requestedReturnTime:'18:00'};
+    const quote=await extensions.quote.handler(ctx,baseArgs);
+    assert.equal(quote.available,true,quote.reason);
+    const submitted=await extensions.request.handler(ctx,{...baseArgs,requestKey:`extension-review-${key}`,expectedAmount:quote.priceDelta,expectedBase:quote.baseLines});
+    return {booking,baseArgs,request:await harness.db.get(submitted.requestId)};
+  }
+  const {request,booking,baseArgs}=await requestedRental('review-original',start);
+  const originalRequest={...request};
+  async function changeValidQuote(extraDays){
+    await harness.db.patch(request._id,{status:'declined'});
+    const quote=await extensions.quote.handler(ctx,{...baseArgs,extraDays});
+    assert.equal(quote.available,true,quote.reason);
+    await harness.db.patch(request._id,{status:'pending',extraDays,quoteItems:quote.items,priceDelta:quote.priceDelta,cardDuePence:Math.round(quote.priceDelta*100),benefitKind:quote.benefitKind,benefitSaving:quote.benefitSaving});
+  }
+  const job=scheduled.find(([,ref,args])=>ref==='changes._changeAlert'&&args.requestId===request._id);
+  assert.ok(job,'The actual renter submission queues the Telegram send action');
+  await changes._changeAlert.handler(ctx,job[2]);
+  assert.match(sent.text,/Camera.*\d{4}-\d{2}-\d{2}.*18:00.*£20.00/);assert.match(sent.text,/Card due: £20.00/);
   const token=sent.reply_markup.inline_keyboard[0][0].callback_data.split(':')[2];
   const args={token,action:'approve',botId:'123456',chatId:'-100123',messageId:77,text:sent.text,callbackQueryId:'fixture'};
   let duplicateSends=0;
@@ -28,7 +55,37 @@ async function main(){
   global.fetch=async(url,options)=>{if(url.endsWith('/sendMessage'))duplicateSends++;return originalFetch(url,options)};
   await Promise.all([changes._changeAlert.handler(ctx,{requestId:request._id}),changes._changeAlert.handler(ctx,{requestId:request._id})]);
   assert.equal(duplicateSends,0,'A replay of the same request never sends another alert');
-  await harness.db.patch(request._id,{extraDays:2});
+  await harness.db.patch(listing._id,{pricing:{daily:25}});
+  await changes._changeAlert.handler(ctx,job[2]);
+  assert.equal(duplicateSends,0,'A changed quote cannot send an inline extension card');
+  await changes.resolveExtensionReview.handler(ctx,args);
+  assert.equal(decisions,0,'An already delivered Approve button cannot authorize an obsolete price');
+  assert.match(callbackReply.text,/admin panel/i);
+  await changes.resolveExtensionReview.handler(ctx,{...args,action:'decline'});
+  assert.equal(request.status,'pending','An already delivered Decline button also fails closed when the quote changed');
+  await harness.db.patch(listing._id,{pricing:{daily:20}});
+  const {request:lateStockRequest,booking:lateStockBooking}=await requestedRental('review-stock-race',start+40*day);
+  const normalQuery=ctx.runQuery;
+  ctx.runQuery=async(ref,input)=>{
+    if(ref==='changes.extensionReviewBeforeSend')await harness.db.patch(unit._id,{quantityOwned:0});
+    return normalQuery(ref,input);
+  };
+  await changes._changeAlert.handler(ctx,{requestId:lateStockRequest._id});
+  ctx.runQuery=normalQuery;
+  assert.equal(duplicateSends,0,'Stock lost after creating the review token blocks Telegram transport');
+  await changes.checkExtensionRequestAlert.handler(ctx,{requestId:lateStockRequest._id});
+  assert(!(harness.tables.get('admin_notifications')??[]).some(row=>row.eventKey===`extension-telegram-unconfirmed:${lateStockRequest._id}`),'A stale extension does not generate a missing-delivery alert');
+  await harness.db.patch(unit._id,{quantityOwned:1});
+  await changes._changeAlert.handler(ctx,{requestId:lateStockRequest._id});
+  assert.equal(duplicateSends,1,'A proven pre-send skip does not consume the request’s only send attempt');
+  await harness.db.patch(lateStockBooking._id,{status:'returned'});
+  const rejectingFixture=await requestedRental('review-decline',start+60*day);
+  await changes._changeAlert.handler(ctx,{requestId:rejectingFixture.request._id});
+  const declineToken=sent.reply_markup.inline_keyboard[0][1].callback_data.split(':')[2];
+  await changes.resolveExtensionReview.handler(ctx,{...args,token:declineToken,action:'decline',text:sent.text});
+  assert.equal(rejectingFixture.request.status,'declined','A current, bound Decline button reaches the real request mutation');
+  assert.equal(callbackReply.text,'Declined');
+  await changeValidQuote(2);
   const normalMutation=ctx.runMutation;
   let bindingAttempts=0, sendAttempts=0;
   const normalFetch=global.fetch;
@@ -46,7 +103,7 @@ async function main(){
   const recoveredToken=sent.reply_markup.inline_keyboard[0][0].callback_data.split(':')[2];
   assert.ok(await changes.extensionReview.handler(ctx,{token:recoveredToken,botId:'123456',chatId:'-100123',messageId:77,text:sent.text}),'Retry recovers an already committed binding');
   await assert.rejects(normalMutation('changes.bindExtensionReview',{token:recoveredToken,messageId:78}),/Invalid extension alert binding/,'An existing binding cannot be moved to another message');
-  await harness.db.patch(request._id,{extraDays:3});
+  await changeValidQuote(3);
   ctx.runMutation=(ref,input)=>ref==='changes.bindExtensionReview' ? Promise.reject(Error('write lost')) : normalMutation(ref,input);
   await assert.rejects(changes._changeAlert.handler(ctx,{requestId:request._id}),/write lost/);
   const unboundToken=sent.reply_markup.inline_keyboard[0][0].callback_data.split(':')[2];
@@ -58,16 +115,42 @@ async function main(){
   const alerts=(harness.tables.get('admin_notifications')??[]).filter(row=>row.eventKey===`extension-telegram-unconfirmed:${request._id}`);
   assert.equal(alerts.length,1,'An unbound alert creates one actionable admin notification');
   assert.match(alerts[0].body,/Review the request in the rental conversation/);
-  const unsent=harness.put('booking_change_requests',{bookingId:booking._id,accountId:account._id,type:'extend',status:'pending',createdAt:Date.now()});
+  assert(await notifications.currentAdminNotification(ctx, alerts[0]), 'A pending extension with a missing exact receipt still needs attention');
+  await changes.bindExtensionReview.handler(ctx,{token:unboundToken,messageId:77});
+  assert.equal(await notifications.currentAdminNotification(ctx, alerts[0]),null,'A delayed receipt for the exact snapshot retires the alert');
+  assert(await harness.db.get(alerts[0]._id),'The late binding leaves alert history intact');
+  const {request:unsent,booking:unsentBooking}=await requestedRental('review-unsent',start+20*day);
   await changes.checkExtensionRequestAlert.handler(ctx,{requestId:unsent._id});
-  assert.ok((harness.tables.get('admin_notifications')??[]).some(row=>row.eventKey===`extension-telegram-unconfirmed:${unsent._id}`),'Missing configuration or an action crash before sending still raises an admin notification');
-  await harness.db.patch(request._id,{extraDays:1});
+  const unsentAlert=(harness.tables.get('admin_notifications')??[]).find(row=>row.eventKey===`extension-telegram-unconfirmed:${unsent._id}`);
+  assert(unsentAlert && await notifications.currentAdminNotification(ctx, unsentAlert),'Missing configuration or an action crash before sending still raises an admin notification');
+  await harness.db.patch(unsentBooking._id,{status:'returned'});
+  await harness.db.patch(booking._id,{status:'returned'});
+  assert.equal(await notifications.currentAdminNotification(ctx, unsentAlert),null,'Returned rentals cannot keep asking staff to review an extension');
+  const {_id: priorRequestId, ...requestFields}=request;
+  const obsolete=harness.put('booking_change_requests',requestFields);
+  assert.notEqual(obsolete._id,priorRequestId);
+  await changes.checkExtensionRequestAlert.handler(ctx,{requestId:obsolete._id});
+  assert.equal((harness.tables.get('admin_notifications')??[]).filter(row=>row.eventKey===`extension-telegram-unconfirmed:${obsolete._id}`).length,0);
+  const beforeObsoleteSend=sendAttempts;
+  await changes._changeAlert.handler(ctx,{requestId:obsolete._id});
+  assert.equal(sendAttempts,beforeObsoleteSend,'An extension cannot send a Telegram review after return');
+  await harness.db.patch(booking._id,{status:'confirmed'});
+  await harness.db.patch(unsent._id,{expiresAt:Date.now()-1});
+  assert.equal(await notifications.currentAdminNotification(ctx,unsentAlert),null,'An expired pending quote cannot keep asking for review');
+  await harness.db.patch(unsent._id,{status:'declined'});
+  assert.equal(await notifications.currentAdminNotification(ctx, unsentAlert),null,'Declining the request makes its unsent Telegram alert obsolete');
+  const {_id: originalId,_creationTime: originalCreatedAt,...originalFields}=originalRequest;
+  await harness.db.patch(request._id,originalFields);
   await changes.resolveExtensionReview.handler(ctx,{...args,messageId:78});assert.equal(decisions,0,'Another message cannot reuse the button');
   await changes.resolveExtensionReview.handler(ctx,{...args,botId:'654321'});assert.equal(decisions,0,'Another bot cannot reuse the button');
   await changes.resolveExtensionReview.handler(ctx,{...args,text:sent.text+' changed'});assert.equal(decisions,0,'An edited message cannot reuse its original buttons');
   const update={update_id:777,callback_query:{id:'fixture',data:`ext:a:${token}`,message:{message_id:77,text:args.text,chat:{id:-100123}}}};
   const sendWebhook=(body,secret)=>webhook({...ctx,runAction:async(ref,input)=>{assert.equal(ref,'changes.resolveExtensionReview');return changes.resolveExtensionReview.handler(ctx,input)}},new Request('https://fixture.invalid/telegram',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret},body:JSON.stringify(body)}));
   assert.equal((await sendWebhook(update,'wrong')).status,403);assert.equal((await sendWebhook({...update,callback_query:{...update.callback_query,message:{...update.callback_query.message,chat:{id:999}}}},'fixture-secret')).status,403);assert.equal(decisions,0,'Webhook rejects wrong secret and foreign chat');
+  await harness.db.patch(unit._id,{quantityOwned:0});
+  assert.equal((await sendWebhook(update,'fixture-secret')).status,200);
+  assert.equal(decisions,0,'The authenticated Telegram callback cannot approve a quote that lost stock');
+  await harness.db.patch(unit._id,{quantityOwned:1});
   assert.equal((await sendWebhook(update,'fixture-secret')).status,200);assert.equal(decisions,1,'The authenticated delivered message can approve its reviewed snapshot');
   const original=snapshot(request);await harness.db.patch(request._id,{priceDelta:25});
   assert.notEqual(snapshot(request),original);
@@ -79,7 +162,7 @@ async function main(){
   const current=snapshot(request);const results=await Promise.allSettled([ctx.runMutation('rentalExtensions.declineFromOwnerWebhook',{requestId:request._id,expectedDecisionSnapshot:current}),ctx.runMutation('rentalExtensions.declineFromOwnerWebhook',{requestId:request._id,expectedDecisionSnapshot:current})]);
   assert.equal(request.status,'declined');
   assert.equal(results.filter(result=>result.status==='fulfilled').length,1,`A replay can resolve the request only once: ${results.map(result=>result.reason?.message).join('; ')}`);
-  assert.equal((harness.tables.get('messages')??[]).filter(message=>message.text?.includes("couldn't approve your extension")).length,1);
+  assert.equal((harness.tables.get('messages')??[]).filter(message=>message.bookingId===booking._id&&message.text?.includes("couldn't approve your extension")).length,1);
   console.log('PASS Telegram extension message binding, reviewed fields and stale decision fences');
 }
 main().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>{global.fetch=oldFetch;for(const [key,value] of Object.entries(previous))value===undefined?delete process.env[key]:process.env[key]=value});

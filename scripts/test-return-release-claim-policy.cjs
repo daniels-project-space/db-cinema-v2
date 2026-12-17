@@ -1,4 +1,10 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { mkdtemp, rm, symlink, writeFile } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { build } = require("esbuild");
 const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
 const policy = load("shared/rentalSecurity.ts");
 const refunds = new Map();
@@ -7,14 +13,29 @@ const refundCalls = [];
 const securityClaimCalls = [];
 const cancelCalls = [];
 const captureCalls = [];
+const issuedReturnMail = [];
 let cancelFailures = 0;
 let loseRefundResponse = false;
+let requireRefundApproval = false;
+let failRefundCreation = false;
 class StripeFixture {
+  rawRequest = async (_method, path) => {
+    assert.match(path, /^\/v2\/core\/approval_requests\/apreq_fixtureReturn$/);
+    return { id: "apreq_fixtureReturn", object: "v2.core.approval_request", action: "refund.create", status: "pending" };
+  };
   refunds = {
     retrieve: async (id) => [...refunds.values()].find((row) => row.id === id),
     list: (args) => ({ [Symbol.asyncIterator]: async function* () { for (const row of refunds.values()) if (row.payment_intent === args.payment_intent) yield row; } }),
     create: async (args, options) => {
       refundCalls.push({ args, options });
+      if (requireRefundApproval) {
+        requireRefundApproval = false;
+        throw { raw: { message: "Approval required: apreq_fixtureReturn" } };
+      }
+      if (failRefundCreation) {
+        failRefundCreation = false;
+        throw new Error("Stripe fixture refund unavailable");
+      }
       let row = refunds.get(options.idempotencyKey);
       if (!row) {
         row = { ...args, id: `re_fixture_${refunds.size}`, status: "succeeded", currency: "gbp" };
@@ -46,22 +67,34 @@ class StripeFixture {
 }
 setMock("stripe", { default: StripeFixture });
 setMock("./mailer", { sendBusinessMailTracked: async mail => ({ sent: true, ambiguous: false, resendEmailId: `resend-${mail.deliveryKey}` }) });
-setMock("./lib/mailer", { sendMail: async () => true });
+setMock("./lib/mailer", {
+  sendMail: async () => true,
+  sendBusinessMailTracked: async mail => {
+    issuedReturnMail.push(mail);
+    return { sent: true, ambiguous: false, resendEmailId: "resend-fixture-return" };
+  },
+});
 process.env.STRIPE_SECRET_KEY = "sk_test_fixture";
 process.env.ADMIN_TOKEN = "return-release-fixture";
+process.env.INVOICE_SECRET = "return-release-preview-fixture";
+process.env.APP_URL = "https://fixture.invalid";
+process.env.CONVEX_SITE_URL = "https://fixture-deployment.convex.site";
 process.env.INBOUND_REPLY_ADDRESS = "support@resend-inbox.example.invalid";
 const ownerClaimFixture = "a".repeat(64);
 process.env.OWNER_RETURN_CLAIM_TOKEN = ownerClaimFixture;
 const checkout = load("convex/checkout.ts");
 const bookings = load("convex/bookings.ts");
+const notifications = load("convex/adminNotifications.ts");
 const admin = load("convex/adminAuth.ts");
 const inspections = load("convex/returnInspections.ts");
 const securityState = load("convex/securityChargeState.ts");
 const emailInbox = load("convex/emailInbox.ts");
 const attachments = load("convex/chatAttachments.ts");
 const cards = load("convex/savedCardState.ts");
-const { hasAmbiguousLateRate, lateFeeQuote } = load("convex/lib/lateFee.ts");
-const { returnStatementEmail } = load("shared/returnStatement.ts");
+const invoice = load("convex/invoice.ts");
+const { hasAmbiguousBookingLateRate, hasAmbiguousLateRate, lateFeeQuote } = load("convex/lib/lateFee.ts");
+const { rentalControlsSnapshot } = load("convex/lib/rentalControlsSnapshot.ts");
+const { returnCashRetained, returnStatementEmail } = load("shared/returnStatement.ts");
 const scheduled = [];
 const now = Date.UTC(2026, 10, 4, 10, 0);
 Date.now = () => now;
@@ -72,14 +105,21 @@ const ctx = {
   scheduler: { runAfter: async (...args) => scheduled.push(args) },
   runQuery: async (ref, args) => {
     if (ref === "bookings.getForRefund") return bookings.getForRefund.handler(ctx, args);
+    if (ref === "bookings.invoiceData") return bookings.invoiceData.handler(ctx, args);
+    if (ref === "bookings.returnStatementContext") return bookings.returnStatementContext.handler(ctx, args);
+    if (ref === "emailInbox.returnStatementDispatchCurrent") return emailInbox.returnStatementDispatchCurrent.handler(ctx, args);
+    if (ref === "bookings.returnStatementEvidenceContext") return bookings.returnStatementEvidenceContext.handler(ctx, args);
     if (ref === "returnInspections.validate") return inspections.validate.handler(ctx, args);
     if (ref === "securityChargeState.evidenceOptions") return securityState.evidenceOptions.handler(ctx, args);
     throw Error(`Unexpected query ${ref}`);
   },
   runMutation: async (ref, args) => {
     if (ref === "adminAuth.assertAdminInternal") return admin.assertAdminInternal.handler(ctx, args);
+    if (ref === "rentalOperations.authorizeRefundRecovery") return admin.assertAdminInternal.handler(ctx, {token:args.token,fn:args.operation});
     if (ref === "emailInbox.prepareRentalContextEmail") return emailInbox.prepareRentalContextEmail.handler(ctx, args);
     if (ref === "emailInbox.finishRentalContextEmail") return emailInbox.finishRentalContextEmail.handler(ctx, args);
+    if (ref === "emailInbox.prepareReturnStatementEmail") return emailInbox.prepareReturnStatementEmail.handler(ctx, args);
+    if (ref === "emailInbox.finishReturnStatementEmail") return emailInbox.finishReturnStatementEmail.handler(ctx, args);
     if (ref === "savedCardState.markReturn") return cards.markReturn.handler(ctx, args);
     if (ref === "securityChargeState.prepareFromReturnDecision" || ref === "securityChargeState.prepareFromFrozenReturnDecision") {
       securityClaimCalls.push({ mode: "notice", args });
@@ -132,10 +172,11 @@ function manualHoldRental() {
   booking.guestEmail = account.email;
   return booking;
 }
-function addRentalEvidence(booking, id = `chat_attachment_attempts-${Math.random()}`, evidenceBooking = booking, evidenceAccount = booking.accountId) {
+function addRentalEvidence(booking, id = `chat_attachment_attempts-${Math.random()}`, evidenceBooking = booking, evidenceAccount = booking.accountId, contentType = "image/jpeg") {
   const messageId = `messages-${Math.random()}`;
   put("messages", { _id: messageId, accountId: evidenceAccount, bookingId: evidenceBooking._id, sender: "owner", text: "Attachment: condition.jpg", meta: { kind: "attachment", attachmentId: id }, at: now });
-  put("chat_attachment_attempts", { _id: id, accountId: evidenceAccount, bookingId: evidenceBooking._id, admin: true, requestKey: `request-${Math.random()}`, marker: "image/jpeg", createdAt: now, status: "published", storageId: `storage-${Math.random()}`, messageId, name: "condition.jpg", contentType: "image/jpeg", sha256: "a".repeat(64), size: 1024 });
+  const file = put("chat_attachment_attempts", { _id: id, accountId: evidenceAccount, bookingId: evidenceBooking._id, admin: true, requestKey: `request-${Math.random()}`, marker: contentType, createdAt: now, status: "published", storageId: `storage-${Math.random()}`, messageId, name: "condition.jpg", contentType, sha256: "a".repeat(64), size: 1024 });
+  put("_storage", { _id: file.storageId, size: file.size, contentType: file.marker, sha256: file.sha256 });
   return id;
 }
 function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
@@ -178,6 +219,28 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   const cleanMultiple = selection(multiple);
   cleanMultiple.inspection.push({ key: "legacy:0:1", condition: "good", details: "", openCase: false });
   assert.equal((await checkout.markReturned.handler(ctx, cleanMultiple)).lateAmount, 0, "An ambiguous late rate must not block a no-claim return");
+
+  const discounted = rental(0);
+  const beforeDiscount = await bookings.getForRefund.handler(ctx, { bookingId: discounted._id, includeControlsSnapshot: true });
+  discounted.discount = 10;
+  for (const change of [
+    { ...discounted },
+    { ...discounted, discount: 0, lineItems: [{ ...discounted.lineItems[0], lateRateBasis: "line-v1" }] },
+    { ...discounted, discount: 0, lineItems: [{ ...discounted.lineItems[0], checkoutAccessoryOffer: true }] },
+  ]) {
+    assert.notEqual(rentalControlsSnapshot(change), beforeDiscount.controlsSnapshot, "Changes to late-rate evidence invalidate an active review");
+  }
+  const discountedClaim = withOwnerClaim(selection(discounted, true, "The late return caused additional agreed rental time."));
+  await assert.rejects(checkout.previewReturned.handler(ctx, discountedClaim), /late rate needs reconciliation/, "Preview must use the recorded booking discount when deciding whether the daily rate is reliable");
+  await assert.rejects(checkout.markReturned.handler(ctx, discountedClaim), /late rate needs reconciliation/);
+  assert.equal(discounted.returnDecision, undefined);
+  assert.equal((await checkout.markReturned.handler(ctx, selection(discounted))).lateAmount, 0);
+
+  const preciseLongRental = rental(0);
+  preciseLongRental.lineItems[0].start = preciseLongRental.lineItems[0].end - 86400000;
+  preciseLongRental.pickupTime = "10:00";
+  const precise = await bookings.getForRefund.handler(ctx, { bookingId: preciseLongRental._id });
+  assert.equal(hasAmbiguousBookingLateRate(precise, now), false, "The inherited pickup time makes this a two-day rental with a known late rate");
 
   const missingDeadline = rental(0);
   missingDeadline.lineItems.push({ ...missingDeadline.lineItems[0], listingId: "lens", title: "Lens", returnTime: null });
@@ -290,7 +353,11 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   const reviewEligibility = load("convex/lib/reviewEligibility.ts");
   assert.equal(reviewEligibility.reviewGate(noReview), "admin_disabled");
   assert.equal(reviewEligibility.customerReviewGate(noReview), reviewEligibility.customerReviewGate({ ...noReview, returnDecision: { ...noReview.returnDecision, sendReviewRequest: true } }), "disabling an invitation must not block a voluntary review");
+  const noReviewReturnRevision = noReview.rmv2Revision;
+  const noReviewManagerPushes = scheduled.filter(([, ref, args]) => ref === "rmv2_webhook.push" && args.bookingId === noReview._id).length;
   await checkout.markReturned.handler(ctx, noReviewSelection);
+  assert.equal(noReview.rmv2Revision, noReviewReturnRevision, "Replaying the complete admin return preserves Manager's release revision");
+  assert.equal(scheduled.filter(([, ref, args]) => ref === "rmv2_webhook.push" && args.bookingId === noReview._id).length, noReviewManagerPushes);
   await assert.rejects(checkout.markReturned.handler(ctx, { ...noReviewSelection, sendReviewRequest: true }), /saved review request preference/);
   const concurrentCashReturn = rental(50);
   const concurrentRefundStart = refundCalls.length;
@@ -601,6 +668,271 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.match(cardHoldEmail, /Temporary card authorisation hold: £50\.00; cancelled without a charge/);
   assert.doesNotMatch(cardHoldEmail, /No security payment or card hold was taken|refund issued/);
 
+  const legacyCapturedHold = rental(0);
+  legacyCapturedHold.securityPolicyVersion = policy.CARD_HOLD_SECURITY_POLICY_VERSION;
+  legacyCapturedHold.depositHoldAmount = 50;
+  legacyCapturedHold.stripeDepositIntentId = "pi_legacy_captured_clean_return";
+  legacyCapturedHold.depositHoldStatus = "held";
+  legacyCapturedHold.stripePaymentIntentId = undefined;
+  legacyCapturedHold.paymentSources = [];
+  intents.set(legacyCapturedHold.stripeDepositIntentId, {
+    id: legacyCapturedHold.stripeDepositIntentId, status: "succeeded", currency: "gbp",
+    amount: 5000, amount_received: 5000, amount_capturable: 0,
+  });
+  const legacyCapturedRefundStart = refundCalls.length;
+  const legacyCapturedCancelStart = cancelCalls.length;
+  const legacyCapturedResult = await checkout.markReturned.handler(ctx, selection(legacyCapturedHold));
+  const legacyCapturedRefund = refundCalls.slice(legacyCapturedRefundStart).find(row => row.args.payment_intent === legacyCapturedHold.stripeDepositIntentId);
+  assert(legacyCapturedRefund, "A legacy hold that was captured before a clean return is routed to a Stripe refund.");
+  assert.equal(legacyCapturedRefund.args.amount, 5000, "A clean return refunds the complete captured hold amount.");
+  assert.equal(cancelCalls.slice(legacyCapturedCancelStart).some(row => row.id === legacyCapturedHold.stripeDepositIntentId), false,
+    "A captured PaymentIntent is never sent through the authorization-cancel/release path.");
+  assert.equal(legacyCapturedResult.holdRefundState, "succeeded");
+  assert.equal(legacyCapturedHold.depositHoldStatus, "refunded", "The captured PaymentIntent is recorded as refunded, never released.");
+  assert.equal(legacyCapturedHold.depositHoldRefundAmount, 50);
+  assert.equal(legacyCapturedHold.depositHoldRefundState, "succeeded");
+  assert(legacyCapturedHold.returnStatement);
+  delete legacyCapturedHold.returnStatement;
+  const beforeCapturedStatementReplay = refundCalls.length;
+  await checkout.recoverDepositReturn.handler(ctx, {bookingId:legacyCapturedHold._id, attempt:0});
+  assert(legacyCapturedHold.returnStatement,"A captured refund does not make an interrupted return statement complete.");
+  assert.equal(legacyCapturedHold.returnStatement.holdRefundAmount, 50);
+  assert.equal(refundCalls.length,beforeCapturedStatementReplay,"Completing that statement does not duplicate the original held-card refund.");
+
+  const legacyCapturedDamageHold = manualHoldRental();
+  intents.set(legacyCapturedDamageHold.stripeDepositIntentId, {
+    id: legacyCapturedDamageHold.stripeDepositIntentId, status: "succeeded", currency: "gbp",
+    amount: 5000, amount_received: 5000, amount_capturable: 0,
+  });
+  const capturedDamageEvidence = addRentalEvidence(legacyCapturedDamageHold);
+  const capturedDamageSelection = holdDamageSelection(legacyCapturedDamageHold);
+  capturedDamageSelection.claimEvidenceIds = [capturedDamageEvidence];
+  const capturedDamageRefundStart = refundCalls.length;
+  const capturedDamageCancelStart = cancelCalls.length;
+  const capturedDamageResult = await checkout.markReturned.handler(ctx, capturedDamageSelection);
+  const capturedRemainderRefund = refundCalls.slice(capturedDamageRefundStart).find(row => row.args.payment_intent === legacyCapturedDamageHold.stripeDepositIntentId);
+  assert(capturedRemainderRefund, "A captured hold with an explicit evidenced claim refunds its unused remainder.");
+  assert.equal(capturedRemainderRefund.args.amount, 2500, "Only the £25 remainder is refunded when £25 is explicitly claimed.");
+  assert.equal(cancelCalls.slice(capturedDamageCancelStart).some(row => row.id === legacyCapturedDamageHold.stripeDepositIntentId), false,
+    "A partially retained captured PaymentIntent is never cancelled as a hold.");
+  assert.equal(capturedDamageResult.holdRefundState, "succeeded");
+  assert.equal(legacyCapturedDamageHold.depositHoldCapturedForDamage, 25);
+  assert.equal(legacyCapturedDamageHold.depositHoldStatus, "partially_refunded");
+  assert.equal(legacyCapturedDamageHold.depositHoldRefundAmount, 25);
+
+  const mixed = rental(50);
+  const mixedAccount = put("accounts", { email: "historical-mixed@example.invalid", name: "Historical renter" });
+  mixed.accountId = mixedAccount._id;
+  mixed.guestEmail = mixedAccount.email;
+  mixed.stripeDepositIntentId = "pi_mixed_captured_historical_hold";
+  mixed.depositHoldStatus = "held";
+  intents.set(mixed.stripeDepositIntentId, {
+    id:mixed.stripeDepositIntentId,status:"succeeded",currency:"gbp",amount:5000,amount_received:5000,amount_capturable:0,
+  });
+  const mixedCapturedClaim = { ...holdDamageSelection(mixed), depositKept: 20 };
+  const untouchedMixedRefundCalls = refundCalls.length;
+  await assert.rejects(checkout.markReturned.handler(ctx,mixedCapturedClaim),/one to five supporting photos/);
+  const nonPhoto = addRentalEvidence(mixed, "chat_attachment_attempts-mixed-text", mixed, mixed.accountId, "text/plain");
+  await assert.rejects(checkout.markReturned.handler(ctx,{...mixedCapturedClaim,claimEvidenceIds:[nonPhoto]}),/published JPEG, PNG or WebP/);
+  assert.equal(refundCalls.length,untouchedMixedRefundCalls);
+  assert.equal(mixed.returnDecision,undefined,"Missing or non-photo evidence does not freeze a deduction");
+  mixedCapturedClaim.claimEvidenceIds = [addRentalEvidence(mixed)];
+  const savedFetch = global.fetch;
+  const previewOnly = async input => {
+    assert.match(String(input),/^https:\/\/fixture\.invalid\/api\/invoice\//);
+    return new Response("%PDF-fixture", { status: 200 });
+  };
+  let mixedPreview;
+  try { global.fetch = previewOnly; mixedPreview = await checkout.previewReturned.handler(ctx,mixedCapturedClaim); }
+  finally { global.fetch = savedFetch; }
+  assert.equal(mixedPreview.financial.damageFromDeposit,20);
+  assert.equal(mixedPreview.financial.damageFromHold,5);
+  assert.equal(mixedPreview.financial.holdRefund,45);
+  assert.equal(mixedPreview.statement.damageTotal,25);
+  assert.equal(mixedPreview.statement.damageFromHold,5);
+  const mixedRefundStart = refundCalls.length, mixedCapturedClaimStart = securityClaimCalls.length;
+  await checkout.markReturned.handler(ctx,mixedCapturedClaim);
+  assert.equal(securityClaimCalls.length,mixedCapturedClaimStart,"Already-retained cash and capture satisfy the £25 assessment without any extra card claim");
+  assert.equal(mixed.depositKept,20);
+  assert.equal(mixed.depositHoldCapturedForDamage,5);
+  assert.equal(mixed.depositHoldStatus,"partially_refunded");
+  const mixedRefunds = refundCalls.slice(mixedRefundStart).map(row=>[row.args.payment_intent,row.args.amount]);
+  assert.deepEqual(mixedRefunds.sort(),[[mixed.stripePaymentIntentId,3000],[mixed.stripeDepositIntentId,4500]].sort());
+  assert.equal(mixed.returnStatement.damageTotal,25);
+  assert.equal(mixed.returnStatement.damageFromHold,5);
+  assert.equal(returnCashRetained(mixed.returnStatement),20);
+  assert.equal(returnCashRetained({...mixed.returnStatement,damageTotal:20}),20,"Historical mixed statements stored cash alone in damageTotal");
+  assert.equal(returnCashRetained({securityPaid:0,securityRefunded:0,damageTotal:25,damageFromHold:25}),0,"Pure card-hold returns never report retained cash");
+  assert.equal(returnCashRetained({damageTotal:25,damageFromHold:5}),20,"Older return statements without cash amounts use the recorded allocation");
+  assert(mixed.returnDecision.claimCaseId,"Past captured money is linked to a persisted evidence case before settlement");
+  const proof = await bookings.returnStatementEvidenceContext.handler(ctx,{bookingId:mixed._id});
+  assert.equal(proof.caseId,mixed.returnDecision.claimCaseId);
+  const fixtureDirectory = await mkdtemp(join(tmpdir(),"dbc-issued-return-email-"));
+  const originalProviderFetch = global.fetch;
+  const originalConvexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+  let attachedPdf;
+  try {
+    const root = resolve(__dirname,"..");
+    const routePath = join(fixtureDirectory,"route.mjs");
+    await symlink(join(root,"node_modules"),join(fixtureDirectory,"node_modules"),"dir");
+    await build({entryPoints:[join(root,"src/app/api/invoice/[id]/route.ts")],outfile:routePath,
+      bundle:true,format:"esm",platform:"node",packages:"external",jsx:"automatic",alias:{"@":join(root,"src")}});
+    const route = await import(pathToFileURL(routePath).href);
+    process.env.NEXT_PUBLIC_CONVEX_URL = "https://mixed-invoice-query.example.invalid";
+    global.fetch = async (url, options) => {
+      if (String(url) === `${process.env.NEXT_PUBLIC_CONVEX_URL}/api/query`) {
+        const query = JSON.parse(options.body);
+        assert.equal(query.path,"bookings:returnStatementData");
+        assert.equal(query.args.bookingId,mixed._id);
+        assert.equal(query.args.key,process.env.INVOICE_SECRET);
+        const data = await bookings.returnStatementData.handler(ctx,query.args);
+        return Response.json({status:"success",value:data});
+      }
+      assert.equal(String(url), `${process.env.APP_URL}/api/invoice/${mixed._id}?phase=return`);
+      assert.equal(options.headers["x-invoice-key"], process.env.INVOICE_SECRET);
+      const request = new Request(url,options);
+      request.nextUrl = new URL(url);
+      const response = await route.GET(request,{params:Promise.resolve({id:mixed._id})});
+      assert.equal(response.status,200);
+      assert.equal(response.headers.get("cache-control"),"private, no-store");
+      attachedPdf = Buffer.from(await response.clone().arrayBuffer());
+      return response;
+    };
+    const queued = scheduled.find(([,ref,args]) => ref==="invoice.returnSettlementEmail" && args.bookingId===mixed._id);
+    assert(queued,"Normal settlement schedules the official return email");
+    const before = issuedReturnMail.length;
+    await invoice.returnSettlementEmail.handler(ctx,queued[2]);
+    await invoice.returnSettlementEmail.handler(ctx,queued[2]);
+    assert.equal(issuedReturnMail.length,before+1,"The same settlement queues at most one official email");
+    const file = join(fixtureDirectory,"issued.pdf");
+    await writeFile(file,attachedPdf);
+    const issuedText = execFileSync("pdftotext",["-layout",file,"-"],{encoding:"utf8"});
+    assert.match(issuedText,/Cash security kept for damage\/loss\s+£20\.00/);
+    assert.match(issuedText,/Captured hold kept for damage\/loss\s+£5\.00/);
+    assert.match(issuedText,/Captured-hold refund complete\s+-£45\.00/);
+  } finally {
+    global.fetch = originalProviderFetch;
+    if (originalConvexUrl === undefined) delete process.env.NEXT_PUBLIC_CONVEX_URL;
+    else process.env.NEXT_PUBLIC_CONVEX_URL = originalConvexUrl;
+    await rm(fixtureDirectory,{recursive:true,force:true});
+  }
+  const email = issuedReturnMail.at(-1);
+  assert.equal(email.to,mixed.guestEmail);
+  assert.deepEqual(Buffer.from(email.attachments[0].content,"base64"),attachedPdf);
+  const mixedEmail=email.html;
+  assert.match(mixedEmail,/Deposit retained £20\.00/);
+  assert.match(mixedEmail,/captured amount partly applied to the documented claim \(£5\.00\)/);
+  assert.match(mixedEmail,/View damage evidence/);
+  assert.doesNotMatch(mixedEmail,/No deposit or card hold was taken/);
+  const retriedMixed = await checkout.markReturned.handler(ctx,mixedCapturedClaim);
+  assert.equal(retriedMixed.kept,25,"The retry reports the same combined retention without another charge or refund");
+  const previouslyIssued = { ...mixed.returnStatement };
+  mixed.returnStatement.damageTotal = 20;
+  const statusBefore = mixed.returnStatement.holdStatus;
+  const holdBefore = intents.get(mixed.stripeDepositIntentId);
+  intents.delete(mixed.stripeDepositIntentId);
+  await db.patch(mixedCapturedClaim.claimEvidenceIds[0],{status:"deleted"});
+  try {
+    global.fetch = previewOnly;
+    const historical = await checkout.previewReturned.handler(ctx,mixedCapturedClaim);
+    assert.equal(historical.alreadySettled,true);
+    assert.equal(historical.statement.damageTotal,20,"Reading the issued record does not reinterpret historical totals");
+    assert.equal(historical.statement.holdStatus,statusBefore,"Provider and evidence availability do not alter an issued PDF");
+  } finally {
+    global.fetch = savedFetch;
+    mixed.returnStatement = previouslyIssued;
+    intents.set(mixed.stripeDepositIntentId,holdBefore);
+    await db.patch(mixedCapturedClaim.claimEvidenceIds[0],{status:"published"});
+  }
+  const priorFrozen = { ...mixed.returnDecision };
+  mixed.returnDecision = { ...priorFrozen, capturedHoldDamagePence: 2000 };
+  await assert.rejects(checkout.markReturned.handler(ctx,mixedCapturedClaim),/frozen cash and card-hold amounts exceed/);
+  mixed.returnDecision = priorFrozen;
+  assert.equal(refundCalls.length,mixedRefundStart+2,"A historical over-retention plan cannot be silently rewritten or retried");
+
+  const uncaptured = rental(50);
+  uncaptured.stripeDepositIntentId = "pi_mixed_uncaptured_historical_hold";
+  uncaptured.depositHoldAmount=50;
+  intents.set(uncaptured.stripeDepositIntentId,{id:uncaptured.stripeDepositIntentId,status:"requires_capture",amount_capturable:5000,amount_received:0});
+  let uncapturedPreview;
+  try { global.fetch = previewOnly; uncapturedPreview = await checkout.previewReturned.handler(ctx,{...holdDamageSelection(uncaptured),depositKept:25}); }
+  finally { global.fetch = savedFetch; }
+  assert.equal(uncapturedPreview.statement.holdStatus,"released","Saved-card returns release, rather than capture, a remaining uncaptured hold");
+  assert.equal(uncapturedPreview.financial.holdRelease,50);
+
+  const failedCapturedHoldRefund = rental(0);
+  failedCapturedHoldRefund.securityPolicyVersion = policy.CARD_HOLD_SECURITY_POLICY_VERSION;
+  failedCapturedHoldRefund.depositHoldAmount = 50;
+  failedCapturedHoldRefund.stripeDepositIntentId = "pi_legacy_captured_refund_retry";
+  failedCapturedHoldRefund.depositHoldStatus = "held";
+  failedCapturedHoldRefund.stripePaymentIntentId = undefined;
+  failedCapturedHoldRefund.paymentSources = [];
+  intents.set(failedCapturedHoldRefund.stripeDepositIntentId, {
+    id: failedCapturedHoldRefund.stripeDepositIntentId, status: "succeeded", currency: "gbp",
+    amount: 5000, amount_received: 5000, amount_capturable: 0,
+  });
+  failRefundCreation = true;
+  const originalConsoleError = console.error;
+  let failedCapturedResult;
+  try {
+    console.error = () => {};
+    failedCapturedResult = await checkout.markReturned.handler(ctx, selection(failedCapturedHoldRefund));
+  } finally { console.error = originalConsoleError; }
+  assert.equal(failedCapturedResult.holdRefundState, "processing", "A transient refund failure leaves a visible pending reconciliation state.");
+  assert.equal(failedCapturedHoldRefund.status, "returned", "A Stripe refund outage does not undo the physical return record.");
+  assert.equal(failedCapturedHoldRefund.depositHoldStatus, "refund_pending", "Captured money is never mislabelled as released while its refund is unresolved.");
+  assert.equal(failedCapturedHoldRefund.depositHoldReturnReceipts[0].status, "unknown", "The original attempt is durably recorded for safe recovery.");
+  assert.match(returnStatementEmail(failedCapturedHoldRefund.returnStatement).html, /captured amount refund of £50\.00 is refund processing/,
+    "The renter statement clearly shows that the captured hold refund is still processing.");
+  assert(scheduled.some(([, ref, args]) => ref === "checkout.recoverDepositReturn" && args.bookingId === failedCapturedHoldRefund._id),
+    "A captured-hold refund has bounded automatic recovery scheduled.");
+  await bookings.alertDepositRecovery.handler(ctx,{bookingId:failedCapturedHoldRefund._id,holdRetryExhausted:true});
+  const capturedRecoveryAlert=await db.query("admin_notifications").withIndex("by_event",q=>q.eq("eventKey",
+    `deposit-return-recovery:${failedCapturedHoldRefund._id}:${failedCapturedHoldRefund.returnDecision.startedAt}`)).unique();
+  assert.ok(await notifications.currentAdminNotification(ctx,capturedRecoveryAlert),"The captured refund stays actionable while the original receipt is uncertain.");
+  await checkout.recoverDepositReturn.handler(ctx, { bookingId: failedCapturedHoldRefund._id, attempt: 0 });
+  assert.equal(failedCapturedHoldRefund.depositHoldStatus, "refunded", "Automatic recovery completes the same captured-hold refund attempt.");
+  assert.equal(failedCapturedHoldRefund.depositHoldRefundState, "succeeded");
+  assert.equal(await notifications.currentAdminNotification(ctx,capturedRecoveryAlert),null,"Confirmed captured funds recovery clears the old notification.");
+  const firstCapturedRefund = [...refunds.values()].find(row=>row.payment_intent===failedCapturedHoldRefund.stripeDepositIntentId);
+  firstCapturedRefund.status="failed";
+  await checkout.reconcileDepositRefund.handler(ctx,{refundId:firstCapturedRefund.id});
+  const capturedStatus=await bookings.depositSettlementStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id});
+  assert.equal(capturedStatus.capturedHold.state,"failed");
+  const capturedRetry={token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id,refundId:firstCapturedRefund.id,requestId:"captured-hold-retry-fixture",expectedSnapshot:capturedStatus.snapshot,confirmed:true,capturedHold:true};
+  const beforeCapturedRetry=refundCalls.length;
+  await assert.rejects(checkout.retryDepositRefund.handler(ctx,{...capturedRetry,expectedSnapshot:"stale"}),/refund changed after review/i);
+  assert.equal(refundCalls.length,beforeCapturedRetry);
+  await checkout.retryDepositRefund.handler(ctx,capturedRetry);
+  assert.equal(failedCapturedHoldRefund.depositHoldRefundState,"succeeded");
+  assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].stripeRefundId,firstCapturedRefund.id);
+  assert.equal(refundCalls.length,beforeCapturedRetry+1);
+  assert.equal(refundCalls.at(-1).args.payment_intent,firstCapturedRefund.payment_intent);
+  assert.equal(refundCalls.at(-1).args.amount,5000);
+  await checkout.retryDepositRefund.handler(ctx,capturedRetry);
+  assert.equal(refundCalls.length,beforeCapturedRetry+1,"The same reviewed captured refund retry cannot issue a second refund");
+
+  const approvalRequiredCapturedHold = rental(0);
+  approvalRequiredCapturedHold.securityPolicyVersion = policy.CARD_HOLD_SECURITY_POLICY_VERSION;
+  approvalRequiredCapturedHold.depositHoldAmount = 50;
+  approvalRequiredCapturedHold.stripeDepositIntentId = "pi_legacy_captured_approval_return";
+  approvalRequiredCapturedHold.depositHoldStatus = "held";
+  approvalRequiredCapturedHold.stripePaymentIntentId = undefined;
+  approvalRequiredCapturedHold.paymentSources = [];
+  intents.set(approvalRequiredCapturedHold.stripeDepositIntentId, {
+    id: approvalRequiredCapturedHold.stripeDepositIntentId, status: "succeeded", currency: "gbp",
+    amount: 5000, amount_received: 5000, amount_capturable: 0,
+  });
+  requireRefundApproval = true;
+  const approvalReturnStart = refundCalls.length;
+  const approvalCancelStart = cancelCalls.length;
+  const approvalReturnResult = await checkout.markReturned.handler(ctx, selection(approvalRequiredCapturedHold));
+  assert.equal(approvalReturnResult.holdRefundState, "awaiting_approval", "Captured-hold refunds keep Stripe's existing separate approval requirement.");
+  assert.equal(approvalRequiredCapturedHold.depositHoldStatus, "refund_awaiting_approval");
+  assert.equal(approvalRequiredCapturedHold.depositHoldReturnReceipts[0].approvalRequestId, "apreq_fixtureReturn");
+  assert.equal(refundCalls.length, approvalReturnStart + 1, "An approval-required refund is not silently retried as another refund.");
+  assert.equal(cancelCalls.slice(approvalCancelStart).some(row => row.id === approvalRequiredCapturedHold.stripeDepositIntentId), false);
+
   const missingHoldEvidence = manualHoldRental();
   const missingHoldEvidenceSelection = holdDamageSelection(missingHoldEvidence);
   const holdCapturesBeforeEvidenceGate = captureCalls.length;
@@ -719,6 +1051,15 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(intents.get("pi_card_hold_transient").status, "canceled", "bounded recovery finds the new primary hold field and retries its release");
   assert.equal(cardHoldTransient.depositHoldStatus, "released");
   assert.equal(cardHoldTransient.lateFeeAmount, 0);
+  const completedHoldJobs = scheduled.length;
+  const beforeCompletedHoldRetry = ctx.runAction;
+  ctx.runAction = async (ref,args) => {
+    assert.notEqual(ref,"checkout.markReturned","A released hold with an issued statement is terminal.");
+    return beforeCompletedHoldRetry(ref,args);
+  };
+  try { await checkout.recoverDepositReturn.handler(ctx, {bookingId:cardHoldTransient._id,attempt:1}); }
+  finally { ctx.runAction = beforeCompletedHoldRetry; }
+  assert.equal(scheduled.length,completedHoldJobs,"Terminal hold recovery does not reschedule.");
 
   const holdAlerts = async booking => (await db.query("admin_notifications").collect())
     .filter(notice => notice.bookingId === booking._id && notice.title === "Card hold release needs attention");
@@ -805,6 +1146,51 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   ctx.runAction = async (...args) => { unnecessaryReplay++; return priorRunAction(...args); };
   try { await checkout.recoverDepositReturn.handler(ctx, { bookingId: interruptedNoHold._id, attempt: 1 }); } finally { ctx.runAction = priorRunAction; }
   assert.equal(unnecessaryReplay, 0, "A completed clean saved-card return is not replayed");
+  for (const securityPolicyVersion of [policy.REFUNDABLE_DEPOSIT_POLICY_VERSION, undefined]) {
+    const interruptedCleanReturn = rental(0);
+    interruptedCleanReturn.securityPolicyVersion = securityPolicyVersion;
+    interruptedCleanReturn.savedCardStatus = undefined;
+    interruptedCleanReturn.stripePaymentIntentId = undefined;
+    interruptedCleanReturn.paymentSources = [];
+    const clean = selection(interruptedCleanReturn);
+    await bookings.beginReturnDecision.handler(ctx, clean);
+    assert(scheduled.some(([, ref, args]) => ref === "checkout.recoverDepositReturn" && args.bookingId === interruptedCleanReturn._id),
+      "An interrupted clean return with no security payment or authorisation must schedule stock and statement recovery");
+    const providerWrites = [refundCalls.length, captureCalls.length, cancelCalls.length, securityClaimCalls.length];
+    const beforeStatement = ctx.runMutation;
+    ctx.runMutation = async (ref, args) => {
+      if (ref === "bookings.recordLateFee") throw Error("Synthetic response lost after stock release");
+      return beforeStatement(ref, args);
+    };
+    try { await checkout.recoverDepositReturn.handler(ctx, { bookingId: interruptedCleanReturn._id, attempt: 0 }); }
+    finally { ctx.runMutation = beforeStatement; }
+    assert.equal(interruptedCleanReturn.status, "returned");
+    assert.equal(interruptedCleanReturn.returnStatement, undefined);
+    assert(scheduled.some(([, ref, args]) => ref === "checkout.recoverDepositReturn" && args.bookingId === interruptedCleanReturn._id && args.attempt === 1));
+    assert(interruptedCleanReturn.rmv2Revision > 0, "Recovery keeps the normal Rental Manager return sync");
+    const terminalRevision = interruptedCleanReturn.rmv2Revision;
+    await checkout.recoverDepositReturn.handler(ctx, { bookingId: interruptedCleanReturn._id, attempt: 1 });
+    assert.equal(interruptedCleanReturn.status, "returned");
+    assert.equal(interruptedCleanReturn.lateFeeAmount, 0);
+    assert(interruptedCleanReturn.returnStatement);
+    await checkout.recoverDepositReturn.handler(ctx, { bookingId: interruptedCleanReturn._id, attempt: 2 });
+    assert.equal(interruptedCleanReturn.rmv2Revision, terminalRevision);
+    assert.deepEqual([refundCalls.length, captureCalls.length, cancelCalls.length, securityClaimCalls.length], providerWrites);
+  }
+  const blockedCleanReturn = rental(0);
+  blockedCleanReturn.savedCardStatus = undefined;
+  blockedCleanReturn.stripePaymentIntentId = undefined;
+  blockedCleanReturn.paymentSources = [];
+  await bookings.beginReturnDecision.handler(ctx, selection(blockedCleanReturn));
+  const originalRecoveryAction = ctx.runAction;
+  ctx.runAction = async () => { throw Error("Synthetic return execution unavailable"); };
+  const jobsBeforeCleanExhaustion = scheduled.length;
+  try { await checkout.recoverDepositReturn.handler(ctx, { bookingId: blockedCleanReturn._id, attempt: 5 }); }
+  finally { ctx.runAction = originalRecoveryAction; }
+  assert(!scheduled.slice(jobsBeforeCleanExhaustion).some(([, ref]) => ref === "checkout.recoverDepositReturn"));
+  const finalCleanAlert = (await db.query("admin_notifications").collect()).find(notice => notice.bookingId === blockedCleanReturn._id && notice.title === "Return needs attention");
+  assert(finalCleanAlert);
+  assert.doesNotMatch(finalCleanAlert.body, /refund|Stripe/i);
   const interruptedNoHoldClaim = rental(0);
   interruptedNoHoldClaim.securityPolicyVersion = policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
   interruptedNoHoldClaim.savedCardLimit = 50;

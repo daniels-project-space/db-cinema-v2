@@ -1,4 +1,16 @@
+import type { Doc } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
+
 const KEY = "shared-stock";
+
+/** Only this booking's known conflicts affect recording its pickup. */
+export async function pickupStockNeedsReview(ctx: QueryCtx, booking: Doc<"bookings">): Promise<boolean> {
+  if (booking.checkoutLocalStockStatus === "capacity_conflict" || booking.checkoutLocalStockStatus === "unknown" ||
+      booking.rmv2SyncError === "stock_reconciliation_needs_review") return true;
+  const rows = await ctx.db.query("shared_stock_quarantine")
+    .withIndex("by_booking", q => q.eq("bookingId", booking._id)).take(2);
+  return rows.length > 1 || rows.some(row => row.state === "open");
+}
 
 export function stockQuarantineEnabled(): boolean {
   return process.env.SHARED_STOCK_QUARANTINE_EXPERIMENTAL === "true";

@@ -12,6 +12,7 @@ import { IconHeart, IconCheck } from "@/components/icons";
 import { formatRate, quote } from "@/lib/pricing";
 import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { trackGenerateLead } from "@/lib/analytics";
+import { displayListingTitle } from "../../shared/verifiedRentalCopy";
 
 export type GearListing = {
   _id: string;
@@ -30,8 +31,9 @@ export type GearListing = {
   bookable?: boolean;
 };
 
-export function GearCard({ listing, mobileCompact = false, priorityImage = false }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean }) {
+export function GearCard({ listing, mobileCompact = false, priorityImage = false, displayTitle }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean; displayTitle?: string }) {
   const { slug, title, category, heroImage, pricing } = listing;
+  const cardTitle = displayTitle || displayListingTitle(title);
   const displayOnly = listing.displayOnly === true && !listing.marketingOnly;
   const account = useAccount();
   const router = useRouter();
@@ -115,20 +117,10 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
       </button>
       {favouriteError && <p role="alert" className="absolute right-2 top-14 z-20 max-w-[12rem] rounded-lg bg-black/90 px-3 py-2 text-xs text-white">Couldn’t update favourite. Try again.</p>}
 
-      <Link href={`/gear/${slug}`} data-listing-id={listing._id} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+      <Link href={`/gear/${slug}`} data-listing-id={listing._id} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden"
+        onClick={() => { void trackFirstPartyEvent(track, { type: "listing_open", path: slug, listingId: listing._id, title }).catch(() => {}); }}>
 
       <div className="relative overflow-hidden">
-        {/* Says why this card is lit up. A ring on its own reads as a hover
-            state; naming it makes the shortlist legible as Gaffer's doing. */}
-        {(picked || suggested) && (
-          <span
-            className={`gaffer-pick-badge absolute right-14 top-2.5 z-20 max-w-[calc(100%-7rem)] truncate rounded-full px-2 py-1 text-[10px] font-bold uppercase tracking-wide shadow-lg ${
-              picked ? "bg-accent-400 text-black" : "bg-accent-400/25 text-accent-200 ring-1 ring-accent-400/50"
-            }`}
-          >
-            {picked ? "Gaffer's pick" : "Suggested"}
-          </span>
-        )}
         {displayOnly ? (
           <span className="absolute left-2.5 top-2.5 z-10 rounded-full bg-sky-500/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-lg">
             Display only
@@ -137,34 +129,34 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
         <SmartImage fit="contain"
           src={heroImage}
           fallbackSources={listing.imageSources}
-          alt={title}
+          alt={cardTitle}
           loading={priorityImage ? "eager" : "lazy"}
-          className={mobileCompact ? "aspect-[16/10] sm:aspect-[4/3]" : "aspect-[4/3]"}
+          className={mobileCompact ? "aspect-[16/10]" : "aspect-[4/3]"}
           imgClassName="transition-transform duration-700 ease-out group-hover:scale-[1.07]"
         />
         {/* bottom fade so the title zone reads cleanly */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/35 to-transparent" aria-hidden />
       </div>
 
-      <div className={mobileCompact ? "flex min-w-0 flex-1 flex-col gap-1.5 p-2.5 sm:gap-2 sm:p-4" : "flex min-w-0 flex-1 flex-col gap-2 p-3 sm:p-4"}>
+      <div className={mobileCompact ? "flex min-w-0 flex-1 flex-col gap-1.5 p-2.5 sm:gap-1.5 sm:p-3" : "flex min-w-0 flex-1 flex-col gap-2 p-3 sm:p-4"}>
         <span className="hud-label !text-accent-400/90">{category}</span>
         <h3 className="line-clamp-2 flex-1 text-sm leading-snug text-white/85 transition-colors group-hover:text-white">
-          {title}
+          {cardTitle}
         </h3>
         {!displayOnly ? (
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <div className="flex flex-wrap items-baseline gap-x-1">
-              <span className="font-display text-xl font-bold text-accent-400 sm:text-2xl">
+          <div className="flex min-w-0 flex-col gap-1">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5">
+              <span className={mobileCompact ? "font-display text-lg font-bold text-accent-400 sm:text-xl" : "font-display text-xl font-bold text-accent-400 sm:text-2xl"}>
               £{formatRate(pricing.daily)}
             </span>
-            <span className="text-sm text-white/40">/day</span>
+            <span className={mobileCompact ? "text-xs text-white/40" : "text-sm text-white/40"}>/day</span>
             {pricing.day7 ? (
-              <span className="ml-auto font-mono text-[11px] text-white/35">
+              <span className="ml-auto whitespace-nowrap font-mono text-[10px] text-white/35 sm:text-[11px]">
                 7-day £{formatRate(quote(pricing, 7).total)}
               </span>
             ) : null}
             </div>
-            <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{listing.bookable === false && !listing.marketingOnly ? "View details" : "Choose dates"} <span aria-hidden="true" className="text-accent-300">→</span></span>
+            <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{!displayOnly && (listing.marketingOnly || listing.bookable !== false) ? "Choose dates" : "View details"} <span aria-hidden="true" className="text-accent-300">→</span></span>
           </div>
         ) : null}
       </div>

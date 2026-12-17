@@ -18,6 +18,14 @@ import { createClientRequestId } from "@/lib/clientRequestId";
 import { ChatErrorBoundary } from "@/components/rentals/ChatErrorBoundary";
 import { BUSINESS_CONTACT_EMAIL } from "../../../shared/businessEmail";
 import { renterFacingError } from "@/lib/renterFacingError";
+import { withActionDeadline } from "@/lib/withActionDeadline";
+import { accountAuthErrorMessage } from "../../../shared/accountAuth";
+
+function contactFingerprint(accountId: string | null, name: string, email: string, message: string) {
+  return accountId
+    ? JSON.stringify(["account", accountId, message.trim()])
+    : JSON.stringify(["guest", name.trim(), email.trim().toLowerCase(), message.trim()]);
+}
 
 export default function ContactPage() {
   const submit = useMutation(api.contact.submit);
@@ -26,9 +34,10 @@ export default function ContactPage() {
   const [creating, setCreating] = useState(false);
   const accountPolicy = useQuery(api.settings.get, creating ? {} : "skip");
   const termsVersion = accountPolicy ? legalVersionForPolicy(accountPolicy) : null;
-  const [termsAndPrivacyAcknowledged, setTermsAndPrivacyAcknowledged] = useState(false);
+  const [acceptedTermsVersion, setAcceptedTermsVersion] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [confirmationSent, setConfirmationSent] = useState(false);
+  const [signupUncertain, setSignupUncertain] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
@@ -39,6 +48,19 @@ export default function ContactPage() {
   const [err, setErr] = useState<string | null>(null);
   const [hp, setHp] = useState(""); // honeypot
   const contactAttempt = useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const sendingContact = useRef(false);
+  const deliveredContact = useRef(false);
+  const senderAccountId = me && token ? me._id : null;
+  const fingerprint = contactFingerprint(senderAccountId, name, email, message);
+  const currentContact = useRef(fingerprint);
+  currentContact.current = fingerprint;
+  const contactDispatch = useRef(0);
+  const signupPending = useRef(false);
+  const signupAttempt = useRef(0);
+
+  const termsAndPrivacyAcknowledged = !!termsVersion && acceptedTermsVersion === termsVersion;
+
+  useEffect(() => () => { contactDispatch.current++; signupAttempt.current++; }, []);
 
   useEffect(() => {
     if (!accountLoading && !nameTouched) setName(me?.name ?? "");
@@ -50,32 +72,87 @@ export default function ContactPage() {
 
   const valid = name.trim() && /\S+@\S+\.\S+/.test(email) && message.trim().length > 4;
 
+  function updateContactDraft(next: string) {
+    if (currentContact.current !== next) setErr(null);
+    currentContact.current = next;
+  }
+
   async function send() {
-    if (!valid) return;
+    if (!valid || accountLoading || sendingContact.current || deliveredContact.current) return;
+    sendingContact.current = true;
+    const dispatch = ++contactDispatch.current;
+    const stillCurrent = () => dispatch === contactDispatch.current && fingerprint === currentContact.current;
     setBusy(true);
     setErr(null);
     try {
-      const fingerprint = me && token
-        ? "account:" + message.trim()
-        : JSON.stringify([name.trim(), email.trim().toLowerCase(), message.trim()]);
       let attempt = contactAttempt.current;
       if (!attempt || attempt.fingerprint !== fingerprint) {
         attempt = { fingerprint, requestId: createClientRequestId() };
         contactAttempt.current = attempt;
       }
-      if (me && token) {
-        await sendToAccountChat({ token, text: message, requestId: attempt.requestId });
-      } else {
-        const result = await submit({ name, email, message, hp, requestId: attempt.requestId });
+      const requestId = attempt.requestId;
+      const sendMessage = async () => {
+        if (senderAccountId && token) {
+          const result = await sendToAccountChat({ token, text: message, requestId });
+          if (!result?.messageId) throw new Error("We couldn't confirm your message was received. Please use the email option below.");
+          return;
+        }
+        const result = await submit({ name, email, message, hp, requestId });
         if (!result?.id) throw new Error("We couldn't confirm your message was received. Please use the email option below.");
+      };
+      const request = sendMessage();
+      void request.then(() => {
+        if (!stillCurrent() || deliveredContact.current) return;
+        deliveredContact.current = true;
+        setErr(null);
+        setSent(true);
+        trackGenerateLead({ form_name: "enquiry", form_id: "contact" });
+      }, () => {});
+      await withActionDeadline(request, "We haven't received confirmation yet. Retry to check the same message.");
+    } catch (e) {
+      if (stillCurrent() && !deliveredContact.current) {
+        setErr(renterFacingError(e, "We couldn't confirm it was received. You can retry the same message."));
       }
-      contactAttempt.current = null;
-      trackGenerateLead({ form_name: "enquiry", form_id: "contact" });
-      setSent(true);
-    } catch (e: any) {
-      setErr(renterFacingError(e, "We couldn't confirm it was received. Please retry; duplicate messages are prevented."));
     } finally {
+      sendingContact.current = false;
       setBusy(false);
+    }
+  }
+
+  async function createSupportAccount(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (signupPending.current || password.length < 8 || password.length > 256 || !termsVersion || !termsAndPrivacyAcknowledged) return;
+    signupPending.current = true;
+    const attempt = ++signupAttempt.current;
+    setBusy(true);
+    setErr(null);
+    try {
+      const request = signUp(email, password, name, "chat", undefined, {
+        termsVersion, privacyNoticeVersion: CURRENT_PRIVACY_NOTICE_VERSION,
+      });
+      void request.then(() => {
+        if (signupAttempt.current !== attempt) return;
+        setErr(null);
+        setPassword("");
+        setSignupUncertain(false);
+        setConfirmationSent(true);
+      }, () => {});
+      await withActionDeadline(request, "Account setup confirmation timed out");
+    } catch (error) {
+      if (signupAttempt.current !== attempt) return;
+      const code = error && typeof error === "object" && "data" in error
+        ? (error.data as { code?: string } | undefined)?.code : undefined;
+      const needsTerms = code === "SIGNUP_TERMS_UPDATED" || code === "SIGNUP_TERMS_REQUIRED";
+      if (needsTerms || code === "SIGNUP_INVALID_INPUT" || code === "ACCOUNT_EMAIL_CHECK_PENDING") {
+        signupPending.current = false;
+        if (needsTerms) setAcceptedTermsVersion(null);
+        setErr(accountAuthErrorMessage(error, "Check your details and try again."));
+      } else {
+        setPassword("");
+        setSignupUncertain(true);
+      }
+    } finally {
+      if (signupAttempt.current === attempt) setBusy(false);
     }
   }
 
@@ -101,21 +178,17 @@ export default function ContactPage() {
                 </span>
                 <p className="mt-4 font-display text-lg font-semibold text-white/90">Message received</p>
                 <p className="mt-2 text-sm leading-relaxed text-white/60">{me ? "Your message is in account support. Gaffer will try to help first; the team can follow up in this chat." : `Your enquiry is in the support inbox. Gaffer will try to answer ${email} first; if it cannot, the team can follow up.`}</p>
-                {me ? <Link href="/account?conversation=general#chat" className="btn-primary mt-6 py-3">Continue in your Gaffer chat →</Link> : !creating ? <button type="button" className="btn-primary mt-6 py-3" onClick={() => { setTermsAndPrivacyAcknowledged(false); setCreating(true); }}>Create an account &amp; start a Gaffer chat</button> : confirmationSent ? <div className="mt-6 rounded-xl border border-accent-300/20 bg-accent-500/10 p-4 text-sm text-white/75" role="status">Check {email} for your confirmation link. Confirm once to activate your password, then start a Gaffer chat from your account.</div> : <form className="mt-6 space-y-3 text-left" onSubmit={async event => {
-                  event.preventDefault(); setBusy(true); setErr(null);
-                  try {
-                    if (!termsAndPrivacyAcknowledged || !termsVersion) throw new Error("Please agree to the current Terms and Conditions and read the Privacy Notice.");
-                    await signUp(email, password, name, "chat", undefined, { termsVersion, privacyNoticeVersion: CURRENT_PRIVACY_NOTICE_VERSION });
-                    setConfirmationSent(true);
-                  }
-                  catch { setErr("Couldn’t create the account. If you already have one, sign in below with this email."); }
-                  finally { setBusy(false); }
-                }}>
+                {me ? <Link href="/account?conversation=general#chat" className="btn-primary mt-6 py-3">Continue in your Gaffer chat →</Link> : !creating ? <button type="button" className="btn-primary mt-6 py-3" onClick={() => { setAcceptedTermsVersion(null); setCreating(true); }}>Create an account &amp; start a Gaffer chat</button> : confirmationSent || signupUncertain ? <div className="mt-6 space-y-3 rounded-xl border border-accent-300/20 bg-accent-500/10 p-4 text-sm text-white/75">
+                  <p role="status">{confirmationSent
+                    ? <>Check {email} for your confirmation link. Open it to finish setting up your account.</>
+                    : <>Your message was received. We couldn’t confirm account setup. Check {email} and your spam folder for a confirmation link.</>}</p>
+                  <Link className="block text-accent-300 underline underline-offset-2" href="/account?conversation=general#chat">Sign in or request an email link →</Link>
+                </div> : <form className="mt-6 space-y-3 text-left" onSubmit={createSupportAccount}>
                   <p className="text-sm text-white/65">{name} · {email}</p>
                   <label htmlFor="contact-account-password" className="hud-label block">Choose a password</label>
-                  <input id="contact-account-password" type="password" autoComplete="new-password" minLength={8} maxLength={256} placeholder="8 to 256 characters" required value={password} onChange={event => setPassword(event.target.value)} className="input w-full" />
+                  <input id="contact-account-password" type="password" autoComplete="new-password" minLength={8} maxLength={256} placeholder="8 to 256 characters" required value={password} onChange={event => setPassword(event.target.value)} readOnly={busy} className="input w-full" />
                   <label className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.025] px-3 py-3 text-xs leading-5 text-white/65">
-                    <input type="checkbox" checked={termsAndPrivacyAcknowledged} onChange={event => setTermsAndPrivacyAcknowledged(event.target.checked)} disabled={!termsVersion} required className="mt-1 h-4 w-4 shrink-0 accent-[#c49a6c]" />
+                    <input type="checkbox" checked={termsAndPrivacyAcknowledged} onChange={event => setAcceptedTermsVersion(event.target.checked ? termsVersion : null)} disabled={busy || !termsVersion} required className="mt-1 h-4 w-4 shrink-0 accent-[#c49a6c]" />
                     <span>I agree to the current <Link href={termsVersion ? `/legal/terms?version=${encodeURIComponent(termsVersion)}` : "/legal/terms"} target="_blank" rel="noreferrer" className="text-accent-300 underline underline-offset-2">Terms and Conditions</Link> and acknowledge the <Link href="/legal/privacy" target="_blank" rel="noreferrer" className="text-accent-300 underline underline-offset-2">Privacy Notice</Link>.</span>
                   </label>
                   <button type="submit" className="btn-primary w-full py-3" disabled={busy || password.length < 8 || password.length > 256 || !termsAndPrivacyAcknowledged || !termsVersion}>{busy ? "Creating…" : "Save password & create account"}</button>
@@ -128,15 +201,26 @@ export default function ContactPage() {
               <div className="flex flex-col gap-3">
                 <div>
                   <label className="hud-label mb-1.5 block" htmlFor="c-name">Your name</label>
-                  <input id="c-name" value={name} onChange={(e) => { setNameTouched(true); setName(e.target.value); }} placeholder="Jane Doe" autoComplete="name" className="input w-full" />
+                  <input id="c-name" value={name} onChange={(e) => {
+                    updateContactDraft(contactFingerprint(senderAccountId, e.target.value, email, message));
+                    setNameTouched(true);
+                    setName(e.target.value);
+                  }} placeholder="Jane Doe" autoComplete="name" className="input w-full" readOnly={busy} />
                 </div>
                 <div>
                   <label className="hud-label mb-1.5 block" htmlFor="c-email">Email</label>
-                  <input id="c-email" value={email} onChange={(e) => { setEmailTouched(true); setEmail(e.target.value); }} placeholder="you@email.com" type="email" autoComplete="email" className="input w-full" />
+                  <input id="c-email" value={email} onChange={(e) => {
+                    updateContactDraft(contactFingerprint(senderAccountId, name, e.target.value, message));
+                    setEmailTouched(true);
+                    setEmail(e.target.value);
+                  }} placeholder="you@email.com" type="email" autoComplete="email" className="input w-full" readOnly={busy} />
                 </div>
                 <div>
                   <label className="hud-label mb-1.5 block" htmlFor="c-msg">Message</label>
-                  <textarea id="c-msg" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="How can we help?" rows={5} maxLength={2000} className="input w-full" />
+                  <textarea id="c-msg" value={message} onChange={(e) => {
+                    updateContactDraft(contactFingerprint(senderAccountId, name, email, e.target.value));
+                    setMessage(e.target.value);
+                  }} placeholder="How can we help?" rows={5} maxLength={2000} className="input w-full" readOnly={busy} />
                 </div>
                 <input
                   type="text"
@@ -148,8 +232,8 @@ export default function ContactPage() {
                   aria-hidden="true"
                   style={{ position: "absolute", left: "-9999px", width: 1, height: 1, opacity: 0 }}
                 />
-                <button onClick={send} disabled={!valid || busy} className="btn-primary mt-1 py-3">
-                  {busy ? "Sending…" : "Send message"}
+                <button onClick={send} disabled={!valid || busy || accountLoading} className="btn-primary mt-1 py-3">
+                  {busy ? "Sending…" : err ? "Retry message" : "Send message"}
                 </button>
                 {err && <p role="alert" className="text-sm text-rose-300">{err} <EmailLink className="ml-2 underline underline-offset-2" label="Email support instead" /></p>}
               </div>

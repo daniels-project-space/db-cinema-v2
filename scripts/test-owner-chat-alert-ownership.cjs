@@ -18,6 +18,8 @@ process.env.ADMIN_TOKEN = 'synthetic-admin';
     assert.equal(delivery.status,'permanent_failure',`${kind} must not send a stale push link`);
     assert.equal(await manager.claim.handler(ctx,{notificationId:alert._id}),null);
     assert.equal(alert.managerStatus,'review',`${kind} must not send stale Manager payload`);
+    // Exercise direct Telegram independently of the Manager-primary route.
+    await db.patch(alert._id,{managerStatus:undefined});
     assert.equal(await telegram.claim.handler(ctx,{notificationId:alert._id}),null);
     assert.equal(alert.telegramStatus,'review',`${kind} must not send stale Telegram payload`);
     const shown = (await admin.latest.handler(ctx,{token:'synthetic-admin'})).find(row=>row._id===alert._id);

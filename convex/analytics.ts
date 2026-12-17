@@ -6,7 +6,7 @@ import { listingImages } from "./lib/catalogImages";
 import { checkAdminToken } from "./adminAuth";
 import { isMarketingOnly } from "./lib/marketingInventory";
 import { membershipActiveNow, membershipTierFor } from "../shared/membership";
-import { lateFeeQuote } from "./lib/lateFee";
+import { projectItemHandover } from "./lib/projectItemHandover";
 import { bookingRentalCashLedger, bookingRentalRevenueBreakdown } from "./lib/rentalRevenue";
 import { rentalCashTiming } from "./lib/rentalCashTiming";
 import { londonDateIso } from "../src/lib/dates";
@@ -14,7 +14,8 @@ import { londonRentalInstant } from "../shared/rentalWindow";
 import { expectedCheckoutPaymentPence, hasCheckoutPaymentProof } from "./lib/cleanCompletedRental";
 import { readAgreementSnapshot } from "../shared/rentalAgreement";
 import { requiresDroneLicence } from "./lib/droneVerification";
-import { CHECKOUT_ATTEMPT_PREFIX, isCheckoutAttemptId, isCheckoutStage, isExcludedAnalyticsEvent } from "../shared/analyticsTraffic";
+import { CHECKOUT_ATTEMPT_PREFIX, COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS, isAnalyticsTextSearch, isCheckoutAttemptId, isCheckoutStage, isExcludedAnalyticsEvent, isSensitiveAnalyticsSearchTerm } from "../shared/analyticsTraffic";
+import { isPaidPendingVerificationBooking, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { bump } from "./rateLimit";
 
 /** Record a first-party event (views, funnel steps, zero-result searches). */
@@ -36,6 +37,7 @@ export const track = mutation({
       if (!isCheckoutAttemptId(sessionId) || !isCheckoutStage(type) || path !== undefined || listingId !== undefined || title !== undefined || qty !== undefined) return;
     }
     const p = typeof path === "string" ? path.slice(0, 200) : undefined;
+    if (isAnalyticsTextSearch(type) && isSensitiveAnalyticsSearchTerm(p ?? "")) return;
     if (isExcludedAnalyticsEvent({ path: p, sessionId })) return;
     const s = typeof sessionId === "string" ? sessionId.slice(0, 80) : undefined;
     const li = typeof listingId === "string" ? listingId.slice(0, 60) : undefined;
@@ -265,8 +267,16 @@ function hasRecordedAnalyticsPayment(booking: any) {
 
 async function recordedPaidBookings(ctx: any, since: number, now: number) {
   const rows = await ctx.db.query("bookings").withIndex("by_checkout_paid_at", (query: any) => query.gte("checkoutPaidAt", since).lte("checkoutPaidAt", now)).order("desc").take(10001);
+  const receipts = new Set<string>();
+  for (const booking of rows.slice(0, 10000)) {
+    if (!hasRecordedAnalyticsPayment(booking)) continue;
+    const intent = booking.stripePaymentIntentId?.trim();
+    const session = booking.stripeCheckoutSessionId?.trim();
+    const key = intent ? `intent:${intent}` : session ? `session:${session}` : `booking:${booking._id}`;
+    receipts.add(key);
+  }
   return {
-    count: rows.slice(0, 10000).filter(hasRecordedAnalyticsPayment).length,
+    count: receipts.size,
     partial: rows.length > 10000,
   };
 }
@@ -361,7 +371,7 @@ export const adminSummary = query({
     for (const e of in24) if (e.type === "view" && e.path) pageCounts.set(e.path, (pageCounts.get(e.path) ?? 0) + 1);
     const topPages = [...pageCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
     const searchMisses = new Map<string, number>();
-    for (const e of in7) if (e.type === "search_no_results" && e.path) searchMisses.set(e.path, (searchMisses.get(e.path) ?? 0) + 1);
+    for (const e of in7) if ((e.type === "search_no_results" || e.type === COMPLETE_SEARCH_MISS) && e.path) searchMisses.set(e.path, (searchMisses.get(e.path) ?? 0) + 1);
     const topMisses = [...searchMisses.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
 
     // Operational status is authoritative: overdue kit remains on hire until
@@ -374,10 +384,21 @@ export const adminSummary = query({
       .query("bookings")
       .withIndex("by_status", (q) => q.eq("status", "active"))
       .collect();
-    const paidPendingVerificationRows = await ctx.db
-      .query("bookings")
-      .withIndex("by_status", (q) => q.eq("status", "pending_verification"))
-      .take(100);
+    const [paidVerificationCandidates, ...paidStockReviewCandidates] = await Promise.all([
+      ctx.db.query("bookings")
+        .withIndex("by_status_checkout_paid_at", q => q.eq("status", "pending_verification").gte("checkoutPaidAt", 1).lte("checkoutPaidAt", now))
+        .order("desc").take(101),
+      ...(["capacity_conflict", "unknown"] as const).map(stockStatus => ctx.db.query("bookings")
+        .withIndex("by_status_stock_review_paid_at", q => q.eq("status", "pending_payment").eq("checkoutLocalStockStatus", stockStatus).gte("checkoutPaidAt", 1).lte("checkoutPaidAt", now))
+        .order("desc").take(101)),
+    ]);
+    // The main helper excludes local stock conflicts from the Rental Manager
+    // claim feed. They still belong in the admin's paid, unresolved list so
+    // the team can see and resolve a paid booking that could not reserve stock.
+    const paidPendingVerificationCandidates = [...paidVerificationCandidates, ...paidStockReviewCandidates.flat()]
+      .filter(booking => isPaidPendingVerificationBooking(booking, now) || paidCheckoutStockReviewPending(booking, now))
+      .sort((a, b) => b.checkoutPaidAt! - a.checkoutPaidAt! || b._creationTime - a._creationTime);
+    const paidPendingVerificationRows = paidPendingVerificationCandidates.slice(0, 100);
     const byDate = (rows: typeof active, key: "start" | "end") => [...rows].sort((a, b) => {
       const date = (row: typeof a) => {
         const values = row.lineItems.map(line => line[key]).filter(Number.isFinite);
@@ -389,14 +410,29 @@ export const adminSummary = query({
     const project = async (b: typeof active[number], index: number) => {
       const starts = b.lineItems.map(line => line.start).filter(Number.isFinite);
       const ends = b.lineItems.map(line => line.end).filter(Number.isFinite);
-      const lastDay = ends.length ? Math.max(...ends) : null;
-      const finalSlots = b.lineItems.filter(line => line.end === lastDay).map(line => line.returnTime === undefined ? b.returnTime : line.returnTime);
-      const returnTime = finalSlots.length && finalSlots.every(slot => typeof slot === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(slot)) ? [...finalSlots as string[]].sort().at(-1)! : null;
-      let overdue = false, deadlineNeedsReview = false;
-      if (b.status === "active") {
-        try { overdue = lateFeeQuote(b.lineItems, b.returnTime ?? null, now).breakdown.length > 0; }
-        catch { deadlineNeedsReview = true; }
-      }
+      const handover = await projectItemHandover(ctx, b);
+      const collected = new Map(handover?.map(line => [line.lineInstanceId, line.handedOver]));
+      const out = handover ? b.lineItems.filter(line => line.lineInstanceId && (collected.get(line.lineInstanceId) ?? 0) > 0) : b.lineItems;
+      const unrecordedPickupUnits = handover ? b.lineItems.reduce((total, line) => {
+        const remaining = line.qty - (collected.get(line.lineInstanceId!) ?? 0);
+        const time = line.pickupTime === undefined ? b.pickupTime : line.pickupTime;
+        if (remaining <= 0 || !time) return total;
+        try { return londonRentalInstant(line.start, time) + 60_000 <= now ? total + remaining : total; }
+        catch { return total; }
+      }, 0) : 0;
+      const returnDeadlines = out.map(line => {
+        const time = line.returnTime === undefined ? b.returnTime : line.returnTime;
+        if (!time) return { day: line.end, time: null, at: null, invalid: false };
+        try { return { day: line.end, time, at: londonRentalInstant(line.end, time), invalid: false }; }
+        catch { return { day: line.end, time: null, at: null, invalid: true }; }
+      });
+      const returnDays = returnDeadlines.map(line => line.day).filter(Number.isFinite);
+      const returnDay = returnDays.length ? Math.max(...returnDays) : null;
+      const finalSlots = returnDeadlines.filter(line => line.day === returnDay);
+      const returnTime = finalSlots.length && finalSlots.every(line => line.time !== null)
+        ? finalSlots.reduce((latest, line) => line.at! > latest.at! ? line : latest).time : null;
+      const overdue = b.status === "active" && returnDeadlines.some(line => line.at !== null && line.at + 60_000 <= now);
+      const deadlineNeedsReview = b.status === "active" && returnDeadlines.some(line => line.invalid);
       const kit = index < 6 ? await Promise.all(b.lineItems.map(async line => {
         const id = String(line.listingId ?? "");
         if (id && !sourceImages.has(id)) sourceImages.set(id, ctx.db.get(line.listingId).then(listing => listingImages(listing)));
@@ -405,10 +441,16 @@ export const adminSummary = query({
       })) : [];
       return { _id: b._id, guestEmail: b.guestEmail, customerName: b.guestName ?? b.agreementName ?? null,
         status: b.status, verification: b.idVerifyStatus ?? "required", verificationConfirmationIssue: b.verificationConfirmationIssue ?? null, requiresDroneLicence: await requiresDroneLicence(ctx, b), droneVerification: b.droneLicenceStatus ?? null, start: starts.length ? Math.min(...starts) : null, end: ends.length ? Math.max(...ends) : null,
-        pickupTime: b.pickupTime ?? null, returnTime, total: b.total,
+        stockReviewPending: paidCheckoutStockReviewPending(b, now),
+        pickupTime: b.pickupTime ?? null, returnDay, returnTime, total: b.total,
         items: b.lineItems.map(line => line.title).join(", "), kit, fulfilment: b.fulfilment,
-        calendarLines: b.lineItems.map(line => ({title:line.title,qty:line.qty ?? 1,start:line.start,end:line.end,returnTime:line.returnTime})),
-        overdue, deadlineNeedsReview };
+        calendarLines: await Promise.all(b.lineItems.map(async line => {
+          const id=String(line.listingId ?? "");
+          if(id&&!sourceImages.has(id))sourceImages.set(id,ctx.db.get(line.listingId).then(listing=>listingImages(listing)));
+          const imageSources=id?await sourceImages.get(id)!:[];
+          return {listingId:id||undefined,title:line.title,qty:line.qty??1,start:line.start,end:line.end,heroImage:imageSources[0]??null,imageSources,returnTime:line.returnTime,...(handover && line.lineInstanceId ? {handedOver:collected.get(line.lineInstanceId)} : {})};
+        })),
+        overdue, deadlineNeedsReview, unrecordedPickupUnits };
     };
     const ongoing = await Promise.all(byDate(active, "end").map(project));
     const awaitingCollection = await Promise.all(byDate(confirmed, "start").map(project));
@@ -423,15 +465,14 @@ export const adminSummary = query({
       checkouts24,
       purchases24,
       purchasesPartial: paidBookings.partial,
-      conversion: views24 > 0 ? Math.round((purchases24 / views24) * 1000) / 10 : 0,
       topPages,
       topMisses,
       ongoing,
       awaitingCollection,
       paidPendingVerification,
-      paidPendingVerificationTruncated: paidPendingVerificationRows.length === 100,
+      paidPendingVerificationTruncated: paidPendingVerificationCandidates.length > 100,
       overdueCount: ongoing.filter(rental => rental.overdue).length,
-      itemsOut: active.reduce((total,booking)=>total+booking.lineItems.reduce((count,line)=>count+(Number.isSafeInteger(line.qty ?? 1) && (line.qty ?? 1)>0 ? line.qty ?? 1 : 0),0),0),
+      itemsOut: ongoing.reduce((total,booking)=>total+booking.calendarLines.reduce((count,line)=>count+(line.handedOver ?? (Number.isSafeInteger(line.qty) && line.qty > 0 ? line.qty : 0)),0),0),
     };
   },
 });
@@ -527,19 +568,21 @@ export const dashboardPanels = query({
   args: { token: v.string(), now: v.number() },
   handler: async (ctx, { token, now }) => {
     if (!checkAdminToken(token)) return { authorized: false as const };
-    const date = new Date(now);
+    const [year, month] = londonDateIso(new Date(now)).split("-").map(Number);
     const months: DashboardRevenueMonth[] = Array.from({ length: 6 }, (_, i) => ({
-      at: Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 5 + i, 1), rentalPence: 0, cashPence: 0, creditPence: 0,
+      at: Date.UTC(year, month - 6 + i, 1), rentalPence: 0, cashPence: 0, creditPence: 0,
       verifiedReceiptCount: 0, receiptIssueCount: 0,
     }));
+    const first = londonRentalInstant(months[0].at, "00:00");
+    const monthByDate = new Map(months.map(row => [new Date(row.at).toISOString().slice(0, 7), row]));
     const [createdRows, paidRows, listings] = await Promise.all([
-      ctx.db.query("bookings").withIndex("by_creation_time", q => q.gte("_creationTime", months[0].at).lte("_creationTime", now)).take(1001),
-      ctx.db.query("bookings").withIndex("by_checkout_paid_at", q => q.gte("checkoutPaidAt", months[0].at).lte("checkoutPaidAt", now)).take(1001),
+      ctx.db.query("bookings").withIndex("by_creation_time", q => q.gte("_creationTime", first).lte("_creationTime", now)).take(1001),
+      ctx.db.query("bookings").withIndex("by_checkout_paid_at", q => q.gte("checkoutPaidAt", first).lte("checkoutPaidAt", now)).take(1001),
       ctx.db.query("listings").withIndex("by_active", q => q.eq("active", true)).take(1001),
     ]);
     const rows = [...new Map([...createdRows, ...paidRows].map(booking => [booking._id, booking])).values()];
     const receiptCandidates = rows.slice(0, 1000).filter(b => b._creationTime <= now && b.currency === "GBP" &&
-      (["confirmed", "active", "returned", "pending_verification", "cancelled"].includes(b.status) ||
+      (["confirmed", "active", "returned", "pending_verification", "cancelled", "no_handover_closed"].includes(b.status) ||
         b.status === "pending_payment" &&
           (b.checkoutPaymentStatus !== undefined || b.checkoutPaymentAmountPence !== undefined || b.checkoutPaidAt !== undefined || b.paidConfirmedAt !== undefined)));
     const checkedReceipts = await Promise.all(receiptCandidates.map(async b => {
@@ -547,7 +590,7 @@ export const dashboardPanels = query({
       if (paidAt !== undefined && (!Number.isSafeInteger(paidAt) || paidAt <= 0 || paidAt > now || paidAt < Math.floor(b._creationTime))) {
         return { month: undefined, ledger: null };
       }
-      const month = paidAt === undefined ? undefined : months.findLast(m => paidAt >= m.at);
+      const month = paidAt === undefined ? undefined : monthByDate.get(londonDateIso(new Date(paidAt)).slice(0, 7));
       if (b.status === "pending_payment" || b.checkoutPaymentStatus === undefined) {
         return { month, ledger: null };
       }
@@ -637,34 +680,66 @@ export const insights = query({
     const firstOmittedAt=sampled[20000]?.at ?? -Infinity;
     const series=Array.from({length:duration},(_,i)=>{
       const day=since+i*DAYMS;
-      return {date:new Date(day).toISOString().slice(0,10),visitors:0,adds:0,coverage:analyticsDayCoverage(day,firstOmittedAt)};
+      return {date:new Date(day).toISOString().slice(0,10),visitors:0,clicks:0,adds:0,coverage:analyticsDayCoverage(day,firstOmittedAt)};
     });
     const unique=new Set<string>(), daily=series.map(()=>new Set<string>());
-    const items=new Map<string,{listingId:string|null,title:string,adds:number,units:number}>(),searches=new Map<string,number>(),misses=new Map<string,number>(),pages=new Map<string,Set<string>>();
+    const items=new Map<string,{listingId:string|null,title:string,adds:number,units:number}>(),openedItems=new Map<string,{listingId:string|null,title:string,opens:number}>(),searches=new Map<string,number>(),misses=new Map<string,number>(),pages=new Map<string,Set<string>>();
+    type ListingBrowserActivity = { firstOpen?: number; lastAdd?: number };
+    const listingJourneys = new Map<string, Map<string, ListingBrowserActivity>>();
     const increment=(map:Map<string,number>,key:string)=>{if(key)map.set(key,(map.get(key)??0)+1)};
     const paidBookings = await recordedPaidBookings(ctx, since, now);
-    let cartAdds=0,gaffer=0,checkouts=0,interest=0,pageViews=0,searchCount=0;
+    let cartAdds=0,listingOpens=0,gaffer=0,checkouts=0,interest=0,pageViews=0,searchCount=0;
+    const searchOutcomes = { completed: 0, noResults: 0 };
     const tags=new Map<string,number>(), terms=new Map<string,number>();
     for(const event of events){
       const index=Math.floor((event.at-since)/DAYMS);
+      if (!partial && event.listingId && event.sessionId && (event.type === "listing_open" || event.type === "add_to_cart")) {
+        const browsers = listingJourneys.get(event.listingId) ?? new Map<string, ListingBrowserActivity>();
+        const journey = browsers.get(event.sessionId) ?? {};
+        if (event.type === "listing_open") journey.firstOpen = Math.min(journey.firstOpen ?? Infinity, event.at);
+        else journey.lastAdd = Math.max(journey.lastAdd ?? -Infinity, event.at);
+        browsers.set(event.sessionId, journey);
+        listingJourneys.set(event.listingId, browsers);
+      }
       if(event.type==="view")pageViews++;
       if(event.type==="view"&&event.sessionId){unique.add(event.sessionId);daily[index]?.add(event.sessionId);const page=pages.get(event.path??"/")??new Set<string>();page.add(event.sessionId);pages.set(event.path??"/",page)}
+      if(event.type==="listing_open"){
+        listingOpens++;
+        const key=event.listingId??event.path??event.title??"unknown";
+        const item=openedItems.get(key)??{listingId:event.listingId??null,title:event.title??event.path??"Unknown equipment",opens:0};
+        item.opens++;
+        openedItems.set(key,item);
+        if(series[index])series[index].clicks++;
+      }
       if(event.type==="add_to_cart"){cartAdds++;if(series[index])series[index].adds++;const key=event.listingId??event.path??event.title??"unknown";const item=items.get(key)??{listingId:event.listingId??null,title:event.title??event.path??"Unknown equipment",adds:0,units:0};item.adds++;item.units+=Number.isSafeInteger(event.qty)&&event.qty!>0?event.qty!:1;items.set(key,item)}
       if(event.type==="search_tag"){increment(tags,(event.path??"").trim());increment(searches,`Tag: ${(event.path??"").trim()}`);}
-      if(event.type==="search"){searchCount++;increment(terms,(event.path??"").trim().toLowerCase());increment(searches,(event.path??"").trim().toLowerCase());}
-      if(event.type==="search_no_results")increment(misses,(event.path??"").trim().toLowerCase());
+      const isCompleteSearch = event.type === COMPLETE_SEARCH_HIT || event.type === COMPLETE_SEARCH_MISS;
+      if (isCompleteSearch) searchOutcomes.completed++;
+      if (event.type === COMPLETE_SEARCH_MISS) searchOutcomes.noResults++;
+      if(event.type==="search"||isCompleteSearch){searchCount++;increment(terms,(event.path??"").trim().toLowerCase());increment(searches,(event.path??"").trim().toLowerCase());}
+      if(event.type==="search_no_results"||event.type===COMPLETE_SEARCH_MISS)increment(misses,(event.path??"").trim().toLowerCase());
       if(event.type==="gaffer_connected")gaffer++;
       if(event.type==="checkout_start")checkouts++;
       if(event.type==="register_interest")interest++;
     }
     series.forEach((row,i)=>{row.visitors=daily[i].size});
-    const top=await Promise.all([...items.values()].sort((a,b)=>b.adds-a.adds||a.title.localeCompare(b.title)).slice(0,25).map(async item=>{
+    const top=await Promise.all([...items.entries()].sort(([,a],[,b])=>b.adds-a.adds||a.title.localeCompare(b.title)).slice(0,25).map(async ([key,item])=>{
       const id=item.listingId?ctx.db.normalizeId("listings",item.listingId):null,listing=id?await ctx.db.get(id):null;
-      const imageSources=listingImages(listing);return {...item,title:listing?.title??item.title,marketingOnly:listing?isMarketingOnly(listing):null,heroImage:imageSources[0]??null,imageSources};
+      const imageSources=listingImages(listing);return {...item,opens:item.listingId ? openedItems.get(key)?.opens ?? 0 : null,title:listing?.title??item.title,marketingOnly:listing?isMarketingOnly(listing):null,heroImage:imageSources[0]??null,imageSources};
+    }));
+    const topOpened=await Promise.all([...openedItems.entries()].sort(([,a],[,b])=>b.opens-a.opens||a.title.localeCompare(b.title)).slice(0,25).map(async ([key,item])=>{
+      const id=item.listingId?ctx.db.normalizeId("listings",item.listingId):null,listing=id?await ctx.db.get(id):null;
+      const browserActivity = { opened: 0, addedAfterOpen: 0 };
+      for (const { firstOpen, lastAdd } of listingJourneys.get(key)?.values() ?? []) {
+        if (firstOpen === undefined) continue;
+        browserActivity.opened++;
+        if (lastAdd !== undefined && lastAdd > firstOpen) browserActivity.addedAfterOpen++;
+      }
+      const imageSources=listingImages(listing);return {...item,adds:item.listingId ? items.get(key)?.adds ?? 0 : null,browserActivity:browserActivity.opened ? browserActivity : null,title:listing?.title??item.title,marketingOnly:listing?isMarketingOnly(listing):null,heroImage:imageSources[0]??null,imageSources};
     }));
     const accounts=await ctx.db.query("accounts").collect(), members=accounts.filter(account=>membershipActiveNow(account,now)), tiers=new Map<string,number>();
     for(const member of members)increment(tiers,membershipTierFor(member)??"Member");
     const sorted=(map:Map<string,number>)=>[...map].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
-    return {authorized:true as const,journey:{...demandJourney,replacements:replacementRows},partial:partial || paidBookings.partial,eventsPartial:partial,purchasesPartial:paidBookings.partial,pageViews,searchCount,purchases:paidBookings.count,tags:sorted(tags),terms:sorted(terms).slice(0,50),days:duration,since,now,uniqueVisitors:unique.size,cartAdds,gaffer,noResults:[...misses.values()].reduce((n,v)=>n+v,0),checkouts,interest,series,top,searches:sorted(searches).slice(0,20),misses:sorted(misses).slice(0,20),pages:sorted(new Map([...pages].map(([key,value])=>[key,value.size]))).slice(0,8),membership:{active:members.length,new:members.filter(a=>(a.membershipSubscriptionCreatedAt??a.createdAt)>=since&&(a.membershipSubscriptionCreatedAt??a.createdAt)<=now).length,scheduledCancellations:members.filter(a=>a.membershipCancelAtPeriodEnd).length,tiers:sorted(tiers)}};
+    return {authorized:true as const,journey:{...demandJourney,replacements:replacementRows},partial:partial || paidBookings.partial,eventsPartial:partial,purchasesPartial:paidBookings.partial,pageViews,searchCount,searchOutcomes,purchases:paidBookings.count,tags:sorted(tags),terms:sorted(terms).slice(0,50),days:duration,since,now,uniqueVisitors:unique.size,listingOpens,cartAdds,gaffer,noResults:[...misses.values()].reduce((n,v)=>n+v,0),checkouts,interest,series,top,topOpened,searches:sorted(searches).slice(0,20),misses:sorted(misses).slice(0,20),pages:sorted(new Map([...pages].map(([key,value])=>[key,value.size]))).slice(0,8),membership:{active:members.length,new:members.filter(a=>(a.membershipSubscriptionCreatedAt??a.createdAt)>=since&&(a.membershipSubscriptionCreatedAt??a.createdAt)<=now).length,scheduledCancellations:members.filter(a=>a.membershipCancelAtPeriodEnd).length,tiers:sorted(tiers)}};
   }
 });

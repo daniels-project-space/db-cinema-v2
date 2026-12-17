@@ -1,13 +1,15 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAction } from "convex/react";
 import { api } from "@cvx/_generated/api";
+import type { Id } from "@cvx/_generated/dataModel";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { useAccount } from "@/components/account/AccountProvider";
 import { IconCheck, IconShield } from "@/components/icons";
+import { withVerificationDeadline } from "@/lib/withVerificationDeadline";
 
 function Inner() {
   const params = useSearchParams();
@@ -17,29 +19,31 @@ function Inner() {
   const token = account.token;
   const refresh = useAction(api.identity.refresh);
   const refreshAccount = useAction(api.identity.refreshAccount);
-  const [status, setStatus] = useState<string | null>(null);
-  const ran = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  const scope = JSON.stringify([token, isAccount, bookingId, attempt]);
+  const [result, setResult] = useState<{ scope: string; status: string } | null>(null);
+  const status = result?.scope === scope ? result.status : null;
 
   useEffect(() => {
-    if (ran.current) return;
-    if (isAccount) {
-      if (!token) return; // wait for the session to resolve
-      ran.current = true;
-      refreshAccount({ token })
-        .then((r) => setStatus(r.status))
-        .catch(() => setStatus("error"));
-    } else if (bookingId) {
-      if (!token) return;
-      ran.current = true;
-      refresh({ bookingId: bookingId as any, token })
-        .then((r) => setStatus(r.status))
-        .catch(() => setStatus("error"));
-    }
-  }, [bookingId, isAccount, token, refresh, refreshAccount]);
+    if (!token || !isAccount && !bookingId) return;
+    let active = true;
+    const request = isAccount
+      ? refreshAccount({ token })
+      : refresh({ bookingId: bookingId as Id<"bookings">, token });
+    void withVerificationDeadline(request)
+      .then(({ status }) => { if (active) setResult({ scope, status }); })
+      .catch(() => { if (active) setResult({ scope, status: "error" }); });
+    return () => { active = false; };
+  }, [bookingId, isAccount, scope, token, refresh, refreshAccount]);
 
+  const hasTarget = isAccount || !!bookingId;
   const verified = status === "verified";
-  const needsSignIn = !account.loading && !token;
-  const pending = !needsSignIn && (status === "processing" || status === null);
+  const needsSignIn = hasTarget && !account.loading && !token;
+  const pending = hasTarget && !needsSignIn && (status === "processing" || status === null);
+  const bookingVerificationHref = bookingId && !isAccount ? `/account/verification/${encodeURIComponent(bookingId)}` : null;
+  const nextHref = bookingId && bookingVerificationHref && needsSignIn
+    ? `/account?rental=${encodeURIComponent(bookingId)}&next=verification`
+    : bookingVerificationHref ?? "/account";
 
   return (
     <div className="page-in mx-auto max-w-md px-6 py-20 text-center">
@@ -65,18 +69,25 @@ function Inner() {
           ? "Identity verified"
           : pending
             ? "Checking your verification…"
-            : "Verification not complete"}
+            : !hasTarget ? "Verification link incomplete" : "Verification not complete"}
       </h1>
       <p className="mt-2 text-sm text-white/40">
         {verified
-          ? "Thanks — check your rental conversation for the next steps."
+          ? isAccount ? "Your verification is recorded on your account." : "Open your rental to see the next steps."
           : pending
             ? "Stripe is processing your documents. This can take a moment."
-            : needsSignIn ? "Sign in to your account to check your verification." : "You can retry verification from your account."}
+            : !hasTarget ? "Open your account to find your verification."
+              : needsSignIn ? "Sign in to your account to check your verification."
+                : status === "error" ? "We couldn’t check your verification status." : "Open your account for the next step."}
       </p>
-      <Link href="/account" className="btn-primary mt-6 px-6 py-2.5 text-sm">
-        Go to my account
-      </Link>
+      <div className="mt-6 flex flex-wrap justify-center gap-3">
+        {(status === "error" || status === "processing") && <button type="button" className="btn-ghost min-h-11 px-4 text-sm" onClick={() => setAttempt(value => value + 1)}>
+          Check status again
+        </button>}
+        <Link href={nextHref} className="btn-primary min-h-11 px-6 py-2.5 text-sm">
+          {needsSignIn ? "Sign in" : bookingVerificationHref ? "Open rental verification" : "Go to my account"}
+        </Link>
+      </div>
     </div>
   );
 }

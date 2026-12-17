@@ -1,18 +1,46 @@
+import { bookingStockLines, dateLabel, londonRentalInstant, rentalWindow, type RentalWindowInput } from "./rentalWindow";
+
 export type DeliveryQuoteLeg = { oneWayFee: number; roundTripFee: number };
 type DeliveryLegs = "one_way" | "round_trip" | "collection_only";
-type DeliveryHandover = { lineItems: Array<{ pickupTime?: string | null; returnTime?: string | null }> };
+type DeliveryHandover = { lineItems: RentalWindowInput[]; pickupTime?: string | null; returnTime?: string | null };
 
 // Missing item clocks on legacy rentals can inherit the booking schedule.
 // An explicitly unknown clock must not be used to agree a timed courier trip.
 export function hasUnconfirmedDeliveryHandover(booking: DeliveryHandover, legs: DeliveryLegs) {
-  return booking.lineItems.some(line => line.returnTime === null ||
-    (legs !== "collection_only" && line.pickupTime === null));
+  if (!booking.lineItems.length) return true;
+  return bookingStockLines(booking).some(line => {
+    try {
+      if (legs === "collection_only") {
+        rentalWindow({ start: line.start, end: line.end });
+        if (line.returnTime === null) return true;
+        if (line.returnTime !== undefined) londonRentalInstant(dateLabel(line.end), line.returnTime);
+      } else {
+        if (line.pickupTime === null || line.returnTime === null || line.pickupTime === "" || line.returnTime === "") return true;
+        rentalWindow(line);
+      }
+      return false;
+    } catch { return true; }
+  });
 }
 
 export const CHAT_DELIVERY_TERMS_VERSION = "2026-11-chat-delivery-v3";
 
 export function deliveryLineItemLabel(deliveryLegs: "one_way" | "round_trip" | undefined) {
   return deliveryLegs === "one_way" ? "One-way delivery" : "Delivery & collection";
+}
+
+/** Older issued invoices may only record the original choice in the agreement. */
+export function invoiceDeliveryLegs(invoice: {
+  deliveryLegs?: unknown;
+  agreementSnapshot?: { particulars?: { deliveryLegs?: unknown } } | null;
+}): "one_way" | "round_trip" | null {
+  const legs = invoice.deliveryLegs ?? invoice.agreementSnapshot?.particulars?.deliveryLegs;
+  return legs === "one_way" || legs === "round_trip" ? legs : null;
+}
+
+export function invoiceDeliveryLineItemLabel(invoice: Parameters<typeof invoiceDeliveryLegs>[0]): string {
+  const legs = invoiceDeliveryLegs(invoice);
+  return legs ? deliveryLineItemLabel(legs) : "Delivery";
 }
 
 export function deliveryQuoteTermsVersion(baseVersion: string) {

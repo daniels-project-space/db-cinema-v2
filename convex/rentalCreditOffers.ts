@@ -10,7 +10,7 @@ export const context = internalQuery({
   args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => ctx.db.get(bookingId),
 });
 export const get = query({
-  args: { token: v.string(), offerId: v.id("rental_credit_offers") },
+  args: { token: v.string(), offerId: v.id("rental_credit_offers"), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, offerId }) => {
     const account = await accountForToken(ctx, token, true), offer = await ctx.db.get(offerId);
     if (!account || !offer || offer.accountId !== account._id) return null;

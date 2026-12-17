@@ -12,10 +12,10 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
 (async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-suspension-'));
   const booking = {_id:'booking-fixture', status:'returned', idVerifyStatus:'verified', diditSessionId:'didit-fixture', identityRiskNotice:'Matching needs attention.', guestEmail:'fixture@example.invalid', total:100, depositAmount:0, lineItems:[{title:'Synthetic camera', start:Date.UTC(2030,0,1), end:Date.UTC(2030,0,2), qty:1}]};
-  const entry = `import React from 'react'; import {createRoot} from 'react-dom/client'; import {RentalWorkspace} from './src/components/admin/RentalWorkspace'; window.fixtureCalls=[]; window.chatOpened=0; createRoot(document.getElementById('root')).render(<RentalWorkspace token="test-token" bookingId="booking-fixture" onClose={()=>{}} onChat={()=>{window.chatOpened++}}/>);`;
+  const entry = `import React from 'react'; import {createRoot} from 'react-dom/client'; import {RentalWorkspace} from './src/components/admin/RentalWorkspace'; window.fixtureCalls=[]; window.chatOpened=0; const managerSync=new URLSearchParams(location.search).has("managerSync"); createRoot(document.getElementById('root')).render(<RentalWorkspace token="test-token" bookingId="booking-fixture" initialAction={managerSync?"manager-sync":undefined} onClose={()=>{}} onChat={()=>{window.chatOpened++}}/>);`;
   await esbuild.build({stdin:{contents:entry,resolveDir:root,loader:'tsx'},outfile:path.join(directory,'fixture.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},plugins:[{name:'synthetic-only',setup(build){
     build.onResolve({filter:/(_generated\/api|convex\/react|RentalKit|RentalOrderTools|DroneLicence|RentalVerificationSummary|AccountDocuments)$/},args=>({path:args.path,namespace:'fixture'}));
-    build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'tsx',resolveDir:root,contents:args.path.endsWith('_generated/api')?`const refs=new Proxy({},{get:(_,group)=>new Proxy({},{get:(_,method)=>String(group)+'.'+String(method)})});export const api=refs;`:args.path==='convex/react'?`export const useQuery=()=>(${JSON.stringify(booking)});export const useMutation=ref=>async args=>{window.fixtureCalls.push({ref,args})};export const useAction=useMutation;`:`export const RentalKit=()=>null,RentalOrderTools=()=>null,AdminDroneLicence=()=>null,RentalVerificationSummary=()=>null,AccountDocuments=()=>null;`}));
+    build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'tsx',resolveDir:root,contents:args.path.endsWith('_generated/api')?`const refs=new Proxy({},{get:(_,group)=>new Proxy({},{get:(_,method)=>String(group)+'.'+String(method)})});export const api=refs;`:args.path==='convex/react'?`export const useQuery=ref=>ref==='rmv2Delivery.status'?{status:'attention',attempts:12,revision:8,deliveredRevision:7}:(${JSON.stringify(booking)});export const useQueries=queries=>Object.fromEntries(Object.entries(queries).map(([key,{query}])=>[key,query==='rmv2Delivery.status'?useQuery(query):null]));export const useMutation=ref=>async args=>{window.fixtureCalls.push({ref,args})};export const useAction=useMutation;`:`export const RentalKit=()=>null,RentalOrderTools=()=>null,AdminDroneLicence=()=>null,RentalVerificationSummary=()=>null,AccountDocuments=()=>null;`}));
   }}]});
   const cssDir=path.join(root,'.next/static/chunks');
   const css=fs.existsSync(cssDir)?fs.readdirSync(cssDir).filter(file=>file.endsWith('.css')).map(file=>fs.readFileSync(path.join(cssDir,file),'utf8')).join('\n'):'';
@@ -43,8 +43,18 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       const screenshot=await client.cmd('Page.captureScreenshot',{format:'png'}); fs.writeFileSync('/tmp/dbc-verification-suspension-'+device.name+'.png',Buffer.from(screenshot.data,'base64'));
       await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Suspend verification reuse').click()`); await wait(100);
       assert.deepEqual(await client.evaluate('window.fixtureCalls'),[{ref:'bookings.adminSuspendVerificationReuse',args:{token:'test-token',bookingId:'booking-fixture',reason:'Privacy request received'}}]);
+      assert.equal(await client.evaluate(`document.querySelector('textarea').value`),'','A successful suspension clears the submitted reason');
+      assert.equal(await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Suspend verification reuse').disabled`),true,'An unchanged form cannot resubmit the same suspension');
+      assert.match(await client.evaluate(`document.querySelector('[data-testid="verification-reuse-suspension-status"]')?.textContent`),/Verification reuse suspended/,'The panel confirms the saved action');
       assert.equal(await client.evaluate('document.documentElement.scrollWidth <= window.innerWidth'),true,'Horizontal overflow on '+device.name);
       console.log(device.name+': reason gate, warning, exact synthetic mutation and layout passed');
+      await client.cmd('Page.navigate',{url:origin+'/?managerSync'});
+      for(let attempts=0;attempts<100 && !(await client.evaluate(`document.body?.textContent.includes('Queue another sync')`));attempts++)await wait(100);
+      assert.equal(await client.evaluate(`[...document.querySelectorAll('button')].filter(button=>button.textContent==='Queue another sync').length`),1,'The deep link shows one active sync control');
+      assert.deepEqual(await client.evaluate('window.fixtureCalls'),[],'Opening the alert does not attempt another sync');
+      await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Queue another sync').click()`);
+      assert.deepEqual(await client.evaluate('window.fixtureCalls'),[{ref:'rmv2Delivery.retry',args:{token:'test-token',bookingId:'booking-fixture',expectedRevision:8}}],'The sync button targets only the opened rental');
+
     }
     assert.deepEqual(errors,[]);
   } finally {

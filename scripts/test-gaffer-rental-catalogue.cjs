@@ -90,12 +90,134 @@ const { gafferReply } = load("convex/gaffer.ts");
   let stockResult = { available: 1, owned: 1 };
   let alternativeResult = { listings: [], availability: "unchecked" };
   let plannerContext = null;
-  const ctx = { runQuery: async (ref, args) => { calls.push({ ref, args }); if (ref === "chat._gafferContext") return facts; if (ref === "chat._gafferRentalPlannerContext") return plannerContext; if (ref === "chat._gafferRentalBenefitAccount") return memberAccount; if (ref === "gafferCatalogue.lookup") return args.search === "fx6" ? alternativeResult : result; if (args?.listingId === "listing" || args?.listingId === "alternative") return stockResult; throw Error("Unexpected query"); }, runMutation: async (ref, args) => { calls.push({ ref, args }); return true; }, scheduler: { runAfter: async () => {} } };
+  let catalogueLookupUnavailable = false;
+  const ctx = { runQuery: async (ref, args) => { calls.push({ ref, args }); if (ref === "chat._gafferContext") return facts; if (ref === "chat._gafferRentalPlannerContext") return plannerContext; if (ref === "chat._gafferRentalBenefitAccount") return memberAccount; if (ref === "gafferCatalogue.lookup") { if (catalogueLookupUnavailable) throw Error("Temporary catalogue failure"); return args.search === "fx6" ? alternativeResult : result; } if (args?.listingId === "listing" || args?.listingId === "alternative") return stockResult; throw Error("Unexpected query"); }, runMutation: async (ref, args) => { calls.push({ ref, args }); return true; }, scheduler: { runAfter: async () => {} } };
+  const savedActionBooking = facts.booking, savedActionMessages = facts.messages, savedReplyEvidence = facts.replyEvidence;
+  facts.booking = { ...facts.booking, stage: "confirmed" };
+  facts.replyEvidence = "fixture-booking-evidence";
+  facts.messages = [{ sender: "renter", text: "Can I swap the battery in my rental?" }];
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+  const itemChangePost = calls.find(call => call.ref === "chat._postBot");
+  assert.deepEqual(itemChangePost?.args.meta?.renterAction, { kind: "items" }, "a clear accessory swap opens the secure item-change request UI");
+  assert.equal(itemChangePost?.args.replyEvidence, "fixture-booking-evidence", "the item-change action stays bound to the selected rental snapshot");
+  assert.match(itemChangePost?.args.text ?? "", /team will review it\. Nothing has changed yet/i, "item changes are offered as a review request, not claimed as applied");
+  assert(!calls.some(call => call.ref === "rentalExtensions.gafferPreview"), "an accessory swap is not misclassified as a rental extension");
+  const bookingBeforeAdditionClarification = JSON.stringify(facts.booking);
+  facts.messages = [{ sender: "renter", text: "Can I add a battery for a day?" }];
+  calls.length = 0;
+  const modelOptionsBeforeAdditionClarification = modelOptions;
+  await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+  const additionClarification = calls.find(call => call.ref === "chat._postBot");
+  assert.match(additionClarification?.args.text ?? "", /which battery model and which rental day/i, "an addition without a listing or exact day asks for the missing details");
+  assert.match(additionClarification?.args.text ?? "", /can.t confirm availability or price/i, "the chat does not invent an addition quote or stock result");
+  assert.match(additionClarification?.args.text ?? "", /team must review and confirm/i, "any equipment addition remains subject to team review");
+  assert.equal(additionClarification?.args.meta?.renterAction, undefined, "an addition does not open the replacement-only booked-item form");
+  assert.equal(additionClarification?.args.replyEvidence, "fixture-booking-evidence", "the clarification remains scoped to the selected booking snapshot");
+  assert.deepEqual(calls.map(call => call.ref), ["chat._gafferContext", "chat._postBot"], "the clarification performs no stock, extension, payment or booking mutation operation");
+  assert.equal(JSON.stringify(facts.booking), bookingBeforeAdditionClarification, "asking for addition details leaves the booking unchanged");
+  assert.equal(modelOptions, modelOptionsBeforeAdditionClarification, "the request is handled without a free-form model answer");
+  facts.booking = { ...facts.booking, lineItemsComplete: true, items: [{ start: "2030-01-01", end: "2030-01-01" }] };
+  for (const messages of [
+    [{ sender: "renter", text: "Can I add a Sony FX3 camera for 2030-01-01?" }],
+    [{ sender: "renter", text: "Can I add a camera?" }, { sender: "bot", text: "Which item and which rental day do you mean?" }, { sender: "renter", text: "Sony FX3 camera for 2030-01-01 please" }],
+    [{ sender: "renter", text: "Can I add a Sony FX3 camera?" }, { sender: "bot", text: "Which rental date do you need it for?" }, { sender: "renter", text: "2030-01-01" }],
+    [{ sender: "renter", text: "Can I add a Sony FX3 camera for 2030-01-02?" }, { sender: "bot", text: "I couldn’t match that date to your current rental." }, { sender: "renter", text: "On 2030-01-01 please" }],
+  ]) {
+    facts.messages = messages;
+    calls.length = 0;
+    await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+    const post = calls.find(call => call.ref === "chat._postBot")?.args;
+    assert.deepEqual(calls.map(call => call.ref), ["chat._gafferContext", "gafferCatalogue.lookup", "chat._postBot"]);
+    assert.deepEqual(calls[1].args, { search: "fx3", category: "Cameras" }, "the requested product category stays on the strict catalogue lookup");
+    assert.deepEqual(post?.meta?.catalogueItems, [{ listingId: "listing", title: "Sony FX3 camera", slug: "sony-fx3", category: "Cameras", imageSources: ["https://images.example/sony-fx3.jpg"], availability: "unchecked", additionEnquiryDate: start }]);
+    assert.equal(post?.replyEvidence, "fixture-booking-evidence");
+    assert.match(post.text, /team will check stock and price before confirming/i);
+    assert.equal(post.meta.renterAction, undefined, "an equipment addition never opens the replacement form");
+  }
+  facts.messages = [{ sender:"renter", text:"Can I add a Sony FX3 camera for 2030-01-01?" }];
+  catalogueLookupUnavailable = true;
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId:"account", bookingId:"booking", messageId:"message" });
+  const failedLookup = calls.at(-1).args;
+  assert.match(failedLookup.text,/couldn’t check the catalogue.*try again/i);
+  assert.doesNotMatch(failedLookup.text,/couldn’t find an exact listing/i);
+  assert.equal(failedLookup.meta?.catalogueItems,undefined);
+  catalogueLookupUnavailable = false;
+  facts.messages.push({sender:"bot",text:failedLookup.text},{sender:"renter",text:"Try again please"});
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId:"account", bookingId:"booking", messageId:"message" });
+  assert.deepEqual(calls.map(call=>call.ref),["chat._gafferContext","gafferCatalogue.lookup","chat._postBot"]);
+  assert.equal(calls.at(-1).args.meta?.catalogueItems?.[0]?.additionEnquiryDate,start);
+  facts.messages.splice(2,0,{sender:"owner",text:"I’ll look at your rental now."});
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId:"account", bookingId:"booking", messageId:"message" });
+  assert(!calls.some(call=>call.ref === "gafferCatalogue.lookup"),"staff interruption ends catalogue retry context");
+  for (const [question, answer] of [
+    ["Can I add a Sony FX3 camera?", /^Which rental date do you need it for/i],
+    ["Can I add a Sony FX3 camera for 2030-01-02?", /date to your current rental/i],
+    ["Can I add two Sony FX3 cameras for 2030-01-01?", /which item and which rental day/i],
+    ["Can I add a Sony FX3 camera for 2030-02-30?", /which rental date/i],
+  ]) {
+    facts.messages = [{ sender: "renter", text: question }];
+    calls.length = 0;
+    await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+    assert.deepEqual(calls.map(call => call.ref), ["chat._gafferContext", "chat._postBot"]);
+    assert.match(calls.at(-1).args.text, answer);
+    assert.equal(calls.at(-1).args.meta, undefined);
+  }
+  for (const [prior, followUp, interrupt] of [
+    ["Can I add two Sony FX3 cameras?", "2030-01-01", false],
+    ["Can I add a Sony FX3 camera?", "2030-01-01", true],
+    ["Can I add a Sony FX3 camera?", "For 2030-01-01 or 2030-01-02", false],
+  ]) {
+    facts.messages = [{ sender: "renter", text: prior }, { sender: "bot", text: "Which rental date do you need it for?" },
+      ...(interrupt ? [{ sender: "owner", text: "I’m helping with this rental now." }] : []), { sender: "renter", text: followUp }];
+    calls.length = 0;
+    await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+    assert(!calls.some(call => call.ref === "gafferCatalogue.lookup"), "interrupted context, quantities and multiple dates must not create an equipment enquiry");
+    assert.equal(calls.find(call => call.ref === "chat._postBot")?.args.meta?.catalogueItems, undefined);
+  }
+  facts.booking = savedActionBooking; facts.messages = savedActionMessages;
+  if (savedReplyEvidence === undefined) delete facts.replyEvidence; else facts.replyEvidence = savedReplyEvidence;
+  calls.length = 0;
   const oldKey = process.env.OPENROUTER_API_KEY;
   facts.accountCredit = { status: "unavailable", currency: "GBP" };
   facts.messages = [{ sender: "renter", text: "What is my account credit balance?" }];
   await gafferReply.handler(ctx, { accountId: "account", messageId: "message" });
   assert.match(calls.find(call => call.ref === "chat._postBot").args.text, /can.t confirm.*credit balance/i, "Gaffer must not invent an unavailable credit balance");
+  facts.accountCredit = { available: 12.5, refundAvailable: 5, earnedAvailable: 7.5, currency: "GBP" };
+  facts.replyEvidence = "fixture-account-credit-proof";
+  process.env.OPENROUTER_API_KEY = "synthetic";
+  modelReply = "You have £99.00 in account credit.";
+  const priorCreditModelOptions = modelOptions;
+  for (const [question, bookingId] of [["What is my account credit balance?", undefined], ["How much account credit do we have left?", "booking"], ["Could you check my credit please?", "booking"]]) {
+    calls.length = 0;
+    facts.messages = [{ sender: "renter", text: question }];
+    await gafferReply.handler(ctx, { accountId: "account", bookingId, messageId: "message" });
+    const balanceReply = calls.find(call => call.ref === "chat._postBot")?.args;
+    assert.match(balanceReply?.text ?? "", /£12\.50 in available account credit.*Use account credit at checkout/);
+    assert.doesNotMatch(balanceReply.text, /£99\.00|cancellation window/i);
+    assert.equal(balanceReply.accountId, "account");
+    assert.equal(balanceReply.bookingId, bookingId);
+    assert.equal(balanceReply.replyEvidence, "fixture-account-credit-proof");
+    assert.equal(balanceReply.answerComplete, true, "an exact balance answer can use the normal resolved-answer timing");
+    assert.equal(balanceReply.handoff, undefined);
+    assert.deepEqual(calls.map(call => call.ref), ["chat._gafferContext", "chat._postBot"]);
+  }
+  assert.equal(modelOptions, priorCreditModelOptions, "the current balance does not depend on a model-generated amount");
+  facts.messages = [{ sender: "renter", text: "Do I have any account credit left?" }];
+  facts.accountCredit = { available: 0, currency: "GBP" };
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId: "account", messageId: "message" });
+  assert.equal(calls.find(call => call.ref === "chat._postBot")?.args.text, "You have £0.00 in available account credit.");
+  delete facts.replyEvidence;
+  facts.accountCredit = { available: 12.5, currency: "GBP" };
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId: "account", messageId: "message" });
+  assert.match(calls.find(call => call.ref === "chat._postBot")?.args.text ?? "", /can’t confirm/);
+  if (savedReplyEvidence !== undefined) facts.replyEvidence = savedReplyEvidence;
+  if (oldKey === undefined) delete process.env.OPENROUTER_API_KEY; else process.env.OPENROUTER_API_KEY = oldKey;
   calls.length = 0;
   facts.accountCredit = {};
   facts.messages = [{ sender: "renter", text: "Do you have an FX3 camera to hire for my booking?" }];
@@ -311,6 +433,10 @@ const { gafferReply } = load("convex/gaffer.ts");
   facts.messages=[{sender:"renter",text:"Is the Sony FX3 available and does it include a battery?"}];calls.length=0;await gafferReply.handler(ctx,{accountId:"account",messageId:"message"});assert.match(calls.find(call=>call.ref==="chat._postBot").args.text,/has not had its availability confirmed and includes a battery/i,"Unspecified dates remain unknown without removing unrelated text");assert.doesNotMatch(calls.find(call=>call.ref==="chat._postBot").args.text,/not available/i,"Unknown stock is not presented as unavailable");
   facts.messages = [{ sender: "renter", text: "Is the Sony FX3 available?" }];calls.length=0;await gafferReply.handler(ctx,{accountId:"account",messageId:"message"});assert.match(calls.find(call=>call.ref==="chat._postBot").args.text,/what dates and pickup and return times/i,"Missing dates cannot be presented as checked availability");
   stockResult={available:0,owned:0,stockStatus:"refresh_required"};facts.messages=[{sender:"renter",text:"Is the Sony FX3 available on 5 January 2030 from 10am to 5pm?"}];calls.length=0;await gafferReply.handler(ctx,{accountId:"account",messageId:"message"});assert.match(calls.find(call=>call.ref==="chat._postBot").args.text,/can’t confirm availability/i,"Stale stock cannot be presented as checked availability");
+  const retryMessage = calls.find(call=>call.ref==="chat._postBot").args;
+  assert.match(retryMessage.text,/Ask Gaffer to check/,"A stock lookup failure points to the exact retry button");
+  assert.notEqual(retryMessage.answerComplete,true,"A stock check outage does not resolve the question");
+  assert.notEqual(retryMessage.handoff,true,"An availability retry does not escalate the conversation");
   modelReply = "The Sony FX3 is in our catalogue; please check dates on the gear page.";
   stockResult = { available: 1, owned: 1 };
 
@@ -326,6 +452,19 @@ const { gafferReply } = load("convex/gaffer.ts");
   assert.match(calls.find(call => call.ref === "chat._postBot").args.text, /asked for 2.*found 1 unit.*fewer than requested/i, "the posted response cannot falsely promise both requested items");
   const shortfallReply = calls.find(call => call.ref === "chat._postBot").args.text;
   assert.match(shortfallReply, /Would you like me to check alternatives\?$/);
+  const qtyMessages = facts.messages;
+  facts.messages = [...qtyMessages, {sender:"bot",text:shortfallReply}, {sender:"renter",text:"Actually make it one camera"}];
+  calls.length=0;
+  await gafferReply.handler(ctx,{accountId:"account",messageId:"message"});
+  assert.equal(calls.find(call=>call.ref==="availability.forListing")?.args.start,Date.UTC(2030,0,5));
+  assert.match(calls.find(call=>call.ref==="chat._postBot").args.text,/asked for 1.*found 1 unit/i);
+  assert.doesNotMatch(calls.find(call=>call.ref==="chat._postBot").args.text,/fewer than requested/i);
+  for (const [phrase,staffIntervened] of [["Actually make it one lens",false],["Actually make it one camera",true]]) {
+    facts.messages=[...qtyMessages,{sender:"bot",text:shortfallReply},...(staffIntervened?[{sender:"owner",text:"I’m checking another request."}]:[]),{sender:"renter",text:phrase}];
+    calls.length=0;await gafferReply.handler(ctx,{accountId:"account",messageId:"message"});
+    assert(!calls.some(call=>call.ref==="availability.forListing"),"A different equipment category or staff handoff cannot reuse the old availability request");
+  }
+  facts.messages = qtyMessages;
   const originalMessages = facts.messages;
   facts.messages = [...originalMessages, { sender: "bot", text: shortfallReply }, { sender: "renter", text: "Yes please" }];
   calls.length = 0;
@@ -827,7 +966,11 @@ const { gafferReply } = load("convex/gaffer.ts");
   calls.length = 0;
   await gafferReply.handler(ctx, { accountId: "account", bookingId:"existing-rental", messageId: "message" });
   const existingRentalCard = calls.find(call => call.ref === "chat._postBot").args.meta.catalogueItems[0];
-  assert.equal(existingRentalCard.memberTotal, undefined, "a linked rental never receives a fresh weekend allowance from catalogue pricing");
+  assert.equal(existingRentalCard.total, 130, "the standard catalogue estimate remains visible for comparison");
+  assert.equal(existingRentalCard.memberTotal, 117, "an eligible Encore discount applies to a catalogue quote in an existing rental chat");
+  assert.equal(existingRentalCard.memberSaving, 13, "the existing-rental quote uses the renter's 10% Encore level");
+  assert.equal(existingRentalCard.memberBenefitLabel, "Encore · 10% rental saving", "the quote explains which member benefit was applied");
+  assert.match(modelOptions.system, /Never promise a new weekend allowance/);
   assert.match(modelOptions.system, /standalone estimates, not an addition or extension quote/);
   assert.match(modelOptions.system, /Never promise a new weekend allowance/);
 

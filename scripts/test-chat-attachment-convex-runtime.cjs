@@ -69,13 +69,20 @@ export async function scanChatAttachment(bytes){
   const match = output.match(/http:\/\/127\.0\.0\.1:(\d+)/);
   if (!match || !output.includes("Convex functions ready!") || !(output.includes("[Local]") || output.includes("Configured a local deployment"))) throw Error(`Isolated backend did not start: ${output.slice(-1200)}`);
   if (socket) for (const [key, value] of [["CHAT_ATTACHMENT_SCANNER_URL", "https://scanner.example.invalid/scan"], ["CHAT_ATTACHMENT_SCANNER_TOKEN", "synthetic-isolated-scanner-token-32-characters"], ["CHAT_ATTACHMENTS_RELEASE_ENABLED", "enabled"]]) execFileSync(path.join(root, "node_modules/.bin/convex"), ["env", "set", key, value], { cwd: workspace, env, stdio: "ignore" });
+  // Exercise the real admin attachment route in the isolated local deployment;
+  // never reuse a production credential here.
+  const syntheticAdminToken = "synthetic-admin-attachment-read-token";
+  execFileSync(path.join(root, "node_modules/.bin/convex"), ["env", "set", "ADMIN_TOKEN", syntheticAdminToken], { cwd: workspace, env, stdio: "ignore" });
   const client = new ConvexHttpClient(match[0]), seed = makeFunctionReference("chat_attachment_qualify:seed"), inspect = makeFunctionReference("chat_attachment_qualify:inspect");
   const fixture = await client.mutation(seed, {}), endpoint = `http://127.0.0.1:${Number(match[1]) + 1}/chat-attachment`;
   const png = await require("sharp")({ create: { width: 2, height: 2, channels: 3, background: "#abcdef" } }).png().toBuffer();
   const headers = { origin: "https://dbcinemarentals.com", authorization: "Bearer synthetic-owner", "content-type": "image/png", "x-chat-filename": "fixture.png" };
   const url = `${endpoint}?bookingId=${fixture.bookingId}&key=${"a".repeat(32)}`;
   const responses = await Promise.all([fetch(url, { method: "POST", headers, body: png }), fetch(url, { method: "POST", headers, body: png })]);
-  assert(responses.some(response => response.status === 200));
+  if (!responses.some(response => response.status === 200)) {
+    const failures = await Promise.all(responses.map(async response => `${response.status}: ${await response.text()}`));
+    assert.fail(`Initial synthetic upload did not publish: ${failures.join(" | ")}\n${output.slice(-2200)}`);
+  }
   assert(responses.every(response => [200, 409].includes(response.status)));
   assert.equal((await fetch(url, { method: "POST", headers, body: png })).status, 200);
   const different = Buffer.from(png); different[30] ^= 1;
@@ -87,8 +94,23 @@ export async function scanChatAttachment(bytes){
   assert.equal((await renamed.json()).code, "published_upload_mismatch");
   let state = await client.query(inspect, { accountId: fixture.accountId });
   assert.equal(state.attempts.length, 1); assert.equal(state.attempts[0].status, "published"); assert.equal(state.messages.length, 1);assert.equal(state.messages[0].meta.contentType,"image/png","Published message binds the validated image type");
+  const { archives, threads } = await client.query(makeFunctionReference("chat_attachment_qualify:inspectArchives"), { bookingId: fixture.bookingId });
+  assert.equal(threads.length, 1);
+  const linked = archives.filter(row => row.threadId === threads[0]._id);
+  assert.equal(linked.length, 2, "The first real upload binds both existing cases to the new rental chat.");
+  assert(linked.every(row => row.accountId === fixture.accountId), "Archiving never links another owner’s case.");
+  assert.equal(threads[0].caseArchivedAt, Math.min(...linked.map(row => row.archivedAt)));
+  assert.equal(archives.find(row => row.accountId === fixture.otherId).threadId, undefined);
   const download = `${endpoint}?bookingId=${fixture.bookingId}&download=${state.attempts[0]._id}`;
   const result = await fetch(download, { method: "POST", headers }); assert.equal(result.status, 200); assert.deepEqual(Buffer.from(await result.arrayBuffer()), png);
+  const adminHeaders = { ...headers, authorization: `Bearer ${syntheticAdminToken}` };
+  const adminDownload = `${endpoint}?admin=1&bookingId=${fixture.bookingId}&accountId=${fixture.accountId}&download=${state.attempts[0]._id}`;
+  const adminResult = await fetch(adminDownload, { method: "POST", headers: adminHeaders });
+  assert.equal(adminResult.status, 200, "An authenticated admin can retrieve the same rental attachment");
+  assert.deepEqual(Buffer.from(await adminResult.arrayBuffer()), png, "Admin retrieval returns the integrity-checked stored bytes");
+  const wrongAccountAdminDownload = `${endpoint}?admin=1&bookingId=${fixture.bookingId}&accountId=${fixture.otherId}&download=${state.attempts[0]._id}`;
+  assert.equal((await fetch(wrongAccountAdminDownload, { method: "POST", headers: adminHeaders })).status, 403, "Admin download still rejects an account/booking scope mismatch");
+  assert.equal((await fetch(adminDownload, { method: "POST", headers: { ...headers, authorization: "Bearer synthetic-not-admin" } })).status, 403, "A renter token cannot use the admin download route");
   const preview=`${endpoint}?bookingId=${fixture.bookingId}&preview=${state.attempts[0]._id}`;
   const previewResponse=await fetch(preview,{method:"POST",headers});assert.equal(previewResponse.status,200);assert.equal(previewResponse.headers.get("content-type"),"image/png");assert.match(previewResponse.headers.get("content-disposition"),/^inline;/);assert.match(previewResponse.headers.get("content-security-policy"),/sandbox/);assert.deepEqual(Buffer.from(await previewResponse.arrayBuffer()),png,"Authenticated preview returns the same integrity-checked bytes as download");
   assert.equal((await fetch(`${preview}&download=${state.attempts[0]._id}`,{method:"POST",headers})).status,400,"A request cannot mix preview and download modes");
@@ -173,6 +195,44 @@ export async function scanChatAttachment(bytes){
   }
   assert(replayLimited, "Published-upload retries are rate-limited before reading another body");
   state = await client.query(inspect, { accountId: fixture.accountId }); assert.equal(state.messages.length, (socket ? 4 : 2) + (pdfFixture ? 1 : 0));
+  const expiringBooking = await client.mutation(makeFunctionReference("chat_attachment_qualify:seedRetentionRental"), { accountId: fixture.accountId });
+  const expiringRoute = `${endpoint}?bookingId=${expiringBooking}`;
+  const expiringUpload = await fetch(`${expiringRoute}&key=${"5".repeat(32)}`, { method: "POST", headers, body: png });
+  assert.equal(expiringUpload.status, 200, await expiringUpload.text());
+  const transferBooking = await client.mutation(makeFunctionReference("chat_attachment_qualify:seedRetentionRental"), { accountId: fixture.accountId });
+  const transferRoute = `${endpoint}?bookingId=${transferBooking}`;
+  const originalOwnerUpload = await fetch(`${transferRoute}&key=${"6".repeat(32)}`, { method: "POST", headers, body: png });
+  assert.equal(originalOwnerUpload.status, 200, await originalOwnerUpload.text());
+  await client.mutation(makeFunctionReference("chat_attachment_qualify:transferArchivedRental"), {
+    bookingId: transferBooking, previousAccountId: fixture.accountId, nextAccountId: fixture.otherId,
+  });
+  const nextOwnerHeaders = { ...headers, authorization: "Bearer synthetic-other" };
+  const newOwnerUpload = await fetch(`${transferRoute}&key=${"7".repeat(32)}`, { method: "POST", headers: nextOwnerHeaders, body: png });
+  assert.equal(newOwnerUpload.status, 200, await newOwnerUpload.text());
+  const transferThreads = await client.query(makeFunctionReference("chat_attachment_qualify:inspectArchives"), { bookingId: transferBooking });
+  assert(transferThreads.threads.find(thread => thread.accountId === fixture.accountId)?.caseArchivedAt > 0);
+  assert.equal(transferThreads.threads.find(thread => thread.accountId === fixture.otherId)?.caseArchivedAt, undefined);
+  const expireRentalFiles = makeFunctionReference("chat_attachment_qualify:expireRentalFiles");
+  await client.mutation(expireRentalFiles, { bookingId: fixture.bookingId });
+  await client.mutation(expireRentalFiles, { bookingId: expiringBooking });
+  await client.mutation(expireRentalFiles, { bookingId: transferBooking });
+  let expired, newOwnerFile;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    state = await client.query(inspect, { accountId: fixture.accountId });
+    expired = state.attempts.find(row => row.bookingId === expiringBooking);
+    const newOwnerState = await client.query(inspect, { accountId: fixture.otherId });
+    newOwnerFile = newOwnerState.attempts.find(row => row.bookingId === transferBooking);
+    if (expired?.status === "removed" && newOwnerFile?.status === "removed") break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(expired?.status, "removed", "Real scheduled retention removes ordinary files after rental closure.");
+  assert.equal(expired.storageId, undefined);
+  assert.equal(state.messages.find(message => message._id === expired.messageId)?.meta.kind, "attachment_removed");
+  assert.equal(newOwnerFile?.status, "removed", "The prior renter's case cannot permanently retain the new renter's file");
+  const archivedOwnerFile = state.attempts.find(row => row.bookingId === transferBooking);
+  assert.equal(archivedOwnerFile?.status, "published", "The archived prior renter's file survives the same scheduled sweep");
+  assert.equal((await fetch(`${transferRoute}&download=${archivedOwnerFile._id}`, { method: "POST", headers: nextOwnerHeaders })).status, 403, "The new renter cannot download the prior renter's archived evidence");
+  assert.equal((await fetch(download, { method: "POST", headers })).status, 200, "The same sweep preserves permanent case evidence.");
   await client.mutation(makeFunctionReference("chat_attachment_qualify:expireSession"), {});
   assert.equal((await fetch(download, { method: "POST", headers })).status, 403, "An expired renter session cannot download an existing file");
   console.log(`PASS isolated local Convex attachment upload, atomic publication, content-bound retry, byte-exact download and cross-account denial. Scanner: ${socket ? "real isolated ClamAV and adapter via test-only loopback" : "synthetic"}; readiness gate is test-only. No production data or providers.`);

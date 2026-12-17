@@ -126,7 +126,8 @@ const db = {
         return query;
       },
       filter(fn) {
-        const q = { field: (k) => k, eq: (k, v) => (r) => r[k] === v, neq: (k,v) => r => r[k] !== v,
+        const fieldValue = (row, path) => path.split('.').reduce((value, part) => value?.[part], row);
+        const q = { field: (k) => k, eq: (k, v) => (r) => fieldValue(r, k) === v, neq: (k,v) => r => fieldValue(r, k) !== v,
           or: (...conditions) => r => conditions.some(c=>c(r)),
           and: (...conditions) => r => conditions.every(c=>c(r)),
         };
@@ -145,7 +146,13 @@ const db = {
           .sort(
             (a, b) =>
               (descending ? -1 : 1) *
-              ((a.at ?? a._creationTime) - (b.at ?? b._creationTime)),
+              ((indexName === "by_status_checkout_paid_at"
+                ? (a.checkoutPaidAt ?? a._creationTime)
+                : (a.at ?? a._creationTime)) -
+               (indexName === "by_status_checkout_paid_at"
+                ? (b.checkoutPaidAt ?? b._creationTime)
+                : (b.at ?? b._creationTime)) ||
+                (["by_booking_account_sender_at", "by_booking_sender_kind_leg_at"].includes(indexName) ? a._creationTime - b._creationTime : 0)),
           )
           .slice(0, n),
       paginate: async ({ numItems, cursor }) => {
@@ -225,6 +232,18 @@ module.exports = {
   },
   tables,
   docs,
+  paidDiditFixture: (start, now = Date.now()) => ({
+    paidConfirmedAt: now - 2_000,
+    checkoutPaidAt: now - 2_000,
+    idVerifiedAt: now - 1_000,
+    verificationProvider: "didit",
+    idVerificationSource: "didit",
+    idVerifyStatus: "verified",
+    verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },
+    pickupTime: "10:00",
+    returnTime: "18:00",
+    lineItems: [{ start }],
+  }),
   confirmSyntheticSwapStock: (id) => {
     const requestId=`fixture-${id}`,fingerprint='synthetic';
     put('swap_stock_operations',{swapId:id,operation:'acquire',state:'confirmed',receipt:{requestId,fingerprint}});

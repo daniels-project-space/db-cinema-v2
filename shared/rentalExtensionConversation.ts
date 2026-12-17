@@ -1,4 +1,5 @@
-import { equipmentModelTokens } from "./equipmentIdentity";
+import { equipmentModelTokens, normalizeEquipmentName } from "./equipmentIdentity";
+import { isAllowedReturnTime } from "./rentalWindow";
 
 const NUMBER_WORDS: Record<string, number> = {
   a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
@@ -72,6 +73,47 @@ const extensionMonths = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug",
 
 export function hasExplicitExtensionDate(text: string): boolean {
   return !text.matchAll(extensionDateExpression).next().done || extensionNumericDate.test(text);
+}
+
+const revisedExtensionDatePattern = new RegExp(
+  "^(?:actually[ ,]+)?((?:until|till|til|through|to)\\s+" + extensionSupportedDate +
+    "(?:\\s+at\\s+(?:\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)?|noon)(?:\\s+London\\s+time)?)?)(?:\\s+instead)?(?:\\s*,?\\s+please)?[?.!]*$",
+  "i",
+);
+
+export function revisedExtensionDateRequest(text: string): string | null {
+  return revisedExtensionDatePattern.exec(text.trim())?.[1] ?? null;
+}
+
+const extensionClockCue = /\b(?:\d{1,2}:\d{2}|\d{1,2}\s*(?:am|pm)|noon|midnight|(?:at|before|after|around|between)\s+\d{1,2}\b)\b/i;
+const extensionReturnClockTail = /(?:\s*[,.;]?\s*(?:and\s+)?(?:return(?:ing)?|bring(?:ing)?\s+it\s+back|drop(?:ping)?\s+it\s+off)\s+(?:at|around|between|before|after|by)\s+|\s+(?:at|around|between|before|after)\s+)(?=\d|noon\b|midnight\b)/i;
+
+export function extensionReturnClock(text: string):
+  { kind: "none" | "clarify" } | { kind: "exact"; time: string; dateText: string } {
+  const suffix = /(?:\s*[,.;]?\s*(?:and\s+)?(?:return(?:ing)?|bring(?:ing)?\s+it\s+back|drop(?:ping)?\s+it\s+off)\s+at\s+|\s+at\s+)(?:(\d{1,2})(?::(\d{2}))?\s*(am|pm)?|(noon))(?:\s+london(?:\s+time)?)?(?:\s*[,]?\s+please)?[?.!]*$/i.exec(text);
+  const prefix = suffix ? text.slice(0, suffix.index).trim() : text;
+  if (!suffix) return { kind: extensionClockCue.test(text) ? "clarify" : "none" };
+  if (extensionClockCue.test(prefix) || /\b(?:pickup|pick\s+up|collect(?:ion)?)\b/i.test(prefix) ||
+      (!hasExplicitExtensionDate(prefix) && requestedExtensionDays(prefix) === null)) return { kind: "clarify" };
+  if (suffix[4]) return { kind: "exact", time: "12:00", dateText: prefix };
+  const minutes = suffix[2];
+  const meridiem = suffix[3]?.toLowerCase();
+  let hour = Number(suffix[1]);
+  if ((!meridiem && minutes === undefined) || (meridiem && (hour < 1 || hour > 12))) return { kind: "clarify" };
+  if (meridiem) hour = hour % 12 + (meridiem === "pm" ? 12 : 0);
+  const time = `${String(hour).padStart(2, "0")}:${minutes ?? "00"}`;
+  return isAllowedReturnTime(time) ? { kind: "exact", time, dateText: prefix } : { kind: "clarify" };
+}
+
+export function clarifyExtensionReturnClock(original: string, answer: string): string | null {
+  const marker = extensionReturnClockTail.exec(original);
+  const parsed = extensionReturnClock(original);
+  if (parsed.kind === "clarify" && !marker) return null;
+  const clock = /^\s*(?:actually\s*[,]?\s+)?(?:(?:return\s+)?at\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)?|noon)(?:\s+london(?:\s+time)?)?(?:\s+instead)?(?:\s*[,]?\s+please)?[?.!]*\s*$/i.exec(answer);
+  if (!clock) return null;
+  const originalScope = parsed.kind === "exact" ? parsed.dateText : original.slice(0, marker?.index ?? original.length).trim();
+  const revised = `${originalScope.replace(/[?.!]+$/, "")} at ${clock[1].toLowerCase() === "noon" ? "12:00" : clock[1].trim()}`;
+  return extensionReturnClock(revised).kind === "exact" ? revised : null;
 }
 
 export function requestedExtensionDateDays(text: string, ends: number[]): number | null {
@@ -162,7 +204,7 @@ const ITEM_SCOPE_FILLER = new Set([
 ]);
 
 function itemScopeTokens(value: string): string[] {
-  return (value.toLowerCase().replace(/\bfx[\s-]+(?=\d)/g, "fx").match(/[a-z0-9]+/g) ?? [])
+  return (normalizeEquipmentName(value).match(/[a-z0-9]+/g) ?? [])
     .filter(token => !/^\d+$/.test(token) && !ITEM_SCOPE_FILLER.has(token));
 }
 
@@ -176,6 +218,8 @@ export function rentalExtensionItemSelection(
   text: string,
   items: Array<{ index: number; title: string; slug?: string | null }>,
 ): RentalExtensionItemSelection {
+  const clock = extensionReturnClock(text);
+  if (clock.kind === "exact") text = clock.dateText;
   text = text.replace(/\bfx[\s-]+(?=\d)/gi, "fx").replace(extensionDatedTarget, "$1");
   const requestedModels = [...new Set(equipmentModelTokens(text))];
   const bookedModels = new Set(items.flatMap(item => equipmentModelTokens(`${item.title} ${item.slug ?? ""}`)));

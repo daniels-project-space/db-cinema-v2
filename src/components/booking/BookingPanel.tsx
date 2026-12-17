@@ -1,68 +1,99 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { useQuery, useMutation } from "convex/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueries, useMutation, type RequestForQueries } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { useAccount } from "@/components/account/AccountProvider";
 import { api } from "@cvx/_generated/api";
 import { formatRate, quote as computeQuote, type Pricing } from "@/lib/pricing";
 import { Calendar } from "@/components/booking/Calendar";
 import { useCalendarStock } from "./useCalendarStock";
 import { addDaysIso, dayMs } from "@/lib/dates";
+import { withinRentalDateSpan } from "@/lib/dateSelection";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
+import { validNewRentalDateRange } from "../../../shared/newRentalDates";
+import { londonDateKey } from "../../../shared/sameDayRentalFee";
+import { londonRentalInstant, RENTAL_TIME_SLOTS } from "../../../shared/rentalWindow";
 import { useCart } from "@/components/cart/CartProvider";
+import { useRentalPickupClockHour } from "@/components/cart/useLondonRentalDay";
 import { IconCheck, IconX } from "@/components/icons";
 import { stockDisplayState } from "@/lib/stockDisplayState";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { recordUnavailableDemand } from "@/lib/demandTracking";
+import { withActionDeadline } from "@/lib/withActionDeadline";
 
 
 function WaitlistForm({ listingId, start, end }: { listingId: string; start: number; end: number }) {
+  const account = useAccount();
+  return <ScopedWaitlistForm key={JSON.stringify([account.me?._id, account.token, account.me?.email])} listingId={listingId} start={start} end={end} />;
+}
+
+function ScopedWaitlistForm({ listingId, start, end }: { listingId: string; start: number; end: number }) {
   const account = useAccount();
   const addWait = useMutation(api.waitlist.add);
   const [email, setEmail] = useState(account.me?.email ?? "");
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const valid = /\S+@\S+\.\S+/.test(email);
+  const pending = useRef(false);
+  const attempt = useRef(0);
+  const recipient = (account.me?.email ?? email).trim();
+  const valid = recipient.length <= 200 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipient);
   async function go() {
-    if (!valid) return;
+    if (!valid || pending.current || account.loading) return;
+    pending.current = true;
+    const requestId = ++attempt.current;
     setBusy(true);
     setErr(null);
     try {
-      await addWait({ email: email.trim(), token: account.token ?? undefined, listingId: listingId as any, start, end });
-      setDone(true);
-    } catch (e: any) {
-      const m = String(e?.message || "").match(/Uncaught Error:\s*(.+?)(?:\n|$)/);
-      setErr(m ? m[1] : "Couldn't set the alert — please try again.");
+      const request = addWait({ email: recipient, token: account.me ? account.token ?? undefined : undefined, listingId: listingId as any, start, end }).then(result => {
+        if (result?.ok !== true) throw new Error("Availability alert acknowledgement missing.");
+      });
+      void request.then(() => {
+        if (attempt.current !== requestId) return;
+        setErr(null);
+        setDone(true);
+      }, () => {});
+      await withActionDeadline(request, "Couldn’t confirm the alert. Try again.");
+    } catch {
+      if (attempt.current === requestId) setErr("Couldn’t confirm the alert. Try again.");
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   }
   if (done)
     return (
-      <div className="mt-3 rounded-lg bg-emerald-500/10 px-3 py-2.5 text-center text-xs text-emerald-300">
-        Done — we'll email you if it frees up for these dates ✓
+      <div role="status" className="mt-3 rounded-lg bg-emerald-500/10 px-3 py-2.5 text-center text-xs text-emerald-300">
+        We’ll email you if it frees up for these dates.
       </div>
     );
   return (
     <div className="mt-3 rounded-lg bg-white/[0.03] p-3">
       <div className="text-center text-xs text-white/55">Booked out — get an email if it frees up:</div>
-      <div className="mt-2 flex gap-2">
+      <form className="mt-2 flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); void go(); }}>
         <input
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          value={account.me?.email ?? email}
+          onChange={(e) => { attempt.current++; setEmail(e.target.value); setErr(null); }}
+          aria-label="Availability alert email"
           placeholder="you@email.com"
           type="email"
-          className="input flex-1 text-sm"
+          autoComplete="email"
+          readOnly={!!account.me}
+          disabled={busy}
+          className="input min-w-0 basis-full text-sm min-[400px]:flex-1"
         />
         <button
-          onClick={go}
-          disabled={!valid || busy}
-          className="shrink-0 rounded-full bg-accent-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-600 disabled:opacity-50"
+          type="submit"
+          disabled={!valid || busy || account.loading}
+          className="min-h-11 shrink-0 rounded-full bg-accent-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-600 disabled:opacity-50"
         >
-          {busy ? "…" : "Notify me"}
+          {busy ? "Setting alert…" : "Notify me"}
         </button>
-      </div>
-      {err && <div className="mt-1 text-center text-[11px] text-rose-300">{err}</div>}
+      </form>
+      {err && <p role="alert" className="mt-2 text-xs text-rose-300">{err}</p>}
     </div>
   );
 }
@@ -106,17 +137,30 @@ export function BookingPanel({
 }) {
   const cart = useCart();
   const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
+  const [addError, setAddError] = useState<{ selection: string; message: string } | null>(null);
+  const [selectionReadAttempt, setSelectionReadAttempt] = useState(0);
   const addPending = useRef(false);
   const track = useMutation(api.analytics.track);
-  const policy = useQuery(api.settings.get, {});
-  const calendarStock=useCalendarStock(listing._id,month,cart.items,!!listing.marketingOnly,start&&!end?start:null);
+  const { data: policy } = useOptionalConvexQuery(api.settings.get, {});
+  const pickupClockHour = useRentalPickupClockHour();
+  const startMs = start ? dayMs(start) : 0;
+  const endMs = end ? dayMs(end) : 0;
+  const rentalDay = londonDateKey(pickupClockHour);
+  const latestPickup = RENTAL_TIME_SLOTS[RENTAL_TIME_SLOTS.length - (start === end ? 2 : 1)];
+  const pickupPassed = !!start && (start < rentalDay || start === rentalDay && londonRentalInstant(startMs, latestPickup) <= pickupClockHour);
+  const validRange = !!start && !!end && validNewRentalDateRange(startMs, endMs);
+  const monthStart = new Date(Date.UTC(month.getFullYear(), month.getMonth(), 1)).toISOString().slice(0, 10);
+  const monthEnd = new Date(Date.UTC(month.getFullYear(), month.getMonth() + 1, 0)).toISOString().slice(0, 10);
+  // Use standalone day stock if the visible month is wholly beyond the current range.
+  const closestDay = start && start < monthStart ? monthStart : start && start > monthEnd ? monthEnd : start;
+  const calendarAnchor = !pickupPassed && start && (!end || start === end) && closestDay && withinRentalDateSpan(start, closestDay) ? start : null;
+  const calendarStock = useCalendarStock(listing._id, month, cart.items, !!listing.marketingOnly, calendarAnchor);
+  const blockedDays = new Set([...unavailable, ...calendarStock.unavailable]);
   const validOrder = !start || !end || start <= end;
-  const blockedDays=new Set([...unavailable,...calendarStock.unavailable]);
   const minimumDays = listing.minimumRentalDays ?? 1;
   const validMinimum = Number.isSafeInteger(minimumDays) && minimumDays > 0;
-  const days = start && end && validOrder ? rentalPricingDays(dayMs(start), dayMs(end)) : 0;
-  const meetsMinimum = validMinimum && days >= minimumDays;
+  const days = validRange ? rentalPricingDays(startMs, endMs) : 0;
+  const meetsMinimum = !pickupPassed && validMinimum && days >= minimumDays;
   const q = useMemo(
     () => meetsMinimum ? computeQuote(listing.pricing, days) : null,
     [listing.pricing, days, meetsMinimum],
@@ -126,7 +170,7 @@ export function BookingPanel({
     [listing.pricing, minimumDays, validMinimum],
   );
   const securitySummary = policy === undefined
-    ? "Checking"
+    ? "At checkout"
     : policy.setupIntentSecurityEnabled
       ? "No hold"
       : policy.cardHoldSecurityEnabled
@@ -137,80 +181,137 @@ export function BookingPanel({
             ? "Refundable amount"
             : "No hold";
   const securityHeading = "Rental security";
-  const securityDetails = policy === undefined
-    ? "Checking rental terms…"
-    : "The exact amount and terms are shown in checkout before you pay.";
+  const securityDetails = "See the rental security terms at checkout before you pay.";
 
-  const startMs = start ? dayMs(start) : 0;
-  const endMs = end ? dayMs(end) : 0;
-  const nextEnd = end ? addDaysIso(end, 1) : null;
+  const followingDay = end ? addDaysIso(end, 1) : null;
+  const nextEnd = followingDay && validNewRentalDateRange(startMs, dayMs(followingDay)) ? followingDay : null;
   const kitFull = cart.items.length >= 100;
-  const stockInputs = cart.items.map(item => ({
-    listingId: item.listingId as any,
-    start: dayMs(item.start),
-    end: dayMs(item.end),
-    pickupTime: item.pickupTime,
-    returnTime: item.returnTime,
-  }));
-  const canCheckSelection = !!start && !!end && validOrder && !kitFull && !listing.marketingOnly;
-  const durationExtensionAvailability = useQuery(
-    api.availability.forCartLines,
-    canCheckSelection && nextEnd && listing.bookable !== false
-      ? { items: [...stockInputs, { listingId: listing._id as any, start: startMs, end: dayMs(nextEnd) }] }
-      : "skip",
-  );
-  const extensionState = stockDisplayState(durationExtensionAvailability?.lines.at(-1));
+  const canCheckSelection = validRange && !pickupPassed && !kitFull && !listing.marketingOnly && listing.bookable !== false;
+  const subscriptions = useMemo((): RequestForQueries => {
+    if (!canCheckSelection) return {};
+    const stockInputs = cart.items.map(item => ({
+      listingId: item.listingId,
+      start: dayMs(item.start),
+      end: dayMs(item.end),
+      pickupTime: item.pickupTime,
+      returnTime: item.returnTime,
+    }));
+    const request = (end: number) => ({
+      query: api.availability.forCartLines,
+      args: { items: [...stockInputs, { listingId: listing._id, start: startMs, end }], ...(selectionReadAttempt ? {readAttempt: selectionReadAttempt} : {}) },
+    });
+    return { fit: request(endMs), ...(nextEnd ? { extension: request(dayMs(nextEnd)) } : {}) };
+  }, [cart.items, canCheckSelection, endMs, listing._id, nextEnd, selectionReadAttempt, startMs]);
+  const stockResults = useQueries(subscriptions);
+  const fitResult: FunctionReturnType<typeof api.availability.forCartLines> | Error | undefined = stockResults.fit;
+  const extensionResult: typeof fitResult = stockResults.extension;
+  const selectionTimedOut = useChatReadTimeout(subscriptions.fit && fitResult === undefined
+    ? JSON.stringify(subscriptions.fit.args) : null);
+  const extensionTimedOut = useChatReadTimeout(subscriptions.extension && extensionResult === undefined
+    ? JSON.stringify(subscriptions.extension.args) : null);
+  const selectionStockFailed = fitResult instanceof Error || selectionTimedOut;
+  const extensionStockFailed = extensionResult instanceof Error || extensionTimedOut;
+  const fit = fitResult instanceof Error ? undefined : fitResult;
+  const durationExtensionAvailability = extensionResult instanceof Error ? undefined : extensionResult;
+  const extensionState = !nextEnd || !canCheckSelection ? "unavailable"
+    : extensionStockFailed ? "unknown"
+    : stockDisplayState(durationExtensionAvailability?.lines.at(-1));
   const canExtendDuration = extensionState === "available";
+  function extendDuration() {
+    if (nextEnd && canExtendDuration) onEndChange(nextEnd);
+  }
+  function retrySelectionStock() {
+    // The calendar and selected kit use different queries. Refresh the
+    // inventory mirror and issue fresh reads for the exact selected windows.
+    setSelectionReadAttempt(attempt => attempt + 1);
+    void calendarStock.retry();
+  }
   const threeDayQuote = days === 2 && validMinimum && minimumDays <= 3 ? computeQuote(listing.pricing, 3) : null;
   const thirdDayCost = threeDayQuote && q ? Math.round((threeDayQuote.total - q.total) * 100) / 100 : null;
   const thirdDayPrice = thirdDayCost === null ? null : thirdDayCost > 0
     ? `£${formatRate(thirdDayCost)} more in total`
     : thirdDayCost < 0 ? `£${formatRate(-thirdDayCost)} less in total` : "the same total";
   const minimumTotal = threeDayQuote && minimumDays === 3 ? `£${formatRate(threeDayQuote.total)} total` : null;
+  const minimumThreeDaySaving = threeDayQuote && threeDayQuote.saved > 0
+    ? ` and save £${formatRate(threeDayQuote.saved)} against three daily rates`
+    : "";
+  const minimumThreeDayUnavailable = !!minimumTotal && (extensionState === "unavailable" || extensionState === "kit-limit");
   const extendLabel = canExtendDuration ? minimumTotal ?? thirdDayPrice : null;
+  const durationIssue = pickupPassed ? null
+    : kitFull ? "Your kit has reached its item limit."
+    : !nextEnd ? "Choose an earlier date range to check another day."
+    : extensionState === "checking" ? "Checking the extra day…"
+    : extensionState === "unavailable" || extensionState === "kit-limit" ? "This item can’t be extended by one day on these dates."
+    : null;
   // Keep the entire basket as stock input. Use the result for this candidate
   // so an unavailable rental in a different period cannot hide this offer.
-  const fit = useQuery(
-    api.availability.forCartLines,
-    canCheckSelection
-      ? { items: [...stockInputs, { listingId: listing._id as any, start: startMs, end: endMs }] }
-      : "skip",
-  );
   const candidateState = stockDisplayState(fit?.lines.at(-1));
   // Marketing requests are recorded by cart.add; the basket checks stock and
   // offers replacements before checkout rather than blocking demand collection.
-  const needsRequestReview = !!(listing.marketingOnly || listing.bookable === false || candidateState === "unavailable" || candidateState === "kit-limit");
-  const canAdd = !!(start && end && q && validOrder && !kitFull && (listing.marketingOnly || listing.bookable !== false));
+  const needsRequestReview = listing.marketingOnly || listing.bookable === false || !calendarStock.ready || candidateState !== "available";
+  const existingDateOnlyItem = cart.items.find(item => item.listingId === listing._id && item.start === start && item.end === end
+    && !item.pickupTime && !item.returnTime && !item.offerType);
+  const canAddCopy = !!existingDateOnlyItem && !needsRequestReview;
+  const canAdd = !!(start && end && q && validOrder && !kitFull && (listing.marketingOnly || listing.bookable !== false)
+    && (!existingDateOnlyItem || canAddCopy));
+  const selectionKey = JSON.stringify([listing._id, start, end, q?.total, existingDateOnlyItem?.key, canAdd]);
+  const latestSelection = useRef({ key: selectionKey });
+  const mounted = useRef(false);
+  if (latestSelection.current.key !== selectionKey) latestSelection.current = { key: selectionKey };
+  useEffect(() => {
+    setAddError(null);
+  }, [selectionKey]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   async function addToKit() {
     if (!canAdd || !q || !start || !end || addPending.current) return;
+    if (londonRentalInstant(startMs, latestPickup) <= Date.now()) {
+      setAddError({ selection: selectionKey, message: "The pickup date has passed. Choose new dates." });
+      return;
+    }
+    const submittedSelection = latestSelection.current;
+    const isCurrent = () => mounted.current && latestSelection.current === submittedSelection
+      && londonRentalInstant(startMs, latestPickup) > Date.now();
     addPending.current = true;
     setAdding(true);
     setAddError(null);
     let added: boolean;
     try {
-      added = await cart.addAsync({
-        listingId: listing._id,
-        slug: listing.slug,
-        title: listing.title,
-        heroImage: listing.heroImage,
-        start,
-        end,
-        days,
-        perDay: q.perDay,
-        total: q.total,
-        deposit: listing.depositAmount,
-        marketingOnly: listing.marketingOnly,
-        minimumRentalDays: listing.minimumRentalDays,
-      });
+      if (existingDateOnlyItem) {
+        await cart.duplicateItemAsync(existingDateOnlyItem.key, cartReplacementSnapshot(cart.items), isCurrent);
+        added = true;
+      } else {
+        added = await cart.addAsync({
+          listingId: listing._id,
+          slug: listing.slug,
+          title: listing.title,
+          heroImage: listing.heroImage,
+          start,
+          end,
+          days,
+          perDay: q.perDay,
+          total: q.total,
+          deposit: listing.depositAmount,
+          marketingOnly: listing.marketingOnly,
+          minimumRentalDays: listing.minimumRentalDays,
+        }, isCurrent);
+      }
     } catch {
-      setAddError("Couldn’t confirm the update. Check your kit before trying again.");
+      if (mounted.current && latestSelection.current === submittedSelection) {
+        setAddError({
+          selection: selectionKey,
+          message: isCurrent() ? "Couldn’t confirm the update. Check your kit before trying again." : "The pickup date has passed. Choose new dates.",
+        });
+      }
       return;
     } finally {
       addPending.current = false;
-      setAdding(false);
+      if (mounted.current) setAdding(false);
     }
-    if (!added) return;
+    if (!added || !mounted.current) return;
     if (listing.marketingOnly) void recordUnavailableDemand(track, { listingId: listing._id, title: listing.title, start, end }, 1).catch(() => {});
     onAdded?.();
   }
@@ -223,13 +324,23 @@ export function BookingPanel({
         start={start}
         end={end}
         unavailable={blockedDays}
+        unconfirmed={calendarStock.unconfirmed}
+        rangeAvailabilityAlreadyChecked={!listing.marketingOnly && calendarStock.ready && !!calendarAnchor}
         partial={calendarStock.partial}
         allowUnavailable
+        showUnavailableRequestHint={!listing.marketingOnly}
         touchFriendly={touchFriendlyCalendar}
         onPick={onPick}
       />
 
-      {!calendarStock.ready && <div role="status" className="text-sm text-white/70">{calendarStock.error ? <>Couldn’t check these dates. <button type="button" className="underline text-accent-300" onClick={()=>void calendarStock.retry()}>Retry availability</button></> : "Checking available dates…"}</div>}
+      {calendarStock.error || calendarStock.refreshRequired ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/20 bg-amber-200/5 p-2 pl-3 text-sm text-amber-100/85">
+          <p role="status">Some dates need a stock check.</p>
+          <button type="button" data-testid="retry-calendar-stock" className="min-h-11 rounded-lg border border-amber-200/20 px-3 text-accent-300 hover:bg-amber-200/10" onClick={() => void calendarStock.retry()}>
+            Retry availability
+          </button>
+        </div>
+      ) : !calendarStock.ready && <p role="status" className="text-sm text-white/70">Checking available dates…</p>}
 
       {start&&end&&<p className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-xs text-white/50">Exact pickup and return times are chosen at checkout.</p>}
       {start&&end&&needsRequestReview&&!listing.marketingOnly&&<p role="status" className="rounded-xl border border-amber-300/20 bg-amber-300/[.05] p-3 text-xs leading-5 text-amber-100/80">{listing.bookable === false ? "This listing needs an availability check." : "These dates need a check. Add the item to your kit and we’ll confirm the full kit before payment."}</p>}
@@ -286,22 +397,38 @@ export function BookingPanel({
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-xs text-white/60">Rental length</span>
                   <div className="inline-flex items-center gap-2">
-                    <button type="button" data-testid="booking-duration-decrease" aria-label="Remove one rental day" onClick={() => days > 1 && onEndChange(addDaysIso(end, -1))} disabled={days <= 1} className="grid h-8 w-8 place-items-center rounded-full border border-white/10 text-base text-white/75 transition hover:border-accent-300/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-35">−</button>
+                    <button type="button" data-testid="booking-duration-decrease" aria-label="Remove one rental day" onClick={() => days > 1 && onEndChange(addDaysIso(end, -1))} disabled={days <= 1} className="grid size-11 place-items-center rounded-full border border-white/10 text-base text-white/75 transition hover:border-accent-300/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-35">−</button>
                     <span className="min-w-14 text-center text-xs font-medium text-white/80">{days} day{days === 1 ? "" : "s"}</span>
-                    <button type="button" data-testid="booking-duration-increase" aria-label={extendLabel ? `Add one day for ${extendLabel}` : "Add one rental day"} onClick={() => nextEnd && canExtendDuration && onEndChange(nextEnd)} disabled={!canExtendDuration} className="grid h-8 w-8 place-items-center rounded-full border border-accent-200/25 bg-accent-200/[.08] text-base text-accent-100 transition hover:bg-accent-200/[.16] disabled:cursor-not-allowed disabled:opacity-35">+</button>
+                    <button type="button" data-testid="booking-duration-increase" aria-label={extendLabel ? `Add one day for ${extendLabel}` : "Add one rental day"} onClick={extendDuration} disabled={!canExtendDuration} className="grid size-11 place-items-center rounded-full border border-accent-200/25 bg-accent-200/[.08] text-base text-accent-100 transition hover:bg-accent-200/[.16] disabled:cursor-not-allowed disabled:opacity-35">+</button>
                   </div>
                 </div>
-                {threeDayQuote && (
-                  <p className="mt-2 border-t border-white/[.07] pt-2 text-[11px] leading-4 text-white/65" role="status" data-testid="booking-third-day-offer">
+                {threeDayQuote && !pickupPassed && (
+                  <div className={canExtendDuration ? "mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-emerald-300/25 bg-gradient-to-br from-emerald-300/[.12] to-emerald-300/[.03] px-3 py-2" : "mt-2 border-t border-white/[.07] pt-2"} data-testid="booking-third-day-offer">
+                    <p className="min-w-0 flex-[1_1_15rem] text-xs leading-5 text-white/70" role="status">
                     {kitFull ? "Your kit has reached its item limit."
+                      : !nextEnd ? "Choose an earlier date range to check a third day."
                       : extensionState === "checking" ? "Checking the extra day…"
-                      : extensionState === "unknown" ? <>Stock check needs a refresh. <button type="button" className="underline text-accent-300" onClick={() => void calendarStock.retry()}>Retry</button></>
+                      : extensionState === "unknown" ? <>Stock check needs a refresh. <button type="button" className="min-h-11 underline text-accent-300" onClick={retrySelectionStock}>Retry extra day</button></>
                       : canExtendDuration
                         ? minimumTotal
-                          ? <>3-day minimum · <span className="font-medium text-white">{minimumTotal}</span></>
+                          ? <>3-day minimum · Add one day for <span className="font-medium text-white">{minimumTotal}</span>{minimumThreeDaySaving}.</>
                           : <>Add one day for <span className="font-medium text-white">{thirdDayPrice}</span>{thirdDayCost !== null && thirdDayCost > 0 && threeDayQuote.saved > 0 && <> and save <span className="font-medium text-emerald-200">£{formatRate(threeDayQuote.saved)}</span> against three daily rates</>}.</>
-                        : "This item can’t be extended by one day on these dates."}
-                  </p>
+                        : minimumTotal
+                          ? "3-day minimum · Choose dates with three available days."
+                          : "This item can’t be extended by one day on these dates."}
+                    </p>
+                    {canExtendDuration && <button type="button" data-testid="booking-apply-third-day"
+                      onClick={extendDuration}
+                      className="flex min-h-11 flex-[1_0_10rem] items-center justify-between gap-2 rounded-md border border-emerald-200/25 bg-emerald-200/[.09] px-3 text-left text-xs font-semibold text-emerald-100 transition-colors hover:bg-emerald-200/[.18] focus-visible:outline-2 focus-visible:outline-emerald-200 sm:flex-none">
+                      Add the third day <span aria-hidden="true">→</span>
+                    </button>}
+                  </div>
+                )}
+                {!threeDayQuote && !pickupPassed && (extensionState === "unknown" || durationIssue) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 border-t border-white/[.07] pt-2 text-xs leading-5 text-white/70" data-testid="booking-duration-stock">
+                    <span role="status">{extensionState === "unknown" ? "Stock check needs a refresh." : durationIssue}</span>
+                    {extensionState === "unknown" && <button type="button" className="min-h-11 text-accent-300 underline" onClick={retrySelectionStock}>Retry extra day</button>}
+                  </div>
                 )}
               </div>
             )}
@@ -318,31 +445,32 @@ export function BookingPanel({
             <p className="mt-1">{securityDetails}</p>
           </div>
         )}
-        <details data-testid="mobile-security-details" aria-label="Deposit and card authorisation details" className="group mt-3 rounded-xl border border-white/[0.07] bg-white/[0.025] sm:hidden">
+        <details data-testid="mobile-security-details" className="group mt-3 rounded-xl border border-white/[0.07] bg-white/[0.025] sm:hidden">
           <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/70 focus-visible:ring-offset-2 focus-visible:ring-offset-black">
-            <span className="min-w-0 flex-1 truncate font-medium text-white/75">Rental security</span>
+            <span className="min-w-0 flex-1 truncate font-medium text-white/75">{securityHeading}</span>
             <span className="shrink-0 rounded-full bg-white/[0.05] px-2 py-1 text-[10px] text-white/55">{securitySummary}</span>
             <span aria-hidden="true" className="shrink-0 text-accent-300 transition-transform group-open:rotate-180">⌄</span>
           </summary>
-          <div className="border-t border-white/[0.07] px-3 pb-3 pt-2 text-xs text-white/55">
-            <p className="font-medium text-white/75">{securityHeading}</p>
-            <p className="mt-1">{securityDetails}</p>
-          </div>
+          <p className="border-t border-white/[0.07] px-3 pb-3 pt-2 text-xs text-white/55">{securityDetails}</p>
         </details>
 
         {/* availability (unit-aware, whole-cart) */}
         {start && end && !listing.marketingOnly && (
           <div className="mt-3 flex justify-center text-xs">
-            {!validOrder ? (
+            {pickupPassed ? (
+              <span className="text-amber-200">The pickup date has passed. Choose new dates.</span>
+            ) : !validRange ? (
               <span className="text-amber-200">Choose a valid date range.</span>
             ) : kitFull ? (
               <span className="text-amber-200">Your kit has reached its item limit.</span>
+            ) : selectionStockFailed ? (
+              <span className="text-amber-300">Couldn’t check these dates. <button type="button" data-testid="booking-retry-selection-stock" className="min-h-11 underline" onClick={retrySelectionStock}>Retry availability</button></span>
             ) : fit === undefined || !calendarStock.ready ? (
-              <span className="text-white/30">{calendarStock.refreshRequired ? <>Stock check needs a refresh. <button type="button" className="underline text-accent-300" onClick={() => void calendarStock.retry()}>Retry</button></> : "Checking availability…"}</span>
+              <span className="text-white/50">{calendarStock.error || calendarStock.refreshRequired ? "Check availability in the calendar above." : "Checking availability…"}</span>
             ) : candidateState === "checking" ? (
               <span className="text-white/30">Checking availability…</span>
             ) : candidateState === "unknown" ? (
-              <span className="text-amber-300">Stock check needs a refresh. <button type="button" className="underline" onClick={() => void calendarStock.retry()}>Retry</button></span>
+              <span className="text-amber-300">Stock check needs a refresh. <button type="button" className="min-h-11 underline" onClick={retrySelectionStock}>Retry availability</button></span>
             ) : candidateState === "available" ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-emerald-300">
                 <IconCheck className="h-3 w-3" /> Available for these dates
@@ -360,19 +488,20 @@ export function BookingPanel({
         )}
 
         {start && end && !listing.marketingOnly && listing.bookable !== false && candidateState === "unavailable" && (
-          <WaitlistForm listingId={listing._id} start={startMs} end={endMs} />
+          <WaitlistForm key={JSON.stringify([listing._id, startMs, endMs])} listingId={listing._id} start={startMs} end={endMs} />
         )}
 
-        {start && end && validOrder && !meetsMinimum && !(minimumTotal && canExtendDuration) && <p role="status" className="mt-3 text-center text-xs text-amber-200">{validMinimum ? `Choose at least ${minimumDays} rental days for this item.` : "This item's minimum rental period needs a fresh check."}</p>}
+        {validRange && !pickupPassed && !meetsMinimum && !(minimumTotal && canExtendDuration) && !minimumThreeDayUnavailable && <p role="status" className="mt-3 text-center text-xs text-amber-200">{validMinimum ? `Choose at least ${minimumDays} rental days for this item.` : "This item's minimum rental period needs a fresh check."}</p>}
+        {listing.marketingOnly && pickupPassed && <p role="status" className="mt-3 text-center text-xs text-amber-200">The pickup date has passed. Choose new dates.</p>}
         <button
           onClick={addToKit}
           disabled={!canAdd || adding}
           data-testid="booking-add-to-kit"
           className="btn-primary mt-5 w-full py-3"
         >
-          {adding ? "Adding…" : !start || !end ? "Choose rental dates" : kitFull ? "Kit full" : needsRequestReview && !listing.marketingOnly ? "Add request to kit" : "Add to kit"}
+          {adding ? "Adding…" : !validRange || pickupPassed ? "Choose rental dates" : kitFull ? "Kit full" : canAddCopy ? "Add another to kit" : existingDateOnlyItem ? "Already in your kit" : listing.marketingOnly ? "Add to kit" : needsRequestReview ? "Add request to kit" : "Add to kit"}
         </button>
-        {addError && <p role="alert" className="mt-3 text-center text-sm text-amber-200">{addError}</p>}
+        {addError?.selection === selectionKey && <p role="alert" className="mt-3 text-center text-sm text-amber-200">{addError.message}</p>}
 
         {!listing.marketingOnly && <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-white/40">
           <span>✓ Delivered across London</span>

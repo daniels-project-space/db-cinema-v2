@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { accountForRental } from "./lib/rentalAccount";
 import { DIDIT_CLOSED_RECONCILIATION_WINDOW_MS, diditSessionRefreshAllowed } from "../shared/verificationProgress";
-import { diditFailureState, matchesDiditFailureSnapshot } from "./lib/diditReconciliationFence";
+import { diditBookingFailureSnapshot, diditFailureIncident, diditFailureState, matchesDiditFailureSnapshot } from "./lib/diditReconciliationFence";
 
 const KEY = "open-sessions";
 const LEASE_MS = 10 * 60000;
@@ -73,7 +73,7 @@ export const page = internalMutation({
       : await ctx.db.query("bookings").withIndex("by_verificationProvider_status", q =>
         q.eq("verificationProvider", "didit").eq("status", status))
         .paginate({ numItems: PAGE_SIZE, cursor: state.cursor ?? null });
-    for (const booking of page.page) if (booking.diditSessionId && !booking.guestEmail?.trim())
+    for (const booking of page.page) if (booking.diditSessionId && (!booking.guestEmail?.trim() || booking.diditMissingEmailSessionId))
       await ctx.scheduler.runAfter(0, internal.diditSweep.missingEmail, { bookingId: booking._id, sessionId: booking.diditSessionId });
     const candidates = retainCandidates([...state.candidates, ...page.page.filter(row => !!row.diditSessionId && !!row.guestEmail?.trim()).map(row => ({
       bookingId: row._id, sessionId: row.diditSessionId!, email: row.guestEmail!,
@@ -91,10 +91,16 @@ export const missingEmail = internalMutation({
   args: { bookingId:v.id("bookings"), sessionId:v.string() },
   handler: async (ctx,{bookingId,sessionId}) => {
     const booking=await ctx.db.get(bookingId);
-    if (!booking || booking.verificationProvider!=="didit" || !VERIFICATION_STATUSES.includes(booking.status as typeof VERIFICATION_STATUSES[number]) || !diditSessionRefreshAllowed(booking) ||
-        booking.diditSessionId!==sessionId || booking.guestEmail?.trim()) return;
+    if (!booking || booking.verificationProvider!=="didit" || !VERIFICATION_STATUSES.includes(booking.status as typeof VERIFICATION_STATUSES[number]) || !diditSessionRefreshAllowed(booking) || booking.diditSessionId!==sessionId) return;
+    if (booking.guestEmail?.trim()) {
+      if (booking.diditMissingEmailSessionId) await ctx.db.patch(bookingId,{diditMissingEmailSessionId:undefined});
+      return;
+    }
+    const generation = booking.diditMissingEmailSessionId === sessionId ? booking.diditMissingEmailGeneration ?? 0 : (booking.diditMissingEmailGeneration ?? 0) + 1;
+    if (booking.diditMissingEmailSessionId !== sessionId) await ctx.db.patch(bookingId,{diditMissingEmailSessionId:sessionId,diditMissingEmailGeneration:generation});
     const account=await accountForRental(ctx,booking);
-    await queueOwnerNotification(ctx,{eventKey:`didit-missing-email:${bookingId}:${sessionId}:${Math.floor(Date.now()/86400000)}`,
+    const incident=await diditFailureIncident(diditBookingFailureSnapshot(booking,account?._id ?? null));
+    await queueOwnerNotification(ctx,{eventKey:`didit-missing-email-v2:${bookingId}:${sessionId}:${generation}:${incident}`,
       kind:"verification_failure",...(account?{accountId:account._id}:{}),bookingId,
       title:"Verification needs a contact email",body:"This rental's verification cannot be reconciled until its contact email is repaired. Review the rental and provider case."});
   },
@@ -157,10 +163,9 @@ export const deliverFailureAlert = internalMutation({
     const account = matchesDiditFailureSnapshot(booking, alert) ? await accountForRental(ctx, booking!) : null;
     if (matchesDiditFailureSnapshot(booking, alert) && (account?._id ?? null) === alert.ownerAccountId &&
         !(booking!.diditSuccessfulReadSessionId === alert.sessionId && (booking!.diditSuccessfulReadGeneration ?? 0) > alert.readGeneration)) {
-      const input = JSON.stringify([alert.sessionId,alert.email,alert.eventId,alert.eventAt,alert.manualDecisionAt,alert.lateEventId,alert.lateEventAt,alert.stateSnapshot,alert.ownerAccountId]);
-      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(input)));
-      const incident = Array.from(digest, byte => byte.toString(16).padStart(2,"0")).join("");
-      await queueOwnerNotification(ctx, { eventKey:`didit-processing-failed:${alert.bookingId}:${Math.floor(Date.now()/86400000)}:${incident}`,
+      const incident = await diditFailureIncident(alert);
+      const successGeneration = booking!.diditSuccessfulReadSessionId === alert.sessionId ? booking!.diditSuccessfulReadGeneration ?? 0 : 0;
+      await queueOwnerNotification(ctx, { eventKey:`didit-processing-v2:${alert.bookingId}:${successGeneration}:${incident}`,
         kind:"verification_failure", ...(account ? {accountId:account._id} : {}), bookingId:alert.bookingId,
         title:"Verification update needs attention", body:"Verification processing could not complete. Open the rental and check its status." });
     }

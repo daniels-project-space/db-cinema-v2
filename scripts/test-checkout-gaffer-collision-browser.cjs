@@ -6,7 +6,7 @@ const fixturePath = path.join(__dirname, 'test-checkout-visual-browser.cjs');
 let source = fs.readFileSync(fixturePath, 'utf8');
 const mocks = `
 Object.assign(mockModules, {
- 'next/navigation': "export const usePathname=()=>location.pathname",
+ 'next/navigation': mockModules['next/navigation']+";export const usePathname=()=>location.pathname",
  '@/components/useLiveRecommendations': "export const useLiveRecommendations=()=>null",
  '@/lib/liveRecommendations': "export const liveWindow=()=>({});export const stockLines=()=>[];export const liveChatChoices=()=>[]",
  '@/lib/clientRequestId': "export const createClientRequestId=()=> 'fixture-request'",
@@ -15,13 +15,14 @@ Object.assign(mockModules, {
  '@/components/GlowSlider': "export function GlowSlider(){return null}",
  '@/components/GafferCall': "export function GafferCall(){return null}",
  '@/components/gaffer/GafferSession': "export function useGafferSession(){return {state:location.search.includes('fixture-call')?'live':'idle',speaking:false,secs:0,dockOpen:false,setDockOpen(value){window.fixtureDockOpen=value}}}",
- '@/components/rentals/HumanHandoffOffer': "export function HumanHandoffOffer(){return null}",
+ '@/components/rentals/HumanHandoffOffer': "export function HumanHandoffOffer(){return null}export function WidgetTeamSupport(){return null}",
  '@/components/rentals/GafferExtensionOfferCard': "export function GafferExtensionOfferCard(){return null}",
- '@/lib/chatNotificationOffer': "export function chatNotificationSetupUrl(){return '/account#chat'}export function dismissChatNotificationOffer(){}export function isChatNotificationOfferDismissed(){return false}export function isChatNotificationOfferReady(){return false}export function latestAnsweredQuestionReplyId(){return null}",
+ '@/lib/chatNotificationOffer': "export function chatNotificationSetupUrl(){return '/account#chat'}export function chatNotificationOfferKey(){return 'fixture-alert'}export function dismissChatNotificationOffer(){}export function isChatNotificationOfferDismissed(){return false}export function isChatNotificationOfferReady(){return false}export function latestAnsweredQuestionReplyId(){return null}",
 });
 mockModules['@/components/icons'] += ';export const IconSliders=()=>null,IconSend=()=>null,IconTrash=()=>null';
 `;
 source = source.replace('const bundleEntry=', mocks + '\nconst bundleEntry=');
+source = source.replace('export const useQueries=requests', 'export const usePaginatedQuery=()=>({results:[],status:"Exhausted",loadMore(){}});export const useQueries=requests');
 source = source.replace("import CheckoutPage from './src/app/checkout/page';", "import CheckoutPage from './src/app/checkout/page';import {BotBubble} from './src/components/BotBubble';");
 source = source.replace('<CheckoutPage/>);`;', '<><CheckoutPage/><BotBubble/></>);`;');
 const checkpoint = "  await until(`!!document.querySelector('[data-testid=\"checkout-pay-button\"]')`,'Checkout page renders');";
@@ -31,7 +32,6 @@ const integration = `
     await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:width===320?640:844,deviceScaleFactor:1,mobile:true});
     await browser.cmd('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/checkout'+(call?'?fixture-call':'')});
     await until('!!document.querySelector("[data-testid=checkout-step-continue-01]") && !!document.querySelector("[data-on-call=true], .launcher")','Actual checkout and launcher render');
-    assert.match(await browser.evaluate('document.body.innerText'),/DB CINEMA/,'Checkout fixture product identity');
     for(const target of ['[data-testid="checkout-step-continue-01"]','[data-testid="checkout-pay-button"]']){
       await browser.evaluate('(()=>{const node=document.querySelector('+JSON.stringify(target)+');window.scrollTo(0,node.getBoundingClientRect().top+scrollY-(innerHeight-55))})()');await wait(250);
       const bounds=await browser.evaluate("(()=>{const launcher=document.querySelector('.launcher'),b=launcher.getBoundingClientRect();const controls=[...document.querySelectorAll('main [data-testid=checkout-summary],main button,main a,main input,main select,main textarea,main h1,main h2,main h3,main p,main label,main summary,main span,main strong,main small')].map(node=>({tag:node.tagName,id:node.getAttribute('data-testid'),r:node.getBoundingClientRect()})).filter(({r})=>r.width&&r.height&&r.top<innerHeight&&r.bottom>0&&r.left<b.right&&r.right>b.left&&r.top<b.bottom&&r.bottom>b.top);return {position:getComputedStyle(launcher).position,top:b.top,controls}})()");

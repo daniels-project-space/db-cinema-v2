@@ -41,7 +41,11 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         const button = document.querySelector('[data-testid="home-hero"] a[href="/gear"]');
         const location = document.querySelector('[data-testid="viewfinder-location-label"]');
         const iso = document.querySelector('[data-testid="viewfinder-iso-label"]');
+        const review = document.querySelector('[data-testid="hero-review-link"]');
+        const brandMarquee = document.querySelector('[data-testid="home-hero"] .marquee');
         const buttonRect = button.getBoundingClientRect();
+        const reviewRect = review.getBoundingClientRect();
+        const brandRect = brandMarquee.getBoundingClientRect();
         const locationRect = location.getBoundingClientRect();
         const isoRect = iso.getBoundingClientRect();
         const locationVisible = getComputedStyle(location).display !== 'none';
@@ -52,6 +56,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
           location: { left: locationRect.left, right: locationRect.right, top: locationRect.top, bottom: locationRect.bottom },
           locationVisible,
           isoVisible,
+          reviewBelowBrand: reviewRect.bottom > brandRect.top,
+          brandVisible: brandRect.height > 0,
           buttonOpacity: getComputedStyle(button).opacity,
           hudVisible: getComputedStyle(location.parentElement).display !== 'none',
           locationOverlaps: locationVisible && overlaps(locationRect),
@@ -63,6 +69,11 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       assert(Number(layout.buttonOpacity) > 0.9, `The hero booking action is visible at ${width}px`);
       assert.equal(layout.locationOverlaps, false, `The hero booking action does not overlap the location label at ${width}px`);
       assert.equal(layout.isoOverlaps, false, `The hero booking action does not overlap the ISO label at ${width}px`);
+      assert.equal(
+        layout.brandVisible && layout.reviewBelowBrand,
+        false,
+        `The hero rating link clears the brand strip at ${width}px`,
+      );
       if (width === 390) {
         assert.equal(layout.hudVisible, false, "The existing compact mobile HUD remains hidden");
       } else if (width === 768) {

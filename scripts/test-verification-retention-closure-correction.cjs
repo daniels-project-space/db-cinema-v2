@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const h = require("./lib/rentalTestHarness.cjs");
 const review = h.load("convex/verificationRetentionReview.ts");
 const archiveApi = h.load("convex/verificationArchive.ts");
+const { currentAdminNotification } = h.load("convex/adminNotifications.ts");
+const { bumpVerificationRetentionRevision } = h.load("convex/lib/verificationRetentionRevision.ts");
 process.env.ADMIN_TOKEN = "closure-correction-fixture";
 const now = Date.now();
 const queued = [];
@@ -13,8 +15,13 @@ const stranger = h.put("bookings", { accountId: other._id, status: "returned", d
 const archive = h.put("verification_archives", { accountId: account._id, bookingId: booking._id, sessionId: "session", status: "complete" });
 async function drain() { let count = 0; while (queued.length) { assert(++count < 100); const task = queued.shift(); assert.equal(task.reference, "verificationRetentionReview.run"); await review.run.handler(ctx, task.args); } }
 (async () => {
+  await archiveApi.purgeExpired.handler(ctx, {});
+  const alert = h.tables.get("admin_notifications").find(row => row.eventKey === `verification-retention-closure:${archive._id}`);
+  assert(await currentAdminNotification(ctx, alert));
+  assert.equal(await currentAdminNotification(ctx, { ...alert, bookingId: stranger._id }), null);
   await review.start.handler(ctx, { token: process.env.ADMIN_TOKEN, archiveId: archive._id, accountId: account._id, reason: "Investigate missing closure" });
   await drain();
+  assert(await currentAdminNotification(ctx, alert), "A current scan confirming the missing date preserves the alert");
   const job = h.tables.get("verification_archive_retention_reviews").find(row => row.archiveId === archive._id);
   const args = { token: process.env.ADMIN_TOKEN, archiveId: archive._id, generation: job.generation, bookingId: booking._id, closedAt: now - 20000, reason: "Confirmed in return handover record" };
   const list = await review.missingClosures.handler(ctx, { token: args.token, archiveId: archive._id, generation: job.generation, cursor: null });
@@ -44,8 +51,11 @@ async function drain() { let count = 0; while (queued.length) { assert(++count <
   assert.equal(result.generation, args.generation + 1);
   await assert.rejects(() => review.recordMissingClosure.handler(ctx, args), /History changed/);
   assert(h.tables.get("verification_retention_audits").some(row => row.event === "closure_recorded" && row.bookingId === booking._id && row.closedAt === args.closedAt && row.reason === args.reason));
-  h.put("rental_damage_cases", { bookingId: booking._id, accountId: account._id, status: "open", openedAt: now - 10000 });
   await drain();
+  assert.equal(await currentAdminNotification(ctx, alert), null, "A fresh scan after accepted evidence withdraws the closure alert");
+  assert(await h.db.get(alert._id), "Withdrawing the alert does not erase its audit row");
+  h.put("rental_damage_cases", { bookingId: booking._id, accountId: account._id, status: "open", openedAt: now - 10000 });
+  await bumpVerificationRetentionRevision(ctx, booking);
   assert.equal((await archiveApi.archiveRetention(ctx, archive)).status, "insurance-case");
   console.log("PASS audited closure correction, ownership, stale state and open-case hold");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -187,10 +187,10 @@ process.env.ADMIN_TOKEN = "legacy-token-must-not-authorize";
   reads.length = 0;
   await assert.rejects(
     charges.collect.handler(actionCtx, { token: writeToken, id: charge._id }),
-    /Unexpected mutation securityChargeState\.claim/,
-    "write session passes scope authorization before the saved-card claim mutation",
+    /Query should not run before authorization: securityChargeState\.context/,
+    "write session passes scope authorization before reading the saved-card claim",
   );
-  assert.deepEqual(reads, ["securityChargeState.authorizeAdminPayment", "securityChargeState.claim"]);
+  assert.deepEqual(reads, ["securityChargeState.authorizeAdminPayment", "securityChargeState.context"]);
   reads.length = 0;
   await assert.rejects(
     checkout.retrySavedCard.handler(actionCtx, { token: writeToken, bookingId: booking._id, admin: true }),

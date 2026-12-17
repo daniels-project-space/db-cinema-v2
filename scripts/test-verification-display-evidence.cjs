@@ -25,4 +25,6 @@ for (const changes of [{idVerifiedAt:undefined,verificationExpiresAt:now+8640000
   assert.notEqual(rentalStageLabel({...incomplete,status:'pending_verification'}),'Verification passed · confirmation pending');
 }
 assert.equal(rentalStageLabel({...booking,status:'pending_verification'}),'Verification passed · confirmation pending');
+const providerChecking=verificationJourney({...booking,diditProviderPendingRevision:2},now);
+assert.deepEqual(providerChecking.steps.find(step=>step.label==='Documents'),{label:'Documents',detail:'Checking result',done:false},'A complete older document decision is not displayed while a newer one is being checked');
 console.log('PASS verification display requires all approved Didit checks.');

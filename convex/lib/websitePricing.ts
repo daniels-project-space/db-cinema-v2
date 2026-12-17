@@ -1,8 +1,8 @@
 import { buildTiers, quote } from "../../shared/rentalPricing";
 
 const LEGACY_WEBSITE_PRICE_INCREASE = 1.227;
-export const WEBSITE_PRICE_POLICY_VERSION = 10;
-const DAILY_PRICE_REDUCTION = 0.9;
+export const WEBSITE_PRICE_POLICY_VERSION = 11;
+const DAILY_PRICE_REDUCTION = 0.95;
 const THREE_DAY_PRICE_REDUCTION = 0.9;
 const SEVEN_DAY_PRICE_REDUCTION = 0.7;
 const PREVIOUS_DAILY_PRICE_REDUCTION = 0.9;

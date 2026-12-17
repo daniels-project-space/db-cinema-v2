@@ -10,6 +10,12 @@ const lines=l=>[{key:'source',listingId:l._id,start,end}];
  const phantom=listing('Sony FX6 camera kit',unit('fake')),fx3=listing('Sony FX3 camera kit',unit('FX3')),a7=listing('Sony A7 V camera kit',unit('A7V'));
  assert.deepEqual((await replacements.forCart.handler(ctx,{items:lines(fx3)})).results.source,[], 'A recovered source has a completed replacement result rather than an indefinite loading state');
  assert.deepEqual((await replacements.forCart.handler(ctx,{items:[{...lines(fx3)[0],listingId:'listings:missing'}]})).results.source,[], 'A deleted source has a completed replacement result rather than an indefinite loading state');
+ const twoLegacyCopies=[lines(phantom)[0],{...lines(phantom)[0],key:'legacy-copy',pickupTime:null,returnTime:''}];
+ const samePeriodReplacement=await replacements.sets.handler(ctx,{items:twoLegacyCopies,sourceKey:'source'});
+ assert.deepEqual(samePeriodReplacement.keys,['source','legacy-copy'],'All representations of missing times belong to the same replacement group');
+ assert.equal(samePeriodReplacement.requested,2);
+ const separatelyScheduled=await replacements.sets.handler(ctx,{items:[twoLegacyCopies[0],{...twoLegacyCopies[1],pickupTime:'09:00',returnTime:'17:00'}],sourceKey:'source'});
+ assert.deepEqual(separatelyScheduled.keys,['source'],'A real pickup or return time still distinguishes another rental');
  const catalog=load('convex/catalog.ts');
  await db.patch(phantom._id,{suppressed:true});
  const marketingDetail=await catalog.getListingBySlug.handler(ctx,{slug:phantom.slug});
@@ -29,7 +35,72 @@ for(const title of ['Cannon r5 c cinema camera','Sigma art 24-70mm f2.8 lens','S
  assert(!marketingRedirect({title:'Sony FX3 camera body'}));assert(!marketingRedirect({title:'Battery for Sony FX6',itemType:'battery'}));assert(!marketingRedirect({title:'Sony A7 IV compatible cage',itemType:'accessory'}));
  const booking=put('bookings',{lineItems:[{...lines(phantom)[0],qty:1,title:phantom.title}],status:'pending_payment'});
  await assert.rejects(load('convex/bookings.ts').placeHolds.handler(ctx,{bookingId:booking._id,ttlMs:60000}),/no longer available/);assert.equal((tables.get('reservations')??[]).length,0);
- const opts=await replacements.forCart.handler(ctx,{items:lines(phantom)});assert.equal(opts.results.source.length,2);assert.equal(opts.results.source[0].listingId,fx3._id);assert(opts.results.source.every(c=>c.days===3&&c.total>0));
+ const opts=await replacements.forCart.handler(ctx,{items:lines(phantom)});assert.equal(opts.results.source.length,2);assert.equal(opts.results.source[0].listingId,fx3._id);assert(opts.results.source.every(c=>c.days===3&&c.total>0));assert.equal(opts.results.source[0].originalTotal,108);assert.equal(opts.results.source[0].priceDeltaPence,0);
+ const expiredDate = Date.UTC(2020, 0, 1);
+ const expiredRequest = [{...lines(phantom)[0], start: expiredDate, end: expiredDate}];
+ const expiredSingles = await replacements.forCart.handler(ctx,{items:expiredRequest});
+ assert.equal(expiredSingles.lineStatusByKey.source,'expired','A past pickup cannot expose single-listing alternatives');
+ assert.deepEqual(expiredSingles.results.source,[]);
+ const expiredSets = await replacements.sets.handler(ctx,{items:expiredRequest,sourceKey:'source'});
+ assert.equal(expiredSets.status,'expired','A past pickup cannot expose replacement sets');
+ const expiredBookable = {...lines(fx3)[0],start:expiredDate,end:expiredDate};
+ const restoredClock = Date.now;
+ Date.now = () => start + 11 * 3600000;
+ try {
+  putFreshSharedStock();
+  const expiredAndFuture = await availability.forCartLines.handler(ctx,{items:[
+   expiredBookable,
+   {...lines(fx3)[0],pickupTime:'09:00',returnTime:'17:00'},
+   {...lines(fx3)[0],pickupTime:'12:00',returnTime:'17:00'},
+  ]});
+  assert.deepEqual(expiredAndFuture.lines.map(line=>line.ok),[false,false,true],
+   'Expired dates and elapsed same-day pickup times cannot pass stock while future timed copies stay available');
+  const elapsedBasket = [{...lines(fx3)[0],pickupTime:'09:00',returnTime:'17:00'}];
+  const laterSlots = await availability.forTimeSlots.handler(ctx,{listingId:fx3._id,start,end,items:elapsedBasket});
+  assert(laterSlots.validPairs.some(pair=>pair.pickupTime==='12:00'),'An elapsed basket proposal cannot hide available pickup slots on the same listing');
+  const laterCalendar = await availability.forCalendar.handler(ctx,{listingId:fx3._id,monthStart:start,items:elapsedBasket});
+  assert.equal(laterCalendar['2030-02-01'].ok,true,'The listing calendar also ignores expired basket proposals');
+  const laterLine = {...lines(fx3)[0],pickupTime:'12:00',returnTime:'17:00'};
+  const nextDates = await availability.nextAvailableForCart.handler(ctx,{items:[...elapsedBasket,laterLine],lineIndices:[1]});
+  assert.equal(nextDates[0].currentlyAvailable,true,'The next-date finder keeps an available future pickup when another saved proposal has expired');
+  const laterReplacement = {...lines(phantom)[0],key:'later-source',pickupTime:'12:00',returnTime:'17:00'};
+  const replacementBasket = [{...elapsedBasket[0],key:'elapsed'},laterReplacement];
+  const laterSingles = await replacements.forCart.handler(ctx,{items:replacementBasket});
+  assert(laterSingles.results['later-source'].some(item=>item.listingId===fx3._id),'An elapsed basket proposal cannot hide a valid replacement');
+  const laterSets = await replacements.sets.handler(ctx,{items:replacementBasket,sourceKey:'later-source'});
+  assert(laterSets.options.some(option=>option.items.some(item=>item.listingId===fx3._id)),'An elapsed basket proposal cannot hide a valid complete set');
+
+
+
+ } finally { Date.now = restoredClock; putFreshSharedStock(); }
+ const brokenUnit=unit('Candidate with missing capacity');
+ await db.patch(brokenUnit._id,{quantityOwned:undefined});
+ const brokenAlternative=listing('Sony FX3 camera package with unconfirmed stock',brokenUnit);
+ const healthyAlternatives=await replacements.forCart.handler(ctx,{items:lines(phantom),limit:8});
+ assert.equal(healthyAlternatives.status,'ready','An unchecked alternative cannot suppress independently checked replacements');
+ assert.ok(healthyAlternatives.results.source.some(option=>option.listingId===fx3._id));
+ assert.ok(!healthyAlternatives.results.source.some(option=>option.listingId===brokenAlternative._id));
+ const parallelLines=[{...lines(brokenAlternative)[0],key:'unconfirmed',start:start+10*86400000,end:end+10*86400000},...lines(phantom)];
+ for(const items of [parallelLines,[...parallelLines].reverse()]){
+  const independent=await replacements.forCart.handler(ctx,{items,limit:8});
+  assert.equal(independent.status,'ready','An unavailable physical fact on one source does not erase unrelated alternatives');
+  assert.equal(independent.lineStatusByKey.unconfirmed,'unconfirmed');
+  assert.ok(independent.results.source.some(option=>option.listingId===fx3._id),'The verified FX3 alternative remains selectable for the other rental');
+ }
+ const healthySets=await replacements.sets.handler(ctx,{items:lines(phantom),sourceKey:'source',limit:8});
+ assert.equal(healthySets.status,'ready','A complete checked set is still offered when another candidate has missing stock');
+ assert.ok(healthySets.options.some(option=>option.items.some(item=>item.listingId===fx3._id)));
+ assert.ok(!healthySets.options.some(option=>option.items.some(item=>item.listingId===brokenAlternative._id)));
+ await db.patch(fx3._id,{active:false});
+ await db.patch(a7._id,{active:false});
+ const uncheckedAlternatives=await replacements.forCart.handler(ctx,{items:lines(phantom)});
+ assert.equal(uncheckedAlternatives.lineStatusByKey?.source,'unconfirmed');
+ assert.deepEqual(uncheckedAlternatives.results.source,[]);
+ assert.equal((await replacements.sets.handler(ctx,{items:lines(phantom),sourceKey:'source'})).status,'refresh_required');
+ await db.patch(fx3._id,{active:true});
+ await db.patch(a7._id,{active:true});
+ await db.patch(brokenAlternative._id,{active:false});
+ await db.patch(a7._id,{pricing:{daily:60}});const pricedAlternatives=await replacements.forCart.handler(ctx,{items:lines(phantom)});const a7Offer=pricedAlternatives.results.source.find(c=>c.listingId===a7._id);assert.equal(a7Offer.originalTotal,108);assert.equal(a7Offer.total,162);assert.equal(a7Offer.priceDeltaPence,5400,'Each live alternative carries its exact equipment-only difference for the selected rental period');await db.patch(a7._id,{pricing:{daily:40}});
  const longIndependent=listing('Independent long hire',unit('independent long hire'));
  const boundaryLines=[...lines(phantom),{key:'long',listingId:longIndependent._id,start,end:start+365*86400000}];
  for(const handler of [replacements.forCart,replacements.sets]) assert.equal((await handler.handler(ctx,{items:boundaryLines,sourceKey:'source'})).status,'ready','a valid 365-day retained line is supported with healthy catalogue data');
@@ -52,8 +123,8 @@ for(const title of ['Cannon r5 c cinema camera','Sigma art 24-70mm f2.8 lens','S
  const insufficient=await replacements.forCart.handler(ctx,{items:[{...lines(phantom)[0],qty:2}]});
  assert(!insufficient.results.source.some(option=>option.listingId===fx3._id),'One available unit must not be offered for two');
  const timedStart=start,timedEnd=start+86400000;
- for(const [returnTime,expectedDays,expectedTotal] of [['08:59',1,40],['09:01',2,80]]){
-  const timedLine={key:'timed-source',listingId:phantom._id,start:timedStart,end:timedEnd,pickupTime:'09:00',returnTime};
+ for(const [returnTime,expectedDays,expectedTotal] of [['11:59',1,40],['12:01',2,80]]){
+  const timedLine={key:'timed-source',listingId:phantom._id,start:timedStart,end:timedEnd,pickupTime:'12:00',returnTime};
   const timedCart=await replacements.forCart.handler(ctx,{items:[timedLine]});
   assert(timedCart.results['timed-source'].length>0);
   assert(timedCart.results['timed-source'].every(item=>item.days===expectedDays&&item.total===expectedTotal),
@@ -98,6 +169,9 @@ for(const title of ['Cannon r5 c cinema camera','Sigma art 24-70mm f2.8 lens','S
  assert.deepEqual(incompleteAlternatives.results.source,[]);
  assert.equal((await replacements.sets.handler(ctx,{items:[...lines(phantom),incompleteLine],sourceKey:'source'})).status,'refresh_required');
  assert.deepEqual((await availability.forCheckoutTimeSlots.handler(ctx,{items:[incompleteLine,...lines(a7)]})).validPairs,[],'Full checkout remains blocked');
+ const invalidSavedClock = {...lines(fx3)[0],key:'invalid-clock',pickupTime:'9am',returnTime:'17:00'};
+ const invalidClockBasket = await availability.forCartLines.handler(ctx,{items:[invalidSavedClock,...lines(a7)]});
+ assert.deepEqual(invalidClockBasket.lines.map(line=>line.ok),[false,true],'A malformed legacy clock blocks its own line without hiding stock for unrelated gear');
  const notOwned=listing('Not owned camera',unit('not owned'),{stockMappingStatus:'not_owned'}),notOwnedLine={...lines(notOwned)[0],key:'not-owned'};
  assert.equal((await availability.forCartLines.handler(ctx,{items:[notOwnedLine,...lines(a7)]})).lines[1].ok,true,'Confirmed non-owned listings do not introduce unknown basket demand');
  const missing={key:'missing',listingId:'listings:missing',start,end};const missingMixed=await availability.forCartLines.handler(ctx,{items:[missing,...lines(a7)]});assert.equal(missingMixed.lines[1].ok,null,'a missing retained listing is unknown stock demand');
@@ -108,12 +182,32 @@ for(const title of ['Cannon r5 c cinema camera','Sigma art 24-70mm f2.8 lens','S
  await db.patch(fx3._id,{unavailableDates:['2030-02-02']});assert.equal((await replacements.forCart.handler(ctx,{items:lines(phantom)})).results.source[0].listingId,a7._id);assert.equal((await availability.forCart.handler(ctx,{items:lines(fx3)}))[fx3._id].ok,false);await db.patch(fx3._id,{unavailableDates:[]});
  const held=put('reservations',{inventoryUnitId:fx3.components[0].inventoryUnitId,start,end,qty:1,status:'hold',holdExpiresAt:Date.now()+60000});assert(!(await replacements.forCart.handler(ctx,{items:lines(phantom)})).results.source.some(c=>c.listingId===fx3._id));await db.patch(held._id,{holdExpiresAt:Date.now()-1});assert.equal((await replacements.forCart.handler(ctx,{items:lines(phantom)})).results.source[0].listingId,fx3._id);
  const competing=listing('Another FX3 kit',await db.get(fx3.components[0].inventoryUnitId));const basket=[...lines(phantom),{key:'keep',listingId:competing._id,start,end}];assert(!(await replacements.forCart.handler(ctx,{items:basket})).results.source.some(c=>c.listingId===fx3._id));
+ await db.patch(competing._id,{unavailableDates:['invalid retained block']});
+ for (const [request, expected] of [[basket,false],[[basket[0],{...basket[1],start:start+7*86400000,end:end+7*86400000}],true]]) {
+  const singleQuote = await replacements.forCart.handler(ctx,{items:request,limit:20});
+  assert.equal(singleQuote.results.source.some(item=>item.listingId===fx3._id),expected,'A shared pool with unknown catalogue dates only affects an overlapping replacement');
+  const setQuote = await replacements.sets.handler(ctx,{items:request,sourceKey:'source',limit:20});
+  assert.equal(setQuote.options.some(option=>option.items.some(item=>item.listingId===fx3._id)),expected);
+  assert(singleQuote.results.source.some(item=>item.listingId===a7._id),'A verified independent pool remains usable');
+ }
+ await db.patch(competing._id,{unavailableDates:[]});
+ const impossibleRetained=[...lines(phantom),{...basket[1],qty:3}];
+ const recoverableSingles=await replacements.forCart.handler(ctx,{items:impossibleRetained});
+ assert(recoverableSingles.results.source.some(candidate=>[fx3._id,competing._id].includes(candidate.listingId)),'A known impossible retained quantity cannot hide a valid replacement from the shared pool');
+ const recoverableSets=await replacements.sets.handler(ctx,{items:impossibleRetained,sourceKey:'source'});
+ assert(recoverableSets.singles.some(candidate=>[fx3._id,competing._id].includes(candidate.listingId))||recoverableSets.options.some(option=>option.items.some(candidate=>[fx3._id,competing._id].includes(candidate.listingId))));
  for (const handler of [replacements.forCart, replacements.sets]) {
   await assert.rejects(handler.handler(ctx,{items:[...lines(phantom),{key:'source',listingId:competing._id,start,end}],sourceKey:'source'}),/unique.*key/i,'duplicate keys must not hide retained stock demand or overwrite results');
   await assert.rejects(handler.handler(ctx,{items:[...lines(phantom),{key:'oversized',listingId:competing._id,start,end:start+366*86400000}],sourceKey:'source'}),/invalid basket stock request/i,'every retained line must satisfy the same 365-day stock limit as the authoritative stock APIs');
  }
  assert.doesNotThrow(()=>load('convex/lib/stockRequest.ts').validateCartStockItems([{start,end:start+365*86400000}]),'the shared validator preserves the 365-day boundary');
  await db.patch(a7._id,{minimumRentalDays:4});assert.equal((await replacements.forCart.handler(ctx,{items:basket})).results.source.length,0);await db.patch(a7._id,{minimumRentalDays:1});
+ const longSource=listing('Sony FX3 body long hire',unit('long-hire body'),{minimumRentalDays:4});
+ const shortSource=lines(longSource);
+ const sourceSingles=await replacements.forCart.handler(ctx,{items:shortSource});
+ assert.equal(sourceSingles.lineStatusByKey?.source,'unavailable','A physically stocked source that fails its minimum is correctly marked unavailable for these rental dates');
+ const sourceSets=await replacements.sets.handler(ctx,{items:shortSource,sourceKey:'source'});
+ assert.notEqual(sourceSets.sourceAvailable,true,'Grouped alternatives must not hide a minimum-duration mismatch behind a bare stock pass');
  const extra=listing('Another available camera',unit('extra-body'));
  const expanded=await replacements.forCart.handler(ctx,{items:lines(phantom),limit:8});assert(expanded.results.source.length>2,'Show more returns additional genuinely available replacements');assert.equal((await replacements.forCart.handler(ctx,{items:lines(phantom)})).results.source.length,2,'Initial result stays at two');await db.patch(extra._id,{active:false});
  // Fresh recheck removes a choice when a reservation wins the race.
@@ -136,6 +230,19 @@ for(const title of ['Cannon r5 c cinema camera','Sigma art 24-70mm f2.8 lens','S
  const overlappingGlass={...laterGlass,pickupTime:'11:00'};
  assert(!(await replacements.forCart.handler(ctx,{items:[earlySource,overlappingGlass]})).results.source.some(option=>option.listingId===a7._id),'Overlapping exact windows still reject incompatible equipment');
  assert(!(await replacements.forCart.handler(ctx,{items:[earlySource,{...laterGlass,pickupTime:undefined}]})).results.source.some(option=>option.listingId===a7._id),'A missing clock remains conservative');
+ const otherMountBody=listing('Sony E-mount camera',unit('independent Sony camera'),{specs:{mount:'E'}});
+ const separateKitLines=[{...earlySource,key:'shared-dates-source'},{...earlySource,key:'sony-camera',listingId:otherMountBody._id},{...overlappingGlass,key:'sony-lens',pickupTime:'09:00',returnTime:'12:00'}];
+ await db.patch(phantom._id,{specs:{mount:'EF'}});
+ const independentlyCompatible=await replacements.forCart.handler(ctx,{items:separateKitLines,limit:12});
+ assert(independentlyCompatible.results['shared-dates-source'].some(item=>item.listingId===a7._id),'A Canon body can be replaced without having to fit the lens already paired with another Sony body');
+ const independentlyCompatibleSets=await replacements.sets.handler(ctx,{items:separateKitLines,sourceKey:'shared-dates-source',limit:12});
+ assert(independentlyCompatibleSets.options.some(option=>option.items.some(item=>item.listingId===a7._id)),'An independently compatible setup does not hide a complete replacement set');
+ const withoutSonyBody=separateKitLines.filter(item=>item.key!=='sony-camera');
+ assert(!(await replacements.forCart.handler(ctx,{items:withoutSonyBody,limit:12})).results['shared-dates-source'].some(item=>item.listingId===a7._id),'An incompatible extra lens is still protected when it has no other compatible body');
+ const brieflyRetained=separateKitLines.map(item=>item.key==='sony-camera'?{...item,returnTime:'10:00'}:item);
+ assert(!(await replacements.forCart.handler(ctx,{items:brieflyRetained,limit:12})).results['shared-dates-source'].some(item=>item.listingId===a7._id),'A body that returns before its lens cannot attest independent coverage');
+ await db.patch(phantom._id,{specs:undefined});
+ await db.patch(otherMountBody._id,{active:false});
  for(const clockChange of [Date.UTC(2030,2,31),Date.UTC(2030,9,27)]) {
   const first={...earlySource,start:clockChange,end:clockChange},second={...laterGlass,start:clockChange,end:clockChange};
   assert((await replacements.forCart.handler(ctx,{items:[first,second]})).results.source.some(option=>option.listingId===a7._id),'London daylight-saving transitions preserve separate valid same-day windows');

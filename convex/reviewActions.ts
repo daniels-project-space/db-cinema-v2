@@ -17,7 +17,7 @@ export const checkEligibility = action({
       reason = await providerReviewGate(b, new Stripe(process.env.STRIPE_SECRET_KEY));
     }
     const eligible = await ctx.runMutation(internal.reviewInvitations.recordEligibility, {
-      bookingId: args.bookingId, fingerprint: reviewSettlementFingerprint(b), eligible: !reason,
+      ...args, fingerprint: reviewSettlementFingerprint(b), eligible: !reason,
     });
     return { eligible };
   },

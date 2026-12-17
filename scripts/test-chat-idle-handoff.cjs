@@ -15,8 +15,10 @@ process.env.ADMIN_TOKEN = "fixture-admin";
 assert.equal(GAFFER_AUTO_RESUME_MS, 4 * 60 * 60 * 1000, "Gaffer returns after four idle hours");
 
 const account = put("accounts", { email: "chat-idle@test.invalid" });
+const otherAccount = put("accounts", { email: "other-chat-idle@test.invalid" });
 const booking = put("bookings", { accountId: account._id, guestEmail: account.email, status: "confirmed", paidConfirmedAt:now, stripePaymentIntentId:"pi_chat_idle_fixture", verificationProvider:"didit", idVerifyStatus:"verified", idVerificationSource:"didit", idVerifiedAt:now, verificationChecks:{identity:"approved",selfie:"approved",address:"approved"}, lineItems:[{title:"Camera kit",qty:1,start:now,end:now+86400000}] });
 put("sessions", { token: "renter", accountId: account._id, expiresAt: now + 24 * 60 * 60 * 1000 });
+put("sessions", { token: "other-renter", accountId: otherAccount._id, expiresAt: now + 24 * 60 * 60 * 1000 });
 
 function latestTimer() {
   const item = [...scheduled].reverse().find((entry) => entry[2]?.expectedUpdatedAt);
@@ -63,6 +65,13 @@ async function offerHumanForLatestRenter(bookingId) {
     assert.equal(threads.filter((thread) => thread.bookingId === booking._id).length, 1);
 
     await chat.requestHuman.handler(ctx, { token: "renter", offerMessageId: await offerHumanForLatestRenter(undefined) });
+    assert.deepEqual(await chat.myTeamSupportStatus.handler(ctx, { token: "renter" }), { teamHandling: true });
+    assert.deepEqual(await chat.myTeamSupportStatus.handler(ctx, { token: "renter", bookingId: booking._id }), { teamHandling: false });
+    assert.equal(await chat.myTeamSupportStatus.handler(ctx, { token: "missing-session", bookingId: booking._id }), null);
+    await assert.rejects(chat.myTeamSupportStatus.handler(ctx, { token: "other-renter", bookingId: booking._id }), /not available|unauthorized/i);
+    const cancellingRental = put("bookings", { accountId: account._id, guestEmail: account.email, status: "confirmed", cancellationDecision: { customerChoice: "refund" } });
+    assert.deepEqual(await chat.myTeamSupportStatus.handler(ctx, { token: "renter", bookingId: cancellingRental._id }), { teamHandling: false, hasCancellationStatus: true });
+    await assert.rejects(chat.myTeamSupportStatus.handler(ctx, { token: "other-renter", bookingId: cancellingRental._id }), /not available|unauthorized/i);
     const accountTimer = latestTimer()[2];
     assert.equal(latestTimer()[0], 4 * 60 * 60 * 1000, "account support uses a four-hour idle handoff");
     const accountMessagesAtHandoff = tables.get("messages").length;
@@ -79,6 +88,7 @@ async function offerHumanForLatestRenter(bookingId) {
     assert.equal(String(supportThread.notificationPromptMessageId), firstPromptAnchor, "later support answers do not duplicate or move the one-time invitation");
 
     await chat.requestHuman.handler(ctx, { token: "renter", bookingId: booking._id, offerMessageId: await offerHumanForLatestRenter(booking._id) });
+    assert.deepEqual(await chat.myTeamSupportStatus.handler(ctx, { token: "renter", bookingId: booking._id }), { teamHandling: true });
     const initialTimer = latestTimer()[2];
     assert.equal(latestTimer()[0], GAFFER_AUTO_RESUME_MS);
     const messageCountAtHandoff = tables.get("messages").length;
@@ -183,6 +193,7 @@ async function offerHumanForLatestRenter(bookingId) {
     await db.patch(thread._id, { tgMessageId: 43 });
     const messageCountBeforeRenterResume = tables.get("messages").length;
     assert.deepEqual(await chat.resumeGaffer.handler(ctx, { token: "renter", bookingId: booking._id }), { ok: true });
+    assert.deepEqual(await chat.myTeamSupportStatus.handler(ctx, { token: "renter", bookingId: booking._id }), { teamHandling: false });
     assert.equal(thread.escalated, false, "the renter can resume Gaffer during a human handoff");
     assert.equal(thread.tgMessageId, undefined, "renter resume invalidates the prior Telegram reply target");
     assert.deepEqual(await chat._adminReply.handler(ctx, { tgMessageId: 43, text: "A delayed reply after renter resume." }), { ok: false });
@@ -333,6 +344,44 @@ async function offerHumanForLatestRenter(bookingId) {
     await recoverWatchdog();
     assert.equal(restrictedThread.gafferResumeRecoveryAt, Number.MAX_SAFE_INTEGER);
     assert(!(tables.get("admin_notifications") ?? []).some(row => row.eventKey === `gaffer-resume-failure:${restrictedThread._id}:0`), "exhaustion for a restricted account also stays silent");
+    const restoredRental = put("bookings", { accountId: restrictedAccount._id, guestEmail: restrictedAccount.email, status: "confirmed" });
+    const suspendedAnchor = now - GAFFER_AUTO_RESUME_MS - 1000;
+    const restoredSupport = put("accounts", { email: "support-unblocked@test.invalid", blockedAt: now });
+    const supportAfterRestriction = put("chat_threads", { accountId: restoredSupport._id, escalated: true, escalatedAt: suspendedAnchor, updatedAt: suspendedAnchor, gafferGeneration: 7 });
+    await chat.autoResumeGaffer.handler(ctx, { accountId: restoredSupport._id, expectedUpdatedAt: suspendedAnchor, expectedActivityAt: suspendedAnchor, expectedGeneration: 7 });
+    assert.equal(supportAfterRestriction.gafferResumeSuspendedGeneration, 7);
+    const restoredThread = put("chat_threads", { accountId: restrictedAccount._id, bookingId: restoredRental._id, escalated: true, escalatedAt: suspendedAnchor, updatedAt: suspendedAnchor, gafferGeneration: 5 });
+    const restoredTimer = { accountId: restrictedAccount._id, bookingId: restoredRental._id, expectedUpdatedAt: suspendedAnchor, expectedActivityAt: suspendedAnchor, expectedGeneration: 5 };
+    assert.deepEqual(await chat.autoResumeGaffer.handler(ctx, restoredTimer), { resumed: false });
+    assert.equal(restoredThread.gafferResumeSuspendedGeneration, 5, "only the temporarily restricted generation is marked for reopening");
+    put("sessions", { token: "test-restricted-renter", accountId: restrictedAccount._id, expiresAt: now + 60_000 });
+    await assert.rejects(chat.send.handler(ctx, { token: "test-restricted-renter", bookingId: restoredRental._id, text: "Can you check this rental?" }), /unauthorized/);
+    assert.equal(restoredThread.escalated, true, "a still restricted renter cannot resume a handoff");
+    await db.patch(restrictedAccount._id, { blockedAt: undefined });
+    put("sessions", { token: "foreign-restored-renter", accountId: otherAccount._id, expiresAt: now + 60_000 });
+    await assert.rejects(chat.send.handler(ctx, { token: "foreign-restored-renter", bookingId: restoredRental._id, text: "Can you check this rental?" }), /not available/);
+    assert.equal(restoredThread.escalated, true, "an unrelated renter cannot resume the suspended rental");
+    put("sessions", { token: "restored-renter", accountId: restrictedAccount._id, expiresAt: now + 60_000 });
+    const restoredAnswer = await chat.send.handler(ctx, { token: "restored-renter", bookingId: restoredRental._id, requestId: "restored-renter-question-0001", text: "Can you check this rental?" });
+    assert.equal(restoredAnswer.handledByHuman, false);
+    assert.equal(restoredThread.escalated, false);
+    assert.equal(restoredThread.gafferGeneration, 6);
+    assert.equal(restoredThread.gafferResumeSuspendedGeneration, undefined);
+    const restoredReplies = () => scheduled.filter(entry => entry[1] === "gaffer.gafferReply" && entry[2]?.messageId === restoredAnswer.messageId);
+    assert.deepEqual(restoredReplies().map(entry => entry[0]), [0, 45_000]);
+    assert.deepEqual(await chat.autoResumeGaffer.handler(ctx, restoredTimer), { resumed: false }, "a stale timer cannot change the resumed generation");
+    await chat.send.handler(ctx, { token: "restored-renter", bookingId: restoredRental._id, requestId: "restored-renter-question-0001", text: "Can you check this rental?" });
+    assert.equal(restoredReplies().length, 2, "retrying the restored renter message cannot add another reply pair");
+    await db.patch(restoredSupport._id, { blockedAt: undefined });
+    put("sessions", { token: "support-unblocked", accountId: restoredSupport._id, expiresAt: now + 60_000 });
+    const storefrontRecovery = await chat.recordGafferUserMessage.handler(ctx, { token: "support-unblocked", requestId: "restored-storefront-question-0001", text: "Can you help me choose equipment?" });
+    assert.equal(storefrontRecovery.handledByHuman, false, "storefront chat can return from restriction too");
+    assert.equal(supportAfterRestriction.escalated, false);
+    assert.equal(restrictedThread.gafferResumeSuspendedGeneration, undefined, "scheduler exhaustion during a restriction is not reclassified as a suspension");
+    const exhaustedAccount = await db.get(failedThread.accountId);
+    put("sessions", { token: "exhausted-renter", accountId: exhaustedAccount._id, expiresAt: now + 60_000 });
+    const exhaustedQuestion = await chat.recordGafferUserMessage.handler(ctx, { token: "exhausted-renter", requestId: "exhausted-storefront-question-001", text: "Could you help me?" });
+    assert.equal(exhaustedQuestion.handledByHuman, true, "a separately exhausted handoff remains in team review");
     const faultAccount = put("accounts", { email: "watchdog-fault@test.invalid" });
     const faultThread = put("chat_threads", { accountId: faultAccount._id, escalated: true, updatedAt: now - GAFFER_AUTO_RESUME_MS, gafferResumeRecoveryAt: now });
     const independentAccount = put("accounts", { email: "watchdog-independent@test.invalid" });

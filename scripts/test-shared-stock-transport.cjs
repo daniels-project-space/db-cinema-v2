@@ -8,6 +8,31 @@ const request = {operation:'acquire',args:{requestId:'website-request-000001',it
 const fingerprint = JSON.stringify([['camera-fixture',1000,3602000,1]]);
 const body = {version:1,operation:'acquire',request:{source:'website',...request.args},result:{requestId:request.args.requestId,fingerprint,state:'prepared',replayed:false}};
 (async()=>{
+ const extension={operation:'reserveExtension',args:{requestId:'extension_synthetic_transport',bookingId:'extension-booking',sourceRevision:3,
+  fundingSnapshot:'a'.repeat(64),cardDuePence:1000,creditAppliedPence:0,oldItems:request.args.items,newItems:[{...request.args.items[0],returnAt:3000}]}};
+ const {requestId,bookingId,sourceRevision,fundingSnapshot}=extension.args;
+ const extensionResult={requestId,bookingId,sourceRevision,fundingSnapshot,fingerprint:'b'.repeat(64),holdsStock:true,replayed:false};
+ const extensionReceipt={version:1,operation:extension.operation,request:{source:'website',...extension.args},result:extensionResult};
+ const sendExtension=receipt=>sendSharedStockRequest(extension,{...config,fetcher:async()=>new Response(JSON.stringify(receipt))});
+ assert.deepEqual(await sendExtension(extensionReceipt),{status:'confirmed',result:extensionResult});
+ for(const result of [{...extensionResult,holdsStock:false},{...extensionResult,fundingSnapshot:'c'.repeat(64)},{...extensionResult,sourceRevision:2}]) {
+  assert.equal((await sendExtension({...extensionReceipt,result})).status,'unknown');
+ }
+ assert.equal((await sendExtension({...extensionReceipt,request:{...extensionReceipt.request,newItems:extension.args.oldItems}})).status,'unknown');
+ assert.equal((await sendSharedStockRequest({...extension,args:{...extension.args,fundingSnapshot:'wrong'}},{...config})).status,'offline');
+ assert.equal((await sendSharedStockRequest(extension,{...config,fetcher:async()=>new Response(JSON.stringify({version:1,operation:'reserveExtension',error:'capacity_conflict'}),{status:409})})).status,'capacity_conflict');
+ const bound={operation:'bindExtensionPayment',args:{requestId,fingerprint:extensionResult.fingerprint,sessionId:'cs_test_extension_fixture'}};
+ const bindingReceipt={version:1,operation:bound.operation,request:{source:'website',...bound.args},result:{...bound.args,replayed:true}};
+ const bindingResponse=result=>sendSharedStockRequest(bound,{...config,fetcher:async()=>new Response(JSON.stringify({...bindingReceipt,result}))});
+ assert.equal((await bindingResponse(bindingReceipt.result)).status,'confirmed');
+ assert.equal((await bindingResponse({...bindingReceipt.result,sessionId:'cs_test_other'})).status,'unknown');
+ const terminal={operation:'releaseExtension',args:{requestId,fingerprint:extensionResult.fingerprint,
+  evidence:{kind:'expired_unpaid',sessionId:bound.args.sessionId,sessionStatus:'expired',paymentStatus:'unpaid'}}};
+ const extensionReleaseReceipt={version:1,operation:terminal.operation,request:{source:'website',...terminal.args},
+  result:{requestId,fingerprint:terminal.args.fingerprint,bookingId,released:true,paymentVerified:false,replayed:true}};
+ const extensionReleaseResponse=result=>sendSharedStockRequest(terminal,{...config,fetcher:async()=>new Response(JSON.stringify({...extensionReleaseReceipt,result}))});
+ assert.equal((await extensionReleaseResponse(extensionReleaseReceipt.result)).status,'confirmed');
+ assert.equal((await extensionReleaseResponse({...extensionReleaseReceipt.result,paymentVerified:true})).status,'unknown');
  const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
  const active={operation:'acquireActiveSplit',args:{requestId:'exchange-fixture',bookingId:'booking-fixture',bookingRevision:2,exchangeAt:1500,oldItems:[{itemId:'camera-fixture',start:1000,returnAt:3000,quantity:1}],newItems:[{itemId:'camera-fixture',start:1000,returnAt:1500,quantity:1},{itemId:'lens-fixture',start:1500,returnAt:3000,quantity:1}],attestationIds:['manager-evidence']}};
  const activeReceipt={version:1,operation:active.operation,request:{source:'website',...active.args},result:{requestId:active.args.requestId,fingerprint:JSON.stringify(canonical(active)),state:'prepared',replayed:false}};
@@ -127,6 +152,13 @@ const body = {version:1,operation:'acquire',request:{source:'website',...request
  const releaseRequest={operation:'releaseBooking',args:{bookingId:'booking-fixture',bookingRevision:8,eventId:'booking_booking-fixture_8_booking_returned',reason:'booking_returned'}};
  const releaseReceipt={version:1,ok:true,operation:'releaseBooking',bookingId:'booking-fixture',outcome:'released',releasedClaims:1,idempotent:false};
  assert.deepEqual(await sendSharedStockRequest(releaseRequest,{...config,fetcher:async()=>new Response(JSON.stringify(releaseReceipt))}),{status:'confirmed',result:releaseReceipt},'terminal booking releases require the exact manager envelope');
+ const exactRequest={...releaseRequest,args:{...releaseRequest.args,receiptVersion:2}};
+ const exactReceipt={...releaseReceipt,version:2,bookingRevision:8,eventId:releaseRequest.args.eventId,reason:'booking_returned'};
+ const receiptResult=receipt=>sendSharedStockRequest(exactRequest,{...config,fetcher:async()=>new Response(JSON.stringify(receipt))});
+ assert.deepEqual(await receiptResult(exactReceipt),{status:'confirmed',result:exactReceipt});
+ for (const mismatch of [releaseReceipt,{...exactReceipt,bookingRevision:7},{...exactReceipt,eventId:'other-event'},{...exactReceipt,reason:'booking_cancelled'}]) {
+   assert.equal((await receiptResult(mismatch)).status,'unknown');
+ }
  for(const reason of ['verification_declined','verification_expired','unknown']) {
   let sent=0;
   const rejected=await sendSharedStockRequest({...releaseRequest,args:{...releaseRequest.args,reason}},{...config,fetcher:async()=>{sent++;return new Response(JSON.stringify(releaseReceipt))}});

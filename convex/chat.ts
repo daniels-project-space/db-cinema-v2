@@ -1,9 +1,11 @@
 import { rentalsForAccount } from "./lib/rentalAccount";
 import { assertChatSendNotAbandoned, validateChatSendAttempt, markChatSendAttemptSent, checkChatIdempotencyRollout } from "./lib/chatSendFence";
 import { cancellationCreditIssue } from "./lib/cancellationCreditIssue";
+import { confirmedRentalRefundPence } from "./lib/rentalPaymentPlan";
+import { pendingRentalRefundPence } from "../shared/rentalRefundSummary";
 import {availableCreditRows} from "./lib/checkoutCredit";
 import {operatorCancellationCreditAllowed,operatorCancellationOptions} from "../shared/operatorCancellationCredit";
-import { accountForToken, activeChatNotificationPrompt, enforceRenterMessageRate, ownedBooking, rentalThread, postRentalMessage, scheduleGafferAutoResume, GAFFER_AUTO_RESUME_MS } from "./lib/rentalChat";
+import { accountForToken, activeChatNotificationPrompt, clearedGafferProviderFailure, enforceRenterMessageRate, ownedBooking, rentalThread, postRentalMessage, scheduleGafferAutoResume, GAFFER_AUTO_RESUME_MS } from "./lib/rentalChat";
 import { reopenThreadAttachmentRetention } from "./lib/supportAttachmentRetention";
 import { accountForRental } from "./lib/rentalAccount";
 import { oneWayCollectionRequestEligible } from "../shared/collectionQuoteEligibility";
@@ -14,25 +16,36 @@ import { laterPickupProjection } from "./lib/laterPickupProjection";
 import { HISTORICAL_VERIFICATION_SUMMARY, renterSafeMessage } from "./lib/renterMessageDisclosure";
 import { emailSafeMessage } from "./lib/emailHistoryDisclosure";
 import { paymentLinkSafeMessage } from "./lib/deliveryPaymentMessage";
-import { LEO_SUPPORT_PHONE, redactRenterHandoverText, rentalUsesTrafalgarMeetingPoint, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_AREA, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import { currentSecurityRefundMessage, isCurrentReturnStatementMessage, issuedRentalReturnStatement } from "./lib/returnStatementDelivery";
+import { originalRentalInvoiceAvailable } from "./lib/legacyInvoiceEvidence";
+import { currentRentalDateMessage } from "./lib/rentalDateMessage";
+import { confirmedRentalAdditionMessage } from "./lib/rentalAdditionMessage";
+import { confirmedRentalExtensionMessage } from "./lib/rentalExtensionMessage";
+import { confirmedRentalSwapMessage } from "./lib/rentalSwapMessage";
+import { latestTimedReminderReceipt, reminderHistoryNeedsChecking } from "./lib/reminderHistory";
+import { redactRenterHandoverText, rentalUsesTrafalgarMeetingPoint, TRAFALGAR_PICKUP_AREA } from "../shared/pickupLocation";
+import { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./lib/pickupLocation";
 import { cancellationDaysForBooking } from "../src/lib/cancellationPolicy";
 import { gafferCancellationFacts } from "./lib/gafferCancellationFacts";
 import { gafferPendingExtension } from "./lib/gafferPendingExtension";
+import { gafferDeliveryQuoteStatus } from "./rentalDeliveryState";
 import { isCancellationProtectionEnabled } from "../shared/gafferPublicKnowledge";
 import { contentsText } from "../shared/rentalContents";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import { listingImages } from "./lib/catalogImages";
-import { bookingVerificationExpired, verificationExpired, verificationPickupIssue } from "../shared/verificationProgress";
+import { handoverScheduleFingerprint } from "./lib/rentalEmailQueue";
+import { bookingVerificationExpired, renterVerificationNote, verificationCanStart, verificationExpired, verificationNoticeBlocked, verificationPickupIssue, verificationSessionCanOpen, verificationWindowClosed } from "../shared/verificationProgress";
+import { customerDiditRetryAvailable } from "../shared/diditFailureReason";
 import { gafferBookingStatus } from "./lib/gafferBookingGuidance";
 import { gafferReplyEvidence } from "../shared/gafferReplyEvidence";
 import { normalizeRenterChatAction, renterRequestActionAvailable } from "../shared/renterChatAction";
 import { availableRentalRequestCards } from "./lib/rentalRequestCapabilities";
 import { membershipActiveNow, membershipRentalBenefitsActiveNow, membershipTierFor, tierByKey } from "../shared/membership";
 import { membershipRentalBenefitAccount, rentalBenefitAccount } from "./lib/rentalBenefitAccount";
-import { query, mutation, internalQuery, internalMutation, internalAction } from "./_generated/server";
+import { query, mutation, internalQuery, internalMutation, internalAction, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import { v } from "convex/values";
-import { acknowledgeOwnerNotificationPage, queueOwnerNotification } from "./lib/adminPush";
+import { acknowledgeOwnerNotificationPage, gafferAlertContextValid, gafferHandoffOwnerValid, queueOwnerNotification } from "./lib/adminPush";
 import { resolvedInquiryAlertBody } from "./lib/gafferAlertTopics";
 import { explicitlyRequestsHuman, requiresUrgentHumanReview } from "./lib/gafferHumanIntent";
 import { verifyGafferReplyProof } from "../shared/gafferCompletionProof";
@@ -40,7 +53,7 @@ import { containsGafferHumanHandoffOffer, isGafferHumanHandoffOffer, removeGaffe
 import { gafferBookingLineItemHasOrderedDates, gafferBookingLineItemsHaveOrderedDates, gafferRecordedRentalAmount } from "../shared/gafferBookingContext";
 import { cashDepositSettlementConfirmed } from "../shared/depositRefundStatus";
 import { hasCashDepositPolicy } from "../shared/rentalSecurity";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
 const ADDON_CUTOFF_MS = 60 * 60 * 1000; // no add-ons within 1h of rental start
 
@@ -81,32 +94,67 @@ async function gafferCreditRows(ctx:any, accountId:any) {
 async function gafferCancellationState(ctx:any, booking:any, account:any) {
   const credit=booking.creditIssuedId?await ctx.db.get(booking.creditIssuedId as Id<"credits">):null;
   const creditIssue=await cancellationCreditIssue(ctx,booking,account._id);
+  const creditSettlement = booking.cancellationCreditSettlement;
+  const quotedCredit = booking.cancellationDecision?.quote?.creditAmount;
+  const quotedCreditPence = typeof quotedCredit === "number" ? Math.round(quotedCredit * 100) : null;
+  const issuedCreditPence = creditIssue && creditIssue.creditId === booking.creditIssuedId && Number.isSafeInteger(creditIssue.amountPence) && creditIssue.amountPence > 0
+    ? creditIssue.amountPence : null;
+  const verifiedCreditIssuedPence = booking.status === "cancelled" && issuedCreditPence !== null &&
+    (creditSettlement ? Number.isSafeInteger(creditSettlement.offsetPence) && creditSettlement.offsetPence >= 0 &&
+      creditSettlement.issuedPence === issuedCreditPence && quotedCreditPence === issuedCreditPence + creditSettlement.offsetPence
+      : quotedCreditPence === issuedCreditPence)
+    ? issuedCreditPence : null;
   const operatorChoice=booking.cancellationDecision?.operatorOfferId?await ctx.db.get(booking.cancellationDecision.operatorOfferId as Id<"operator_cancellation_offers">):null;
   const operatorAmounts=operatorChoice?.cashRemainingPence==null?null:operatorCancellationOptions({cashRemainingPence:operatorChoice.cashRemainingPence,securityRemainingPence:operatorChoice.securityRemainingPence??0,spentCreditPence:operatorChoice.spentCreditPence??0});
   const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",(q:any)=>q.eq("bookingId",booking._id)).take(101);
   if (refunds.length>100) throw Error("Rental refund history needs review.");
+  let refundSettlement: { confirmedPence: number; pendingPence: number; failedAttemptRecorded: boolean } | null = null;
+  const recipientEmail = typeof account.email === "string" ? account.email.trim().toLowerCase() : "";
+  if (!refunds.some((refund: any) => refund.refundAmbiguity || refund.refundStatusConflict ||
+    (refund.expectedAccountId && refund.expectedAccountId !== account._id) ||
+    (refund.expectedRecipientEmail !== undefined && refund.expectedRecipientEmail !== recipientEmail))) {
+    try {
+      const confirmedPence = confirmedRentalRefundPence(refunds);
+      const pendingPence = refunds.reduce((total: number, refund: any) => {
+        const pending = pendingRentalRefundPence(refund);
+        if (!Number.isSafeInteger(pending) || pending < 0 || pending + confirmedRentalRefundPence([refund]) > refund.amountPence) {
+          throw Error("Refund amounts need review.");
+        }
+        return total + pending;
+      }, 0);
+      if (Number.isSafeInteger(pendingPence)) refundSettlement = {
+        confirmedPence,
+        pendingPence,
+        failedAttemptRecorded: refunds.some((refund: any) => refund.status === "failed"),
+      };
+    } catch { /* Leave conflicting receipt totals unavailable to Gaffer. */ }
+  }
   const cancellationFacts=gafferCancellationFacts(booking,Date.now());
   return {
-    cancellation:{fullRefundDays:cancellationDaysForBooking(booking),...cancellationFacts,cardRefund:booking.refundAmount??null,creditIssued:creditIssue?creditIssue.amountPence/100:credit?.amount??0,creditBonus:(creditIssue?.bonusPence??0)/100,creditExpiresAt:creditIssue?.expiresAt??credit?.expiresAt??null,rentalRefunds:refunds.map((refund:any)=>({amount:refund.amountPence/100,status:refund.status}))},
+    cancellation:{fullRefundDays:cancellationDaysForBooking(booking),...cancellationFacts,cardRefund:booking.refundAmount??null,creditIssued:creditIssue?creditIssue.amountPence/100:credit?.amount??0,creditBonus:(creditIssue?.bonusPence??0)/100,creditExpiresAt:creditIssue?.expiresAt??credit?.expiresAt??null,rentalRefunds:refunds.map((refund:any)=>({amount:refund.amountPence/100,status:refund.status})),refundSettlement,verifiedCreditIssuedPence},
     operatorCancellation:operatorChoice?{state:operatorChoice.state,choice:operatorChoice.choice??null,decisionAfter:operatorChoice.decisionAfter,choiceDeadline:operatorChoice.choiceDeadline??null,creditPence:operatorCancellationCreditAllowed(account,operatorChoice)?operatorAmounts?.credit.creditPence??null:null,cashRefundPence:operatorAmounts?.refund.cardRefundPence??null,depositRefundPence:operatorChoice.securityRemainingPence??null}:null,
   };
 }
 
-async function gafferPendingAddition(ctx:any, booking:any) {
+async function gafferPendingAddition(ctx:any, booking:any, accountId:any) {
   if (!booking?.activeAdditionId) return null;
   const addition = await ctx.db.get(booking.activeAdditionId as Id<"rental_additions">);
-  if (!addition || addition.bookingId !== booking._id) return null;
-  return {title:displayListingTitle(addition.title),qty:addition.qty,status:addition.status,rentalCharge:addition.lineTotal,securityCharge:addition.securityCharge,updatedHold:addition.holdTotal,applied:false};
+  if (!addition || addition.bookingId !== booking._id ||
+      (addition.customerAccountId && addition.customerAccountId !== accountId) ||
+      (addition.quoteAcceptance && addition.quoteAcceptance.accountId !== accountId)) return null;
+  const paymentReviewRequired = !!(addition.recoveryNeedsReview || addition.creditReviewReceipt || addition.withdrawalRequestedAt || addition.managerCreditSwitchSessionId);
+  const paymentExpired = Number.isSafeInteger(addition.createdAt) && Math.floor(addition.createdAt / 1000) * 1000 + 24 * 3600000 <= Date.now();
+  return {title:displayListingTitle(addition.title),qty:addition.qty,status:addition.status,paymentReviewRequired,paymentExpired,rentalCharge:addition.lineTotal,securityCharge:addition.securityCharge,updatedHold:addition.holdTotal,applied:false};
 }
 
 function gafferListingFacts(listing:any) {
   return {contents:contentsText(listing),slug:listing?.slug??null,imageSources:listingImages(listing)};
 }
 
-function gafferSiteFacts(settings:any, booking:any, sourceAllowed:boolean) {
-  const canDisclose = booking && sourceAllowed && renterHandoverDetailsReady(booking) &&
-    rentalUsesTrafalgarMeetingPoint(booking);
-  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,hours:settings?.openingHours || "09:00–22:00, daily"};
+function gafferSiteFacts(settings:any, booking:any, sourceAllowed:boolean, pickupBlocked:boolean) {
+  const handoverReady = booking && sourceAllowed && renterHandoverDetailsReady(booking);
+  const canDisclose = handoverReady && !pickupBlocked && rentalUsesTrafalgarMeetingPoint(booking);
+  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,handoverPhone:handoverReady && !pickupBlocked ? LEO_SUPPORT_PHONE : null,hours:settings?.openingHours || "09:00–22:00, daily"};
 }
 
 async function gafferBookingListingFacts(ctx:any, booking:any) {
@@ -134,10 +182,46 @@ function gafferReturnCollectionEligible(booking: any) {
   return oneWayCollectionRequestEligible(booking, process.env.RENTAL_COLLECTION_REQUEST_ENABLED === "true") && renterRentalActionReady(booking);
 }
 
-function gafferCurrentEvidence(booking:any, pendingExtension:any, pendingAddition:Awaited<ReturnType<typeof gafferPendingAddition>>, accountFacts:Awaited<ReturnType<typeof gafferAccountFacts>>, cancellationState:Awaited<ReturnType<typeof gafferCancellationState>>|null, accountRentals:Awaited<ReturnType<typeof gafferAccountRentals>>, listingFacts:Awaited<ReturnType<typeof gafferBookingListingFacts>>, siteFacts:ReturnType<typeof gafferSiteFacts>) {
+async function gafferScheduleRequests(ctx: Pick<QueryCtx, "db">, bookingId: Id<"bookings"> | undefined, accountId: Id<"accounts">) {
+  if (!bookingId) return null;
+  const latest = async (change: "pickup" | "return" | "dates") => {
+    const request = await ctx.db.query("rental_change_requests").withIndex("by_booking", q => q.eq("bookingId", bookingId))
+      .filter(q => q.and(q.eq(q.field("accountId"), accountId), change === "dates"
+        ? q.eq(q.field("kind"), "dates")
+        : q.and(q.eq(q.field("kind"), "handover"), q.eq(q.field("requestedHandover.kind"), change))))
+      .order("desc").first();
+    const operation = change === "dates" ? "reschedule" : "handover";
+    return request ? { status: request.status ?? "pending", applied: request.execution?.operation === operation && request.execution.status === "applied" } : null;
+  };
+  const [pickup, returnRequest, dates] = await Promise.all([latest("pickup"), latest("return"), latest("dates")]);
+  return { pickup, return: returnRequest, dates };
+}
+
+async function gafferSwapStatus(ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings"> | null | undefined, accountId: Id<"accounts">, sourceAllowed: boolean) {
+  if (!booking) return null;
+  const activeSwapId = booking.activeItemSwapId;
+  const change = activeSwapId ? await ctx.db.get(activeSwapId)
+    : await ctx.db.query("rental_item_swaps").withIndex("by_booking_account", q => q.eq("bookingId", booking._id).eq("accountId", accountId)).order("desc").first();
+  if (!change) return activeSwapId ? "unavailable" : "none";
+  if (change.bookingId !== booking._id || change.accountId !== accountId) return "unavailable";
+  if (change.status === "applied" || change.status === "refund_pending") {
+    const receipt = await ctx.db.query("swap_stock_applied_receipts").withIndex("by_swap", q => q.eq("swapId", change._id)).unique();
+    const sentAt = receipt?.confirmationSentAt;
+    if (sourceAllowed && receipt?.bookingId === booking._id && receipt.deliveryState === "acknowledged" && receipt.stockRisk !== true &&
+        typeof sentAt === "number" && Number.isSafeInteger(sentAt) && sentAt > 0 && sentAt <= Date.now() &&
+        !booking.activeDateStockTransferId && !booking.returnDecision && !booking.cancellationDecision &&
+        (change.status === "refund_pending" || !activeSwapId)) return change.status;
+    return "unavailable";
+  }
+  if (!activeSwapId && ["awaiting_acceptance", "accepted", "awaiting_payment", "review", "refund_compensating"].includes(change.status)) return "unavailable";
+  if (change.status === "awaiting_acceptance" && change.expiresAt <= Date.now()) return "expired";
+  return change.status;
+}
+
+function gafferCurrentEvidence(booking:any, pendingExtension:any, pendingAddition:Awaited<ReturnType<typeof gafferPendingAddition>>, accountFacts:Awaited<ReturnType<typeof gafferAccountFacts>>, cancellationState:Awaited<ReturnType<typeof gafferCancellationState>>|null, accountRentals:Awaited<ReturnType<typeof gafferAccountRentals>>, listingFacts:Awaited<ReturnType<typeof gafferBookingListingFacts>>, siteFacts:ReturnType<typeof gafferSiteFacts>, deliveryQuoteStatus:Awaited<ReturnType<typeof gafferDeliveryQuoteStatus>>, scheduleRequests:Awaited<ReturnType<typeof gafferScheduleRequests>>, swapStatus:Awaited<ReturnType<typeof gafferSwapStatus>>) {
   if (cancellationState) {
     const { assessedAt: _assessedAt, ...stableCancellation } = cancellationState.cancellation;
-    return JSON.stringify({ rental: gafferReplyEvidence(booking,pendingExtension), returnCollectionEligible: gafferReturnCollectionEligible(booking), pendingAddition, accountRentals, listingFacts, siteFacts, cancellation: stableCancellation, operatorCancellation: cancellationState.operatorCancellation, ...accountFacts });
+    return JSON.stringify({ rental: gafferReplyEvidence(booking,pendingExtension), returnCollectionEligible: gafferReturnCollectionEligible(booking), pendingAddition, deliveryQuoteStatus, scheduleRequests, swapStatus, accountRentals, listingFacts, siteFacts, cancellation: stableCancellation, operatorCancellation: cancellationState.operatorCancellation, ...accountFacts });
   }
   return JSON.stringify({ rental: null, accountRentals, siteFacts, cancellation: null, ...accountFacts });
 }
@@ -149,40 +233,43 @@ async function scheduleGafferInquiry(ctx:any,accountId:any,bookingId:any,renterM
   await ctx.db.patch(id,{scheduledId});
 }
 
-async function hasHumanRepliedAfter(ctx:any,accountId:any,bookingId:any,botMessage:any){
-  for(const sender of ["renter","owner"]){
-    const later=await ctx.db.query("messages")
-      .withIndex("by_booking_account_sender_at",(q:any)=>q.eq("bookingId",bookingId).eq("accountId",accountId).eq("sender",sender).gt("at",botMessage.at))
-      .order("desc").take(1);
-    if(later.length)return true;
-    const simultaneous=await ctx.db.query("messages")
-      .withIndex("by_booking_account_sender_at",(q:any)=>q.eq("bookingId",bookingId).eq("accountId",accountId).eq("sender",sender).eq("at",botMessage.at).gte("_creationTime",botMessage._creationTime))
-      .take(1);
-    if(simultaneous.length)return true;
-  }
-  return false;
-}
-
-async function gafferHandoffOwnerValid(ctx: any, thread: any) {
-  const account = await ctx.db.get(thread.accountId);
-  if (!account || account.blockedAt != null) return false;
-  if (!thread.bookingId) return true;
-  const booking = await ctx.db.get(thread.bookingId);
-  return !!booking && (await accountForRental(ctx, booking))?._id === account._id;
-}
-
-async function gafferAlertContextValid(ctx:any,job:any){
-  const thread=await rentalThread(ctx,job.accountId,job.bookingId),renter=await ctx.db.get(job.renterMessageId),bot=await ctx.db.get(job.botMessageId);
-  if(!thread||thread.escalated||(thread.gafferGeneration??0)!==job.generation||!renter||!bot||renter.sender!=="renter"||bot.sender!=="bot"||renter.accountId!==job.accountId||bot.accountId!==job.accountId||renter.bookingId!==job.bookingId||bot.bookingId!==job.bookingId||!await gafferHandoffOwnerValid(ctx,thread))return false;
-  return !await hasHumanRepliedAfter(ctx,job.accountId,job.bookingId,bot);
-}
-
-async function quarantineGafferResume(ctx: any, thread: any, alertOwner: boolean) {
-  await ctx.db.patch(thread._id, { gafferResumeRecoveryAt: Number.MAX_SAFE_INTEGER });
+async function quarantineGafferResume(ctx: MutationCtx, thread: Doc<"chat_threads">, alertOwner: boolean, suspended = false) {
+  await ctx.db.patch(thread._id, {
+    gafferResumeRecoveryAt: Number.MAX_SAFE_INTEGER,
+    gafferResumeSuspendedGeneration: suspended ? thread.gafferGeneration ?? 0 : undefined,
+  });
   if (!alertOwner) return;
   await queueOwnerNotification(ctx, { eventKey: `gaffer-resume-failure:${thread._id}:${thread.gafferGeneration ?? 0}`,
     kind: "gaffer_resume_failure",
     title: "Gaffer handoff needs attention", body: "Gaffer could not return automatically. Open the conversation to check the handoff." });
+}
+
+function resumeGafferAfterIdle(thread: Doc<"chat_threads">) {
+  return {
+    ...clearedGafferProviderFailure(thread),
+    escalated: false,
+    escalatedAt: undefined,
+    lastHumanActivityAt: undefined,
+    gafferResumeRecoveryAt: undefined,
+    gafferResumeRecoveryAttempts: undefined,
+    gafferResumeSuspendedGeneration: undefined,
+    tgMessageId: undefined,
+    gafferGeneration: (thread.gafferGeneration ?? 0) + 1,
+  };
+}
+
+async function recoverGafferAfterUnblock(ctx: MutationCtx, accountId: Id<"accounts">, bookingId?: Id<"bookings">) {
+  const thread = await rentalThread(ctx, accountId, bookingId);
+  if (!thread?.escalated || thread.gafferResumeRecoveryAt !== Number.MAX_SAFE_INTEGER ||
+      thread.gafferResumeSuspendedGeneration !== (thread.gafferGeneration ?? 0) ||
+      !await gafferHandoffOwnerValid(ctx, thread)) return;
+  const anchor = thread.lastHumanActivityAt ?? thread.escalatedAt ?? thread.updatedAt;
+  if (!Number.isSafeInteger(anchor + GAFFER_AUTO_RESUME_MS)) return;
+  if (anchor + GAFFER_AUTO_RESUME_MS > Date.now()) {
+    await scheduleGafferAutoResume(ctx, accountId, bookingId);
+    return;
+  }
+  await ctx.db.patch(thread._id, resumeGafferAfterIdle(thread));
 }
 
 function botOk(token: string) {
@@ -245,7 +332,7 @@ export const importGuestHistory = mutation({
 
 /** Renter's own message thread (reactive → live). */
 export const myThread = query({
-  args: { token: v.string(), bookingId: v.optional(v.id("bookings")) },
+  args: { token: v.string(), bookingId: v.optional(v.id("bookings")), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId }) => {
     const a: any = await acctByToken(ctx, token);
     if (!a) return null;
@@ -261,22 +348,69 @@ export const myThread = query({
       .order("desc").take(100);
     const notificationPrompt = activeChatNotificationPrompt(thread);
     const promptOutsidePage = !!notificationPrompt && !msgs.some(message => message._id === notificationPrompt);
+    const latestReceipt = await latestTimedReminderReceipt(ctx, booking?._id, msgs);
+    const serverNow = Date.now();
     return Promise.all(msgs
       .sort((x, y) => x.at - y.at)
       .map(async (m) => {
         const safe = renterSafeMessage(m, effectiveBooking, handoverReady, pickupBlocked);
         const projected = await paymentLinkSafeMessage(ctx, safe, booking);
-        return { _id: projected._id, sender: projected.sender, text: projected.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : projected.text, meta: projected.verificationSuperseded ? null : projected.meta ?? null, at: projected.at, gafferAnsweredRenterId: thread?.gafferReplyTo ?? null, notificationPromptAnchor: notificationPrompt === projected._id, notificationPromptAnchorOutsidePage: promptOutsidePage, ...(projected.verificationSuperseded ? { verificationSuperseded: true } : {}), ...(projected.confirmationSuperseded ? { confirmationSuperseded: true } : {}) };
+        const rentalDateUpdate = await currentRentalDateMessage(ctx, booking, projected);
+        const rentalExtensionConfirmation = await confirmedRentalExtensionMessage(ctx, booking, projected);
+        const rentalAdditionConfirmation = await confirmedRentalAdditionMessage(ctx, booking, projected);
+        const rentalSwapConfirmation = await confirmedRentalSwapMessage(ctx, booking, projected);
+        const reminderNeedsChecking = await reminderHistoryNeedsChecking(projected, booking, latestReceipt);
+        const timedReminder = projected.sender === "system" && projected.meta?.kind === "rental_chat_reminder" &&
+          (projected.meta.reminderKind === "pickup" || projected.meta.reminderKind === "return") &&
+          Number.isSafeInteger(projected.meta.reminderDueAt);
+        const timedKit = (projected.sender === "bot" || projected.sender === "owner") && projected.meta?.kind === "checkout_cart" &&
+          Number.isSafeInteger(projected.meta.expiresAt);
+        const returnStatementReady = isCurrentReturnStatementMessage(booking, projected, serverNow);
+        const securityRefund = currentSecurityRefundMessage(booking, projected, serverNow);
+        const currentVerification = booking && !projected.verificationSuperseded && projected.sender === "system" &&
+          projected.meta?.kind === "verification_update";
+        const permitChecks = currentVerification && sourceAllowed && booking.verificationProvider === "didit" &&
+          typeof booking.diditSessionId === "string" && !!booking.diditSessionId && !booking.verificationReusedFrom &&
+          booking.idVerificationSource !== "reused_didit" && booking.diditProviderPendingRevision == null;
+        const checks = booking?.verificationChecks;
+        const checkStates = ["waiting", "processing", "approved", "requires_input", "review", "rejected"] as const;
+        const publicCheck = (state: string) => checkStates.find(value => value === state);
+        const verificationChecks = permitChecks && checks ? {
+          identity: publicCheck(checks.identity), selfie: publicCheck(checks.selfie), address: publicCheck(checks.address),
+        } : undefined;
+        return { _id: projected._id, sender: projected.sender, text: projected.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : projected.text, meta: projected.verificationSuperseded ? { kind: "verification_update", status: projected.meta.status } : projected.meta ?? null, at: projected.at, ...(m.sender === "renter" && m.clientRequestId ? { clientRequestId: m.clientRequestId } : {}), gafferAnsweredRenterId: thread?.gafferReplyTo ?? null, notificationPromptAnchor: notificationPrompt === projected._id, notificationPromptAnchorOutsidePage: promptOutsidePage, ...(projected.verificationSuperseded ? { verificationSuperseded: true } : {}), ...(projected.confirmationSuperseded ? { confirmationSuperseded: true } : {}), ...(reminderNeedsChecking ? { reminderNeedsChecking: true } : {}), ...(timedReminder ? { reminderServerNow: serverNow } : {}), ...(timedKit ? { checkoutCartServerNow: serverNow } : {}), ...(returnStatementReady ? { returnStatementReady: true } : {}), ...(securityRefund ? { securityRefund } : {}), ...(rentalDateUpdate ? { rentalDateUpdate } : {}), ...(rentalExtensionConfirmation ? { rentalExtensionConfirmation } : {}), ...(rentalAdditionConfirmation ? { rentalAdditionConfirmation } : {}), ...(rentalSwapConfirmation ? { rentalSwapConfirmation } : {}), ...(currentVerification ? { verificationContext: {
+          windowClosed: verificationWindowClosed(booking), bookingConfirmationPending: ["pending_payment", "pending_verification"].includes(booking.status),
+          ...(verificationChecks ? { checks: verificationChecks } : {}),
+        } } : {}) };
       }));
   },
 });
 
+export const myTeamSupportStatus = query({
+  args: { token: v.string(), bookingId: v.optional(v.id("bookings")), readAttempt: v.optional(v.number()) },
+  handler: async (ctx, { token, bookingId }) => {
+    const account = await acctByToken(ctx, token);
+    if (!account) return null;
+    const booking = bookingId ? await ownedBooking(ctx, account, bookingId) : null;
+    return {
+      teamHandling: (await rentalThread(ctx, account._id, bookingId))?.escalated === true,
+      ...(booking?.cancellationDecision ? { hasCancellationStatus: true } : {}),
+    };
+  },
+});
+
+async function latestHandoffConversationMessage(ctx: any, accountId: any, bookingId: any) {
+  const [message] = await ctx.db.query("messages")
+    .withIndex("by_booking_account_at", (q: any) => q.eq("bookingId", bookingId).eq("accountId", accountId))
+    .order("desc")
+    .filter((q: any) => q.or(q.neq(q.field("sender"), "system"), q.neq(q.field("meta.kind"), "rental_chat_reminder")))
+    .take(1);
+  return message;
+}
+
 async function acceptsLatestHumanOffer(ctx: any, accountId: any, bookingId: any, text: string): Promise<boolean> {
   if (!/^(?:yes|yeah|yep|sure|okay|ok|please|go ahead|yes please|sure please|yes i would|i would|i'd like that)[\s!.]*$/i.test(text.trim())) return false;
-  const latest = await ctx.db.query("messages")
-    .withIndex("by_booking_account_at", (q: any) => q.eq("bookingId", bookingId).eq("accountId", accountId))
-    .order("desc").take(20);
-  const conversational = latest.find((message: any) => !(message.sender === "system" && message.meta?.kind === "rental_chat_reminder"));
+  const conversational = await latestHandoffConversationMessage(ctx, accountId, bookingId);
   return conversational?.sender === "bot" && conversational?.meta?.offerHuman === true;
 }
 
@@ -313,6 +447,7 @@ export const recordGafferUserMessage = mutation({
       return { messageId: prior._id, duplicate: true as const, handledByHuman: !!currentThread?.escalated };
     }
     await enforceRenterMessageRate(ctx, account._id);
+    await recoverGafferAfterUnblock(ctx, account._id);
     const acceptsOffer = await acceptsLatestHumanOffer(ctx, account._id, undefined, message);
 
     const messageId = await postRentalMessage(ctx, { accountId: account._id, sender: "renter", text: message, clientRequestId: requestId, deferOwnerAlert:true });
@@ -408,6 +543,7 @@ export const send = mutation({
     }
     if (attempt?.state === "sent") throw Error("Message attempt needs reconciliation.");
     await enforceRenterMessageRate(ctx, a._id);
+    await recoverGafferAfterUnblock(ctx, a._id, bookingId);
     const acceptsOffer = await acceptsLatestHumanOffer(ctx, a._id, bookingId, t);
     const messageId = await postRentalMessage(ctx,{accountId:a._id,bookingId,sender:"renter",text:t,clientRequestId:requestId,deferOwnerAlert:true});
     await markChatSendAttemptSent(ctx, attempt, messageId);
@@ -489,6 +625,7 @@ export const _gafferRentalPlannerContext = internalQuery({
     const sourceAllowed = await rentalVerificationSourceAllowed(ctx, booking);
     const effectiveBooking = !sourceAllowed ? {...booking,diditProviderPendingRevision:0} : booking;
     const handoverReady = renterHandoverDetailsReady(booking) && sourceAllowed;
+    const pickupBlocked = handoverReady && laterPickupBlocked(await laterPickupProjection(ctx, booking));
     return {
       generation: thread?.gafferGeneration ?? 0,
       latestRenterId,
@@ -496,9 +633,9 @@ export const _gafferRentalPlannerContext = internalQuery({
       status: booking.status,
       lines,
       messages: plannerMessages.map(message => {
-        const safe = renterSafeMessage(message, effectiveBooking, handoverReady);
+        const safe = renterSafeMessage(message, effectiveBooking, handoverReady, pickupBlocked);
         const text = safe.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : safe.text;
-        return { sender: message.sender, text: redactRenterHandoverText(text, booking, handoverReady, "assistant") };
+        return { sender: message.sender, text: redactRenterHandoverText(text, booking, handoverReady && !pickupBlocked, "assistant") };
       }),
     };
   },
@@ -522,12 +659,31 @@ export const _gafferContext = internalQuery({
     const sourceAllowed = !pick || await rentalVerificationSourceAllowed(ctx,pick);
     const effectivePick = pick && !sourceAllowed ? {...pick,diditProviderPendingRevision:0} : pick;
     const handoverReady = !!pick && renterHandoverDetailsReady(pick) && sourceAllowed;
-    const msgs=rawMessages.reverse().map(m=>{const safe=renterSafeMessage(m,effectivePick,handoverReady);const text=safe.verificationSuperseded?HISTORICAL_VERIFICATION_SUMMARY:safe.text;return {_id:m._id,sender:m.sender,text:redactRenterHandoverText(text,pick,handoverReady,"assistant")};});
+    const pickupBlocked = handoverReady && laterPickupBlocked(await laterPickupProjection(ctx, pick));
+    const latestReceipt = await latestTimedReminderReceipt(ctx, pick?._id, rawMessages);
+    const msgs = await Promise.all(rawMessages.reverse().map(async message => {
+      const safe = renterSafeMessage(message, effectivePick, handoverReady, pickupBlocked);
+      const reminderKind = message.sender === "system" && message.meta?.kind === "rental_chat_reminder" ? message.meta.reminderKind : null;
+      const historicalReminder = (reminderKind === "pickup" || reminderKind === "return") &&
+        (!handoverReady || (reminderKind === "pickup" && pickupBlocked) || await reminderHistoryNeedsChecking(message, pick, latestReceipt));
+      const text = historicalReminder ? "An earlier handover reminder needs checking against the current rental."
+        : safe.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : safe.text;
+      return {
+        _id: message._id,
+        sender: message.sender,
+        text: redactRenterHandoverText(text, pick, handoverReady && !pickupBlocked, "assistant"),
+        ...(historicalReminder ? { historicalReminder: true as const } : reminderKind === "pickup" || reminderKind === "return" ? { reminderKind } : {}),
+      };
+    }));
     let booking: any = null;
     let extensionRequestsForEvidence: any = null;
     let pendingAddition: Awaited<ReturnType<typeof gafferPendingAddition>> = null;
     let listingFacts: Awaited<ReturnType<typeof gafferBookingListingFacts>> = [];
     let cancellationEvidence: Awaited<ReturnType<typeof gafferCancellationState>> | null = null;
+    const deliveryQuote = await gafferDeliveryQuoteStatus(ctx,effectivePick,acct._id);
+    const { status: deliveryQuoteStatus, quoteId: deliveryQuoteId } = deliveryQuote;
+    const scheduleRequests = await gafferScheduleRequests(ctx, pick?._id, acct._id);
+    const swapStatus = await gafferSwapStatus(ctx, effectivePick, acct._id, sourceAllowed);
     let catalogueWindow: { start: number; end: number; pickupTime: string | null; returnTime: string | null } | null = null;
     if (pick) {
       const iso = (ms: number) => isoDate(ms) ?? "date not recorded";
@@ -575,7 +731,7 @@ export const _gafferContext = internalQuery({
       listingFacts = bookingLines.map(({facts})=>facts);
       const rentalContents = bookingLines.map(({item, facts}) => `${item.title}: ${facts.contents}`);
       const cancellationState=await gafferCancellationState(ctx,pick,acct);
-      pendingAddition=await gafferPendingAddition(ctx,pick);
+      pendingAddition=await gafferPendingAddition(ctx,pick,acct._id);
       const extension=await gafferPendingExtension(ctx,pick._id,acct._id);
       extensionRequestsForEvidence = extension ?? null;
       cancellationEvidence = cancellationState;
@@ -593,14 +749,28 @@ export const _gafferContext = internalQuery({
         },
         changeLocked:!!(pick.activeAdditionId || pick.activeDeliveryQuoteId || pick.activeExtensionId || pick.activePriceAdjustmentId || pick.activeItemSwapId || pick.activeExchangeProposalId || pick.returnDecision || pick.cancellationDecision),
         pendingItemAddition:pendingAddition,
-        pendingExtension:extension?{ambiguous:extension.ambiguous===true,status:extension.status,extraDays:extension.adminLateTerms?null:extension.extraDays,lateOffer:extension.adminLateTerms?{lateDays:extension.adminLateTerms.lateDays,targetEnd:iso(extension.adminLateTerms.targetEnd),awaitingRenterAcceptance:extension.status==="pending"&&!extension.adminLateAcceptedAt&&typeof extension.expiresAt==="number"&&Number.isSafeInteger(extension.expiresAt)&&extension.expiresAt>Date.now(),accepted:!!extension.adminLateAcceptedAt}:null,charge:extension.priceDelta,requestedReturnTime:extension.requestedReturnTime,approvedReturnTime:extension.approvedReturnTime,proposedItems:extension.quoteItems?.map((i:any)=>({title:displayListingTitle(i.title),qty:i.qty,proposedReturn:iso(i.end)})),applied:false}:null,
+        deliveryQuoteStatus,
+        deliveryQuoteId,
+        scheduleRequests,
+        swapStatus,
+        pendingExtension:extension?{ambiguous:extension.ambiguous===true,status:extension.status,paymentReviewRequired:extension.paymentReviewRequired===true,paymentLinkExpiry:Number.isSafeInteger(extension.expiresAt)?extension.expiresAt<=Date.now()?"expired":"current":null,extraDays:extension.adminLateTerms?null:extension.extraDays,lateOffer:extension.adminLateTerms?{lateDays:extension.adminLateTerms.lateDays,targetEnd:iso(extension.adminLateTerms.targetEnd),awaitingRenterAcceptance:extension.status==="pending"&&!extension.adminLateAcceptedAt&&typeof extension.expiresAt==="number"&&Number.isSafeInteger(extension.expiresAt)&&extension.expiresAt>Date.now(),accepted:!!extension.adminLateAcceptedAt}:null,charge:extension.priceDelta,requestedReturnTime:extension.requestedReturnTime,approvedReturnTime:extension.approvedReturnTime,proposedItems:extension.quoteItems?.map((i:any)=>({title:displayListingTitle(i.title),qty:i.qty,proposedReturn:iso(i.end)})),applied:extension.status==="applied"}:null,
         rentalContents,
         operatorCancellation:cancellationState.operatorCancellation,
         stage:pick.status,
+        canRequestActiveReplacement: pick.status === "active" && renterRequestActionAvailable(await availableRentalRequestCards(ctx, effectivePick), { kind: "replacement" }),
         paymentConfirmationRecorded:hasValidPaidConfirmationTimestamp(pick),
+        returnStatementIssued: !!issuedRentalReturnStatement(pick),
         handoverReady,
+        laterPickupBlocked: pickupBlocked,
         stockReviewPending:paidCheckoutStockReviewPending(pick),
-        verification:{status:pick.idVerifyStatus ?? "required",source:pick.idVerificationSource??null,checks:effectivePick.diditProviderPendingRevision != null ? null : pick.verificationChecks ?? null,providerPending:effectivePick.diditProviderPendingRevision != null,approvalProven:bookingVerificationProvenance(effectivePick) !== null,expired:bookingVerificationExpired(pick),pickupIssue:["confirmed", "pending_verification"].includes(pick.status) && pick.idVerifyStatus === "verified" ? verificationExpired(pick) ? "expires" : verificationPickupIssue(pick) : null,lateApprovalBlocked:pick.verificationLateBlockedProviderStatus === "Approved" && !!pick.verificationLateBlockedAt},
+        verification:{status:pick.idVerifyStatus ?? "required",source:pick.idVerificationSource??null,checks:effectivePick.diditProviderPendingRevision != null ? null : pick.verificationChecks ?? null,providerPending:effectivePick.diditProviderPendingRevision != null,approvalProven:bookingVerificationProvenance(effectivePick) !== null,expired:bookingVerificationExpired(pick),pickupIssue:["confirmed", "pending_verification"].includes(pick.status) && pick.idVerifyStatus === "verified" ? verificationExpired(pick) ? "expires" : verificationPickupIssue(pick) : null,lateApprovalBlocked:pick.verificationLateBlockedProviderStatus === "Approved" && !!pick.verificationLateBlockedAt,
+          windowClosed: verificationNoticeBlocked(pick) || verificationWindowClosed(pick),
+          reason:effectivePick.diditProviderPendingRevision != null ? null : renterVerificationNote(pick.verificationNote, pick.idVerifyStatus),
+          retryAvailable:effectivePick.diditProviderPendingRevision == null && (pick.idVerifyStatus === "rejected"
+            ? pick.verificationProvider === "didit" && !!pick.diditSessionId &&
+              verificationCanStart(pick) && customerDiditRetryAvailable(pick.idVerifyStatus, pick.verificationNote)
+            : verificationSessionCanOpen(pick)),
+        },
         cancellation:cancellationState.cancellation,
         payment:{securityPolicyVersion:pick.securityPolicyVersion??null,savedCardLimit:pick.savedCardLimit??null,securityAmountOnBooking:pick.depositAmount,securityRefundAmountRecorded:pick.depositRefundAmount??null,securityRefundConfirmed:hasCashDepositPolicy(pick.securityPolicyVersion)?cashDepositSettlementConfirmed(pick):null,securityRetained:pick.depositKept??0,holdStatus:pick.depositHoldStatus??null,savedCardChargePaidPence:pick.savedCardChargePaidPence??0,savedCardChargeReservedPence:pick.savedCardChargeReservedPence??0,lateFee:pick.lateFeeAmount??0,lateFeeStatus:pick.lateFeeStatus??null},
         summary: lineItems.map((li: any) => displayListingTitle(li.title)).join(", "),
@@ -619,7 +789,7 @@ export const _gafferContext = internalQuery({
       };
     }
     const settings: any = await ctx.db.query("settings").first();
-    const siteFacts = gafferSiteFacts(settings,pick,sourceAllowed);
+    const siteFacts = gafferSiteFacts(settings,pick,sourceAllowed,pickupBlocked);
     const creditRows=await gafferCreditRows(ctx,acct._id);
     const accountFacts=await gafferAccountFacts(ctx,acct,creditRows);
     const accountRentals = await gafferAccountRentals(ctx,acct);
@@ -635,10 +805,11 @@ export const _gafferContext = internalQuery({
       messages: msgs,
       latestRenterId:[...msgs].reverse().find(m=>m.sender==="renter")?._id??null,
       booking,
-      replyEvidence: gafferCurrentEvidence(effectivePick, pick ? extensionRequestsForEvidence : null, pendingAddition, accountFacts, cancellationEvidence, accountRentals, listingFacts, siteFacts),
+      replyEvidence: gafferCurrentEvidence(effectivePick, pick ? extensionRequestsForEvidence : null, pendingAddition, accountFacts, cancellationEvidence, accountRentals, listingFacts, siteFacts, deliveryQuote, scheduleRequests, swapStatus),
       pickupArea: TRAFALGAR_PICKUP_AREA,
       // An unpaid draft must never receive depot details or pickup confirmation.
       location: siteFacts.location,
+      handoverPhone: siteFacts.handoverPhone,
       hours: siteFacts.hours,
     };
   },
@@ -654,8 +825,8 @@ export const _gafferVerificationAccess = internalQuery({
 });
 
 export const _postBot = internalMutation({
-  args:{accountId:v.id("accounts"),bookingId:v.optional(v.id("bookings")),replyTo:v.optional(v.id("messages")),generation:v.optional(v.number()),text:v.string(),answerComplete:v.optional(v.boolean()),handoff:v.optional(v.boolean()),providerFailure:v.optional(v.boolean()),meta:v.optional(v.any()),replyEvidence:v.optional(v.string()),evidenceAttempt:v.optional(v.number()),unavailableActionText:v.optional(v.string())},
-  handler:async(ctx,{accountId,bookingId,replyTo,generation,text,answerComplete,handoff,providerFailure,meta,replyEvidence,evidenceAttempt,unavailableActionText})=>{
+  args:{accountId:v.id("accounts"),bookingId:v.optional(v.id("bookings")),replyTo:v.optional(v.id("messages")),generation:v.optional(v.number()),text:v.string(),answerComplete:v.optional(v.boolean()),handoff:v.optional(v.boolean()),providerFailure:v.optional(v.boolean()),meta:v.optional(v.any()),replyEvidence:v.optional(v.string()),evidenceAttempt:v.optional(v.number()),unavailableActionText:v.optional(v.string()),offerReturnDownload:v.optional(v.boolean()),offerInvoiceDownload:v.optional(v.boolean())},
+  handler:async(ctx,{accountId,bookingId,replyTo,generation,text,answerComplete,handoff,providerFailure,meta,replyEvidence,evidenceAttempt,unavailableActionText,offerReturnDownload,offerInvoiceDownload})=>{
     const t=await rentalThread(ctx,accountId,bookingId);
     if(t?.escalated || (generation ?? 0) !== (t?.gafferGeneration ?? 0) || (replyTo && t?.gafferReplyTo===replyTo))return false;
     let replyToRenter:any=null, previousBotAnswer=false;
@@ -675,13 +846,22 @@ export const _postBot = internalMutation({
     }
     const sourceAllowed = !booking || await rentalVerificationSourceAllowed(ctx,booking);
     const effectiveBooking = booking && !sourceAllowed ? {...booking,diditProviderPendingRevision:0} : booking;
+    const handoverReady = renterHandoverDetailsReady(booking) && sourceAllowed;
+    const pickupBlocked = handoverReady && laterPickupBlocked(await laterPickupProjection(ctx, booking));
     if (meta && typeof meta === "object" && (meta.extensionOffer || meta.renterAction) && (!booking || typeof replyEvidence !== "string")) {
       text = "I couldn’t safely check this rental’s current details. Please try again shortly; nothing has changed.";
       answerComplete = false;
       meta = undefined;
     }
+    const deliveryQuoteStatus = replyEvidence === undefined ? undefined : await gafferDeliveryQuoteStatus(ctx,effectiveBooking,accountId);
+    if (meta?.kind === "delivery_quote" && (!booking || typeof replyEvidence !== "string" || !deliveryQuoteStatus?.quoteId ||
+        meta.quoteId !== deliveryQuoteStatus.quoteId)) {
+      meta = undefined;
+      text = "I can’t confirm the delivery quote is still available. Check with the team before paying.";
+      answerComplete = false;
+    }
     const pendingExtension = bookingId && replyEvidence !== undefined ? await gafferPendingExtension(ctx,bookingId,accountId) : null;
-    const currentEvidence = replyEvidence === undefined ? undefined : gafferCurrentEvidence(effectiveBooking, pendingExtension, await gafferPendingAddition(ctx,effectiveBooking), await gafferAccountFacts(ctx,account,await gafferCreditRows(ctx,accountId)), effectiveBooking ? await gafferCancellationState(ctx,effectiveBooking,account) : null, await gafferAccountRentals(ctx,account), await gafferBookingListingFacts(ctx,effectiveBooking), gafferSiteFacts(await ctx.db.query("settings").first(),booking,sourceAllowed));
+    const currentEvidence = deliveryQuoteStatus === undefined ? undefined : gafferCurrentEvidence(effectiveBooking, pendingExtension, await gafferPendingAddition(ctx,effectiveBooking,accountId), await gafferAccountFacts(ctx,account,await gafferCreditRows(ctx,accountId)), effectiveBooking ? await gafferCancellationState(ctx,effectiveBooking,account) : null, await gafferAccountRentals(ctx,account), await gafferBookingListingFacts(ctx,effectiveBooking), gafferSiteFacts(await ctx.db.query("settings").first(),booking,sourceAllowed,pickupBlocked), deliveryQuoteStatus, await gafferScheduleRequests(ctx, effectiveBooking?._id, accountId), await gafferSwapStatus(ctx,effectiveBooking,accountId,sourceAllowed));
     if (replyEvidence !== undefined && replyEvidence !== currentEvidence) {
       if ((evidenceAttempt ?? 0) < 2 && replyTo && !handoff) {
         await ctx.scheduler.runAfter(0, internal.gaffer.gafferReply, { accountId, bookingId, messageId: replyTo, expectedGeneration: generation ?? 0, evidenceAttempt: (evidenceAttempt ?? 0) + 1 });
@@ -696,6 +876,29 @@ export const _postBot = internalMutation({
       meta = undefined;
     }
     const botMeta=meta&&typeof meta==="object"?{...meta}:{};
+    // History only carries a download hint minted against the owned booking.
+    if (botMeta.kind === "gaffer_return_statement") {
+      delete botMeta.kind;
+      delete botMeta.issuedAt;
+    }
+    if (botMeta.kind === "gaffer_rental_invoice") {
+      delete botMeta.kind;
+      delete botMeta.bookingId;
+      delete botMeta.invoiceAvailable;
+    }
+    const mayAttachRentalDocument = booking && replyToRenter && !handoff && typeof replyEvidence === "string" && replyEvidence === currentEvidence;
+    if (offerReturnDownload && mayAttachRentalDocument) {
+      const statement = issuedRentalReturnStatement(booking);
+      if (statement) {
+        botMeta.kind = "gaffer_return_statement";
+        botMeta.issuedAt = statement.issuedAt;
+      } else {
+        text = "A return statement is no longer available for this rental. Open Invoices to check your current documents.";
+      }
+    } else if (offerInvoiceDownload && mayAttachRentalDocument && await originalRentalInvoiceAvailable(ctx, booking, false)) {
+      botMeta.kind = "gaffer_rental_invoice";
+      botMeta.bookingId = booking._id;
+    }
     if (booking && botMeta.renterAction && botMeta.renterAction.kind !== "verification") {
       const action = normalizeRenterChatAction(botMeta.renterAction);
       if (!action || !renterRequestActionAvailable(await availableRentalRequestCards(ctx, booking), action)) {
@@ -719,7 +922,7 @@ export const _postBot = internalMutation({
     if(offerHuman)botMeta.offerHuman=true;
     else delete botMeta.offerHuman;
     const cleanedText=!explicitHuman&&containsGafferHumanHandoffOffer(text)?removeGafferHumanHandoffOffers(text):text;
-    const mayDiscloseHandover = renterHandoverDetailsReady(booking) && sourceAllowed;
+    const mayDiscloseHandover = handoverReady && !pickupBlocked;
     const response=cleanedText||"I can keep helping here. What should I check next?";
     const responseWithOffer=offerAfterHelp?withHumanHelpOffer(response):response;
     const safeText=redactRenterHandoverText(responseWithOffer, booking, mayDiscloseHandover, "assistant");
@@ -769,16 +972,48 @@ export const delayedGafferInquiry = internalMutation({
 });
 
 export const recoverGafferAlerts = internalMutation({args:{},handler:async ctx=>{
-  const now=Date.now(),jobs=await ctx.db.query("gaffer_alert_jobs").withIndex("by_state_check",q=>q.eq("state","pending").lte("checkAt",now)).take(20);
-  for(const job of jobs){
-    if(!await gafferAlertContextValid(ctx,job)){await ctx.db.patch(job._id,{state:"skipped",checkAt:undefined,completedAt:now});continue;}
-    const scheduled=job.scheduledId?await ctx.db.system.get(job.scheduledId):null;
-    if(scheduled?.state.kind==="pending"||scheduled?.state.kind==="inProgress"){await ctx.db.patch(job._id,{checkAt:now+5*60000});continue;}
-    if(job.attempts>=3){await ctx.db.patch(job._id,{state:"review",checkAt:undefined});await queueOwnerNotification(ctx,{eventKey:`gaffer-alert-failure:${job._id}`,kind:"gaffer_alert_failure",accountId:job.accountId,bookingId:job.bookingId,title:"Gaffer notification needs review",body:"An answered enquiry could not generate its team notification. Open the conversation to review it."});continue;}
-    const scheduledId=await ctx.scheduler.runAfter(0,internal.chat.delayedGafferInquiry,{id:job._id});
-    await ctx.db.patch(job._id,{scheduledId,attempts:job.attempts+1,checkAt:now+60000});
+  const now = Date.now();
+  const jobs = await ctx.db.query("gaffer_alert_jobs").withIndex("by_state_check", q =>
+    q.eq("state", "pending").gte("checkAt", 0).lte("checkAt", now)).take(20);
+  for (const job of jobs) {
+    // Reserve each row beyond the next sweep so an exceptional job cannot dominate a full batch.
+    const recoveryAt = now + 10 * 60_000;
+    await ctx.db.patch(job._id, { checkAt: recoveryAt });
+    await ctx.scheduler.runAfter(0, internal.chat.recoverGafferAlertJob, { id: job._id, recoveryAt });
   }
 }});
+
+export const recoverGafferAlertJob = internalMutation({
+  args: { id: v.id("gaffer_alert_jobs"), recoveryAt: v.number() },
+  handler: async (ctx, { id, recoveryAt }) => {
+    const job = await ctx.db.get(id);
+    if (!job || job.state !== "pending" || job.checkAt !== recoveryAt) return;
+    const now = Date.now();
+    if (!await gafferAlertContextValid(ctx, job)) {
+      await ctx.db.patch(id, { state: "skipped", checkAt: undefined, completedAt: now });
+      return;
+    }
+
+    const scheduled = job.scheduledId ? await ctx.db.system.get(job.scheduledId) : null;
+    if (scheduled?.state.kind === "pending" || scheduled?.state.kind === "inProgress") {
+      await ctx.db.patch(id, { checkAt: now + 5 * 60_000 });
+      return;
+    }
+    if (job.attempts >= 3) {
+      await ctx.db.patch(id, { state: "review", checkAt: undefined });
+      await queueOwnerNotification(ctx, {
+        eventKey: `gaffer-alert-failure:${id}`, kind: "gaffer_alert_failure",
+        accountId: job.accountId, bookingId: job.bookingId,
+        title: "Gaffer notification needs review",
+        body: "An answered enquiry could not generate its team notification. Open the conversation to review it.",
+      });
+      return;
+    }
+
+    const scheduledId = await ctx.scheduler.runAfter(0, internal.chat.delayedGafferInquiry, { id });
+    await ctx.db.patch(id, { scheduledId, attempts: job.attempts + 1, checkAt: now + 60_000 });
+  },
+});
 
 export const purgeGafferAlerts = internalMutation({args:{},handler:async ctx=>{
   const cutoff=Date.now()-30*86400000;
@@ -799,7 +1034,7 @@ export const _setEscalated = internalMutation({
       return true;
     }
     const now=Date.now();
-    if (t) await ctx.db.patch(t._id, { escalated, escalatedAt:escalated?now:undefined,lastHumanActivityAt:undefined, gafferGeneration: (t.gafferGeneration ?? 0) + 1, tgMessageId: escalated ? tgMessageId : undefined, updatedAt: Math.max(now, (t.updatedAt ?? 0) + 1) });
+    if (t) await ctx.db.patch(t._id, { ...clearedGafferProviderFailure(t), escalated, escalatedAt:escalated?now:undefined,lastHumanActivityAt:undefined, gafferGeneration: (t.gafferGeneration ?? 0) + 1, tgMessageId: escalated ? tgMessageId : undefined, updatedAt: Math.max(now, (t.updatedAt ?? 0) + 1) });
     else await ctx.db.insert("chat_threads", { accountId, bookingId, escalated, ...(escalated?{escalatedAt:now}:{}), gafferGeneration: 1, tgMessageId, updatedAt: now });
     if (escalated) await scheduleGafferAutoResume(ctx, accountId, bookingId);
     if (escalated && !wasEscalated) await queueOwnerNotification(ctx, {
@@ -819,8 +1054,7 @@ export const requestHuman = mutation({
     const t = await rentalThread(ctx,a._id,bookingId);
     if (t?.escalated) return { ok: true };
     const offer=await ctx.db.get(offerMessageId);
-    const latestRows=await ctx.db.query("messages").withIndex("by_booking_account_at",(q:any)=>q.eq("bookingId",bookingId).eq("accountId",a._id)).order("desc").take(20);
-    const currentOffer=latestRows.find(message=>!(message.sender==="system"&&message.meta?.kind==="rental_chat_reminder"));
+    const currentOffer=await latestHandoffConversationMessage(ctx,a._id,bookingId);
     if(!offer||offer._id!==currentOffer?._id||offer.accountId!==a._id||offer.bookingId!==bookingId||offer.sender!=="bot"||offer.meta?.offerHuman!==true)throw new Error("Gaffer must offer a team handoff before it can be requested.");
     const now=Date.now();
     if (t) await ctx.db.patch(t._id, { escalated: true, escalatedAt:now,lastHumanActivityAt:undefined, tgMessageId: undefined, gafferGeneration: (t.gafferGeneration ?? 0) + 1, updatedAt: Math.max(now,t.updatedAt+1) });
@@ -841,8 +1075,10 @@ export const resumeGaffer = mutation({
     if (bookingId) await ownedBooking(ctx, account, bookingId);
     const thread = await rentalThread(ctx, account._id, bookingId);
     if (!thread?.escalated) return { ok: true };
-    await ctx.db.patch(thread._id, { escalated: false, escalatedAt:undefined,lastHumanActivityAt:undefined,tgMessageId:undefined, gafferGeneration: (thread.gafferGeneration ?? 0) + 1, updatedAt: Math.max(Date.now(),thread.updatedAt+1) });
-    const id = await postRentalMessage(ctx, { accountId: account._id, bookingId, sender: "system", text: "Gaffer is available again. Your conversation and team request history are kept here." });
+    const generation = (thread.gafferGeneration ?? 0) + 1;
+    await ctx.db.patch(thread._id, { ...clearedGafferProviderFailure(thread), escalated: false, escalatedAt:undefined,lastHumanActivityAt:undefined,tgMessageId:undefined, gafferGeneration: generation, updatedAt: Math.max(Date.now(),thread.updatedAt+1) });
+    const id = await postRentalMessage(ctx, { accountId: account._id, bookingId, sender: "system", text: "Gaffer is available again. Your conversation and team request history are kept here.",
+      meta: { kind: "gaffer_resumed", generation } });
     await queueOwnerNotification(ctx, { eventKey: `gaffer-resumed:${id}`, kind: "gaffer_resumed", accountId: account._id, bookingId,
       title: "Renter returned to Gaffer", body: "The renter resumed AI help in their existing conversation." });
     return { ok: true };
@@ -864,7 +1100,8 @@ export const autoResumeGaffer = internalMutation({
     if (!thread?.escalated || currentActivityAt !== expectedActivityAt ||
         (thread.gafferGeneration ?? 0) !== args.expectedGeneration) return { resumed: false };
     if (!await gafferHandoffOwnerValid(ctx, thread)) {
-      await quarantineGafferResume(ctx, thread, false);
+      const account = await ctx.db.get(args.accountId);
+      await quarantineGafferResume(ctx, thread, false, account?.blockedAt != null);
       return { resumed: false };
     }
     const remaining = expectedActivityAt + GAFFER_AUTO_RESUME_MS - Date.now();
@@ -872,22 +1109,14 @@ export const autoResumeGaffer = internalMutation({
       await ctx.scheduler.runAfter(remaining, internal.chat.autoResumeGaffer, args);
       return { resumed: false, rescheduled: true };
     }
-    await ctx.db.patch(thread._id, {
-      escalated: false,
-      escalatedAt:undefined,
-      lastHumanActivityAt:undefined,
-      gafferResumeRecoveryAt:undefined,
-      gafferResumeRecoveryAttempts:undefined,
-      tgMessageId:undefined,
-      gafferGeneration: (thread.gafferGeneration ?? 0) + 1,
-    });
+    await ctx.db.patch(thread._id, resumeGafferAfterIdle(thread));
     const latestForSender = async (sender: "renter" | "owner" | "bot") => (await ctx.db.query("messages")
       .withIndex("by_booking_account_sender_at", q => q.eq("bookingId", args.bookingId).eq("accountId", args.accountId).eq("sender", sender))
       .order("desc").take(1))[0];
     const [renter, owner, bot] = await Promise.all([latestForSender("renter"), latestForSender("owner"), latestForSender("bot")]);
     const after = (message: typeof renter, reference: NonNullable<typeof renter>) => !!message &&
       (message.at > reference.at || message.at === reference.at && message._creationTime >= reference._creationTime);
-    if (renter && renter.at > expectedActivityAt && renter._id !== thread.gafferReplyTo &&
+    if (renter && renter.at >= expectedActivityAt && renter._id !== thread.gafferReplyTo &&
         !after(owner, renter) && !after(bot, renter) &&
         !explicitlyRequestsHuman(renter.text) && !requiresUrgentHumanReview(renter.text, !!args.bookingId)) {
       await scheduleGafferReply(ctx, args.accountId, args.bookingId, renter._id, (thread.gafferGeneration ?? 0) + 1, renter.text);
@@ -929,7 +1158,8 @@ export const recoverGafferAutoResumeThread = internalMutation({ args: {
   const anchor = thread.lastHumanActivityAt ?? thread.escalatedAt ?? thread.updatedAt;
   const ownerValid = await gafferHandoffOwnerValid(ctx, thread);
   if (!Number.isSafeInteger(anchor) || !ownerValid || args.attempt > 3) {
-    await quarantineGafferResume(ctx, thread, ownerValid);
+    const account = !ownerValid && args.attempt <= 3 ? await ctx.db.get(thread.accountId) : null;
+    await quarantineGafferResume(ctx, thread, ownerValid, account?.blockedAt != null);
     return;
   }
   const dueAt = anchor + GAFFER_AUTO_RESUME_MS;
@@ -996,6 +1226,7 @@ export const _adminReply = internalMutation({
         return { ok: true, duplicate: true };
       }
       await ctx.db.patch(t._id, {
+        ...clearedGafferProviderFailure(t),
         escalated: false,
         escalatedAt: undefined,
         lastHumanActivityAt: undefined,
@@ -1025,7 +1256,8 @@ export const postBookingMessages = internalMutation({
   args: { bookingId: v.id("bookings") },
   handler: async (ctx, { bookingId }) => {
     const b = await ctx.db.get(bookingId);
-    if (!b || !renterHandoverDetailsReady(b) || !await rentalVerificationSourceAllowed(ctx,b) || b.chatConfirmationMessageId) return;
+    if (!b || b.cancellationDecision || b.returnDecision || b.returnedAt || !renterHandoverDetailsReady(b) ||
+        !await rentalVerificationSourceAllowed(ctx,b) || b.chatConfirmationMessageId) return;
     const account = await accountForRental(ctx,b);
     if (!account) return;
     const lineItems = Array.isArray(b.lineItems) ? b.lineItems : [];
@@ -1048,7 +1280,7 @@ export const postBookingMessages = internalMutation({
           : `Delivery: ${day(start)}${b.pickupTime ? ` at ${b.pickupTime} (London time)` : "; time to be confirmed"}, to the address on your booking. Return arrangements will be confirmed in this conversation.`;
     const id = await postRentalMessage(ctx, { accountId: account._id, bookingId, sender: "system",
       text: `${b.status === "active" ? "Your rental is on hire." : "Your rental is confirmed."}\n${collection}${b.fulfilment === "pickup" ? ` Return: ${day(end)}${b.returnTime ? ` at ${b.returnTime} (London time)` : "; time to be confirmed"} at the same meeting point.` : ""}\n${contact}\nYour kit and any updates are in this conversation.`,
-      meta: { kind: "booking_confirmation", bookingId, stage: b.status, fulfilment: b.fulfilment, ...(b.deliveryLegs ? { deliveryLegs: b.deliveryLegs } : {}), items: confirmationItems, itemCount: lineItems.length } });
+      meta: { kind: "booking_confirmation", bookingId, stage: b.status, fulfilment: b.fulfilment, ...(b.deliveryLegs ? { deliveryLegs: b.deliveryLegs } : {}), scheduleFingerprint: handoverScheduleFingerprint(b), items: confirmationItems, itemCount: lineItems.length } });
     await ctx.db.patch(bookingId, { chatConfirmationMessageId: id });
   },
 });

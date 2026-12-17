@@ -1,5 +1,5 @@
 import { renterHandoverDetailsReady } from "./renterRentalActionGate";
-import { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../../shared/pickupLocation";
+import { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./pickupLocation";
 
 /** Compose only from recorded state; unpaid drafts cannot disclose collection details. */
 export function rentalReplyTemplates(booking: any, settings: any): { label: string; text: string }[] {

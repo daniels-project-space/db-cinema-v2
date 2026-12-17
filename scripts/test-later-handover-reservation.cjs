@@ -216,7 +216,33 @@ Object.assign(process.env,{DIDIT_API_KEY:'fixture-key',DIDIT_WEBHOOK_SECRET:'fix
   assert.equal(saved.originalRecheckAttempts,1);
   assert.equal(await authority.finishOriginalSourceRecheck.handler(ctx,{...originalJob,leaseGeneration:originalLease,success:false}),false,'the stale retry completion cannot replay');
   const retryState=structuredClone(saved),retryTestClock=Date.now;
-  try{for(let attempt=2;attempt<=5;attempt++){const job={...originalJob,dueAt:saved.originalRecheckDueAt};Date.now=()=>job.dueAt;const lease=await authority.claimOriginalSourceRecheck.handler(ctx,job);assert(lease);assert.equal(await authority.finishOriginalSourceRecheck.handler(ctx,{...job,leaseGeneration:lease,success:false}),true);}assert.equal(saved.originalRecheckAttempts,5);assert(saved.originalRecheckFailedAt);assert.equal(saved.originalRecheckDueAt,undefined);assert((h.tables.get('admin_notifications')??[]).some(notification=>notification.eventKey===`original-verification-recheck-failed:${saved._id}:0`),'bounded exhaustion alerts the team');}finally{Date.now=retryTestClock;for(const key of Object.keys(saved))delete saved[key];Object.assign(saved,retryState);}
+  try{
+    for(let attempt=2;attempt<=5;attempt++){
+      const job={...originalJob,dueAt:saved.originalRecheckDueAt};
+      Date.now=()=>job.dueAt;
+      const lease=await authority.claimOriginalSourceRecheck.handler(ctx,job);
+      assert(lease);
+      assert.equal(await authority.finishOriginalSourceRecheck.handler(ctx,{...job,leaseGeneration:lease,success:false}),true);
+    }
+    assert.equal(saved.originalRecheckAttempts,5);
+    assert(saved.originalRecheckFailedAt);
+    assert.equal(saved.originalRecheckDueAt,undefined);
+    const alert=(h.tables.get('admin_notifications')??[]).find(notification=>notification.eventKey===`original-verification-recheck-failed:${saved._id}:0`);
+    const {currentAdminNotification}=h.load('convex/adminNotifications.ts');
+    assert(await currentAdminNotification(ctx,alert),'The exhausted original verification check remains visible');
+    const missingBinding={...alert,eventKey:`original-verification-binding-missing:${saved._id}`};
+    assert.equal(await currentAdminNotification(ctx,missingBinding),null,'A known exact source removes a missing-binding warning');
+    await h.db.patch(originalLedger._id,{bookingVendorEmail:undefined});
+    assert(await currentAdminNotification(ctx,missingBinding),'An unresolved email binding still needs staff attention');
+    await h.db.patch(originalLedger._id,{bookingVendorEmail:originalLedgerSnapshot.bookingVendorEmail,eventRevision:1});
+    assert.equal(await currentAdminNotification(ctx,alert),null,'A new source event clears the old exhausted recheck warning');
+  }finally{
+    Date.now=retryTestClock;
+    for(const [target,original] of [[saved,retryState],[originalLedger,originalLedgerSnapshot]]){
+      for(const key of Object.keys(target))delete target[key];
+      Object.assign(target,original);
+    }
+  }
   assert.equal(await authority.promoteQualifiedLaterHandover.handler(ctx,{claimId:nextClaim.claimId}),false,'promotion requires an authenticated old-session reread');
   const originalBinding=await authority.historicalProviderSource.handler(ctx,{ledgerId:originalLedger._id});
   assert.equal(await authority.recordHistoricalObservation.handler(ctx,{...originalBinding,status:'Approved',checkedAt:Date.now(),decisionAt:booking.idVerifiedAt,checks:{identity:'approved',selfie:'approved',address:'approved'}}),true);
@@ -431,6 +457,15 @@ Object.assign(process.env,{DIDIT_API_KEY:'fixture-key',DIDIT_WEBHOOK_SECRET:'fix
    for(let attempt=2;attempt<=5;attempt++){retryClock=sourceSessions[0].reconcileDueAt;const retry={...historicalJob,dueAt:retryClock};assert.equal(await didit.runHistoricalReconciliation.handler(retryCtx,retry),true);}
    assert.equal(sourceSessions[0].reconcileAttempts,5);assert(sourceSessions[0].reconcileFailedAt,'exhausted provider retries are visible');
    assert.equal(sourceSessions[0].reconcileDueAt,undefined);assert.equal(sourceSessions[0].needsReconciliation,true,'exhaustion never clears the dependent fence');
+   const alert=(h.tables.get('admin_notifications')??[]).find(row=>row.eventKey===`historical-verification-failed:${sourceSessions[0]._id}:${historicalJob.eventRevision}`);
+   const {currentAdminNotification}=h.load('convex/adminNotifications.ts');
+   assert(await currentAdminNotification(ctx,alert),'Exhausted checks on returned source rentals still need attention for linked rentals');
+   const reviewAlert={...alert,eventKey:`historical-verification-review:${sourceSessions[0]._id}:${historicalJob.eventRevision}`};
+   assert.equal(await currentAdminNotification(ctx,reviewAlert),null,'Exhaustion supersedes the older review request');
+   assert.equal(await currentAdminNotification(ctx,{...alert,accountId:account._id}),null,'Historical warnings cannot be routed to a different renter');
+   await h.db.patch(sourceSessions[0]._id,{eventRevision:historicalJob.eventRevision+1});
+   assert.equal(await currentAdminNotification(ctx,alert),null,'A new event revision stops the old failure dispatch');
+   await h.db.patch(sourceSessions[0]._id,{eventRevision:historicalJob.eventRevision});
   }finally{Date.now=realClock;}
   const historicalDependent=h.put('bookings',{accountId:reusedAccount._id,status:'confirmed',idVerifyStatus:'verified',verificationReusedFrom:reusedSource._id,verificationReusedSourceSessionId:reusedSource.diditSessionId});
   const historicalOther=h.put('bookings',{accountId:reusedAccount._id,status:'confirmed',idVerifyStatus:'verified',verificationReusedFrom:reusedSource._id,verificationReusedSourceSessionId:'other-session'});
@@ -449,9 +484,24 @@ Object.assign(process.env,{DIDIT_API_KEY:'fixture-key',DIDIT_WEBHOOK_SECRET:'fix
   assert.equal(await authority.recoverHistoricalDependentPage.handler(ctx,historicalRecovery),false,'historical page recovery waits for its deadline');
   const recoveryClock=Date.now;Date.now=()=>historicalRecovery.dueAt;
   try{assert.equal(await authority.recoverHistoricalDependentPage.handler(ctx,historicalRecovery),true);assert.equal(await authority.recoverHistoricalDependentPage.handler(ctx,historicalRecovery),false,'replayed recovery cannot duplicate the page');}finally{Date.now=recoveryClock;}
+  const {currentAdminNotification}=h.load('convex/adminNotifications.ts');
+  try{
+   for(let retry=1;retry<6;retry++){
+    const dueAt=sourceSessions[0].revocationDueAt;
+    Date.now=()=>dueAt;
+    assert.equal(await authority.recoverHistoricalDependentPage.handler(ctx,{...historicalRevocation,dueAt}),true);
+   }
+  }finally{Date.now=recoveryClock;}
+  const historicalAlert=h.tables.get('admin_notifications').find(row=>row.eventKey===`historical-verification-revocation-failed:${historicalRevocation.ledgerId}:${historicalRevocation.eventRevision}`);
+  assert(await currentAdminNotification(ctx,historicalAlert),'historical fanout failure remains visible before its page succeeds');
   assert.equal(await authority.revokeHistoricalDependentPage.handler(ctx,historicalRevocation),true);
+  assert.equal(await currentAdminNotification(ctx,historicalAlert),null,'historical fanout completion clears its old warning');
   assert.equal(historicalDependent.idVerifyStatus,'requires_input');assert.equal(historicalDependent.verificationFreshRequired,true);
   assert.equal(historicalOther.idVerifyStatus,'verified');assert.equal(historicalUnbound.idVerifyStatus,'verified');assert.equal(historicalForeign.idVerifyStatus,'verified');
+  const ambiguousHistorical=h.tables.get('admin_notifications').find(row=>row.eventKey===`historical-verification-unbound:${historicalRevocation.ledgerId}:${historicalRevocation.eventRevision}`);
+  assert(await currentAdminNotification(ctx,ambiguousHistorical),'An unresolved linked rental keeps the historical warning open');
+  await h.db.patch(historicalUnbound._id,{verificationReusedSourceSessionId:reusedSource.diditSessionId});
+  assert.equal(await currentAdminNotification(ctx,ambiguousHistorical),null,'Repairing the exact session link removes the historical warning');
   assert((h.tables.get('verification_archive_links')??[]).some(link=>link.bookingId===historicalDependent._id&&link.sourceSessionId===reusedSource.diditSessionId),'revocation retains the exact historical archive session');
   assert.equal(await authority.revokeHistoricalDependentPage.handler(ctx,historicalRevocation),false,'completed historical revocation cannot replay');
   reusedBooking.verificationReusedSourceSessionId=undefined;
@@ -505,9 +555,15 @@ Object.assign(process.env,{DIDIT_API_KEY:'fixture-key',DIDIT_WEBHOOK_SECRET:'fix
   assert.equal(await authority.finishReconciliation.handler(ctx,{...recoveryArgs,leaseGeneration:newLease,success:false}),true);
   for(let index=2;index<5;index++){jobClock=reusedClaimRow.reconcileDueAt;const retryArgs={...jobArgs,dueAt:reusedClaimRow.reconcileDueAt};assert.equal(await didit.runLaterHandoverReconciliation.handler(jobCtx,retryArgs),true);}
   assert.equal(reusedClaimRow.reconcileAttempts,5);assert(reusedClaimRow.reconcileFailedAt,'exhaustion is explicit');assert.equal(reusedBooking.diditProviderPendingRevision,reusedClaimRow.providerEventRevision,'failed recovery keeps the source fenced');
-  assert((h.tables.get('admin_notifications')??[]).some(notification=>notification.eventKey===`later-handover-provider-failed:${reusedClaim.claimId}:${jobArgs.eventRevision}`),'exhaustion alerts the team');
+  const providerAlert=(h.tables.get('admin_notifications')??[]).find(notification=>notification.eventKey===`later-handover-provider-failed:${reusedClaim.claimId}:${jobArgs.eventRevision}`);
+  assert(providerAlert,'exhaustion alerts the team');
+  const {currentAdminNotification}=h.load('convex/adminNotifications.ts');
+  assert(await currentAdminNotification(ctx,providerAlert),'The failed current provider revision remains visible');
+  assert.equal(await currentAdminNotification(ctx,{...providerAlert,accountId:account._id}),null,'A notification cannot redirect the team to a different account');
   assert.equal(await authority.recordProviderEvent.handler(ctx,{...promotedEvent,eventId:'after-failure',eventAt:jobClock}),true,'a later authentic event starts fresh recovery');
   assert.equal(reusedClaimRow.reconcileAttempts,0);assert.equal(await didit.runLaterHandoverReconciliation.handler(jobCtx,jobArgs),false,'an old exhausted revision cannot run against a newer event');
+  assert.equal(await currentAdminNotification(ctx,providerAlert),null,'A newer provider revision clears the old exhausted alert');
+  assert(await h.db.get(providerAlert._id),'The superseded alert remains in its audit trail');
   const dependent=h.put('bookings',{accountId:reusedAccount._id,status:'confirmed',idVerifyStatus:'verified',verificationReusedFrom:reusedBooking._id,verificationReusedSourceSessionId:reusedBind.sessionId});
   const unbound=h.put('bookings',{accountId:reusedAccount._id,status:'confirmed',idVerifyStatus:'verified',verificationReusedFrom:reusedBooking._id});
   const otherSession=h.put('bookings',{accountId:reusedAccount._id,status:'confirmed',idVerifyStatus:'verified',verificationReusedFrom:reusedBooking._id,verificationReusedSourceSessionId:'other-session'});
@@ -522,13 +578,24 @@ Object.assign(process.env,{DIDIT_API_KEY:'fixture-key',DIDIT_WEBHOOK_SECRET:'fix
   const firstRecovery={...revocation,dueAt:reusedClaimRow.revocationDueAt};assert.equal(await authority.recoverDependentPage.handler(ctx,firstRecovery),false,'recovery cannot run before its deadline');
   jobClock=firstRecovery.dueAt;assert.equal(await authority.recoverDependentPage.handler(ctx,firstRecovery),true);assert.equal(reusedClaimRow.revocationAttempts,1,'an unfinished revocation page is recovered');
   assert.equal(await authority.recoverDependentPage.handler(ctx,firstRecovery),false,'a replayed recovery cannot consume another attempt');
+  for(let retry=1;retry<6;retry++){
+   const dueAt=reusedClaimRow.revocationDueAt;
+   jobClock=dueAt;
+   assert.equal(await authority.recoverDependentPage.handler(ctx,{...revocation,dueAt}),true);
+  }
+  const revocationAlert=h.tables.get('admin_notifications').find(row=>row.eventKey===`later-handover-revocation-failed:${revocation.claimId}:${revocation.eventRevision}`);
+  assert(await currentAdminNotification(ctx,revocationAlert),'later handover fanout failure remains visible before its page succeeds');
   assert.equal(await authority.revokeDependentPage.handler(ctx,revocation),true);
+  assert.equal(await currentAdminNotification(ctx,revocationAlert),null,'later handover fanout completion clears its old warning');
   assert.equal(dependent.idVerifyStatus,'requires_input');assert.equal(dependent.verificationReusedFrom,undefined);assert.equal(dependent.verificationFreshRequired,true,'a later automatic reuse cannot silently resurrect a revoked rental');
   const dependentRevision=dependent.rmv2Revision;assert.equal(dependent.rmv2SyncStatus,'pending','dependent verification change queues manager synchronization');
   assert.equal((h.tables.get('messages')??[]).filter(message=>message.bookingId===dependent._id&&/status changed/.test(message.text)).length,1,'the dependent receives one actionable status message');
   assert.equal(unbound.idVerifyStatus,'verified','unbound legacy source is not attributed to a guessed session');assert.equal(otherSession.idVerifyStatus,'verified','a different session is untouched');assert.equal(foreignDependent.idVerifyStatus,'verified','another account is untouched');
   assert((h.tables.get('verification_archive_links')??[]).some(link=>link.sourceBookingId===reusedBooking._id&&link.bookingId===dependent._id&&link.sourceSessionId===reusedBind.sessionId),'revocation preserves the exact source session in its archive retention linkage');
-  assert((h.tables.get('admin_notifications')??[]).some(notification=>notification.eventKey===`later-handover-unbound:${reusedClaim.claimId}:${negative.expectedEventRevision}`),'ambiguous legacy dependencies alert the team');
+  const ambiguousHandover=h.tables.get('admin_notifications').find(notification=>notification.eventKey===`later-handover-unbound:${reusedClaim.claimId}:${negative.expectedEventRevision}`);
+  assert(await currentAdminNotification(ctx,ambiguousHandover),'ambiguous legacy dependencies alert the team');
+  await h.db.patch(unbound._id,{status:'returned'});
+  assert.equal(await currentAdminNotification(ctx,ambiguousHandover),null,'a closed dependent no longer needs a handover warning');
   assert.equal(await authority.revokeDependentPage.handler(ctx,revocation),false,'completed revocation page cannot replay');
   assert.equal(await authority.recordPromotedProviderSnapshot.handler(ctx,negative),true);assert.equal(reusedClaimRow.revocationCursor,undefined,'replaying the same decision does not restart completed fanout');
   assert.equal(reusedBooking.rmv2Revision,sourceRevision);assert.equal(dependent.rmv2Revision,dependentRevision,'decision replay does not queue duplicate manager revisions');

@@ -1,7 +1,6 @@
 .dashboard { margin-top:24px; color:#eeeae4; }
 .metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
-.metrics button { text-align:left; min-width:0; padding:19px 21px; border:1px solid #343230; border-radius:10px; background:#1c1c1b; cursor:pointer; }
-.metrics button:hover { border-color:#997452; }
+.metrics > article { text-align:left; min-width:0; padding:19px 21px; border:1px solid #343230; border-radius:10px; background:#1c1c1b; }
 .metrics span,.metrics small { display:block; font-size:12px; color:#b2ada6; }
 .metrics strong { display:block; margin:12px 0 8px; font-size:32px; line-height:1; font-weight:550; color:#f5eee5; }
 .metrics small { font-size:11px; line-height:1.6; color:#8f8c86; }
@@ -34,10 +33,10 @@
 .empty,.loading { padding:30px 16px; color:#9e988e; font-size:12px; line-height:1.8; }
 .more { padding:12px; text-align:center; }
 @media(max-width:1100px) { .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .columns { grid-template-columns:1fr; } }
-@media(max-width:480px) { .metrics { gap:9px; } .metrics button { padding:16px 13px; } .metrics span { font-size:11px; } .metrics strong { font-size:28px; } .panel { padding:15px; } .rental { padding:13px; } .tools p span { width:100%; padding-left:16px; } }
+@media(max-width:480px) { .metrics { gap:9px; } .metrics > article { padding:16px 13px; } .metrics span { font-size:11px; } .metrics strong { font-size:28px; } .panel { padding:15px; } .rental { padding:13px; } .tools p span { width:100%; padding-left:16px; } }
 .dashboard { margin-top:0; }
 .metrics { grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; }
-.metrics button { border-radius:5px; padding:16px 17px; background:linear-gradient(145deg,#242522,#1b1c19); border-color:#ffffff15; }
+.metrics > article { border-radius:5px; padding:16px 17px; background:linear-gradient(145deg,#242522,#1b1c19); border-color:#ffffff15; }
 .metrics strong { font-size:30px; margin:12px 0 8px; }
 .columns { grid-template-columns:minmax(0,1.08fr) minmax(0,1fr); gap:18px; }
 .primary,.secondary { display:grid; gap:18px; min-width:0; }
@@ -77,7 +76,16 @@
 .days span[data-today=true] { color:#e6c2a6; text-decoration:underline; text-underline-offset:3px; }
 .events { gap:3px 4px; margin:0 5px 7px; }
 .events button { min-width:0; text-align:left; border-radius:3px; background:linear-gradient(100deg,#8f5d40,#ac7959); padding:4px 6px; color:#faeee3; font-size:9px; }
+.events button[data-rental-status="pending_verification"], .events button[data-stock-review="true"] { background:linear-gradient(100deg,#795624,#a77835); color:#fff2d6; }
+.events button[data-rental-status="active"] { background:linear-gradient(100deg,#315665,#39758a); color:#e7f8ff; }
+.events button[data-rental-status="confirmed"] { background:linear-gradient(100deg,#38604b,#4f795e); color:#effff2; }
 .events button span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.events button .calendarEventContent { display:flex; align-items:center; gap:4px; min-width:0; overflow:hidden; }
+.events button .calendarEventImages { display:inline-flex; align-items:center; flex:0 0 auto; gap:2px; overflow:hidden; }
+.events button .calendarEventImage { position:relative; display:inline-flex; width:18px; height:16px; flex:0 0 18px; overflow:visible; border:1px solid #ffffff35; border-radius:3px; background:#141412; }
+.events button .calendarEventPhoto { width:100%; height:100%; border-radius:2px; }
+.events button .calendarEventImage i { position:absolute; right:-3px; bottom:-3px; z-index:1; border:1px solid #ffffff45; border-radius:999px; background:#171512; padding:0 2px; color:#fff5e8; font-size:7px; font-style:normal; line-height:9px; }
+.events button .calendarEventLabel { display:block; min-width:0; flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .calendarLink { font-size:11px; color:#d1ad90; margin-top:14px; }
 .attentionSummary { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
 .attentionSummary > div { border:1px solid #ffffff12; padding:16px; border-radius:5px; }
@@ -86,13 +94,12 @@
 .panelNote { margin-top:15px; }
 .dashboard :is(button,summary):focus-visible { outline:2px solid #c79877; outline-offset:3px; }
 @media(max-width:1250px) { .columns { grid-template-columns:1fr; } .secondary { grid-row:1; } .metrics { grid-template-columns:repeat(3,minmax(0,1fr)); } }
-@media(max-width:640px) { .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .metrics button { padding:14px; } .panel { padding:14px; } .rentalSummary { grid-template-columns:72px minmax(0,1fr); gap:10px; } .hero { width:72px; height:76px; } .customer { grid-column:2; } .customer p { display:none; } .customer > span { margin-top:5px; } .monthControls { gap:3px; } .monthControls button { padding:4px 7px; } .calendar h2 { font-size:17px; } .events { gap:3px 2px; margin-inline:3px; } .events button { padding:4px; font-size:8px; } }
-.metrics button { padding:14px 16px; }
+@media(max-width:640px) { .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .metrics > article { padding:14px; } .panel { padding:14px; } .rentalSummary { grid-template-columns:72px minmax(0,1fr); gap:10px; } .hero { width:72px; height:76px; } .customer { grid-column:2; } .customer p { display:none; } .customer > span { margin-top:5px; } .monthControls { gap:3px; } .monthControls button { padding:4px 7px; } .calendar h2 { font-size:17px; } .events { gap:3px 2px; margin-inline:3px; } .events button { padding:4px; font-size:8px; } }
+.metrics > article { padding:14px 16px; }
 .metrics strong { margin:9px 0 7px; }
 .metrics small { font-size:10px; }
 .kitSummary h3 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-.calendar .monthGrid { max-height:510px; overflow-y:auto; scrollbar-width:thin; scrollbar-color:#ffffff20 transparent; }
-@media(max-width:640px) { .metrics button:last-child { grid-column:1/-1; display:grid; grid-template-columns:1fr auto; column-gap:14px; align-items:center; } .metrics button:last-child strong { grid-column:2; grid-row:1/span 2; margin:0; } .metrics button:last-child small { grid-column:1; } .metrics button { padding:12px; } .metrics strong { font-size:27px; } }
+@media(max-width:640px) { .metrics > article:last-child { grid-column:1/-1; display:grid; grid-template-columns:1fr auto; column-gap:14px; align-items:center; } .metrics > article:last-child strong { grid-column:2; grid-row:1/span 2; margin:0; } .metrics > article:last-child small { grid-column:1; } .metrics > article { padding:12px; } .metrics strong { font-size:27px; } }
 
 /* Keep overview rows compact; expanded kit details retain the full record. */
 .rentalSummary { grid-template-columns:76px minmax(0,1fr) minmax(110px,.8fr); gap:11px; }
@@ -103,11 +110,10 @@
 .rentalActions footer { margin:0; padding:0; border:0; justify-content:flex-end; }
 .rentalActions footer > span { display:none; }
 .rentalActions:has(details[open]) { grid-template-columns:1fr; }
-.calendar .monthGrid { max-height:360px; }
-@media(max-width:640px) { .rentalSummary { grid-template-columns:72px minmax(0,1fr); } .hero { width:72px; height:76px; } .calendar .monthGrid { max-height:360px; } }
+@media(max-width:640px) { .rentalSummary { grid-template-columns:72px minmax(0,1fr); } .hero { width:72px; height:76px; } }
 
 /* Rental dashboard render geometry; all surfaces use the approved dark palette. */
-.metrics button { min-height:90px; padding:13px 17px; background:linear-gradient(130deg,#242626,#1c1e1e); border-color:#343635; }
+.metrics > article { min-height:90px; padding:13px 17px; background:linear-gradient(130deg,#242626,#1c1e1e); border-color:#343635; }
 .metrics strong { font-size:30px; margin:8px 0 4px; }
 .metrics small { font-size:10px; }
 .tools { margin:10px 0 9px; }
@@ -124,12 +130,11 @@
 .customer p { font-size:10px; }
 .rentalActions { margin-top:6px; padding-top:6px; }
 .kitDetails summary { font-size:10px; }
-.calendar .monthGrid { max-height:348px; }
 @media(max-width:1250px) { .columns { grid-template-columns:1fr; } }
 @media(max-width:640px) { .rentalSummary { grid-template-columns:72px minmax(0,1fr); } .hero { width:72px; height:76px; } }
 
 .metrics small { line-height:1.2; }
-.metrics button { padding:11px 17px; }
+.metrics > article { padding:11px 17px; }
 .columns { margin-top:14px; }
 .panel header p { display:none; }
 .panel header { margin-bottom:17px; }
@@ -139,12 +144,11 @@
 .rental { padding:12px; }
 .rentalActions { margin-top:0; padding-top:0; border:0; }
 .rentalActions summary { font-size:9px; }
-.calendar .monthGrid { max-height:348px; }
-@media(max-width:640px) { .rentalSummary { grid-template-columns:72px minmax(0,1fr); } .hero { width:72px; height:76px; } .metrics button { padding:12px; } }
+@media(max-width:640px) { .rentalSummary { grid-template-columns:72px minmax(0,1fr); } .hero { width:72px; height:76px; } .metrics > article { padding:12px; } }
 
 .panel h2 { font-family:var(--font-inter,Arial),sans-serif; font-size:18px; font-weight:600; }
 .calendar h2 { font-size:21px; }
-@media(min-width:1251px) { .metrics button { height:90px; } }
+@media(min-width:1251px) { .metrics > article { height:90px; } }
 
 .rental { position:relative; }
 .hero { height:90px; }
@@ -193,7 +197,6 @@
 }
 
 @media(min-width:1251px) {
-  .calendar .monthGrid { max-height:256px; }
   .primary > .panel:first-child .list { max-height:494px; }
   .primary > .panel:first-child header { margin-bottom:10px; }
   .rental { padding:11px; }

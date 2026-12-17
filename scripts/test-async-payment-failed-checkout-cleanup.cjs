@@ -82,6 +82,34 @@ function resetCalls() {
 }
 
 (async () => {
+  const expiredReturn = bookingFixture({ sessionId: "cs_expired_return" });
+  liveSessions.set("cs_expired_return", session("cs_expired_return", expiredReturn.booking._id, "expired"));
+  assert.deepEqual(await checkout.finalize.handler(ctx, { sessionId: "cs_expired_return" }), {
+    bookingId: null, paid: false, expired: true, originalRentalCheckout: true,
+  });
+  assert.deepEqual(calls, ["retrieve:cs_expired_return", "mutation:bookings.expireUnpaidPending"], "The expired return reuses the guarded expiry mutation");
+  assert.equal(expiredReturn.booking.status, "cancelled");
+  assert.equal(await db.get(expiredReturn.hold._id), null);
+  const holdAlreadyExpiredAt = expiredReturn.booking.checkoutExpiredAt;
+  await checkout.finalize.handler(ctx, { sessionId: "cs_expired_return" });
+  assert.equal(expiredReturn.booking.checkoutExpiredAt, holdAlreadyExpiredAt, "Refreshing the return page does not repeat settlement");
+  const processing = bookingFixture({ sessionId: "cs_processing_return" });
+  liveSessions.set("cs_processing_return", session("cs_processing_return", processing.booking._id));
+  assert.deepEqual(await checkout.finalize.handler(ctx, { sessionId: "cs_processing_return" }), {
+    bookingId: processing.booking._id, paid: false,
+  }, "A complete checkout with a processing payment must not be presented as expired");
+  assert.equal(processing.booking.status, "pending_payment");
+  assert.equal((await db.get(processing.hold._id)).status, "hold");
+  const rebound = bookingFixture({ sessionId: "cs_replacement" });
+  liveSessions.set("cs_old_expired", session("cs_old_expired", rebound.booking._id, "expired"));
+  await checkout.finalize.handler(ctx, { sessionId: "cs_old_expired" });
+  assert.equal((await db.get(rebound.hold._id)).status, "hold", "An old expired link cannot release stock for a replacement checkout");
+  const paidRace = bookingFixture({ sessionId: "cs_payment_recorded" });
+  paidRace.booking.checkoutPaidAt = Date.now();
+  liveSessions.set("cs_payment_recorded", session("cs_payment_recorded", paidRace.booking._id, "expired"));
+  await checkout.finalize.handler(ctx, { sessionId: "cs_payment_recorded" });
+  assert.equal((await db.get(paidRace.hold._id)).status, "hold", "An already recorded payment protects stock");
+  resetCalls();
   const { booking, hold } = bookingFixture();
   const failed = session("cs_fixture", booking._id);
   liveSessions.set(failed.id, failed);
@@ -98,12 +126,12 @@ function resetCalls() {
   assert.equal(booking.status, "cancelled");
   assert.equal(await db.get(hold._id), null, "The failed unpaid booking releases its stock hold");
   const firstCancelledAt = booking.cancelledAt;
-  const firstRevision = tables.get("verification_retention_revisions")[0].revision;
+  const firstRevision = tables.get("verification_retention_revisions").find(row => row.scopeKey === 'guest:all').revision;
 
   resetCalls();
   await deliver("checkout.session.async_payment_failed", failed);
   assert.equal(booking.cancelledAt, firstCancelledAt, "Webhook replay does not rewrite the terminal booking state");
-  assert.equal(tables.get("verification_retention_revisions")[0].revision, firstRevision, "Replay does not duplicate cleanup side effects");
+  assert.equal(tables.get("verification_retention_revisions").find(row => row.scopeKey === 'guest:all').revision, firstRevision, "Replay does not duplicate cleanup side effects");
   assert.equal((tables.get("reservations") ?? []).filter((row) => row.bookingId === booking._id && row.status === "hold").length, 0);
 
   const paidBooking = bookingFixture();

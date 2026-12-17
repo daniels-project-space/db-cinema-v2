@@ -32,7 +32,7 @@ import {GafferFocusProvider,useGafferFocus} from "./src/components/gaffer/Gaffer
 const listings=[
   {_id:"listing-a",slug:"sony-fx3",title:"Sony FX3 camera",category:"Cameras",heroImage:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='320' height='240' fill='%23252b30'/%3E%3C/svg%3E",pricing:{daily:45},depositAmount:100,minimumRentalDays:1},
   {_id:"listing-b",slug:"sony-lens",title:"Sony 24–70mm lens",category:"Lenses",heroImage:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='320' height='240' fill='%23252b30'/%3E%3C/svg%3E",pricing:{daily:18},depositAmount:50,minimumRentalDays:1},
-  {_id:"listing-c",slug:"red-komodo",title:"RED Komodo Cinema Camera",category:"Cameras",heroImage:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='320' height='240' fill='%23252b30'/%3E%3C/svg%3E",pricing:{daily:100},depositAmount:0,minimumRentalDays:1,bookable:false,displayOnly:false}
+  {_id:"listing-c",slug:"red-komodo",title:"RED Komodo Cinema Camera",category:"Cameras",heroImage:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='320' height='240' fill='%23252b30'/%3E%3C/svg%3E",pricing:{daily:100},depositAmount:0,minimumRentalDays:1,bookable:false,marketingOnly:true,displayOnly:false}
 ];
 function Controls(){const {focus,suggest}=useGafferFocus();return <nav className="flex gap-2 p-4"><button id="suggest" onClick={()=>void suggest(["listing-a","listing-b"])}>Show Gaffer shortlist</button><button id="focus" onClick={()=>void focus("listing-b",0)}>Focus lens</button><button id="clear" onClick={()=>void focus(null,0)}>Clear focus</button></nav>}
 createRoot(document.getElementById("root")).render(<GafferFocusProvider><Controls/><section className="grid grid-cols-2 gap-4 p-4">{listings.map(listing=><GearCard key={listing._id} listing={listing}/>)}</section></GafferFocusProvider>);`;
@@ -62,7 +62,7 @@ createRoot(document.getElementById("root")).render(<GafferFocusProvider><Control
     if (request.url === "/bundle.js") { response.setHeader("content-type", "text/javascript"); return response.end(script); }
     if (request.url === "/style.css") { response.setHeader("content-type", "text/css"); return response.end(css); }
     response.setHeader("content-type", "text/html");
-    response.end(`<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;background:#101112;color:#eee;font:14px system-ui"><main style="max-width:880px;margin:24px auto;padding:12px"><h1 style="padding:0 16px">Gear shortlist</h1><div id="root"></div></main><script>window.addEventListener('error',event=>(window.errors??=[]).push(event.message))</script><script src="/bundle.js"></script>`);
+    response.end(`<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;background:#101112;color:#eee;font:14px system-ui"><main style="max-width:880px;margin:24px auto;padding:12px"><h1 style="padding:0 16px">Gear shortlist</h1><div id="root"></div></main><script>window.process={env:{NODE_ENV:"production"}};window.addEventListener('error',event=>(window.errors??=[]).push(event.message))</script><script src="/bundle.js"></script>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-gaffer-listing-badge-"));
@@ -80,10 +80,10 @@ createRoot(document.getElementById("root")).render(<GafferFocusProvider><Control
     await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelectorAll('.gear-card').length===3`); attempt++) await wait(50);
     assert.equal(await client.evaluate(`document.querySelectorAll('.gaffer-pick-badge').length`), 0, "ordinary and marketing-only catalogue tiles show no Gaffer confirmation badge");
-    const marketingTile = await client.evaluate(`(()=>{const card=document.querySelector('[data-listing-id="listing-c"]');return{href:card?.getAttribute('href'),text:card?.textContent?.replace(/\\s+/g,' ').trim()}})()`);
-    assert.equal(marketingTile.href, "/gear/red-komodo", "marketing-only tiles link to details, not a booking action");
+    const marketingTile = await client.evaluate(`(()=>{const card=[...document.querySelectorAll('.gear-card')].find(item=>item.textContent.includes('RED Komodo'));const link=card?.querySelector('a[href]');return{href:link?.getAttribute('href'),text:card?.textContent?.replace(/\\s+/g,' ').trim()}})()`);
+    assert.equal(marketingTile.href, "/gear/red-komodo", "marketing-only tiles open the listing details so renters can add the item to their kit");
     assert(!marketingTile.text.includes("Request to confirm"), "the ambiguous customer-facing confirmation badge is removed for marketing-only listings");
-    assert(marketingTile.text.includes("View details"), "a non-bookable marketing tile clearly offers details rather than choosing dates");
+    assert(marketingTile.text.includes("Choose dates"), "public marketing listings retain the ordinary date-selection flow before availability is rechecked in the kit");
     await client.evaluate(`(()=>{const button=document.querySelector('.gear-card button[aria-label="Add favourite"]');button.click();button.click()})()`);
     assert.equal(await client.evaluate(`window.favouriteCalls`), 1, "repeated clicks cannot submit concurrent favourite toggles");
     assert.equal(await client.evaluate(`document.querySelector('.gear-card button[aria-label="Add favourite"]').disabled`), true);

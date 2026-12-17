@@ -18,9 +18,10 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
  assert.equal((await h.load('convex/catalog.ts').getListingBySlug.handler({db:h.db},{slug:'owned-kit'})).bookable,true);
  assert.equal((await h.load('convex/catalog.ts').getListingBySlug.handler({db:h.db},{slug:'unresolved'})).bookable,false);
  const offers=h.load('convex/catalog.ts').discoveryOffers;
- const live=h.put('listings',{active:true,slug:'fx3-live',title:'Sony FX3 Body',category:'Cameras',itemType:'camera-body',specs:{mount:'E'},pricing:{daily:50},quietDeal:10,components:[],stockMappingStatus:'complete',rentalContents:{included:['FX3 body','Battery'],optional:['XLR handle'],excluded:[],notes:[],status:'documented',sources:[{account:'private-fixture',productId:1,url:'https://fixture.invalid',checkedAt:1}]}});
+ const live=h.put('listings',{active:true,slug:'fx3-live',title:'Sony FX3 Body',category:'Cameras',itemType:'camera-body',specs:{mount:'E'},pricing:{daily:50},quietDeal:10,components:[{inventoryUnitId:'fx3-unit',qty:1}],stockMappingStatus:'complete',rentalContents:{included:['FX3 body','Battery'],optional:['XLR handle'],excluded:[],notes:[],status:'documented',sources:[{account:'private-fixture',productId:1,url:'https://fixture.invalid',checkedAt:1}]}});
  h.put('listings',{active:true,slug:'fx3-marketing',title:'Sony FX3 Marketing',category:'Cameras',pricing:{daily:20},marketingOnly:true});
  h.put('listings',{active:true,slug:'fx3-unmapped',title:'Sony FX3 Unmapped',category:'Cameras',pricing:{daily:30},stockMappingStatus:'incomplete'});
+ assert.deepEqual(await offers.handler({db:h.db},{slugs:['unbookable']}),[],'Public price comparisons exclude records labelled complete that carry no physical units');
  assert.deepEqual(await offers.handler({db:h.db},{slugs:['fx3-live','fx3-marketing','fx3-unmapped']}),[{slug:'fx3-live',title:live.title,category:'Cameras',image:null,daily:50,minimumRentalDays:1,included:['FX3 body','Battery'],needsConfirmation:false,optionalAvailable:true,lensMount:'E'}],'Legacy Quiet Deal data never reduces or leaks into public offers');
  const publicCard=(await h.load('convex/catalog.ts').getListingBySlug.handler({db:h.db},{slug:'fx3-live'}));
  assert.equal(publicCard.pricing.daily,50);assert(!Object.hasOwn(publicCard,'quietDeal'),'Public cards no longer expose the retired discount mechanic');
@@ -33,12 +34,22 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
  assert.deepEqual(selectSlugs([{slug:'same'},{slug:'same'},{slug:'other'}]),['same','other']);
  const cameraPage=fs.readFileSync('src/app/hire/[category]/page.tsx','utf8'),cameraDesign=fs.readFileSync('src/components/CameraHirePage.tsx','utf8');
  assert(cameraPage.includes('discoveryOffers(discoveryOfferSlugs(rows))')&&cameraDesign.includes('.slice(0, 6)')&&cameraDesign.includes('/gear?cat=Cameras'),'The public offer read and featured selection are both bounded, and the page links to the full camera catalogue');
- const cameraRows=Array.from({length:10000},(_,index)=>({slug:`camera-${String(index).padStart(5,'0')}`,title:`Camera ${index}`,category:'Cameras',active:true,stockMappingStatus:'complete',...(index===1?{marketingOnly:true}:{})}));
- const limits=[];const cameraDb={query(table){assert.equal(table,'listings');return{withIndex(name,select){assert.equal(name,'by_category_slug');let after='';const index={eq(key,value){assert.equal(key,'category');assert.equal(value,'Cameras');return index},gt(key,value){assert.equal(key,'slug');after=value;return index}};select(index);return{async take(limit){limits.push(limit);return cameraRows.filter(row=>row.slug>after).slice(0,limit)}}}}}};
+ const cameraRows=Array.from({length:10000},(_,index)=>({slug:`camera-${String(index).padStart(5,'0')}`,title:`Camera ${index}`,category:'Cameras',active:true,stockMappingStatus:'complete',components:index===2?[]:[{inventoryUnitId:`unit-${index}`,qty:1}],...(index===1?{marketingOnly:true}:{})}));
+ const limits=[];const cameraDb={query(table){assert.equal(table,'listings');return{withIndex(name,select){if(name==='by_active_itemType'){const filter={eq(){return this;}};select(filter);return {take:async limit=>{assert.equal(limit,65);return[]}};}assert.equal(name,'by_category_slug');let after='';const index={eq(key,value){assert.equal(key,'category');assert.equal(value,'Cameras');return index},gt(key,value){assert.equal(key,'slug');after=value;return index}};select(index);return{async take(limit){limits.push(limit);return cameraRows.filter(row=>row.slug>after).slice(0,limit)}}}}}};
  const directory=h.load('convex/catalog.ts').discoveryCameraPage;
- const first=await directory.handler({db:cameraDb},{});assert.equal(first.page.length,47);assert.equal(first.nextAfter,'camera-00047');assert(!first.page.some(row=>row.slug==='camera-00001'));
+ const first=await directory.handler({db:cameraDb},{});assert.equal(first.page.length,46);assert.equal(first.nextAfter,'camera-00047');assert(!first.page.some(row=>row.slug==='camera-00001'||row.slug==='camera-00002'),'The hire directory matches the bookability requirements of the rest of public discovery');
  const second=await directory.handler({db:cameraDb},{after:first.nextAfter});assert.equal(second.page[0].slug,'camera-00048');assert.equal(second.nextAfter,'camera-00095');assert.deepEqual(limits,[49,49],'Each directory page reads at most 49 indexed rows regardless of catalogue size');
  const stale=await directory.handler({db:cameraDb},{after:'camera-00047-deleted'});assert.equal(stale.page[0].slug,'camera-00048','A deleted anchor remains a safe lexical continuation');
+ for (let index=96;index<146;index++) cameraRows[index].active=false;
+ const hiddenRange=await directory.handler({db:cameraDb},{after:'camera-00095'});
+ assert.equal(hiddenRange.page[0]?.slug,'camera-00146','A stretch of archived listings does not create an empty camera directory page');
+ assert(hiddenRange.nextAfter, 'The directory still offers an indexed continuation after skipping archived listings');
+ for (let index=200;index<350;index++) cameraRows[index].suppressed=true;
+ const countBefore=limits.length;
+ const longHiddenRange=await directory.handler({db:cameraDb},{after:'camera-00199'});
+ assert.deepEqual(longHiddenRange,{page:[],nextAfter:'camera-00343'},'A long hidden range returns a forward-only continuation');
+ assert.deepEqual(limits.slice(countBefore),[49,49,49],'Outlier catalogues stay within a fixed indexed read budget');
+ assert.equal((await directory.handler({db:cameraDb},{after:longHiddenRange.nextAfter})).page[0].slug,'camera-00350');
  await assert.rejects(()=>directory.handler({db:cameraDb},{after:'invalid/position'}),/Invalid/);
  const categories=h.load('src/lib/hireCategories.ts').HIRE_CATEGORIES;
  assert.equal(categories.length,6);assert.equal(new Set(categories.map(c=>c.slug)).size,6);
@@ -98,6 +109,23 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
    assert.equal(detail.marketingOnly,true);assert.equal(detail.bookable,false);
    assert.equal(saved.title,row.title,'search source and slug are not mutated');
  }
+ const ownedWithTag = {
+   _id: 'owned-fx3-with-tag', slug: 'owned-fx3-with-tag', active: true,
+   title: 'Sony FX3 Camera | Search tags: Sony FX6 alternatefixture', category: 'Cameras',
+   itemType: 'camera-body', pricing: {daily: 40}, stockMappingStatus: 'complete',
+   components: [{inventoryUnitId: 'fx3-camera', qty: 1}],
+ };
+ searchRows.push(ownedWithTag);
+ h.put('listings', ownedWithTag);
+ const tagSearch = await searchHomeGear.handler({db:searchDb},{search:'alternatefixture',category:'Cameras'});
+ assert.deepEqual(tagSearch.listings.map(({title, bookable, marketingOnly}) => ({title, bookable, marketingOnly})), [
+   {title: 'Sony FX3 Camera', bookable: true, marketingOnly: false},
+ ], 'Search tags stay discoverable without classifying an owned camera as marketing');
+ const ownedDetail = await h.load('convex/catalog.ts').getListingBySlug.handler({db:h.db},{slug:ownedWithTag.slug});
+ assert.equal(ownedDetail.bookable, true, 'An exact listing lookup keeps the owned camera bookable');
+ const marketingInventory = h.load('convex/lib/marketingInventory.ts');
+ assert.equal(marketingInventory.isMarketingOnly({...ownedWithTag, marketingOnly: true, marketingOnlySource: 'admin'}), true);
+ assert.equal(marketingInventory.isMarketingOnly({...ownedWithTag, title: 'Sony FX6 Camera | Tags: Sony FX3'}), true);
  const aliasRows = [
    { _id: 'reviewed-alias', title: 'Reviewed Lens Kit', copyReview: { sourceTitle: 'Original kit | Search tags: twilightfixture' }, demandScore: 100 },
    { _id: 'direct-match', title: 'Twilightfixture lens', copyReview: { sourceTitle: 'Twilightfixture lens older spelling' }, demandScore: 0 },
@@ -151,11 +179,24 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
  assert.deepEqual(redCatalogueResults.map(item=>item._id),[red._id],'The catalogue title search also surfaces the active marketing-only RED camera and excludes suppressed/inactive matches');
  assert.equal(redCatalogueResults[0].bookable,false,'Catalog discovery never makes a marketing-only listing bookable');
  const homeSearchSource=fs.readFileSync('src/components/HomeGearSearch.tsx','utf8');
- assert.match(homeSearchSource,/l\.bookable === false && !l\.marketingOnly \? <Link/,'Marketing results use the standard date picker without becoming payable');
+ assert(homeSearchSource.includes('const title = publicMarketingListingTitle(l.title)')&&homeSearchSource.includes('Choose rental dates for ${title}')&&homeSearchSource.includes('QuickBook key={selected._id}')&&homeSearchSource.includes('Browse alternatives')&&homeSearchSource.includes('formatRate(l.pricing.daily)')&&!homeSearchSource.includes('Not available to rent'),'Homepage search presents discoverable marketing listings with clean titles, regular pricing and a date-selection action before basket availability is checked');
  const confusingConfirmationCopy=/\brequest\s+to\s+confirm\b|\bconfirmation\s+request\b|\brequest\s+confirmation\b/i;
  assert(!confusingConfirmationCopy.test(homeSearchSource),'Homepage discovery cards do not label listings as requiring confirmation');
  const gearCardSource=fs.readFileSync('src/components/GearCard.tsx','utf8');
+ assert(gearCardSource.includes('!displayOnly && (listing.marketingOnly || listing.bookable !== false) ? "Choose dates" : "View details"')&&!gearCardSource.includes('Not available to rent')&&!gearCardSource.includes('Marketing only'),'Catalogue cards present marketing listings as ordinary gear without exposing internal stock classification');
  assert(!confusingConfirmationCopy.test(gearCardSource),'Gear cards do not show a confusing request-to-confirm badge');
+ const bookingPanelSource=fs.readFileSync('src/components/booking/BookingPanel.tsx','utf8');
+ assert(bookingPanelSource.includes('listing.marketingOnly || listing.bookable !== false')&&bookingPanelSource.includes('added = await cart.addAsync('),'Marketing listings can be added to the renter basket for demand capture');
+ assert(bookingPanelSource.includes('if (listing.marketingOnly) void recordUnavailableDemand(track,'),'Adding a marketing listing records a deduplicated unavailable-demand event');
+ assert(bookingPanelSource.includes('listing.marketingOnly ? "Add to kit" : needsRequestReview ? "Add request to kit"'),'Marketing listings use the normal add-to-kit action before their unavailable state is shown in the basket');
+ const cartTimesSource=fs.readFileSync('src/components/cart/CartItemTimes.tsx','utf8');
+ assert(cartTimesSource.includes('This item can’t be included in this booking.')&&cartTimesSource.includes('Choose an available alternative below or remove this item.')&&!cartTimesSource.includes('marketing only')&&!cartTimesSource.includes('register interest'),'The basket explains a blocked listing and the next step without exposing internal marketing classification');
+ const drawerSource=fs.readFileSync('src/components/cart/CartDrawer.tsx','utf8'),cartPageSource=fs.readFileSync('src/app/cart/page.tsx','utf8');
+ assert(drawerSource.includes('Can’t be included in this booking')&&cartPageSource.includes('Can’t be included in this booking'),'The basket and full kit page explain the same truthful booking restriction');
+ assert(cartPageSource.includes('replacementTarget && <> · <a href={`#${replacementTarget}`}')&&cartPageSource.includes('See alternatives</a>'),'The full kit links to alternatives only when the replacement section is available');
+ assert(!/CancellationProtectionSummary|Cancellation protection\s*<strong/.test(homeSearchSource),'The landing-page gear search does not repeat the cancellation protection notice');
+ const verificationProgressSource=fs.readFileSync('src/components/rentals/VerificationProgress.tsx','utf8');
+ assert(!verificationProgressSource.includes('VerificationReuseClaim'),'Renter rental progress does not ask for a separate verification badge confirmation');
  const redDetail=await h.load('convex/catalog.ts').getListingBySlug.handler({db:h.db},{slug:red.slug});
  assert.equal(redDetail.marketingOnly,true);assert.equal(redDetail.bookable,false,'Viewing a marketing listing does not make it bookable');assert.equal(redDetail.heroImage,red.r2Images[0]);
  assert.equal(await h.load('convex/catalog.ts').getListingBySlug.handler({db:h.db},{slug:'red-hidden'}),null,'Suppressed listings cannot be opened through a guessed product URL');
@@ -164,16 +205,20 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
  assert(!redSlugs.some(item=>['red-hidden','red-inactive'].includes(item.slug)),'Suppressed and inactive RED items never appear in the public listing index');
  assert((await h.load('convex/catalog.ts').listListings.handler({db:h.db},{search:'RED'})).some(item=>item._id===red._id),'Marketing listings also appear in catalogue search');
  assert(fs.readFileSync('src/components/HomeGearSearch.tsx','utf8').includes('index < 8'),'home search should retain the eight-card carousel limit');
- const home=fs.readFileSync('src/app/page.tsx','utf8'),closing=fs.readFileSync('src/components/HomeClosingAperture.module.css','utf8'),closingComponent=fs.readFileSync('src/components/HomeClosingAperture.tsx','utf8');assert(home.indexOf('<FilmFundInvite />')<home.indexOf('aria-labelledby="hygglo-profile-title"'));assert(home.indexOf('aria-labelledby="hygglo-profile-title"')<home.indexOf('<HomeClosingAperture />')&&closingComponent.includes('aria-labelledby="home-closing-title"'),'The booking CTA follows the Film Fund and Hygglo sections');assert.match(closing,/prefers-reduced-motion/,'Closing lights respect reduced-motion preference');
+ const home=fs.readFileSync('src/app/page.tsx','utf8'),closing=fs.readFileSync('src/components/HomeClosingAperture.module.css','utf8'),closingComponent=fs.readFileSync('src/components/HomeClosingAperture.tsx','utf8');const howItWorksIndex=home.indexOf('<HowItWorksSteps />'),filmFundIndex=home.indexOf('<FilmFundInvite />'),hyggloIndex=home.indexOf('<HyggloProfileTile '),closingIndex=home.indexOf('<HomeClosingAperture />');assert(howItWorksIndex>=0&&filmFundIndex>howItWorksIndex&&hyggloIndex>filmFundIndex&&closingIndex>hyggloIndex&&closingComponent.includes('aria-labelledby="home-closing-title"'),'The Film Fund sits at the bottom before the Hygglo profile link and the booking CTA');assert.match(closing,/prefers-reduced-motion/,'Closing lights respect reduced-motion preference');
  const guides=h.load('src/lib/guides.ts').GUIDES;for(const c of categories)assert(guides.some(g=>g.slug===c.guide));
  const productJsonLd=h.load('shared/rentalProductJsonLd.ts').rentalProductJsonLd;
- const productGraph=productJsonLd({slug:'owned-kit',title:'Owned kit',category:'Cameras',bookable:true,pricing:{daily:50},gallery:['https://images.example/owned.jpg']},'https://dbcinemarentals.com');
- const product=productGraph['@graph'][0];assert(!Object.hasOwn(product.offers,'availability'),'Bookability proves a listing is mapped, not current/date-specific stock availability');assert.equal(product.offers.price,50);assert.equal(product.offers.priceSpecification.unitCode,'DAY');
- for(const unsupported of ['sku','brand','gtin','aggregateRating','review'])assert(!Object.hasOwn(product,unsupported),`${unsupported} is omitted without authoritative product-level data`);
+ const productGraph=productJsonLd({slug:'sony-ultimate-lens-set',title:'Sony ultimate lens set G Master 16-35, 24-70, 70-200mm',category:'Lenses',bookable:true,pricing:{daily:50},gallery:['https://images.example/owned.jpg']},'https://dbcinemarentals.com');
+ const product=productGraph['@graph'][0];assert.equal(product.offers.availability,'https://schema.org/LimitedAvailability','A finite, date-dependent rental offer reports limited availability rather than implying universal availability');assert.equal(product.offers.price,50);assert.equal(product.offers.priceSpecification.unitCode,'DAY');assert.equal(product.description,'Professional lenses for hire in London. Pick your dates and the longer you rent, the better the per-day rate. Delivered across London or collect central.','JSON-LD description must match the fallback description visible on the gear page');
+ assert.deepEqual(product.brand,{'@type':'Brand',name:'Sony'});assert.equal(product.sku,'sony-ultimate-lens-set','The stable merchant listing slug is provided as the SKU');
+ for(const unsupported of ['gtin','mpn','aggregateRating','review'])assert(!Object.hasOwn(product,unsupported),`${unsupported} is omitted without authoritative product-level data`);
+ for(const unsupported of ['hasMerchantReturnPolicy','shippingDetails','validFrom'])assert(!Object.hasOwn(product.offers,unsupported),`${unsupported} is omitted because rental cancellation, local postcode-priced delivery, and rental-rate dates do not establish this offer data`);
+ const unbranded=productJsonLd({slug:'unbranded-kit',title:'Cinema kit',category:'Cameras',bookable:true,pricing:{daily:50}},'https://dbcinemarentals.com')['@graph'][0];assert(!Object.hasOwn(unbranded,'brand'),'Brand is only emitted when an unambiguous known brand leads the listing title');
  for(const unsupported of ['hasMerchantReturnPolicy','shippingDetails'])assert(!Object.hasOwn(product.offers,unsupported),`${unsupported} is omitted because rental cancellation and local delivery are not a fixed merchant return or shipping promise`);
  const nonbookable=productJsonLd({slug:'unbookable',title:'Unbookable',category:'Cameras',bookable:false,pricing:{daily:50}},'https://dbcinemarentals.com')['@graph'][0];assert(!Object.hasOwn(nonbookable,'offers'),'A non-bookable listing has no product offer');
  const missingRate=productJsonLd({slug:'no-rate',title:'No rate',category:'Cameras',bookable:true,pricing:{}},'https://dbcinemarentals.com')['@graph'][0];assert(!Object.hasOwn(missingRate,'offers'),'An offer is omitted without a valid positive daily rate');
  const detail=fs.readFileSync('src/app/gear/[slug]/page.tsx','utf8');assert(detail.includes('rentalProductJsonLd(l, BASE)'));assert(detail.includes('robots: { index: false, follow: false }'),'A product metadata lookup failure cannot leave a generic fallback page indexable');assert(detail.includes('initialListing={l}'));assert(detail.includes('notFound()'));
+ const gearLayout=fs.readFileSync('src/app/gear/layout.tsx','utf8'),gearCatalogue=fs.readFileSync('src/app/gear/page.tsx','utf8');assert(!gearLayout.includes('canonical'),'Catalogue canonical metadata must not leak onto missing /gear/[slug] pages');assert(gearCatalogue.includes('alternates: { canonical: "/gear" }'),'The catalogue page owns its /gear canonical directly');
  let metadataListing={slug:'owned-kit',title:'Owned kit',bookable:true,pricing:{daily:50},heroImage:'https://images.example/owned.jpg'};
  const gearSource=fs.readFileSync('src/app/gear/[slug]/page.tsx','utf8'),gearCode=ts.transpileModule(gearSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,gearModule={exports:{}};
  const gearImports={'next/navigation':{notFound(){}},'@/lib/discovery':{publicListing:async()=>metadataListing},'./GearDetailClient':{default(){return null}},'@/lib/site':{SITE_URL:'https://dbcinemarentals.com'},'@/../shared/rentalProductJsonLd':{rentalProductJsonLd(){return {}}},'react/jsx-runtime':{jsx(){},jsxs(){},Fragment:Symbol('Fragment')}};

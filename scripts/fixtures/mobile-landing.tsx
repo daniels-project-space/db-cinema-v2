@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { HeroCinematic } from "../../src/components/HeroCinematic";
 import { HyggloReviewRows, type VerifiedHyggloHighlight } from "../../src/components/HyggloReviewShowcase";
 import { ViewfinderHUD } from "../../src/components/ViewfinderHUD";
+import { HowItWorksSteps } from "../../src/components/HowItWorksSteps";
 
 const categories = [
   { name: "Cameras", count: 3 },
@@ -37,5 +38,6 @@ createRoot(document.getElementById("root")!).render(
     <main data-testid="mobile-next-section" className="px-4 py-8">
       <HyggloReviewRows reviews={new URLSearchParams(window.location.search).has("many") ? manyReviews : [sampleReview]} />
     </main>
+    {new URLSearchParams(window.location.search).has("rental-steps") && <HowItWorksSteps />}
   </>,
 );

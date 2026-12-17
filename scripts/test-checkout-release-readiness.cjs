@@ -11,31 +11,95 @@ const unavailableListings = (...indices) => error => error?.data?.code === "CHEC
   && JSON.stringify(error.data.lineIndices) === JSON.stringify(indices)
   && /alternative/i.test(error.data.message);
 
+function fixtureStockAuthority() {
+  Object.assign(process.env, {
+    SHARED_STOCK_CHECKOUT_AUTHORITY_READY: "enabled",
+    SHARED_STOCK_BRIDGE_EXPERIMENTAL: "true",
+    RMV2_OUTBOUND_ENABLED: "true",
+    RMV2_WEBHOOK_URL: "https://manager.convex.site/dbcinema/booking-sync",
+    SHARED_STOCK_WEBSITE_SECRET: "fixture-stock-secret-with-minimum-length",
+  });
+  if (["stock", "public-readiness-stock"].includes(gateCase)) delete process.env.SHARED_STOCK_CHECKOUT_AUTHORITY_READY;
+  if (["outbound", "public-readiness-outbound"].includes(gateCase)) process.env.RMV2_OUTBOUND_ENABLED = "false";
+  if (gateCase.endsWith("bridge-toggle")) process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL = "false";
+  if (gateCase.endsWith("bridge-secret")) process.env.SHARED_STOCK_WEBSITE_SECRET = "short";
+  if (gateCase.endsWith("bridge-origin")) process.env.RMV2_WEBHOOK_URL = "https://manager.example.invalid/dbcinema/booking-sync";
+}
+
 async function runSavedSessionGateCase() {
+  fixtureStockAuthority();
   if (gateCase.startsWith("public-readiness-")) {
     const { setMock } = require("./lib/rentalTestHarness.cjs");
     setMock("../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: gateCase !== "public-readiness-agreement" });
-    setMock("./lib/rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => gateCase !== "public-readiness-stock" && gateCase !== "public-readiness-outbound" });
     setMock("../../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: gateCase !== "public-readiness-agreement" });
-    setMock("./rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => gateCase !== "public-readiness-stock" && gateCase !== "public-readiness-outbound" });
     process.env.RENTAL_CHECKOUT_ENABLED = gateCase !== "public-readiness-disabled" ? "true" : "false";
+    process.env.INBOUND_REPLY_ADDRESS = gateCase === "public-readiness-mail-reply-route" ? "" : "gaffer@example.invalid";
+    Object.assign(process.env, {
+      DIDIT_API_KEY: "fixture", DIDIT_WORKFLOW_ID: "fixture", DIDIT_WEBHOOK_SECRET: "fixture",
+      DIDIT_APPLICATION_ID: "fixture", DIDIT_ENVIRONMENT: "sandbox",
+      STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: "fixture",
+      STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_fixture",
+      INVOICE_SECRET: "fixture", APP_URL: "https://rental.fixture.invalid",
+      BUSINESS_LEGAL_NAME: "Fixture supplier", BUSINESS_INVOICE_ADDRESS: "Fixture address",
+      BUSINESS_VAT_REGISTERED: "false",
+      RESEND_API_KEY: "fixture", RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>",
+      PRIVATE_VERIFICATION_EMAIL_ENABLED: "false",
+      GMAIL_TRANSACTIONAL_ENABLED: "true", GMAIL_OUTBOUND_ENABLED: "true",
+      GOOGLE_OAUTH_CLIENT_ID: "fixture", GOOGLE_OAUTH_CLIENT_SECRET: "fixture",
+      GMAIL_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+      GMAIL_DELIVERY_FINGERPRINT_KEY: Buffer.alloc(32, 2).toString("base64"),
+    });
+    const changes = {
+      "didit": { DIDIT_API_KEY: " " },
+      "payment-mode": { STRIPE_SECRET_KEY: "sk_live_fixture" },
+      "payment-webhook": { STRIPE_WEBHOOK_SECRET: "" },
+      "payment-method": { STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: "" },
+      "invoice": { INVOICE_SECRET: "" },
+      "invoice-vat": { BUSINESS_VAT_REGISTERED: "true" },
+      "invoice-origin-malformed": { APP_URL: "not a URL" },
+      "invoice-origin-credentials": { APP_URL: "https://checkout:fixture@rental.fixture.invalid" },
+      "invoice-origin-http": { APP_URL: "http://rental.fixture.invalid" },
+      "invoice-origin-path": { APP_URL: "https://rental.fixture.invalid/wrong/base" },
+      "invoice-origin-query": { APP_URL: "https://rental.fixture.invalid/?wrong=base" },
+      "invoice-origin-sandbox": { APP_URL: "http://127.0.0.1:41209" },
+      "missing-mail": { RESEND_API_KEY: "" },
+      "private-verification": { PRIVATE_VERIFICATION_EMAIL_ENABLED: "true" },
+      "gmail-only": { RESEND_API_KEY: "" },
+      "gmail-stale-alias": { RESEND_API_KEY: "" },
+    };
+    const paymentCase = gateCase.slice("public-readiness-provider-".length);
+    if (gateCase.startsWith("public-readiness-provider-")) Object.assign(process.env, changes[paymentCase]);
     const settings = load("convex/settings.ts");
     const acceptingOrders = gateCase !== "public-readiness-orders";
-    const ctx = { db: { query: () => ({ first: async () => ({ acceptingOrders }) }) } };
+    let mailboxReads = 0;
+    const ctx = { db: { query: table => ({ first: async () => {
+      if (table === "settings") return { acceptingOrders };
+      assert.equal(table, "gmail_connections");
+      mailboxReads++;
+      if (!["gmail-only", "gmail-stale-alias"].includes(paymentCase)) return null;
+      return {
+        email: "info@dbcinemarentals.com",
+        senderAliasEmail: "info@dbcinemarentals.com",
+        senderAliasVerifiedAt: paymentCase === "gmail-only" ? 1 : undefined,
+        encryptedRefreshToken: "fixture",
+      };
+    } }) } };
     const publicConfig = await settings.get.handler(ctx, {});
     assert.equal(publicConfig.checkoutEnabled, process.env.RENTAL_CHECKOUT_ENABLED === "true" && acceptingOrders, "membership checkout follows its own enablement and order setting");
-    assert.equal(publicConfig.rentalCheckoutEnabled, gateCase === "public-readiness-ready", "public rental readiness requires checkout, order, release and stock gates");
+    const quoteReady = gateCase === "public-readiness-ready" || gateCase.startsWith("public-readiness-provider-");
+    assert.equal(publicConfig.rentalCheckoutEnabled, quoteReady, "Provider configuration does not stop rental price quotes");
+    assert.equal(publicConfig.rentalPaymentReady, gateCase === "public-readiness-ready" || ["gmail-only", "invoice-origin-sandbox"].includes(paymentCase));
+    assert.equal(mailboxReads, Number(["missing-mail", "private-verification", "gmail-only", "gmail-stale-alias"].includes(paymentCase)), "Use the Gmail mailbox only when the rental is otherwise ready and needs Gmail");
+    assert.deepEqual(Object.keys(publicConfig).filter(key => /didit|stripe|invoice|mail/i.test(key)), [], "Public readiness does not disclose provider settings");
     return;
   }
   if (gateCase === "membership-replay-paid") return runSavedMembershipReplayPaid();
   const { setMock } = require("./lib/rentalTestHarness.cjs");
-  let stockAuthorityReady = gateCase !== "stock" && gateCase !== "outbound";
   let stripeRetrievals = 0;
   let stripeCreates = 0;
   let diditCapacityReads = 0;
   const calls = [];
   setMock("../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: gateCase !== "release" });
-  setMock("./lib/rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => stockAuthorityReady });
   setMock("stripe", {
     default: class StripeFixture {
       checkout = {
@@ -67,7 +131,7 @@ async function runSavedSessionGateCase() {
     BUSINESS_LEGAL_NAME: "DB Cinema Rentals Ltd",
     BUSINESS_INVOICE_ADDRESS: "Trafalgar Square, London",
     RESEND_API_KEY: "fixture",
-    RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>",
+    RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>", INBOUND_REPLY_ADDRESS: "gaffer@example.invalid",
     SETUP_INTENT_SECURITY_POLICY_ENABLED: "false",
     CARD_HOLD_SECURITY_POLICY_ENABLED: "false",
     ASSESSMENT_SECURITY_POLICY_ENABLED: "false",
@@ -77,9 +141,19 @@ async function runSavedSessionGateCase() {
   if (gateCase === "checkout") process.env.RENTAL_CHECKOUT_ENABLED = "false";
   if (gateCase === "didit") delete process.env.DIDIT_API_KEY;
   if (gateCase === "mail") delete process.env.RESEND_API_KEY;
+  if (gateCase === "mail-reply-route") delete process.env.INBOUND_REPLY_ADDRESS;
+  if (gateCase === "mail-malformed-reply-route") process.env.INBOUND_REPLY_ADDRESS = "not an email address";
   if (gateCase === "stripe-key") delete process.env.STRIPE_SECRET_KEY;
   if (gateCase === "payment-config") delete process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID;
   if (gateCase === "payment-webhook") delete process.env.STRIPE_WEBHOOK_SECRET;
+  if (gateCase === "payment-mode") process.env.STRIPE_SECRET_KEY = "sk_live_fixture";
+  if (gateCase === "invoice-tax-config") process.env.BUSINESS_VAT_REGISTERED = "true";
+  if (gateCase === "invoice-origin-malformed") process.env.APP_URL = "not a URL";
+  if (gateCase === "invoice-origin-loopback-live") {
+    process.env.APP_URL = "http://127.0.0.1:41209";
+    process.env.DIDIT_ENVIRONMENT = "live";
+    process.env.STRIPE_SECRET_KEY = "sk_live_fixture";
+  }
   if (gateCase === "didit-capacity") {
     process.env.DIDIT_ENVIRONMENT = "live";
     process.env.DIDIT_MAX_WORKFLOW_PRICE_USD = "0.50";
@@ -117,7 +191,7 @@ async function runSavedSessionGateCase() {
       }
       if (ref === "bookings.checkoutAttempt") return priorAttempt;
       if (ref === "bookings.assertCheckoutReservation") return true;
-      if (ref === "gmailConnection.hasConnectedMailbox") return false;
+      if (ref === "gmailConnection.canSendTransactional") return gateCase !== "mail";
       throw Error(`Unexpected query ${ref}`);
     },
     runMutation: async ref => { calls.push(`mutation:${ref}`); throw Error(`Unexpected mutation ${ref}`); },
@@ -159,12 +233,15 @@ async function runSavedSessionGateCase() {
     release: error => error?.data?.code === "RENTAL_AGREEMENT_REVIEW",
     stock: error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
     outbound: error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
+    "bridge-toggle": error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
+    "bridge-secret": error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
+    "bridge-origin": error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
     didit: error => /Automatic identity and address verification is being configured/.test(error?.message ?? ""),
     "didit-capacity": error => /Identity verification is temporarily unavailable/.test(error?.message ?? ""),
-    mail: error => /Rental receipts and payment notifications are being configured/.test(error?.message ?? ""),
-    "stripe-key": error => /Rental card payment setup is incomplete/.test(error?.message ?? ""),
-    "payment-config": error => /Rental card payment setup is incomplete/.test(error?.message ?? ""),
-    "payment-webhook": error => /Rental card payment setup is incomplete/.test(error?.message ?? ""),
+    ...Object.fromEntries(["mail", "mail-reply-route", "mail-malformed-reply-route", "invoice-tax-config", "invoice-origin-malformed", "invoice-origin-loopback-live"].map(key =>
+      [key, error => error?.data?.code === "RENTAL_CONFIRMATION_UNAVAILABLE"])),
+    ...Object.fromEntries(["stripe-key", "payment-config", "payment-webhook", "payment-mode"].map(key =>
+      [key, error => error?.data?.code === "RENTAL_PAYMENT_UNAVAILABLE"])),
   }[gateCase];
   assert.ok(expected, `Unknown checkout gate case: ${gateCase}`);
   await assert.rejects(checkout.start.handler(ctx, args), expected, `Saved checkout retry must fail closed when ${gateCase} readiness is disabled`);
@@ -173,7 +250,7 @@ async function runSavedSessionGateCase() {
     assert.equal(stripeRetrievals, 1, "The saved Stripe session is verified as open before the live Didit balance check");
     assert.equal(diditCapacityReads, 2, "Both the published workflow and prepaid balance are rechecked");
   } else if (gateCase === "mail") {
-    assert.deepEqual(calls, ["query:gmailConnection.hasConnectedMailbox"], "When Resend is unavailable, checkout checks the Gmail fallback before failing closed");
+    assert.deepEqual(calls, ["query:gmailConnection.canSendTransactional"], "When Resend is unavailable, checkout checks the verified Gmail sender before failing closed");
     assert.equal(stripeRetrievals, 0, "The mail readiness gate runs before retrieving the saved Stripe session");
   } else {
     assert.deepEqual(calls, [], `The ${gateCase} gate must run before loading the saved booking/session`);
@@ -200,7 +277,7 @@ async function runSavedMembershipReplayPaid() {
     DIDIT_APPLICATION_ID: "fixture", DIDIT_ENVIRONMENT: "sandbox", STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: "fixture",
     STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_fixture", INVOICE_SECRET: "fixture", APP_URL: "https://rental.fixture.invalid",
     BUSINESS_LEGAL_NAME: "DB Cinema Rentals Ltd", BUSINESS_INVOICE_ADDRESS: "Trafalgar Square, London", RESEND_API_KEY: "fixture",
-    RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>", SHARED_STOCK_CHECKOUT_AUTHORITY_READY: "enabled",
+    RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>", INBOUND_REPLY_ADDRESS: "gaffer@example.invalid", SHARED_STOCK_CHECKOUT_AUTHORITY_READY: "enabled",
     SHARED_STOCK_BRIDGE_EXPERIMENTAL: "true", SHARED_STOCK_WEBSITE_SECRET: "fixture-stock-authority-secret-at-least-32-characters",
     RMV2_WEBHOOK_URL: "https://fixture-manager.convex.site/dbcinema/shared-stock",
   });
@@ -255,10 +332,10 @@ async function runReadinessSuite() {
     checkoutSource.indexOf('if (process.env.RENTAL_CHECKOUT_ENABLED !== "true")'),
     checkoutSource.indexOf("if (!RENTAL_DRAFT_RELEASE_READY)"),
     checkoutSource.indexOf("if (!checkoutStockAuthorityAvailable())"),
-    checkoutSource.indexOf("if (!process.env.DIDIT_API_KEY"),
-    checkoutSource.indexOf("if (!process.env.STRIPE_SECRET_KEY?.trim()"),
-    checkoutSource.indexOf("const paymentConfigId = process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID?.trim()"),
-    checkoutSource.indexOf("!paymentConfigId"),
+    checkoutSource.indexOf("if (!rentalVerificationConfigured())"),
+    checkoutSource.indexOf("if (!paymentConfigId)"),
+    checkoutSource.indexOf("if (!receiptOrigin)"),
+    checkoutSource.indexOf("if (!emailReadiness.confirmation || !emailReadiness.paidVerification)"),
   ];
   const savedAttemptLookup = checkoutSource.indexOf("internal.bookings.checkoutAttempt");
   assert(gatePositions.every(position => position >= 0 && position < savedAttemptLookup),
@@ -280,7 +357,7 @@ async function runReadinessSuite() {
     "The current scaled SetupIntent quote has an explicit UI path once the unchanged release gate is opened");
   assert.match(checkoutPageSource, /savedCardLimit === expectedSetupIntentLimit/,
     "The UI validates the exact £50/£100/£200 or scaled limit against catalog replacement value");
-  assert.match(checkoutPageSource, /const agreementQuoteReady = draftReady && \(replacementCheckout \? RENTAL_DRAFT_RELEASE_READY && effectiveConsentMatches : !componentSelection && savedCardQuoteReady &&/,
+  assert.match(checkoutPageSource, /const agreementQuoteReady = draftReady && \(replacementCheckout \? RENTAL_DRAFT_RELEASE_READY && replacementAgreementsReady && effectiveConsentMatches : !componentSelection && savedCardQuoteReady &&/,
     "Both replacement and ordinary acceptance remain subordinate to the release-gated security quote");
   assert.match(checkoutPageSource, /rental-agreement-checkbox"[^\n]+disabled=\{!agreementQuoteReady/,
     "A renter cannot accept or sign terms while the shared release gate is closed");
@@ -351,7 +428,11 @@ async function runReadinessSuite() {
     else process.env.DELIVERY_PREVIEW_SECRET = previousPreviewSecret;
   }
 
-  for (const childCase of ["checkout", "release", "stock", "outbound", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "new-basket-trial", "listing-retired-before-payment", "public-readiness-agreement", "public-readiness-stock", "public-readiness-outbound", "public-readiness-disabled", "public-readiness-orders", "public-readiness-ready"]) {
+  for (const childCase of ["checkout", "release", "stock", "outbound", "bridge-toggle", "bridge-secret", "bridge-origin",
+    "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "payment-mode", "mail", "mail-reply-route", "mail-malformed-reply-route", "invoice-tax-config", "invoice-origin-malformed", "invoice-origin-loopback-live", "new-basket-trial", "listing-retired-before-payment",
+    "public-readiness-agreement", "public-readiness-stock", "public-readiness-outbound", "public-readiness-disabled", "public-readiness-orders",
+    "public-readiness-bridge-toggle", "public-readiness-bridge-secret", "public-readiness-bridge-origin", "public-readiness-mail-reply-route", "public-readiness-ready",
+    ...["didit", "payment-mode", "payment-webhook", "payment-method", "invoice", "invoice-vat", "invoice-origin-malformed", "invoice-origin-credentials", "invoice-origin-http", "invoice-origin-path", "invoice-origin-query", "invoice-origin-sandbox", "missing-mail", "private-verification", "gmail-only", "gmail-stale-alias"].map(name => `public-readiness-provider-${name}`)]) {
     const result = spawnSync(process.execPath, [__filename], {
       encoding: "utf8",
       env: { ...process.env, DBC_CHECKOUT_GATE_CASE: childCase },

@@ -14,8 +14,13 @@ export type CheckoutRecoveryIngressPayload = {
   email: string;
   sessionId: string;
   emailFollowupConsent: boolean;
+  operation?: CheckoutRecoveryGuestOperation;
+  consentVersion?: string;
+  basketVersion?: string;
   lines: CheckoutRecoveryIngressLine[];
 };
+
+export type CheckoutRecoveryGuestOperation = "enable" | "refresh" | "disable";
 
 export type CheckoutRecoveryIngressProof = { issuedAt: number; nonce: string; ipDigest: string; signature: string };
 
@@ -24,7 +29,12 @@ function canonicalPayload(payload: CheckoutRecoveryIngressPayload, proof: Omit<C
     listingId: line.listingId, qty: line.qty, start: line.start, end: line.end,
     pickupTime: line.pickupTime ?? null, returnTime: line.returnTime ?? null, offerType: line.offerType ?? null,
   })).sort((left, right) => `${left.listingId}|${left.start}|${left.end}|${left.qty}`.localeCompare(`${right.listingId}|${right.start}|${right.end}|${right.qty}`));
-  return JSON.stringify({ version: "dbc-checkout-recovery-ingress-v1", issuedAt: proof.issuedAt, nonce: proof.nonce, ipDigest: proof.ipDigest, email: payload.email.trim().toLowerCase(), sessionId: payload.sessionId.trim(), emailFollowupConsent: payload.emailFollowupConsent, lines });
+  return JSON.stringify({
+    version: payload.operation ? "dbc-checkout-recovery-ingress-v2" : "dbc-checkout-recovery-ingress-v1",
+    issuedAt: proof.issuedAt, nonce: proof.nonce, ipDigest: proof.ipDigest,
+    email: payload.email.trim().toLowerCase(), sessionId: payload.sessionId.trim(), emailFollowupConsent: payload.emailFollowupConsent, lines,
+    ...(payload.operation && { operation: payload.operation, consentVersion: payload.consentVersion ?? null, basketVersion: payload.basketVersion ?? null }),
+  });
 }
 
 async function hmac(secret: string, value: string) {

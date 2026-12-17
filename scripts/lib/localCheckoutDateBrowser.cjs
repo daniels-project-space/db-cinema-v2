@@ -25,10 +25,11 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
     const layout = await browser.evaluate(`(async () => {
       await document.fonts.ready;
       const label = document.querySelector(${JSON.stringify(label)});
+      const heading = document.querySelector(${JSON.stringify(anchor)});
       const amount = document.querySelector('[data-testid="checkout-due"]');
       const cookies = document.getElementById("cookie-consent-title");
       const checkoutContent = amount?.closest("main");
-      const header = document.querySelector("header");
+      const header = document.querySelector('[data-testid="checkout-site-header"]');
       const selectors = ${JSON.stringify(controls)};
       const bounds = Object.fromEntries(selectors.map(selector => {
         const element = document.querySelector(selector);
@@ -41,6 +42,7 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
         scrollWidth: document.documentElement.scrollWidth,
         bounds,
         labelFont: label && getComputedStyle(label).fontFamily,
+        headingFont: heading && getComputedStyle(heading).fontFamily,
         amountFont: amount && getComputedStyle(amount).fontFamily,
         cookiePanelFollowsCheckout: cookies && checkoutContent && cookies.getBoundingClientRect().top >= checkoutContent.getBoundingClientRect().bottom,
         headerBackground: header && getComputedStyle(header).backgroundColor,
@@ -56,6 +58,7 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
         `${description} has an offscreen control ${selector}: ${JSON.stringify(rect)}`);
     }
     assert.match(layout.labelFont ?? "", /\bInter\b/, description);
+    assert.match(layout.headingFont ?? "", /\bInter\b/, description);
     assert.match(layout.amountFont ?? "", /JetBrains Mono/, description);
     assert(layout.fonts.includes("Inter") && layout.fonts.includes("JetBrains Mono"), `${description} is missing the actual font faces`);
     assert.equal(layout.cookiePanelFollowsCheckout, true, `${description} puts the cookie choices below the checkout form`);
@@ -72,7 +75,7 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
   }
 }
 
-module.exports = async function localCheckoutDateBrowser({ root, workspace, endpoint, site, allowBrowserOrigin, signedIn, listingId, start, expectedTotal }) {
+module.exports = async function localCheckoutDateBrowser({ root, workspace, endpoint, site, prepareBrowser, signedIn, listingId, start, expectedTotal }) {
   for (const url of [endpoint, site]) {
     assert.equal(new URL(url).hostname, "127.0.0.1", "Browser integration accepts isolated local backend URLs only");
   }
@@ -146,10 +149,23 @@ globalThis.fetch = async (input, init) => {
     : { results: provider.results });
 };
 `);
-  const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--webpack", "--hostname", "127.0.0.1", "--port", "0"], {
-    cwd: root, detached: true,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "", ...(addressFallback === "missing" || useOpenStreetMap ? {} : { [provider.env]: "local-address-fixture" }), NODE_OPTIONS: `--require=${placesFixture}` },
-    stdio: ["ignore", "pipe", "pipe"],
+  const env = {
+    PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1",
+    NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "",
+    ...(addressFallback === "missing" || useOpenStreetMap ? {} : { [provider.env]: "local-address-fixture" }),
+    NODE_OPTIONS: `--require=${placesFixture}`,
+  };
+  const nextCli = "node_modules/next/dist/bin/next";
+  await new Promise((resolve, reject) => {
+    const build = spawn(process.execPath, [nextCli, "build", "--webpack"], { cwd: root, env, stdio: "inherit" });
+    build.once("error", reject);
+    build.once("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(Error(`Isolated production checkout build failed (${signal ?? code})`));
+    });
+  });
+  const server = spawn(process.execPath, [nextCli, "start", "--hostname", "127.0.0.1", "--port", "0"], {
+    cwd: root, detached: true, env, stdio: ["ignore", "pipe", "pipe"],
   });
   let serverOutput = "";
   for (const stream of [server.stdout, server.stderr]) stream.on("data", chunk => { serverOutput = (serverOutput + chunk).slice(-6000); });
@@ -174,6 +190,7 @@ globalThis.fetch = async (input, init) => {
       throw Error(`Chromium exited before checkout connected (${chromeError ?? chrome.signalCode ?? chrome.exitCode}).\n${chromeOutput}`);
   }
   const oldCdp = process.env.DBC_CDP_URL;
+  const browserErrors = [];
   let browser;
   try {
     const portFile = path.join(profile, "DevToolsActivePort");
@@ -193,7 +210,7 @@ globalThis.fetch = async (input, init) => {
     }, "Chromium did not create its DevTools listener");
     process.env.DBC_CDP_URL = "http://127.0.0.1:" + fs.readFileSync(portFile, "utf8").split("\n")[0];
     const origin = new URL(base).origin;
-    await allowBrowserOrigin(origin);
+    await prepareBrowser(origin);
     const day = value => new Date(value).toISOString().slice(0, 10);
     const first = day(start);
     const end = day(start + 2 * 86_400_000);
@@ -203,6 +220,10 @@ globalThis.fetch = async (input, init) => {
     await browser.cmd("Runtime.enable");
     let duplicateKeyWarnings = 0;
     browser.on(event => {
+      if (event.method === "Runtime.exceptionThrown" && browserErrors.length < 10) {
+        const { url, lineNumber, columnNumber, text, exception } = event.params.exceptionDetails;
+        browserErrors.push({ url, lineNumber, columnNumber, error: exception?.description ?? text });
+      }
       if (event.method === "Runtime.consoleAPICalled" && event.params.args.some(
         arg => typeof arg.value === "string" && arg.value.includes("Encountered two children with the same key"),
       )) duplicateKeyWarnings += 1;
@@ -211,12 +232,12 @@ globalThis.fetch = async (input, init) => {
     await browser.cmd("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"reduce"}]});
     await browser.cmd("Network.enable");
     await browser.cmd("Network.setBlockedURLs", {urls:["https://*", "http://*.convex.cloud/*"]});
-    await browser.cmd("Page.addScriptToEvaluateOnNewDocument", {source:`
-      if(location.origin===${JSON.stringify(origin)}&&location.pathname==='/cart'&&!sessionStorage.getItem('seeded')){
-        localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify(basket))});
-        sessionStorage.setItem('seeded','1');
-      }`});
     await browser.cmd("Page.navigate", {url:base + "/cart"});
+    await until(() => browser.evaluate(`location.origin === ${JSON.stringify(origin)} && location.pathname === "/cart" && document.readyState === "complete"`), "Cart did not load at the fixture origin");
+    const storedBasket = JSON.stringify(basket);
+    await browser.evaluate(`localStorage.setItem("dbc_cart_v1", ${JSON.stringify(storedBasket)})`);
+    assert.equal(await browser.evaluate(`localStorage.getItem("dbc_cart_v1")`), storedBasket);
+    await browser.cmd("Page.reload");
     await until(() => browser.evaluate(`document.querySelector('[data-cart-dates] > button')?.disabled===false`), "Real cart date editor did not become available", 75_000);
     await until(() => browser.evaluate(`(() => {
       const dialog = document.querySelector('[role="dialog"][aria-labelledby="cookie-consent-title"]');
@@ -268,7 +289,7 @@ globalThis.fetch = async (input, init) => {
     const widths = [320, 390, 768, 1024, 1440];
     await checkLayout(browser, {
       origin, name: "checkout-details", widths, anchor: '[data-testid="checkout-step-heading-01"]', label: 'label[for="co-email"]',
-      controls: ["#co-email", "#co-billing-address", '[data-testid="checkout-summary"]'],
+      controls: ["#co-email", "#co-billing-address", "#co-billing-postcode", '[data-testid="checkout-summary"]'],
     });
 
     const photo = path.join(workspace, "checkout-fixture.png");
@@ -281,6 +302,8 @@ globalThis.fetch = async (input, init) => {
       "co-billing-postcode": "SW1A 2AA",
     };
     async function fillFields(fields) {
+      await until(() => browser.evaluate(`Object.keys(${JSON.stringify(fields)}).every(id => !!document.getElementById(id))`),
+        `Checkout fields did not render: ${Object.keys(fields).join(", ")}`);
       await browser.evaluate(`(() => {
         for (const [id, value] of Object.entries(${JSON.stringify(fields)})) {
           const field = document.getElementById(id);
@@ -318,6 +341,16 @@ globalThis.fetch = async (input, init) => {
       await browser.cmd("DOM.setFileInputFiles", {nodeId: upload.nodeId, files:[photo]});
       const continueButton = 'document.querySelector(\'[data-testid="checkout-step-continue-01"]\')';
       await until(() => browser.evaluate(`${continueButton}?.disabled===false`), "Valid synthetic contact details did not unlock fulfilment");
+      if (!account) {
+        await fillFields({ "co-billing-postcode": "" });
+        await until(() => browser.evaluate(`${continueButton}.disabled`), "Clearing the required billing postcode must block progression");
+        await fillFields({ "co-billing-postcode": "W1A 1AA" });
+        await until(() => browser.evaluate(`${continueButton}.disabled && document.querySelector('#co-billing-postcode[aria-invalid=true]')?.getAttribute('aria-describedby') === 'co-billing-postcode-error'`),
+          "A conflicting billing postcode must block progression and expose its error");
+        await fillFields({ "co-billing-postcode": "sw1a2aa" });
+        await until(() => browser.evaluate(`${continueButton}.disabled === false`), "Equivalent UK postcode formatting should allow checkout");
+        await fillFields({ "co-billing-postcode": contact["co-billing-postcode"] });
+      }
       await browser.evaluate(`${continueButton}.click()`);
       await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]')?.closest('section').hidden===false`), "Fulfilment did not open");
     }
@@ -333,6 +366,19 @@ globalThis.fetch = async (input, init) => {
       assert.equal(await browser.evaluate(`${pay}.disabled`), true, `${label} cannot pay with unsigned terms`);
       await fillFields({ "co-sig": signature });
       await until(() => browser.evaluate(`${pay}?.disabled === false`), `${label} did not qualify for payment submission`);
+      assert.equal(await browser.evaluate(`${terms}.checked`), true, `${label} must keep the original agreement acceptance after typing a signature`);
+      const stepBack = await browser.evaluate(`(() => {
+        const back = ['checkout-step-back-03', 'checkout-summary-back-03']
+          .map(id => document.querySelector('[data-testid="' + id + '"]'))
+          .find(button => button?.getClientRects().length);
+        back?.click();
+        return !!back;
+      })()`);
+      assert(stepBack, `${label} must have a visible way to return to fulfilment`);
+      await until(() => browser.evaluate(`${continueButton}?.getClientRects().length > 0 && !${continueButton}.disabled`), `${label} fulfilment did not reopen`);
+      await browser.evaluate(`${continueButton}.click()`);
+      await until(() => browser.evaluate(`${terms}.checked && document.getElementById('co-sig')?.value === ${JSON.stringify(signature)} && ${pay}.disabled === false`),
+        `${label} lost consent or the signature after revisiting unchanged fulfilment`);
       if (checkPaymentLayout) {
         await browser.cmd("Page.bringToFront");
         await browser.cmd("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -392,8 +438,13 @@ globalThis.fetch = async (input, init) => {
 
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await openSchedule([{ ...overnight, returnTime: "09:00" }]);
-    await fillFields({ "co-delivery-postcode": "S" });
     await browser.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
+    await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-postcode-source"] strong')?.textContent === "SW1A 2AA"`),
+      "Delivery did not inherit the postcode from Details");
+    await browser.evaluate(`document.getElementById("co-change-delivery-postcode").click()`);
+    await fillFields({ "co-delivery-postcode": "S" });
+    await until(() => browser.evaluate(`document.getElementById('co-delivery-postcode')?.value === "S" && !document.getElementById('co-delivery-address-choice')`),
+      "An incomplete postcode should clear any inherited address matches");
     assert.equal(await browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), false, "An incomplete postcode should not return address matches");
     await fillFields({ "co-delivery-postcode": "sw1a2aa" });
     if (addressFallback) {
@@ -410,7 +461,7 @@ globalThis.fetch = async (input, init) => {
         "An unavailable optional provider must never offer an address selector");
       const manualAddress = "Flat 4, 12 Fixture Road, London";
       await fillFields({ "co-delivery-address": manualAddress });
-      await until(() => browser.evaluate(`document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') &&
+      await until(() => browser.evaluate(`document.getElementById('co-delivery-address-help')?.dataset.addressMatched === 'true' &&
         document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled === false`),
         "A manually entered flat must bind to the real delivery quote without a provider selection");
       assert.equal(await browser.evaluate(`document.getElementById('co-delivery-address').value`), manualAddress);
@@ -442,7 +493,7 @@ globalThis.fetch = async (input, init) => {
       await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'false' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled === false`),
         "A short numbered street should accept the selected postcode");
       await browser.evaluate(`(()=>{const selector=document.getElementById('co-delivery-address-choice');selector.value=${JSON.stringify(syntheticAddress)};selector.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-      await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.value===${JSON.stringify(syntheticAddress)} && document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`), "The selected address did not bind to the delivery quote and terms");
+      await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.value===${JSON.stringify(syntheticAddress)} && document.getElementById('co-delivery-address-help')?.dataset.addressMatched === 'true' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`), "The selected address did not bind to the delivery quote and terms");
       await browser.evaluate(`(() => {
         window.checkoutAddressList = document.getElementById('co-delivery-address-choice');
         document.querySelector('[data-testid="delivery-legs-one_way"]').click();
@@ -546,6 +597,7 @@ globalThis.fetch = async (input, init) => {
     console.log(`PASS real browser and local Convex: guest delivery${signedIn ? " and signed-in pickup" : ""} reached the payment action with a staged photo and signed agreement. The missing provider blocked payment.`);
   } catch (error) {
     console.error(serverOutput);
+    if (browserErrors.length) console.error("Browser exceptions", browserErrors);
     if (chromeOutput) console.error(chromeOutput);
     if (browser) console.error(await browser.evaluate("document.body.innerText.slice(-2200)").catch(() => ""));
     throw error;

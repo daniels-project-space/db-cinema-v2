@@ -1,5 +1,6 @@
 import { checkoutDraftKey, readCheckoutDraft } from "./checkoutDraft";
 import { clearCheckoutAnalyticsAttempt } from "./checkoutAnalyticsAttempt";
+import { isStripeCheckoutReference } from "../../shared/stripeCheckoutReference";
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem"> & Partial<Pick<globalThis.Storage, "removeItem">>;
 type Line = { key?: string; listingId: string; start: string; end: string; pickupTime?: string; returnTime?: string; offerType?: string };
@@ -37,24 +38,42 @@ export function bindCheckoutPayment(storage: Storage | null, sessionId: string, 
   } catch {}
 }
 
-export function checkoutPaymentBasket(storage: Storage | null, sessionId: string, now = Date.now()): string | null {
+export function checkoutPaymentBasket(storage: Storage | null, sessionId: string, now = Date.now(), scope?: string): string | null {
   try {
     const binding = JSON.parse(storage?.getItem(PAYMENT_KEY) ?? "null");
-    return binding?.sessionId === sessionId && typeof binding.basket === "string" && binding.basket.length <= 100000 &&
-      Number.isSafeInteger(binding.savedAt) && binding.savedAt <= now + 60000 && now - binding.savedAt <= TTL ? binding.basket : null;
+    if (binding?.sessionId !== sessionId || typeof binding.basket !== "string" || binding.basket.length > 100000 ||
+      !Number.isSafeInteger(binding.savedAt) || binding.savedAt > now + 60000 || now - binding.savedAt > TTL) return null;
+    if (scope === undefined) return binding.basket;
+
+    const bindingScope = binding.scope === undefined ? JSON.parse(binding.basket)?.scope : binding.scope;
+    return bindingScope === scope ? binding.basket : null;
   } catch { return null; }
 }
 
 export function checkoutBoundPaymentSession(storage: Storage | null, items: Line[], membership: { tier: string; intro: string } | null, promo: string | null, scope: string, now = Date.now()): string | null {
   try {
     const binding = JSON.parse(storage?.getItem(PAYMENT_KEY) ?? "null");
-    if (typeof binding?.sessionId !== "string" || !/^cs_[A-Za-z0-9_]+$/.test(binding.sessionId) || binding.sessionId.length > 255) return null;
+    if (!isStripeCheckoutReference(binding?.sessionId)) return null;
     return checkoutPaymentBasket(storage, binding.sessionId, now) === checkoutPaymentFingerprint(items, membership, promo, scope) ? binding.sessionId : null;
+  } catch { return null; }
+}
+
+export function checkoutBoundPaymentExpiresAt(storage: Storage | null, now = Date.now()): number | null {
+  try {
+    const binding = JSON.parse(storage?.getItem(PAYMENT_KEY) ?? "null");
+    if (typeof binding?.sessionId !== "string" || checkoutPaymentBasket(storage, binding.sessionId, now) === null) return null;
+    return binding.savedAt + TTL + 1;
   } catch { return null; }
 }
 
 export function clearCheckoutPayment(storage: Storage | null) {
   try { storage?.removeItem?.(PAYMENT_KEY); } catch {}
+}
+
+export function clearTerminalCheckoutPayment(storage: Storage | null, sessionId: string, now = Date.now(), scope?: string) {
+  if (checkoutPaymentBasket(storage, sessionId, now, scope) === null) return false;
+  clearCheckoutPayment(storage);
+  return true;
 }
 
 export function clearPaidCheckoutDraft(storage: Storage | null, sessionId: string, scope: string, now = Date.now()) {

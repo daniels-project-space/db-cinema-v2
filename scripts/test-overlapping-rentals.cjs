@@ -42,7 +42,14 @@ rental("booking-legacy-email", [line("11:00", "12:00")], { accountId: undefined 
 rental("booking-different-person", [line("11:00", "12:00")], { renterPersonKey: "b".repeat(64) });
 rental("booking-foreign", [line("11:00", "12:00")], { accountId: other._id });
 rental("booking-no-receipt", [line("11:00", "12:00")], { checkoutPaymentAmountPence: 900 });
-rental("booking-awaiting-verification", [line("11:00", "12:00")], { status: "pending_verification" });
+rental("booking-awaiting-verification", [line("11:00", "12:00")], {
+  status: "pending_verification", idVerifyStatus: "required", idVerificationSource: undefined,
+});
+rental("booking-pending-unpaid", [line("11:00", "12:00")], {
+  status: "pending_verification", idVerifyStatus: "required", idVerificationSource: undefined,
+  checkoutPaymentStatus: "unpaid", checkoutPaymentAmountPence: 0, checkoutExpectedAmountPence: 1000,
+  stripePaymentIntentId: undefined,
+});
 rental("booking-provider-update", [line("11:00", "12:00")], { diditProviderPendingRevision: 3 });
 rental("booking-stale-source", [line("11:00", "12:00")], {
   idVerificationSource: "reused_didit",
@@ -61,14 +68,16 @@ const creditOnly = rental("booking-credit-only", [line("10:30", "11:30")], {
     assert.equal(byId[first._id].overlapDisplayEligible, true);
     assert.equal(byId[second._id].overlapDisplayEligible, true);
     assert.equal(byId[creditOnly._id].overlapDisplayEligible, true);
-    for (const id of ["legacy-email", "different-person", "no-receipt", "awaiting-verification", "provider-update", "stale-source"]) {
+    assert.equal(byId["booking-awaiting-verification"].overlapDisplayEligible, true, "a paid Didit rental owned by this account can be grouped before verification finishes");
+    for (const id of ["legacy-email", "different-person", "no-receipt", "pending-unpaid", "provider-update", "stale-source"]) {
       assert.equal(byId[`booking-${id}`].overlapDisplayEligible, false, id);
     }
     assert.equal(byId["booking-foreign"], undefined);
     assert.doesNotMatch(JSON.stringify(rows), /renterPersonKey|private-checkout|private-intent|private-didit/);
     const groups = groupOverlappingRentals(rows).filter(group => group.length > 1);
-    assert.deepEqual(groups.map(group => group.map(row => row._id).sort()), [[creditOnly._id, first._id, second._id]]);
+    assert.deepEqual(groups.map(group => group.map(row => row._id).sort()), [[creditOnly._id, first._id, second._id, byId["booking-awaiting-verification"]._id].sort()]);
     assert(groups[0].includes(byId[first._id]) && groups[0].includes(byId[second._id]), "Original objects, amounts and IDs remain distinct");
+    assert(groups[0].includes(byId["booking-awaiting-verification"]), "the pending rental remains its own row in the same overlap group");
   }
 
   const display = (_id, lineItems) => ({ _id, status: "confirmed", overlapDisplayEligible: true, lineItems });
@@ -82,5 +91,12 @@ const creditOnly = rental("booking-credit-only", [line("10:30", "11:30")], {
   const later = display("later", [line("10:30", "11:30", summerDay)]);
   const boundary = display("boundary", [line("11:30", "13:00", summerDay)]);
   assert.deepEqual(groupOverlappingRentals([summer, later, boundary]).map(g => g.map(b => b._id)), [["summer", "later"], ["boundary"]]);
+  const dateOnly = display("date-only", [line(null, null, summerDay, summerDay + 2 * day)]);
+  const firstDay = display("first-day", [line("10:00", "12:00", summerDay)]);
+  const middleDay = display("middle-day", [line("10:00", "12:00", summerDay + day)]);
+  const lastDay = display("last-day", [line("10:00", "12:00", summerDay + 2 * day)]);
+  assert.deepEqual(groupOverlappingRentals([dateOnly, firstDay, middleDay, lastDay]).map(g => g.map(b => b._id)), [["date-only", "middle-day"], ["first-day"], ["last-day"]], "Date-only edges cannot establish overlap; a complete interior day can");
+  const partialSchedule = display("partial-schedule", [line("bad-clock", "22:00", summerDay), line("10:45", "11:00", summerDay)]);
+  assert.deepEqual(groupOverlappingRentals([partialSchedule, summer]).map(g => g.map(b => b._id)), [["partial-schedule", "summer"]], "A valid line can establish overlap independently of an invalid sibling line");
   console.log("PASS overlapping rental presentation: verified own receipts, shared Didit source, exact item windows, independent records and safe public projection.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

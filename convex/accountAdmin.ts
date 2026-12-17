@@ -9,7 +9,7 @@ import { availableCreditRows } from "./lib/checkoutCredit";
 import { listingRentalImages } from "./lib/catalogImages";
 import { paginationOptsValidator } from "convex/server";
 import { accountVerificationBadge } from "./lib/accountVerificationReady";
-import { verificationValidUntil } from "../shared/verificationProgress";
+import { verificationNoticeBlocked, verificationValidUntil } from "../shared/verificationProgress";
 import { customerAdminVisual, customerSubscriptionTier } from "../shared/customerAdminVisual";
 import { earnedEncoreProgress } from "./lib/loyalty";
 import { approvedRestrictedIdentitySource, restrictedIdentityMatches } from "./lib/restrictedIdentityMatch";
@@ -52,7 +52,7 @@ export const possibleRestrictedIdentityMatches = query({
       await assertCustomerReadSession(ctx, args.token);
     } else if (!await customerReadAuthorized(ctx, args.token)) return { matches: [], more: false };
     const booking = await ctx.db.get(args.bookingId);
-    if (!await approvedRestrictedIdentitySource(ctx,booking) || !booking?.renterPersonKey) return { matches: [], more: false };
+    if (!booking?.renterPersonKey || verificationNoticeBlocked(booking) || !await approvedRestrictedIdentitySource(ctx,booking)) return { matches: [], more: false };
     const result = await restrictedIdentityMatches(ctx, booking, booking.renterPersonKey);
     return { matches: result.matches.map((account: any) => ({ id: account._id, name: account.name ?? "", email: account.email, blockedAt: account.blockedAt, restrictionClass: account.restrictionClass ?? null, blockedReason: account.blockedReason ?? "" })), more: result.more };
   },
@@ -100,7 +100,7 @@ export const possibleRestrictedIdentityMatchesForAccount = query({
     let more = hasMoreBookings;
 
     for (const booking of scanned) {
-      if (!await approvedRestrictedIdentitySource(ctx, booking) || !booking.renterPersonKey) continue;
+      if (!booking.renterPersonKey || verificationNoticeBlocked(booking) || !await approvedRestrictedIdentitySource(ctx, booking)) continue;
       const result = await restrictedIdentityMatches(ctx, booking, booking.renterPersonKey);
       more ||= result.more;
       const first = booking.lineItems?.[0];
@@ -759,7 +759,7 @@ export const history = query({
 });
 
 export const verificationReviews = query({
-  args:{token:v.string(),accountId:v.id("accounts")},
+  args:{token:v.string(),accountId:v.id("accounts"),requestedBookingId:v.optional(v.id("bookings"))},
   handler:async(ctx,args)=>{
     if(!await customerReadAuthorized(ctx,args.token))throw Error("unauthorized");
     const account=await ctx.db.get(args.accountId);if(!account)return {accountId:args.accountId,items:[],more:false};
@@ -769,18 +769,27 @@ export const verificationReviews = query({
       ctx.db.query("bookings").withIndex("by_guest_verification_review",q=>q.eq("guestEmail",account.email.trim().toLowerCase()).eq("accountId",undefined).eq("idVerifyStatus","manual_review").eq("verificationProvider","didit").eq("status",status)).order("desc").take(21),
     ]));
     const rows=groups.flat().sort((left,right)=>right._creationTime-left._creationTime);
+    if (args.requestedBookingId && !rows.slice(0,20).some(row=>row._id===args.requestedBookingId)) {
+      const requested=await ctx.db.get(args.requestedBookingId);
+      if (requested && statuses.some(status=>status===requested.status) && requested.verificationProvider==="didit" &&
+          requested.idVerifyStatus==="manual_review" && await rentalOwnedByAccount(ctx,requested,account)) {
+        const existing=rows.findIndex(row=>row._id===requested._id);
+        if (existing>=0) rows.splice(existing,1);
+        rows.unshift(requested);
+      }
+    }
     return {accountId:args.accountId,items:rows.slice(0,20).map(booking=>({id:booking._id,title:booking.lineItems?.[0]?.title??"Rental request",start:booking.lineItems?.length?Math.min(...booking.lineItems.map(line=>line.start)):null})),more:rows.length>20};
   },
 });
 
 /** Admin-only projection; never return provider IDs, credentials or document URLs. */
 export const detail = query({
-  args: { token: v.string(), accountId: v.id("accounts") },
+  args: { token: v.string(), accountId: v.id("accounts"), readAttempt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     if (!await customerReadAuthorized(ctx, args.token)) throw Error("unauthorized");
     const account = await ctx.db.get(args.accountId);
     if (!account) return null;
-    const [bookings, credits, threads, notes, restrictionNotice] = await Promise.all([
+    const [bookings, credits, threads, notes, restrictionNotice, accountCustomer] = await Promise.all([
       rentalsForAccount(ctx, account, 101),
       availableCreditRows(ctx, account._id),
       ctx.db
@@ -794,9 +803,14 @@ export const detail = query({
         .order("desc")
         .take(20),
       account.restrictionNoticeId ? ctx.db.get(account.restrictionNoticeId) : null,
+      ctx.db.query("customers").withIndex("by_email", (q: any) => q.eq("email", account.email.trim().toLowerCase())).first(),
     ]);
     const rentalRows = await Promise.all(
       bookings.slice(0, 100).map(async (booking) => {
+        const linkedCustomer: any = booking.customerId ? await ctx.db.get(booking.customerId) : null;
+        const linkedCustomerBelongsToAccount = typeof linkedCustomer?.email === "string" &&
+          linkedCustomer.email.trim().toLowerCase() === account.email.trim().toLowerCase();
+        const customer = linkedCustomerBelongsToAccount ? linkedCustomer : accountCustomer;
         const first = booking.lineItems?.[0];
         const grouped = new Map<string, { listingId: typeof first.listingId; title: string; qty: number }>();
         for (const line of booking.lineItems ?? []) {
@@ -816,6 +830,12 @@ export const detail = query({
         return {
           id: booking._id,
           status: booking.status,
+          phone: [booking.guestPhone, customer?.phone, account.phone]
+            .find(value => typeof value === "string" && value.trim())?.trim() ?? null,
+          // Keep the renter's contact address separate from a one-off
+          // delivery destination saved on the booking.
+          address: [booking.billingAddress, customer?.savedAddress, account.address]
+            .find(value => typeof value === "string" && value.trim())?.trim() ?? null,
           idVerifyStatus: booking.idVerifyStatus ?? null,
           verificationProvider: booking.verificationProvider ?? null,
           total: booking.total,
@@ -849,8 +869,8 @@ export const detail = query({
       id: account._id,
       email: account.email,
       name: account.name ?? null,
-      phone: account.phone ?? null,
-      address: account.address ?? null,
+      phone: [account.phone, accountCustomer?.phone].find(value => typeof value === "string" && value.trim())?.trim() ?? null,
+      address: [account.address, accountCustomer?.savedAddress].find(value => typeof value === "string" && value.trim())?.trim() ?? null,
       hasBillingCustomer: !!account.stripeCustomerId,
       createdAt: account.createdAt,
       membershipStatus: account.membershipStatus ?? null,

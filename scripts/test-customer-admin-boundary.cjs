@@ -8,6 +8,8 @@ process.env.ADMIN_TOKEN = "fixture-admin-boundary";
 
 const customerAdmin = load("convex/accountAdmin.ts");
 const rentalChat = load("convex/rentalChat.ts");
+const accountCredits = load("convex/accountCredits.ts");
+const verificationArchive = load("convex/verificationArchive.ts");
 const reviews = load("convex/reviews.ts");
 const securityChargeState = load("convex/securityChargeState.ts");
 const account = put("accounts", {
@@ -54,6 +56,72 @@ const ctx = { db };
     customerAdmin.detail.handler(ctx, { token: customerToken, accountId: account._id }),
     /unauthorized/,
   );
+
+  const otherAccount = put("accounts", {
+    email: "boundary-other@example.invalid",
+    name: "Other synthetic customer",
+    createdAt: Date.now(),
+  });
+  const foreignBooking = put("bookings", {
+    accountId: otherAccount._id,
+    guestEmail: otherAccount.email,
+    status: "confirmed",
+    lineItems: [{ title: "Private fixture camera", qty: 1, start: Date.now(), end: Date.now() + 86400000 }],
+  });
+  put("messages", {
+    accountId: otherAccount._id,
+    bookingId: foreignBooking._id,
+    sender: "renter",
+    text: "Private message belonging to another account",
+    at: Date.now(),
+    meta: {},
+  });
+
+  await assert.rejects(accountCredits.grantStatus.handler(ctx, {
+    token: customerToken,
+    accountId: account._id,
+  }), /unauthorized/i, "A renter session cannot inspect the account-credit admin panel.");
+  await assert.rejects(accountCredits.adminHistory.handler(ctx, {
+    token: customerToken,
+    accountId: account._id,
+  }), /unauthorized/i, "A renter session cannot inspect admin credit history.");
+  await assert.rejects(accountCredits.history.handler(ctx, {
+    token: customerToken,
+    accountId: otherAccount._id,
+    paginationOpts: { cursor: null, numItems: 20 },
+    readAttempt: 1,
+  }), /unauthorized/i, "A renter cannot use their valid session to read another account's credit history.");
+  const foreignCredit = put("credits", {
+    accountId: otherAccount._id,
+    kind: "earned",
+    currency: "GBP",
+    amount: 25,
+    remaining: 25,
+    reason: "Synthetic private account credit",
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 86400000,
+    status: "active",
+  });
+  await assert.rejects(accountCredits.statement.handler(ctx, {
+    token: customerToken,
+    creditId: foreignCredit._id,
+  }), /unauthorized/i, "A renter cannot open another account's credit statement by guessing its ID.");
+  await assert.rejects(verificationArchive.accountDocuments.handler(ctx, {
+    token: customerToken,
+    accountId: account._id,
+  }), /unauthorized/i, "A renter cannot list archived verification documents, even for their own account.");
+  await assert.rejects(verificationArchive.downloadAccess.handler(ctx, {
+    token: customerToken,
+    documentId: "synthetic-private-document",
+  }), /unauthorized/i, "A renter cannot obtain private verification document storage access.");
+
+  await assert.rejects(rentalChat.messages.handler(ctx, {
+    token: customerToken,
+    bookingId: foreignBooking._id,
+    accountId: otherAccount._id,
+    paginationOpts: { cursor: null, numItems: 20 },
+  }), /not available/i, "A renter cannot read another account's rental chat by supplying its booking and account IDs.");
+
   assert.deepEqual(await customerAdmin.history.handler(ctx, {
     token: customerToken,
     accountId: account._id,
@@ -125,7 +193,7 @@ const ctx = { db };
     text: "Forged admin reply",
   }), /unauthorized/);
 
-  console.log("PASS customer/admin boundary: a valid customer session cannot read account insights, verification or review queues, moderate reviews, invoke profile/access/restriction/note writes, directory queries or admin rental-chat actions; no account or audit rows changed.");
+  console.log("PASS customer/admin boundary: renter sessions cannot read admin account/billing panels, verification archives/evidence, review or identity queues, or another renter's chat/credits; renter-owned rental actions stay request-only and forbidden writes leave account/audit state unchanged.");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

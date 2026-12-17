@@ -1,7 +1,9 @@
 const assert=require('node:assert/strict');
-const {load,db,put}=require('./lib/rentalTestHarness.cjs');
+const {load,db,put,tables}=require('./lib/rentalTestHarness.cjs');
 const {seedVerificationFiles}=require('./lib/verificationFiles.cjs');
 const archive=load('convex/verificationArchive.ts');
+const notices=load('convex/adminNotifications.ts');
+const managerNotices=load('convex/managerNotifications.ts');
 process.env.ADMIN_TOKEN='file-readiness-test';
 const account=put('accounts',{email:'files@example.invalid'});
 const booking=put('bookings',{accountId:account._id,status:'confirmed',diditSessionId:'file-readiness'});
@@ -32,11 +34,21 @@ const list=()=>archive.accountDocuments.handler(ctx,{token:process.env.ADMIN_TOK
  await db.delete(files[1]._id);await assert.rejects(check,/fully archived/,'Identity alone cannot replace required proof of address');put('verification_documents',files[1]);await check();
  await assert.rejects(()=>archive.reportDisplayFailure.handler(ctx,{token:'wrong',documentId:files[0]._id,generation:job.generation}),/unauthorized/);
  job.dueAt=Date.now()+86400000;
- const generation=job.generation;assert.equal(await archive.reportDisplayFailure.handler(ctx,{token:process.env.ADMIN_TOKEN,documentId:files[0]._id,generation}),true);
+ const generation=job.generation;
+ // Preserve Convex's detached read snapshot while this in-memory fixture patches the row.
+ const displayContext={...ctx,db:new Proxy(db,{get(target,key){return key==='get'?async id=>{const row=await target.get(id);return row?{...row}:row;}:Reflect.get(target,key);}})};
+ assert.equal(await archive.reportDisplayFailure.handler(displayContext,{token:process.env.ADMIN_TOKEN,documentId:files[0]._id,generation}),true);
+ const displayNotice=tables.get('admin_notifications').find(row=>row.eventKey===`verification-display-failed:${job._id}:${generation}`);
+ assert.ok(await notices.currentAdminNotification(ctx,displayNotice),'The unreadable archive is still actionable after its generation advances');
+ await db.patch(displayNotice._id,{managerStatus:'queued',managerAttempts:0,managerDueAt:0});
+ const managerClaim=await managerNotices.claim.handler(ctx,{notificationId:displayNotice._id});assert.ok(managerClaim);
  assert(job.dueAt<=Date.now(),'an old future retry time cannot delay recovery of an unreadable document');
  assert.equal(job.status,'attention','a failed admin display suppresses approval until reviewed');await assert.rejects(check,/fully archived/);
  assert.equal(await archive.reportDisplayFailure.handler(ctx,{token:process.env.ADMIN_TOKEN,documentId:files[0]._id,generation}),false,'stale reports cannot repeatedly invalidate a newer archive');
  await archive.retry.handler(ctx,{token:process.env.ADMIN_TOKEN,archiveId:job._id});assert.equal(job.status,'complete');await assert.rejects(check,/fully archived/,'retry cannot reinstate approval before bytes are checked');
+ assert.equal(await notices.currentAdminNotification(ctx,displayNotice),null,'Starting exact archive recovery removes the previous manual-action notice');
+ assert.equal(await managerNotices.beforeDelivery.handler(ctx,{notificationId:displayNotice._id,generation:managerClaim.generation}),null,'Recovery after claim prevents sending stale Manager instructions');
+ assert.equal((await db.get(displayNotice._id)).read,false,'Recovery preserves the original audit alert');
  const candidate=await archive.reuseReadCandidate.handler(ctx,{bookingId:booking._id});
  assert.equal(await archive.recordReadProof.handler(ctx,{archiveId:job._id,generation:candidate.generation,proofGeneration:job.readProofGeneration,snapshot:load('convex/lib/verificationReadProof.ts').verificationReadSnapshot(candidate.documents)}),true);await check();
  job.status='attention';job.error='Required verification copies could not be read or checked.';job.readVerifiedAt=undefined;
@@ -47,6 +59,22 @@ const list=()=>archive.accountDocuments.handler(ctx,{token:process.env.ADMIN_TOK
  assert.equal(scheduled.filter(task=>task.ref==='verificationArchiveWorker.capture').length,beforeRepair+1);
  assert.deepEqual(files.map(file=>file.storageId),priorStorageIds,'retry preserves existing bytes until a replacement is checked');
  await assert.rejects(check,/fully archived/,'recopy scheduling is not proof of readable documents');
+ const archiveAlert = async (prefix, generation, title) => {
+  const alert=put('admin_notifications',{kind:'verification_archive',bookingId:booking._id,accountId:account._id,eventKey:`verification-${prefix}-failed:${job._id}:${generation}`,title,body:'Review this rental.',createdAt:Date.now(),read:false});
+  assert.ok(await notices.currentAdminNotification(ctx,alert),`The current ${prefix} failure remains in the queue`);
+  assert.equal(await notices.currentAdminNotification(ctx,{...alert,bookingId:'other-booking'}),null,'The alert belongs only to its archive rental');
+  return alert;
+ };
+ await db.patch(job._id,{status:'attention',attempts:12,error:'Document copying could not finish. Retry the archive from account documents.'});
+ const copyNotice=await archiveAlert('archive',job.generation,'Verification documents need attention');
+ await db.patch(job._id,{status:'attention',readProofFailures:8,error:'Required verification copies could not be read or checked.'});
+ assert.equal(await notices.currentAdminNotification(ctx,copyNotice),null,'A new failure type does not revive the earlier copy problem');
+ const proofNotice=await archiveAlert('proof',job.generation,'Verification document check failed');
+ await db.patch(job._id,{status:'complete',supplementalStatus:'attention',supplementalGeneration:3,supplementalAttempts:12});
+ assert.equal(await notices.currentAdminNotification(ctx,proofNotice),null,'A repaired required archive does not keep its old read-proof alert');
+ const supplementalNotice=await archiveAlert('images',3,'Verification images need attention');
+ await db.patch(job._id,{supplementalStatus:'pending',supplementalGeneration:4});
+ assert.equal(await notices.currentAdminNotification(ctx,supplementalNotice),null,'A new supplemental attempt makes the earlier manual retry notice obsolete');
  booking.status='returned';booking.returnedAt=Date.now()-91*86400000;await assert.rejects(()=>archive.retry.handler(ctx,{token:process.env.ADMIN_TOKEN,archiveId:job._id}),/retention period/,'Expired healthy archives cannot be retried');
  await assert.rejects(()=>archive.retry.handler(ctx,{token:'wrong',archiveId:job._id}),/unauthorized/);
  console.log('PASS actual file readiness: missing storage, digest/size/MIME and owner/session binding, required address, private listing/download, complete archive repair, healthy no-op and expired/unauthorized denial. No provider writes.');

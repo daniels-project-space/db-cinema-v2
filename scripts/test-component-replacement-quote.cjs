@@ -1,5 +1,9 @@
 const assert = require("node:assert/strict");
 const { db, load, put, setMock } = require("./lib/rentalTestHarness.cjs");
+// This suite's initial fixture intentionally exercises the historical base
+// policy. Later it explicitly switches to the current immediate-claim policy.
+for (const key of ["REFUNDABLE_DEPOSIT_POLICY_ENABLED", "ASSESSMENT_SECURITY_POLICY_ENABLED", "CANCELLATION_PROTECTION_POLICY_ENABLED", "CARD_HOLD_SECURITY_POLICY_ENABLED", "SETUP_INTENT_SECURITY_POLICY_ENABLED"]) delete process.env[key];
+process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED = "false";
 let stockAvailable = true;
 let tokenAccount = null;
 let resolvedNames = {original:'Original lens',replacement:'Replacement lens'};
@@ -546,6 +550,7 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     const {placeHolds} = load('convex/bookings.ts');
     await assert.rejects(placeHolds.handler({db, scheduler:{runAfter:async()=>{}}}, {bookingId:booking.bookingId, ttlMs:60000}), /timing is unavailable/i, 'stale stock timing cannot create an unconfirmable paid replacement');
     put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',cursor:JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()})});
+    await db.patch('inventory_units-new',{rmv2ItemId:'mapped-replacement-lens'});
     await placeHolds.handler({db, scheduler:{runAfter:async()=>{}}}, {bookingId:booking.bookingId, ttlMs:60000});
     const holds = await db.query('reservations').withIndex('by_booking', query => query.eq('bookingId', booking.bookingId)).collect();
     assert.deepEqual(holds.map(hold => hold.inventoryUnitId), ['inventory_units-new']);
@@ -563,10 +568,14 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     const e2eQuote = await action.issue.handler(ctx, {input:e2eInput, requestId:e2eRequestId, guestCapability});
     await action.acceptOffer.handler(ctx, {quoteId:e2eQuote.quoteId, guestCapability, presentedOffer:e2eQuote.offer, accepted:true});
     let stripeParams, stripeCreates = 0, stripeSession;
+    let beforePaymentIntentRetrieve;
     class StripeFixture {
       static errors = { StripeInvalidRequestError: class extends Error {} };
       webhooks = {constructEvent: body => JSON.parse(body)};
-      paymentIntents = {retrieve: async id => ({id,status:'succeeded',amount_received:stripeSession?.amount_total ?? 1000,currency:'gbp',customer:'cus_fixture',setup_future_usage:'off_session',payment_method:'pm_fixture'})};
+      paymentIntents = {retrieve: async id => {
+        await beforePaymentIntentRetrieve?.();
+        return {id,status:'succeeded',amount_received:stripeSession?.amount_total ?? 1000,currency:'gbp',customer:'cus_fixture',setup_future_usage:'off_session',payment_method:'pm_fixture'};
+      }};
       paymentMethods = {retrieve: async id => ({id,type:'card',customer:'cus_fixture'})};
       paymentMethodConfigurations = {retrieve: async () => ({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
       checkout = {sessions:{create:async params => {stripeCreates++; stripeParams=params; return stripeSession={id:'cs_replacement_fixture',url:'https://fixture.invalid/pay',status:'open',payment_status:'unpaid',payment_method_types:['card'],metadata:params.metadata};},retrieve:async()=>stripeSession}};
@@ -574,35 +583,61 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     setMock('stripe', {default:StripeFixture});
     setMock('../shared/rentalAgreementRelease', {RENTAL_DRAFT_RELEASE_READY:true});
     setMock('./lib/rentalSwapAuthority', {checkoutStockAuthorityAvailable:()=>true,swapAuthorityAvailable:()=>true});
-    Object.assign(process.env, {COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'fixture',DIDIT_WORKFLOW_ID:'fixture',DIDIT_WEBHOOK_SECRET:'fixture',DIDIT_APPLICATION_ID:'fixture',DIDIT_ENVIRONMENT:'sandbox',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:'fixture',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'fixture',INVOICE_SECRET:'fixture',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture',BUSINESS_INVOICE_ADDRESS:'London',RESEND_API_KEY:'fixture',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>'});
+    Object.assign(process.env, {COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'fixture',DIDIT_WORKFLOW_ID:'fixture',DIDIT_WEBHOOK_SECRET:'fixture',DIDIT_APPLICATION_ID:'fixture',DIDIT_ENVIRONMENT:'sandbox',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:'fixture',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'fixture',INVOICE_SECRET:'fixture',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture',BUSINESS_INVOICE_ADDRESS:'London',RESEND_API_KEY:'fixture',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>',INBOUND_REPLY_ADDRESS:'rental-replies@dbcinemarentals.com'});
+    Object.assign(process.env,{SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',RMV2_OUTBOUND_ENABLED:'true',RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',SHARED_STOCK_WEBSITE_SECRET:'fixture-shared-stock-secret-over-32'});
     const checkout=load('convex/checkout.ts'), bookings=load('convex/bookings.ts');
     const price={...e2eInput.price, deliveryGroups:[],totalDue:10,totalBeforeCredit:10,freedCount:0,month:'2040-01', items:e2eInput.price.items.map(item=>({...item,deposit:100,dailyRate:10}))};
     checkoutPriceFixture=price;
     const e2eAction=load('convex/componentReplacementQuote.ts');
-    const e2eCtx={db,scheduler:{runAfter:async()=>{}},runQuery:async(ref,args)=>{
+    let stockRefreshedAfterReceipt = false;
+    let stockOutage = false;
+    let stockLegacyPrecision = false;
+    let managerPaymentAcknowledgementUnavailable = false;
+    const stockRecoveryJobs=[];
+    const e2eCtx={db,scheduler:{runAfter:async(...job)=>stockRecoveryJobs.push(job)},runQuery:async(ref,args)=>{
       if(ref==='settings.get')return {acceptingOrders:true};
       if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(e2eCtx,args);
       if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(e2eCtx,args);
+      if(ref==='bookings.verificationAccess')return bookings.verificationAccess.handler(e2eCtx,args);
       if(ref==='savedCardState.context')return db.get(args.bookingId);
       return ctx.runQuery(ref,args);
     },runAction:async(ref,args)=>{
       if(ref==='sync.syncHyggloReservations'){
+        if (stripeSession?.payment_status === 'paid' && (await db.get(stripeSession.metadata.bookingId)).checkoutPaidAt)
+          stockRefreshedAfterReceipt = true;
+        if (stockOutage) throw Error('Fixture Manager stock refresh unavailable');
         const state=(await db.query('rmv2_sync_state').withIndex('by_key',query=>query.eq('key','shared-stock-v1')).collect())[0];
         const checkedAt=Date.now();
-        await db.patch(state._id,{cursor:JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt})});
+        await db.patch(state._id,{cursor:JSON.stringify({version:stockLegacyPrecision?1:2,turnaroundBufferMinutes:60,checkedAt})});
         return {checkedAt};
       }
       if(ref==='componentReplacementQuote.checkoutPricing')return e2eAction.checkoutPricing.handler(e2eCtx,args);
-      if(ref==='bookingStockClaims.advance')return {status:'executed'};
-      if(ref==='rmv2_webhook.push')return {ok:true};
+      if(ref==='bookingStockClaims.advance'){
+        const row=await db.get(args.id), pending=await db.get(row.bookingId);
+        return {status:'executed',executionCheck:{claimId:row._id,bookingRevision:pending.rmv2Revision??0,
+          verificationRevision:pending.verificationEvidenceRevision??0,startedAt:Date.now()}};
+      }
+      if(ref==='rmv2_webhook.push')return {ok:!managerPaymentAcknowledgementUnavailable};
       if(ref==='checkout.prepareSavedCard')return;
       throw Error('Unexpected action '+ref);
     },runMutation:async(ref,args)=>{
       if(ref==='bookings.createPending')return bookings.createPending.handler(e2eCtx,args);
       if(ref==='bookings.placeHolds')return bookings.placeHolds.handler(e2eCtx,args);
+      if(ref==='bookings.expireUnpaidPending')return bookings.expireUnpaidPending.handler(e2eCtx,args);
       if(ref==='bookings.bindCheckoutSession')return bookings.bindCheckoutSession.handler(e2eCtx,args);
       if(ref==='bookings.recordPaidCheckoutReceipt')return bookings.recordPaidCheckoutReceipt.handler(e2eCtx,args);
-      if(ref==='bookingStockClaims.prepare')return {id:'checkout-stock-claim-fixture',ready:true};
+      if(ref==='bookings.retryReplacementStockTiming')return bookings.retryReplacementStockTiming.handler(e2eCtx,args);
+      if(ref==='bookings.completeReplacementStockTiming')return bookings.completeReplacementStockTiming.handler(e2eCtx,args);
+      if(ref==='bookingStockClaims.prepare'){
+        const pending=await db.get(args.bookingId);
+        if(pending.status!=='pending_verification'||pending.idVerifyStatus!=='verified')return {ready:false};
+        const previous=await db.query('booking_stock_claims').withIndex('by_booking',q=>q.eq('bookingId',pending._id)).unique();
+        const exact=load('convex/lib/paidPendingStockItems.ts');
+        const items=JSON.parse(pending.replacementManagerStockFingerprint);
+        const row=previous??put('booking_stock_claims',{bookingId:pending._id,sessionId:args.sessionId,paymentIntentId:args.paymentIntentId,
+          items,state:'executed',managerRequestId:`booking_${pending._id}`,fingerprint:exact.paidPendingStockFingerprint(items)});
+        return {id:row._id,ready:true};
+      }
       if(ref==='bookings.confirm')return bookings.confirm.handler(e2eCtx,args);
       if(ref==='savedCardState.save')return load('convex/savedCardState.ts').save.handler(e2eCtx,args);
       if(ref==='savedCardState.failed')return load('convex/savedCardState.ts').failed.handler(e2eCtx,args);
@@ -622,6 +657,14 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     await db.patch(expired.quoteId,{expiresAt:Date.now()-1});
     await assert.rejects(checkout.start.handler(e2eCtx,{...structuredClone(checkoutInput),agreement:{...checkoutInput.agreement,requestId:expiredRequest},replacementQuote:{quoteId:expired.quoteId,guestCapability}}),/expired/i);
     assert.equal(stripeCreates,0,'Invalid consent, changed price, unaccepted or expired quotes cannot create a payment session');
+    const unmappedRequestId = 'replacement-unmapped-stock-0001';
+    const unmapped = await action.issue.handler(ctx,{input:e2eInput,requestId:unmappedRequestId,guestCapability});
+    await action.acceptOffer.handler(ctx,{quoteId:unmapped.quoteId,guestCapability,presentedOffer:unmapped.offer,accepted:true});
+    const unmappedInput={...structuredClone(checkoutInput),checkoutPhotoCapability:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},e2eInput.customer.email).capability,agreement:{...checkoutInput.agreement,requestId:unmappedRequestId},replacementQuote:{quoteId:unmapped.quoteId,guestCapability}};
+    await db.patch('inventory_units-new',{rmv2ItemId:undefined});
+    await assert.rejects(checkout.start.handler(e2eCtx,unmappedInput), /manager stock mapping|rental manager inventory/i, 'Local stock without a Manager mapping must stop before Stripe can accept payment');
+    assert.equal(stripeCreates,0);
+    await db.patch('inventory_units-new',{rmv2ItemId:'mapped-replacement-lens'});
     const checkoutResult=await checkout.start.handler(e2eCtx,structuredClone(checkoutInput));
     assert.equal(checkoutResult.sessionId,'cs_replacement_fixture');
     assert.equal(stripeCreates,1);
@@ -629,6 +672,12 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     const e2eBooking=await db.get(stripeParams.metadata.bookingId);
     assert.deepEqual(e2eBooking.lineItems[0].physicalAllocation,(await db.get(e2eQuote.quoteId)).acceptedAllocation);
     assert.equal((await db.query('reservations').withIndex('by_booking',query=>query.eq('bookingId',e2eBooking._id)).collect())[0].inventoryUnitId,'inventory_units-new');
+    const duplicateManagerUnit=put('inventory_units',{rmv2ItemId:'mapped-replacement-lens'});
+    await assert.rejects(bookings.assertCheckoutReservation.handler(e2eCtx,{bookingId:e2eBooking._id}),/no longer has available stock/i,'Ambiguous replacement mapping blocks returning to the existing payment session');
+    await db.delete(duplicateManagerUnit._id);
+    await db.patch('inventory_units-new',{rmv2ItemId:'other-valid-manager-item'});
+    await assert.rejects(bookings.assertCheckoutReservation.handler(e2eCtx,{bookingId:e2eBooking._id}),/no longer has available stock/i,'A different unique Manager ID cannot reopen an existing replacement payment session');
+    await db.patch('inventory_units-new',{rmv2ItemId:'mapped-replacement-lens'});
     const retried=await checkout.start.handler(e2eCtx,structuredClone(checkoutInput));
     assert.equal(retried.sessionId,checkoutResult.sessionId,'A retry returns the original checkout');
     assert.equal(stripeCreates,1,'A retry cannot create a second Stripe session');
@@ -639,6 +688,13 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     await load('convex/lib/rentalInventory.ts').assertRentalInventory(e2eCtx,load('shared/rentalWindow.ts').bookingStockLines(e2eBooking),e2eBooking._id);
     stripeSession={...stripeSession,status:'complete',payment_status:'paid',payment_intent:'pi_fixture',customer:'cus_fixture',amount_total:1000,currency:'gbp'};
     const event=JSON.stringify({id:'evt_fixture',type:'checkout.session.completed',data:{object:stripeSession}});
+    await db.patch('inventory_units-new',{rmv2ItemId:'other-valid-manager-item'});
+    assert.equal(await checkout.stripeWebhook.handler(e2eCtx,{body:event,sig:'fixture'}),true);
+    const remappedPaid=await db.get(e2eBooking._id);
+    assert.equal(remappedPaid.checkoutPaymentAmountPence,1000,'The paid receipt is still recorded for reconciliation');
+    assert.equal(remappedPaid.checkoutLocalStockStatus,'unknown','A late payment after remapping needs review before Manager sees it');
+    assert.equal(remappedPaid.status,'pending_verification');
+    await db.patch('inventory_units-new',{rmv2ItemId:'mapped-replacement-lens'});
     assert.equal(await checkout.stripeWebhook.handler(e2eCtx,{body:event,sig:'fixture'}),true);
     const paid=await db.get(e2eBooking._id);
     assert.equal(paid.status,'pending_verification','payment must not bypass verification');
@@ -650,7 +706,113 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     assert.equal(paidHolds.length,1);
     assert.equal(paidHolds[0].inventoryUnitId,'inventory_units-new');
     assert.equal(paidHolds[0].holdExpiresAt,undefined,'paid pending verification reserves the replacement component');
-    assert.equal(await checkout.stripeWebhook.handler(e2eCtx,{body:event,sig:'fixture'}),true);
+    const managerProjection = load('convex/rmv2_sync.ts').forRmv2SyncOne;
+    await db.patch('inventory_units-new',{rmv2ItemId:'other-valid-manager-item'});
+    assert.equal((await managerProjection.handler(e2eCtx,{bookingId:e2eBooking._id})).stockReconciliation,'needs_review','A background Manager delivery cannot publish a remapped paid-pending rental');
+    await db.patch('inventory_units-new',{rmv2ItemId:'mapped-replacement-lens'});
+    const safeProjection=await managerProjection.handler(e2eCtx,{bookingId:e2eBooking._id});
+    assert.equal(safeProjection.physicalReservations[0].rmv2ItemId,'mapped-replacement-lens');
+    const stockClock=(await db.query('rmv2_sync_state').withIndex('by_key',query=>query.eq('key','shared-stock-v1')).collect())[0];
+    await db.patch(stockClock._id,{cursor:JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()-6*60000})});
+    stockRefreshedAfterReceipt=false;
+    stockOutage=true;
+    await assert.rejects(checkout.stripeWebhook.handler(e2eCtx,{body:event,sig:'fixture'}),/availability could not be refreshed/);
+    const awaitingStock = await db.get(e2eBooking._id);
+    assert.equal(awaitingStock.checkoutPaidAt,paid.checkoutPaidAt,'The original payment evidence survives an availability outage');
+    assert.equal(awaitingStock.stripePaymentIntentId,'pi_fixture');
+    assert.equal(awaitingStock.checkoutLocalStockStatus,'unknown');
+    assert.equal(awaitingStock.status,'pending_verification','A failed refresh cannot confirm the rental');
+    const heldDuringOutage = await db.query('reservations').withIndex('by_booking',query=>query.eq('bookingId',e2eBooking._id)).collect();
+    assert.equal(heldDuringOutage.length,1);
+    assert.equal(heldDuringOutage[0].holdExpiresAt,undefined,'An unresolved paid replacement keeps its durable provisional allocation');
+    assert.equal(heldDuringOutage[0].inventoryUnitId,'inventory_units-new');
+    assert(await load('convex/lib/reservationOccupancy.ts').reservationOccupancy(e2eCtx,heldDuringOutage[0]),'A paid exact-clock recovery holds the original physical component window');
+    assert.equal(stripeCreates,1,'Recovery never creates a second payment session');
+    assert.equal(stockRefreshedAfterReceipt,true,'The first retry is attempted only after the paid receipt exists');
+    const stockJob=stockRecoveryJobs.find(([,ref])=>ref==='checkout.recoverReplacementStockTiming');
+    assert(stockJob,'A durable replacement timing retry is scheduled before acknowledging provider delivery');
+    stockOutage=false;
+    stockLegacyPrecision=true;
+    await assert.rejects(checkout.stripeWebhook.handler(e2eCtx,{body:event,sig:'fixture'}),/exact equipment timing could not be verified/i,'A successful refresh without exact clocks must leave the paid provider event retryable');
+    assert.equal((await db.get(e2eBooking._id)).checkoutLocalStockStatus,'unknown');
+    assert.equal(stockRecoveryJobs.filter(([,ref])=>ref==='checkout.recoverReplacementStockTiming').length,1,'Late webhook replays cannot start duplicate recovery chains');
+    const storedSession=stripeSession;
+    stripeSession={...storedSession,metadata:{...storedSession.metadata,bookingId:'different-booking'}};
+    stockRefreshedAfterReceipt=false;
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    assert.equal(stockRefreshedAfterReceipt,false,'A mismatched provider receipt cannot trigger a stock refresh');
+    stripeSession=storedSession;
+    let providerReadsDuringCancellation = 0;
+    beforePaymentIntentRetrieve = () => { providerReadsDuringCancellation++; };
+    await db.patch(e2eBooking._id,{cancellationDecision:{reason:'Fixture cancellation pending'}});
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    assert.equal(providerReadsDuringCancellation,0,'A pending cancellation stops the recovery job before it consults Stripe');
+    await db.patch(e2eBooking._id,{cancellationDecision:undefined,returnDecision:{reason:'Fixture return pending'}});
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    assert.equal(providerReadsDuringCancellation,0,'A pending return stops the recovery job before it consults Stripe');
+    await db.patch(e2eBooking._id,{returnDecision:undefined});
+    beforePaymentIntentRetrieve = undefined;
+    await db.patch(e2eBooking._id,{status:'cancelled'});
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    assert.equal(stockRefreshedAfterReceipt,false,'A cancelled rental cannot be recovered by a pending stock job');
+    assert.equal(await load('convex/lib/reservationOccupancy.ts').reservationOccupancy(e2eCtx,heldDuringOutage[0]),null,'A cancelled rental remains excluded even when its old stock row is present');
+    await db.patch(e2eBooking._id,{status:'pending_verification'});
+    const jobsBeforeCancellation = stockRecoveryJobs.length;
+    const paidAtBeforeCancellation = awaitingStock.checkoutPaidAt;
+    let cancelledDuringPaymentRead = false;
+    beforePaymentIntentRetrieve = async () => {
+      cancelledDuringPaymentRead = true;
+      await db.patch(e2eBooking._id,{status:'cancelled'});
+    };
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    beforePaymentIntentRetrieve = undefined;
+    const cancelledDuringRecovery = await db.get(e2eBooking._id);
+    assert.equal(cancelledDuringPaymentRead,true,'The booking closes after the worker reads it and while Stripe is responding');
+    assert.equal(cancelledDuringRecovery.status,'cancelled');
+    assert.equal(cancelledDuringRecovery.checkoutPaidAt,paidAtBeforeCancellation,'Closing the booking preserves its existing payment receipt');
+    assert.equal(stockRefreshedAfterReceipt,false,'A booking that closes during the provider read never reaches stock refresh');
+    assert.equal(await load('convex/lib/reservationOccupancy.ts').reservationOccupancy(e2eCtx,heldDuringOutage[0]),null,'Late recovery does not reserve stock for a rental that closed during the provider read');
+    assert.equal(stockRecoveryJobs.length,jobsBeforeCancellation,'A closed booking does not queue another retry');
+    await db.patch(e2eBooking._id,{status:'pending_verification'});
+    beforePaymentIntentRetrieve = async () => {
+      await db.patch(e2eBooking._id,{status:'cancelled'});
+      throw Error('Fixture Stripe read failed after cancellation');
+    };
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    beforePaymentIntentRetrieve = undefined;
+    assert.equal(stockRecoveryJobs.length,jobsBeforeCancellation,'A failing provider read does not schedule another retry for a concurrently closed booking');
+    await db.patch(e2eBooking._id,{status:'pending_verification'});
+    beforePaymentIntentRetrieve = async () => {
+      await db.patch(e2eBooking._id,{checkoutReplacementTimingRetrySince:stockJob[2].since+1});
+      throw Error('Fixture Stripe read failed after a newer timing recovery began');
+    };
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    beforePaymentIntentRetrieve = undefined;
+    assert.equal(stockRecoveryJobs.length,jobsBeforeCancellation,'An older job cannot queue work for an incident replaced during the provider read');
+    await db.patch(e2eBooking._id,{checkoutReplacementTimingRetrySince:stockJob[2].since});
+    beforePaymentIntentRetrieve = () => { throw Error('Fixture Stripe read failed for an eligible rental'); };
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    beforePaymentIntentRetrieve = undefined;
+    assert.deepEqual(stockRecoveryJobs[jobsBeforeCancellation],[120_000,'checkout.recoverReplacementStockTiming',{...stockJob[2],attempt:1}],'A provider failure on the current recovery generation keeps the bounded retry');
+    const jobsBeforeExhaustedRetry = stockRecoveryJobs.length;
+    assert.equal(await bookings.retryReplacementStockTiming.handler(e2eCtx,{...stockJob[2],attempt:3}),true,'The final eligible retry can report the unresolved incident');
+    assert.equal(stockRecoveryJobs.length,jobsBeforeExhaustedRetry,'The final attempt cannot queue a fifth retry');
+    stockLegacyPrecision=false;
+    stockRefreshedAfterReceipt=false;
+    managerPaymentAcknowledgementUnavailable=true;
+    const jobsBeforeMissingManagerReceipt=stockRecoveryJobs.length;
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    assert.equal((await db.get(e2eBooking._id)).checkoutReplacementTimingRetrySince,stockJob[2].since,'Exact stock allocation does not clear recovery until Manager acknowledges the paid pending reservation');
+    const retryAfterMissingManagerReceipt=stockRecoveryJobs.slice(jobsBeforeMissingManagerReceipt).find(([,ref])=>ref==='checkout.recoverReplacementStockTiming');
+    assert.deepEqual(retryAfterMissingManagerReceipt,[120_000,'checkout.recoverReplacementStockTiming',{...stockJob[2],attempt:1}]);
+    managerPaymentAcknowledgementUnavailable=false;
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,retryAfterMissingManagerReceipt[2]);
+    assert.equal(stockRefreshedAfterReceipt,true,'A paid replacement can refresh stale exact stock once its receipt is saved');
+    assert.equal((await db.get(e2eBooking._id)).checkoutLocalStockStatus,'allocated_local','An expired stock clock alone cannot strand the paid rental in review');
+    assert.equal((await db.get(e2eBooking._id)).checkoutReplacementTimingRetrySince,undefined);
+    stockRefreshedAfterReceipt=false;
+    await checkout.recoverReplacementStockTiming.handler(e2eCtx,stockJob[2]);
+    assert.equal(stockRefreshedAfterReceipt,false,'A stale recovery job cannot refresh already reconciled stock');
     assert.equal((await db.query('reservations').withIndex('by_booking',query=>query.eq('bookingId',e2eBooking._id)).collect()).length,1,'webhook replay must not duplicate stock');
     await db.patch(e2eBooking._id,{diditSessionId:'didit-fixture'});
     const didit=load('convex/didit.ts');
@@ -670,11 +832,34 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     assert.equal(await didit.webhook.handler(diditCtx,{body:diditBody,signature:diditSignature,timestamp:String(timestamp)}),true,'a signed Didit approval reaches the actual booking mutation');
     assert.equal((await db.get(e2eBooking._id)).idVerifyStatus,'verified');
     assert.equal(await checkout.stripeWebhook.handler(e2eCtx,{body:event,sig:'fixture'}),true);
-    assert.equal((await db.get(e2eBooking._id)).status,'confirmed','the same paid replacement can confirm after Didit approval');
+    const locallyFinalized=await db.get(e2eBooking._id);
+    assert.equal(locallyFinalized.status,'confirmed','the exact stock application is staged for Manager conversion after Didit approval');
+    assert.equal(locallyFinalized.checkoutSubstitutionStockPending,true);
+    assert(!stockRecoveryJobs.some(job=>job[1]==='chat.postBookingMessages'&&job[2].bookingId===e2eBooking._id),'The confirmation chat waits for Manager conversion');
     const confirmedHolds=await db.query('reservations').withIndex('by_booking',query=>query.eq('bookingId',e2eBooking._id)).collect();
     assert.equal(confirmedHolds.length,1);
     assert.equal(confirmedHolds[0].status,'confirmed');
     assert.equal(confirmedHolds[0].inventoryUnitId,'inventory_units-new');
+    await db.patch('inventory_units-new',{rmv2ItemId:'other-valid-manager-item'});
+    const remappedConfirmed=await managerProjection.handler(e2eCtx,{bookingId:e2eBooking._id});
+    assert.equal(remappedConfirmed.stockReconciliation,'needs_review','A confirmed rental cannot silently migrate its reservation to another Manager item');
+    assert.notEqual(remappedConfirmed.stockReviewFingerprint,undefined);
+    await db.patch('inventory_units-new',{rmv2ItemId:'yet-another-manager-item'});
+    const changedEvidence=await managerProjection.handler(e2eCtx,{bookingId:e2eBooking._id});
+    assert.notEqual(changedEvidence.stockReviewFingerprint,remappedConfirmed.stockReviewFingerprint,'A different Manager mapping invalidates previous review evidence');
+    await db.patch('inventory_units-new',{rmv2ItemId:'mapped-replacement-lens'});
+    const confirmedProjection=await managerProjection.handler(e2eCtx,{bookingId:e2eBooking._id});
+    assert.equal(confirmedProjection.stockReconciliation,undefined);
+    assert.equal(confirmedProjection.physicalReservations[0].rmv2ItemId,'mapped-replacement-lens');
+    const duplicateConfirmedUnit=put('inventory_units',{rmv2ItemId:'mapped-replacement-lens'});
+    const duplicateWarning=await managerProjection.handler(e2eCtx,{bookingId:e2eBooking._id});
+    assert.equal(duplicateWarning.stockReconciliation,'needs_review','A duplicate mapping cannot publish a confirmed rental');
+    await db.delete(duplicateConfirmedUnit._id);
+    const changedDuplicate=put('inventory_units',{rmv2ItemId:'mapped-replacement-lens'});
+    const changedDuplicateWarning=await managerProjection.handler(e2eCtx,{bookingId:e2eBooking._id});
+    assert.notEqual(changedDuplicateWarning.stockReviewFingerprint,duplicateWarning.stockReviewFingerprint,'A different conflicting stock row invalidates review evidence even when the assigned item ID is unchanged');
+    assert.equal((await managerProjection.handler(e2eCtx,{bookingId:e2eBooking._id})).stockReviewFingerprint,changedDuplicateWarning.stockReviewFingerprint,'Unchanged conflicting rows keep deterministic review evidence');
+    await db.delete(changedDuplicate._id);
     assert.equal(await checkout.stripeWebhook.handler(e2eCtx,{body:event,sig:'fixture'}),true);
     assert.equal((await db.query('reservations').withIndex('by_booking',query=>query.eq('bookingId',e2eBooking._id)).collect()).length,1,'confirmed replay is idempotent');
   } finally {

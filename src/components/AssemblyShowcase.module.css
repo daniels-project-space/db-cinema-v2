@@ -135,13 +135,13 @@
 .orbitItem svg { width: 27px; height: 27px; overflow: visible; stroke: color-mix(in srgb, var(--assembly-accent) 65%, #fff); stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 8px #fb923c24); }
 .orbitOne { top: 5%; left: 15%; }
 .orbitTwo { top: 5%; right: 15%; }
-.orbitThree { bottom: 2%; left: 30%; }
-.orbitFour { right: 29%; bottom: 2%; }
+.orbitThree { top: 50%; left: 8%; }
+.orbitFour { top: 50%; right: 8%; }
 .orbitItem .opticRotor { transform-box: fill-box; transform-origin: center; animation: opticTurn 16s linear infinite; }
 .orbitItem .lightRays { transform-box: fill-box; transform-origin: center; animation: rayBreath 2.2s ease-in-out infinite; }
 .orbitItem .audioWave { animation: audioBreath 2s ease-in-out infinite; }
 .orbitItem .gimbalMotion { transform-box: fill-box; transform-origin: center; animation: gimbalSettle 3.8s ease-in-out infinite; }
-.needsCaption { position: absolute; right: 0; bottom: 7px; max-width: 100%; color: #ffffffa3; font: 8px var(--font-mono), monospace; letter-spacing: .12em; text-align: right; text-shadow: 0 1px 8px #000; }
+.needsCaption { position: absolute; right: 0; bottom: 5px; left: 0; width: fit-content; max-width: calc(100% - 16px); margin-inline: auto; padding: 4px 9px; border: 1px solid #ffffff16; border-radius: 999px; background: #111216c7; color: #ffffffc7; font: 8px/1.2 var(--font-mono), monospace; letter-spacing: .035em; text-align: center; text-shadow: 0 1px 8px #000; }
 
 .budgetScene { gap: clamp(20px, 4vw, 46px); padding-left: 5px; }
 .dial { position: relative; width: 132px; height: 132px; flex: 0 0 132px; filter: drop-shadow(0 0 18px #fb923c17); }
@@ -196,6 +196,7 @@
 .root[data-moving="false"] *, .root[data-moving="false"] *::before, .root[data-moving="false"] *::after { animation-play-state: paused !important; }
 .root[data-moving="false"] .scene { animation: none; }
 .root[data-moving="false"] .sceneViewport { opacity: 1; filter: none; transform: none; }
+.root[data-moving="false"] .slogan { animation: none !important; opacity: 1; transform: none; }
 
 @keyframes sceneIn { from { opacity: 0; filter: blur(5px); transform: translateY(8px) scale(.985); } to { opacity: 1; filter: blur(0); transform: translateY(0) scale(1); } }
 @keyframes sloganIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
@@ -252,13 +253,13 @@
   .needsOrbitLine { width: 220px; height: 77px; }
   .needsCore { width: 68px; height: 68px; }
   .needsCore svg { width: 54px; height: 54px; }
-  .orbitItem { min-width: 48px; font-size: 6px; }
+  .orbitItem { min-width: 48px; font-size: 7px; }
   .orbitItem svg { width: 23px; height: 23px; }
   .orbitOne { left: 8%; }
   .orbitTwo { right: 8%; }
-  .orbitThree { left: 22%; }
-  .orbitFour { right: 21%; }
-  .needsCaption { font-size: 7px; letter-spacing: .08em; }
+  .orbitThree { left: 8%; }
+  .orbitFour { right: 8%; }
+  .needsCaption { font-size: 8px; }
   .budgetScene { gap: 14px; }
   .dial { width: 108px; height: 108px; flex-basis: 108px; }
   .dialReadout strong { font-size: 16px; }

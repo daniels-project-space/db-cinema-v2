@@ -54,7 +54,7 @@ setMock("convex/browser", {
       if (name === "catalog.getListingBySlug") return rows.find(row => row.slug === args.slug) ?? null;
       if (name === "catalog.compatibilityKits") return [];
       if (name === "availability.forCheckoutTimeSlots") return { validPairs: [{ pickupTime: "10:00", returnTime: "17:00" }] };
-      if (name === "availability.forCart") return Object.fromEntries(args.items.map(item => [item.listingId, { ok: true, available: 1 }]));
+      if (name === "availability.forCartLines") return { lines: args.items.map(item => ({ listingId: item.listingId, ok: true, available: 1 })) };
       if (name === "availability.forListing" || name === "availability.forTimeSlots") return { available: 1 };
       throw new Error(`Unexpected query ${name}`);
     }
@@ -71,6 +71,7 @@ setMock("@/lib/ai", {
 process.env.OPENROUTER_API_KEY = "isolated-fixture-no-provider-call";
 process.env.NEXT_PUBLIC_CONVEX_URL = "https://fixture.invalid";
 const { handleChat } = load("src/lib/gaffer.ts");
+const { buildGafferMembershipContext } = load("shared/gafferBookingContext.ts");
 
 function accountFor({ membershipActive = false, membershipTier = null, loyaltyLevel = 0, loyaltyPercent = 0, loyaltyEligible = loyaltyLevel > 0, loyaltyCompleted = loyaltyLevel, loyaltyAdminAssigned = false, membershipStatus = "inactive", membershipFirstCleanRentalCompletedAt } = {}) {
   return {
@@ -253,7 +254,44 @@ async function exactQuote(nextAccount, start = "2035-11-23", end = "2035-11-25")
   assert.match(narration, /Sony FX3 \(quantity not recorded; do not guess\)/, 'The actual chat handler passes the non-invented quantity to the model');
   assert.doesNotMatch(narration, /1 × Sony FX3/);
   assert.match(narration, /pickup 10:30; due back 17:00/, 'The actual chat handler supplies the recorded item-specific handover times');
-  console.log("PASS Gaffer member quote parity: guest, first-trial, paid subscription, Encore I–III, strongest single benefit, and structured basket total. No provider writes.");
+
+  const emailMembership = buildGafferMembershipContext(accountFor({
+    membershipActive: true,
+    membershipTier: "studio",
+    membershipStatus: "active",
+    loyaltyLevel: 3,
+    loyaltyPercent: 10,
+    membershipFirstCleanRentalCompletedAt: Date.now() - 86400000,
+  }));
+  const verifiedEmailBooking = {
+    _id: "booking-email-context",
+    status: "confirmed",
+    lineItems: [{ listingId: "fx3", title: "Sony FX3 cinema camera", qty: 1, start: "2026-11-02", end: "2026-11-03", lineTotal: 100 }],
+    fulfilment: "pickup",
+    total: 100,
+  };
+  account = null;
+  bookings = [];
+  intent = { intent: "general", subject: "", itemTypes: [], requests: [], requirementsComplete: true };
+  narration = "";
+  await handleChat({
+    channel: "email",
+    emailSubject: "Membership question",
+    messages: [{ role: "user", content: "Which membership benefits are on my account?" }],
+  }, { customerName: "Test renter", booking: verifiedEmailBooking });
+  assert.match(narration, /No verified membership snapshot is available/, "Email replies without a trusted membership snapshot cannot invent account benefits");
+
+  narration = "";
+  await handleChat({
+    channel: "email",
+    emailSubject: "Membership question",
+    messages: [{ role: "user", content: "Which membership benefits are on my account?" }],
+  }, { customerName: "Test renter", booking: verifiedEmailBooking, membershipContext: emailMembership });
+  assert.match(narration, /VERIFIED MEMBERSHIP SNAPSHOT/, "A trusted rental email receives a current allowlisted membership snapshot");
+  assert.match(narration, /\"name\":\"Studio\"/, "The trusted email context includes the verified Studio membership tier");
+  assert.match(narration, /\"level\":3/, "The trusted email context includes verified Encore level");
+  assert.doesNotMatch(narration, /storeCredit|58\.8/, "Email Gaffer context does not receive the account's private credit balance");
+  console.log("PASS Gaffer member parity and trusted email context: guest, paid subscription, Encore I–III, strongest single benefit, verified email membership facts, and structured basket total. No provider writes.");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

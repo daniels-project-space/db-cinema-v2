@@ -34,14 +34,17 @@ const connect=new Function('require',source.slice(0,source.indexOf('const { Conv
   const until=async(tab,expression,label)=>{for(let attempt=0;attempt<120;attempt++){if(await tab.evaluate(expression))return;await wait(50)}throw Error(`${label}: ${JSON.stringify(await tab.evaluate('({error:window.fixtureError,hydrated:window.cart?.hydrated,items:window.cart?.items.length})'))}`)};
   for(const tab of [first,second]){await until(tab,'!!window.cart?.hydrated && window.cart.items.length===1','cart not ready');await until(tab,`document.querySelector('[data-testid="basket-reminder-consent"]')?.checked`,'initial consent not loaded')}
   await second.evaluate('window.frozen=true;window.holdNext=true');
-  await second.evaluate(`window.cart.updateDates('one',${JSON.stringify(startDate)},${JSON.stringify(endDate)},150,'10:00','14:00')`);
+  await second.evaluate(`window.cart.updateDates(window.cart.items[0].key,${JSON.stringify(startDate)},${JSON.stringify(endDate)},150,'10:00','14:00')`);
   try{await until(second,`typeof window.releaseHeld==='function'`,'old tab save not held')}catch(error){throw Error(`${error.message}: ${JSON.stringify(await second.evaluate('({calls:window.calls,cart:window.cart,html:document.body.innerText})'))}`)}
-  await first.evaluate(`window.cart.updateDates('one',${JSON.stringify(startDate)},${JSON.stringify(endDate)},150,'10:00','13:00')`);
+  await until(first,`window.cart?.items[0]?.returnTime==='14:00'`,'newer basket edit did not reach the other tab');
+  await first.evaluate(`window.cart.updateDates(window.cart.items[0].key,${JSON.stringify(startDate)},${JSON.stringify(endDate)},150,'10:00','13:00')`);
   for(let attempt=0;attempt<100&&(await recovery.mine.handler(ctx,{token:'fixture'})).lines[0].returnTime!=='13:00';attempt++)await wait(50);
   assert.equal((await recovery.mine.handler(ctx,{token:'fixture'})).lines[0].returnTime,'13:00','first tab saved newer edit');
   await second.evaluate('window.releaseHeld();window.frozen=false');
   await until(second,`!!Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Save this basket and enable reminders')`,'stale tab did not show conflict');
   assert.equal((await recovery.mine.handler(ctx,{token:'fixture'})).lines[0].returnTime,'13:00','stale save did not overwrite the newer basket');
+  await second.evaluate(`window.cart.updateDates(window.cart.items[0].key,${JSON.stringify(startDate)},${JSON.stringify(endDate)},150,'10:00','14:00')`);
+  await until(second,`!!Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Save this basket and enable reminders')`,'explicit basket edit lost the conflict action');
   await wait(300);await second.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Save this basket and enable reminders').click()`);
   for(let attempt=0;attempt<100&&(await recovery.mine.handler(ctx,{token:'fixture'})).lines[0].returnTime!=='14:00';attempt++)await wait(50);
   assert.equal((await recovery.mine.handler(ctx,{token:'fixture'})).lines[0].returnTime,'14:00',`deliberate resolution updates the basket: ${JSON.stringify(await second.evaluate('({calls:window.calls,html:document.body.innerText})'))}`);

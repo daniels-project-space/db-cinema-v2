@@ -39,6 +39,15 @@ const breakdown = () => bookingRentalRevenueBreakdown(ctx, booking);
   await price.recordRefund.handler(ctx, { id: adjustment._id, receipt: { ...extra, status: 'succeeded', stripeRefundId: 're_extra' } });
   assert.equal(rev(), 5, 'Price refund replay is a revenue no-op');
 
+  const paidAt = Date.now() - 1000;
+  const collected = put('rental_price_adjustments', { bookingId: booking._id, status: 'applied', delta: 20,
+    sessionId: 'cs_test_revenue_price', paymentIntentId: 'pi_revenue_price', paidAt, acceptedAt: paidAt - 1000, acceptanceText: 'Accepted price' });
+  assert.deepEqual(await breakdown(), { complete: false }, 'An applied extra payment with no posted charge is not a settled revenue total');
+  await db.patch(booking._id, { priceAdjustmentCharges: [{ id: collected._id, lineTotal: 20 }] });
+  assert.equal((await breakdown()).cashPence, 10000, 'A matching posted charge is counted once');
+  await db.patch(booking._id, { priceAdjustmentCharges: undefined });
+  await db.delete(collected._id);
+
   const charge = put('rental_security_charges', { bookingId: booking._id, accountId: 'missing-account', state: 'paid', kind: 'damage',
     amountPence: 1000, paidPence: 1000, refundedPence: 0, intentId: 'pi_damage' });
   assert.equal((await breakdown()).cashPence, 9000);

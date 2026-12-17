@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict');
 const { load } = require('./lib/rentalTestHarness.cjs');
-const { isCheckoutPhone } = load('shared/checkoutPhone.ts');
+const { isCheckoutPhone, firstDialablePhone } = load('shared/checkoutPhone.ts');
+assert.equal(firstDialablePhone("+44 7700 900123 ext 9", "  +44 7700 900456 "), "+44 7700 900456");
+assert.equal(firstDialablePhone("N/A", "123", null), null);
+assert.equal(firstDialablePhone("(020) 7946-0958", "+44 7700 900456"), "(020) 7946-0958");
 const checkout = load('convex/checkout.ts');
 const bookings = load('convex/bookings.ts');
 const replacement = load('convex/componentReplacementQuote.ts');

@@ -184,7 +184,7 @@ assert.equal(qualifyingRentalCount([row('a',DAY,'cs-a'),row('a2',DAY*4,'cs-a'),r
   assert.equal(levelQuote.reductionLabel,`Encore · ${percent}% rental saving`,`An admin-assigned Encore ${level} checkout quote shows the correct renter-facing saving label`);
  }
  let quote=await calculateRentalPrice(pricingCtx,input);assert.equal(quote.loyaltySaving,30);assert.equal(quote.totalReduction,30);assert.equal(quote.depositAmount,0);assert.equal(quote.securityWaiverReason,undefined);assert.equal(quote.deliveryReduction,0);
- const pendingArgs={customerEmail:account.email,checkoutPhotoCapabilityHash:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},account.email).capabilityHash,phone:'+447700900123',fulfilment:'pickup',deliveryFee:quote.deliveryFee,lineItems:quote.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:quote.subtotal,depositAmount:quote.depositAmount,discount:quote.totalReduction,total:quote.totalBeforeCredit,expectedTotalDue:quote.totalDue,creditAccountId:account._id,loyaltySaving:quote.loyaltySaving,currency:'GBP'};
+ const pendingArgs={customerEmail:account.email,customerName:'Earned Encore renter',billingAddress:'Fixture billing address London',accountId:account._id,accountAccessRequired:false,checkoutPhotoCapabilityHash:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},account.email).capabilityHash,phone:'+447700900123',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',deliveryFee:quote.deliveryFee,lineItems:quote.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:quote.subtotal,depositAmount:quote.depositAmount,depositHoldAmount:quote.depositHoldAmount,discount:quote.totalReduction,total:quote.totalBeforeCredit,expectedTotalDue:quote.totalDue,creditAccountId:account._id,loyaltySaving:quote.loyaltySaving,pricingVersion:quote.pricingVersion,benefitKind:quote.benefitKind,securityPolicyVersion:quote.securityPolicyVersion,savedCardLimit:quote.savedCardLimit,protection:quote.protection,agreementName:'Earned Encore renter',agreementRequestId:'earned-encore-checkout-0001',agreementDocs:load('src/lib/legal.ts').agreementsForSecurityPolicy(quote.securityPolicyVersion).map(({kind,version})=>({kind,version})),securityHoldConsent:true,laterChargeConsent:true,currency:'GBP'};
  const promotedPendingArgs={...pendingArgs,customerEmail:promoted.email,checkoutPhotoCapabilityHash:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},promoted.email).capabilityHash,customerName:'Admin-assigned Encore renter',billingAddress:'Fixture billing address London',accountId:promoted._id,creditAccountId:promoted._id,
   lineItems:promotedQuote.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),
   subtotal:promotedQuote.subtotal,depositAmount:promotedQuote.depositAmount,depositHoldAmount:promotedQuote.depositHoldAmount,
@@ -203,7 +203,7 @@ assert.equal(qualifyingRentalCount([row('a',DAY,'cs-a'),row('a2',DAY*4,'cs-a'),r
  process.env.ASSESSMENT_SECURITY_POLICY_ENABLED='false';
  const pending=await bookings.createPending.handler(pricingCtx,pendingArgs);assert.equal((await db.get(pending.bookingId)).discount,30);
  assert.deepEqual((await db.get(pending.bookingId)).checkoutLineFunding.map(({gross,discount,membershipCredit,accountCredit,card})=>({gross,discount,membershipCredit,accountCredit,card})),[{gross:300,discount:30,membershipCredit:0,accountCredit:0,card:270}]);
- await assert.rejects(bookings.createPending.handler(pricingCtx,{...pendingArgs,loyaltySaving:31}),/saving changed/);
+ await assert.rejects(bookings.createPending.handler(pricingCtx,{...pendingArgs,agreementRequestId:'earned-encore-forgery-0001',loyaltySaving:31}),/saving changed/);
  quote=await calculateRentalPrice(pricingCtx,{...input,selectedMembership:{tier:'pro',intro:'trial'}});assert.equal(quote.loyaltySaving,30,'earned Encore remains available with a trial selected at checkout');assert.equal(quote.membershipCreditApplied,0,'a first-rental trial grants no membership credit');assert.equal(quote.membershipSignupOfferSaving,0);assert.equal(quote.depositAmount,0);
  account.membershipActive=true;account.membershipTier='pro';account.membershipStatus='active';account.membershipPaidThrough=now+DAY;
  quote=await calculateRentalPrice(pricingCtx,input);assert.equal(quote.loyaltySaving,30,'earned Encore remains a candidate alongside an active paid subscription');assert.equal(quote.depositAmount,0);
@@ -236,5 +236,33 @@ assert.equal(qualifyingRentalCount([row('a',DAY,'cs-a'),row('a2',DAY*4,'cs-a'),r
  await assert.rejects(accounts.acknowledgeLoyalty.handler(boundedCtx,{token:'assigned-long-history'}),/history needs a check/,
   'Unknown bounded history cannot be acknowledged as an earned tier');
  assert(readCounts.reviews<=400,`Manual assignments do not expand the bounded review lookup (${readCounts.reviews})`);
+
+ const olderRenter=put('accounts',{email:'older-renter@example.invalid'});
+ const olderToken='older-renter-session';
+ put('sessions',{accountId:olderRenter._id,token:olderToken,expiresAt:now+DAY});
+ const returnHistory=history.slice(0,2).map((booking,index)=>{
+  const {_id,_creationTime,...snapshot}=booking;
+  return put('bookings',{...snapshot,accountId:olderRenter._id,guestEmail:olderRenter.email,status:index===0?'returned':'active',
+   returnedAt:index===0?snapshot.returnedAt:undefined,stripeCheckoutSessionId:`cs-older-renter-${index}`,stripePaymentIntentId:`pi-older-renter-${index}`,
+   ...(index===1?{checkoutPaidAt:undefined,checkoutPaymentAmountPence:undefined,checkoutPaymentCurrency:undefined,checkoutPaymentStatus:undefined,
+    checkoutExpectedAmountPence:undefined,rentalPaidPence:undefined}:{}),
+  });
+ });
+ const historicalRental=returnHistory[1];
+ await submitEncoreReview(returnHistory[0],olderToken);
+ assert.equal((await accounts.me.handler(ctx,{token:olderToken})).loyaltyLevel,1);
+ assert.equal(encoreGate(historicalRental),'not_returned','An active rental with late admin closeout still cannot count');
+ await bookings.markReturnedStatus.handler(ctx,{bookingId:historicalRental._id});
+ assert.equal((await accounts.me.handler(ctx,{token:olderToken})).loyaltyLevel,1,'Closing a legacy card rental does not skip the review');
+ await submitEncoreReview(historicalRental,olderToken,1);
+ assert.equal((await accounts.me.handler(ctx,{token:olderToken})).loyaltyLevel,2,'A reviewed clean legacy card rental earns the same milestone as a modern paid return');
+ assert.equal((await loyaltyProgress(ctx,olderRenter,{requireCheckoutReceipt:true})).completed,1,
+  'Legacy review progress is not a substitute for the checkout receipt required by security waivers');
+ await db.patch(historicalRental._id,{checkoutPaymentStatus:'failed'});
+ assert.equal((await accounts.me.handler(ctx,{token:olderToken})).loyaltyLevel,1,'Contradictory modern payment evidence revokes the legacy exception');
+ await db.patch(historicalRental._id,{checkoutPaymentStatus:undefined,stripePaymentIntentId:undefined});
+ assert.equal((await accounts.me.handler(ctx,{token:olderToken})).loyaltyLevel,1,'Legacy entries without a payment intent cannot supply a milestone');
+ await db.patch(historicalRental._id,{stripePaymentIntentId:'pi-older-renter-1'});
+ assert.equal((await accounts.me.handler(ctx,{token:olderToken})).loyaltyLevel,2,'The earned tier recomputes when valid evidence is restored');
  console.log('PASS review-earned Encore: clean settled paid rentals earn 2/4/10% only after reviews; only reviews that advance a tier disclose the Encore incentive; ownership, settlement, admin, checkout, and bounded-history guards remain enforced.');
 })().catch(e=>{console.error(e);process.exitCode=1});

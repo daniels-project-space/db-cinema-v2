@@ -13,6 +13,14 @@ type VoiceDisconnectDetails = {
 export const VOICE_PROVIDER_SETUP_MESSAGE =
   "Gaffer voice is unavailable right now. Please use chat or contact the team while we check the call setup.";
 
+export function voiceDisconnectEnding(value: unknown): "agent" | "time-limit" | null {
+  if (!value || typeof value !== "object") return null;
+  const { reason, context } = value as VoiceDisconnectDetails;
+  if (reason === "agent" && context?.type === "end_call") return "agent";
+  if (reason === "error" && context?.type === "max_duration_exceeded") return "time-limit";
+  return null;
+}
+
 const providerAccessFailure = /\b(?:401|403|404|4401|4403)\b|unauthori[sz]ed|forbidden|access denied|not authorized|authentication failed|invalid (?:api )?key|invalid token|token expired|unknown agent|private agent|agent (?:not found|does not exist|unavailable|not available|disabled)|quota exceeded|insufficient (?:credits|balance)|account (?:is )?(?:suspended|disabled)/i;
 
 function detailText(value: unknown): string {

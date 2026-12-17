@@ -8,15 +8,19 @@ async function load(entry) {
     entryPoints: [entry], bundle: true, platform: "node", format: "cjs", write: false,
     jsx: "automatic", external: ["react", "react/jsx-runtime"],
     plugins: [{ name: "ui-fixtures", setup(build) {
-      build.onResolve({ filter: /.*/ }, args => args.kind === "entry-point" || args.path === "react" || args.path === "react/jsx-runtime" ? null : ({ path: args.path, namespace: "fixture" }));
+      build.onResolve({ filter: /.*/ }, args =>
+          args.kind === "entry-point" || ["react", "react/jsx-runtime", "@/lib/renterFacingError", "@/lib/unpaidCancellationReceipt", "@/lib/withActionDeadline"].includes(args.path)
+          ? null : ({ path: args.path, namespace: "fixture" }));
       build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ loader: "jsx", contents: `
         import React from 'react';
         export default new Proxy(function Link({children}){return <>{children}</>},{get:()=>''});
         export const useSearchParams=()=>({get:()=>null}),useAction=()=>async()=>{};
         export const api={checkout:{}};
         export const formatGbp=value=>'£'+Number(value).toFixed(2),rentalTitle=value=>value;
-        export const groupOf=()=> 'past',fmtRange=()=>'',rentalDays=()=>1,countdown=()=>'';
-        export const isCardHoldSecurityPolicy=()=>false,isSetupIntentSecurityPolicy=()=>false;
+        export const groupOf=()=> 'past',fmtRange=()=>'',rentalDays=()=>1,countdown=()=>'',rentalReceiptAvailable=()=>false;
+        export const isCardHoldSecurityPolicy=()=>false,isSetupIntentSecurityPolicy=()=>false,ASSESSMENT_SECURITY_POLICY_VERSION='2026-11-assessment-v1';
+        export const returnEmailDeliveryStatus=()=>null;
+        export const laterPickupBlocked=()=>false;
         export const RentalKit=()=>null,VerificationLink=()=>null,BookingReview=()=>null,StatusPill=()=>null,CancelButton=()=>null,BookingProgress=()=>null,PickupHold=()=>null,HoldRenewal=()=>null,RentalAdditionApproval=()=>null,LateFeeApproval=()=>null,AuthenticatedBookingDownload=()=>null;
       ` }));
     }}],

@@ -89,8 +89,13 @@ export const capture = internalAction({ args: { archiveId: v.id("verification_ar
       if (!reader) throw Error("Empty document");
       const chunks: Uint8Array[] = []; let size = 0;
       while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > 15 * 1024 * 1024) { await reader.cancel(); throw Error("Document exceeds limit"); } chunks.push(value); }
-      const bytes = Buffer.concat(chunks);
-      const type = verificationDocumentType(bytes);
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const type = verificationDocumentType(Buffer.from(bytes.buffer));
       if (!type) throw Error("Unexpected document format");
       if (/^(selfie-|face-match-|id-extra-)/.test(file.kind) && !type.startsWith("image/")) throw Error("Unexpected verification image format");
       const sha256 = createHash("sha256").update(bytes).digest("hex");

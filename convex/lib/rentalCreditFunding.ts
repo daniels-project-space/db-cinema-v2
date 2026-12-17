@@ -59,7 +59,7 @@ export async function availableRentalCreditPence(ctx:any,accountId:any){
   return rows.reduce((sum:number,row:any)=>sum+Math.max(0,row.availablePence),0);
 }
 
-export async function reserveRentalCredit(ctx:any,args:{accountId:any;bookingId:any;operationType:RentalCreditOperation;operationId:string;requestedPence:number;expiresAt?:number}){
+export async function reserveRentalCredit(ctx:any,args:{accountId:any;bookingId:any;operationType:RentalCreditOperation;operationId:string;requestedPence:number;expiresAt?:number;deferBookingSync?:boolean}){
   if(!Number.isSafeInteger(args.requestedPence)||args.requestedPence<0)throw Error("Invalid account-credit amount.");
   const operation=await creditOperation(ctx,args.operationType,args.operationId);
   if(!operation||(args.operationType==="extension"&&operation.type!=="extend"))
@@ -99,11 +99,11 @@ export async function reserveRentalCredit(ctx:any,args:{accountId:any;bookingId:
     accountId:args.accountId,bookingId:args.bookingId,operationType:args.operationType,operationId:args.operationId,
     state:"reserved",bindingProtocol:1,requestedPence:args.requestedPence,amountPence,allocations,createdAt:now,updatedAt:now,...(args.expiresAt?{expiresAt:args.expiresAt}:{}),
   });
-  await queueRmv2Sync(ctx,args.bookingId,false);
+  if (!args.deferBookingSync) await queueRmv2Sync(ctx,args.bookingId,false);
   return await ctx.db.get(id);
 }
 
-export async function consumeRentalCredit(ctx:any,operationType:RentalCreditOperation,operationId:string){
+export async function consumeRentalCredit(ctx:any,operationType:RentalCreditOperation,operationId:string,options?:{deferBookingSync:boolean}){
   const reservation=await reservationForOperation(ctx,operationType,operationId);
   if(!reservation){await assertNoMissingRentalCredit(ctx,operationType,operationId);return {amountPence:0,allocations:[],already:true};}
   try { assertRentalCreditReservationIntegrity(reservation); }
@@ -144,11 +144,11 @@ export async function consumeRentalCredit(ctx:any,operationType:RentalCreditOper
   for(const debit of debits)await ctx.db.patch(debit.id,debit.patch);
   if(debtPence)await ctx.db.patch(account._id,{membershipCreditDebtPence:nextDebt});
   await ctx.db.patch(reservation._id,{state:"consumed",consumedAt:Date.now(),updatedAt:Date.now()});
-  await queueRmv2Sync(ctx,reservation.bookingId,false);
+  if(!options?.deferBookingSync)await queueRmv2Sync(ctx,reservation.bookingId,false);
   return {amountPence:reservation.amountPence,allocations:reservation.allocations,already:false};
 }
 
-export async function releaseRentalCredit(ctx:any,operationType:RentalCreditOperation,operationId:string){
+export async function releaseRentalCredit(ctx:any,operationType:RentalCreditOperation,operationId:string,options?:{deferBookingSync:boolean}){
   const reservation=await reservationForOperation(ctx,operationType,operationId);
   if(!reservation){await assertNoMissingRentalCredit(ctx,operationType,operationId);return false;}
   assertRentalCreditReservationIntegrity(reservation);
@@ -157,7 +157,7 @@ export async function releaseRentalCredit(ctx:any,operationType:RentalCreditOper
   if(reservation.state==="consumed")throw Error("Consumed account credit must be restored with its refund.");
   await ctx.db.patch(reservation._id,{state:"released",releasedAt:Date.now(),updatedAt:Date.now()});
   await reconcileReleasedCredit(ctx,{accountId:reservation.accountId,creditAllocations:reservation.allocations.map((allocation:any)=>({creditId:allocation.creditId,amount:allocation.amountPence/100}))});
-  await queueRmv2Sync(ctx,reservation.bookingId,false);
+  if(!options?.deferBookingSync)await queueRmv2Sync(ctx,reservation.bookingId,false);
   return true;
 }
 

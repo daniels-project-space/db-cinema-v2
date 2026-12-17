@@ -50,6 +50,8 @@ process.env.STRIPE_SECRET_KEY='sk_test_inert';
 const {reconcilePendingPayments}=load('convex/checkout.ts');
 const {createPending,recordPaidCheckoutReceipt,confirm,expireUnpaidPending,releaseExpiredHolds}=load('convex/bookings.ts');
 const {expire:expireCredits}=load('convex/credits.ts');
+const {IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION}=load('shared/rentalSecurity.ts');
+const {agreementsForSecurityPolicy}=load('src/lib/legal.ts');
 
 (async()=>{
   const now=Date.now();
@@ -95,8 +97,37 @@ const {expire:expireCredits}=load('convex/credits.ts');
   assert.deepEqual(await reconcilePendingPayments.handler(cutoffCtx,{}),{checked:2,confirmed:1,expired:1,failures:0},'Cron fallback expires an elapsed unpaid pickup and reconciles a payment racing expiry');
   assert(mutations.some(m=>m.ref==='bookings:recordPaidCheckoutReceipt'&&m.args.bookingId==='pickup-race'));
   assert(!mutations.some(m=>m.ref==='bookings:expireUnpaidPending'&&m.args.bookingId==='pickup-race'));
-  await assert.rejects(createPending.handler({db:{get:async()=>({email:'owner@example.invalid'})}},
-    {customerEmail:'other@example.invalid',phone:'+447700900123',creditAccountId:'owner-account',lineItems:[{listingId:'fixture-listing',qty:1,lineTotal:100,start:Math.floor((now+3*86400000)/86400000)*86400000}]}),/different customer/);
+  const raceSteps=[];
+  sessions['pickup-race'].metadata.pendingAdditionId='addition-race';
+  const paidRaceCtx={
+    ...ctx,
+    runQuery:async(ref,args)=>ref==='bookings:pendingCheckoutSessions'?{page:[{bookingId:'pickup-race',sessionId:'pickup-race',createdAt:now,pickupAt:now}],isDone:true,continueCursor:''}:ctx.runQuery(ref,args),
+    runAction:async(ref,args)=>{
+      if(ref==='rentalAdditions:finalizePaid'){
+        raceSteps.push({ref,args});
+        return {closed:false,status:'needs_review'};
+      }
+      return ctx.runAction(ref,args);
+    },
+    runMutation:async (ref,args)=>{
+      raceSteps.push({ref,args});
+      return ctx.runMutation(ref,args);
+    },
+  };
+  assert.deepEqual(await reconcilePendingPayments.handler(paidRaceCtx,{}),{checked:1,confirmed:0,expired:0,failures:1});
+  assert.deepEqual(raceSteps,[{ref:'rentalAdditions:finalizePaid',args:{id:'addition-race',sessionId:'pickup-race'}}]);
+  delete sessions['pickup-race'].metadata.pendingAdditionId;
+  assert.deepEqual(await reconcilePendingPayments.handler({
+    ...paidRaceCtx,
+    runMutation:async(ref,args)=>ref==='bookings:confirm'?{awaitingVerification:true}:ctx.runMutation(ref,args),
+  },{}),{checked:1,confirmed:0,expired:0,failures:0},'A paid session discovered during expiry still waits for Didit');
+  await assert.rejects(createPending.handler({db:{get:async()=>({email:'owner@example.invalid'}),query:()=>({withIndex:()=>({unique:async()=>null,first:async()=>null})})}},
+    {customerEmail:'other@example.invalid',customerName:'Other Customer',phone:'+447700900123',fulfilment:'pickup',deliveryFee:0,
+      creditAccountId:'owner-account',lineItems:[{listingId:'fixture-listing',title:'Fixture listing',qty:1,lineTotal:100,start:Math.floor((now+3*86400000)/86400000)*86400000,end:Math.floor((now+3*86400000)/86400000)*86400000+86400000}],
+      subtotal:100,depositAmount:0,depositHoldAmount:0,total:100,expectedTotalDue:100,currency:'GBP',
+      securityPolicyVersion:IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,savedCardLimit:0,securityHoldConsent:true,laterChargeConsent:true,
+      agreementName:'Other Customer',agreementRequestId:'stripe-reconcile-foreign-customer-0001',
+      agreementDocs:agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION).map(({kind,version})=>({kind,version}))}),/different customer/);
 
   // A credit valid when checkout began remains reserved even when the webhook
   // arrives just after its expiry; it is not silently given away as a discount.
@@ -107,6 +138,7 @@ const {expire:expireCredits}=load('convex/credits.ts');
   const start=Math.floor((now+3*86400000)/86400000)*86400000,end=start+86400000;
   const line={listingId,qty:1,start,end,pickupTime:'10:00',returnTime:'17:00'};
   booking.lineItems=[line];
+  booking.replacementValues=[{listingId,unitPence:40_000}];
   const stockWindow=load('convex/lib/stockWindows.ts').stockWindow(line,true);
   const allocationHold={_id:'hold-credit',bookingId:booking._id,listingId,inventoryUnitId,qty:1,status:'hold',source:'site',...stockWindow};
   const physicalFingerprint=JSON.stringify([String(inventoryUnitId),String(listingId),allocationHold.start,allocationHold.end,allocationHold.qty,true,allocationHold.turnaroundBufferMinutes??0]);
@@ -118,20 +150,21 @@ const {expire:expireCredits}=load('convex/credits.ts');
     expiresAt:now-5000,status:'active',remaining:10};
   const patches=[],queuedEmails=[],confirmedReservations=[],reminderPlans=[];
   let holdDeleted=false,reservationSerial=0;
-  const account={_id:'owner-account',email:'owner@example.invalid',emailVerifiedAt:now-1000};
+  const account={_id:'owner-account',email:'owner@example.invalid',normalizedEmail:'owner@example.invalid',emailVerifiedAt:now-1000};
   const {belongsToRentalAccount}=load('convex/lib/rentalAccount.ts');
   assert.equal(belongsToRentalAccount(booking,{_id:account._id,email:account.email}),false,'unverified email cannot claim a legacy rental or its credit');
   assert.equal(belongsToRentalAccount(booking,account),true,'verified email can claim its legacy rental');
   const db={
     get:async id=>id==='booking-credit'?booking:id==='owner-account'?account:id===listingId?listing:id===inventoryUnitId?unit:id===allocationHold._id?(holdDeleted?null:allocationHold):confirmedReservations.find(row=>row._id===id)??null,
-    query:table=>({withIndex:()=>({collect:async()=>table==='credits'?[credit]:table==='reservations'?[...(holdDeleted?[]:[allocationHold]),...confirmedReservations]:[],first:async()=>table==='accounts'?account:table==='rental_chat_reminder_plans'?reminderPlans[0]??null:null,unique:async()=>table==='accounts'?account:null,take:async()=>table==='credits'?[credit]:[],order:()=>({take:async()=>[]})})}),
+    query:table=>({withIndex:index=>({collect:async()=>table==='credits'?[credit]:table==='reservations'?[...(holdDeleted?[]:[allocationHold]),...confirmedReservations]:[],first:async()=>table==='accounts'?account:table==='rental_chat_reminder_plans'?reminderPlans[0]??null:null,unique:async()=>table==='accounts'?account:null,take:async()=>table==='credits'?[credit]:table==='normalized_account_email_migrations'?[{_id:'normalized-email-v1',key:'accounts-v1',complete:true}]:table==='accounts'&&index==='by_normalized_email'?[account]:[],order:()=>({take:async()=>[]})})}),
     patch:async(id,patch)=>{patches.push({id,patch});if(id===booking._id)Object.assign(booking,patch);if(id===credit._id)Object.assign(credit,patch);if(id===allocationHold._id)Object.assign(allocationHold,patch);const reminder=reminderPlans.find(row=>row._id===id);if(reminder)Object.assign(reminder,patch);},
     delete:async id=>{if(id===allocationHold._id)holdDeleted=true;},
     insert:async(table,value)=>{if(table==="admin_notifications")return "notification-fixture";if(table==="rental_email_deliveries"){queuedEmails.push(value);return "delivery-fixture";}if(table==='rental_chat_reminder_plans'){const row={_id:'reminder-plan-fixture',...value};reminderPlans.push(row);return row._id;}assert.equal(table,"reservations");const row={_id:`reservation-${++reservationSerial}`,...value};confirmedReservations.push(row);return row._id;},
   };
   const bookingCtx={db,scheduler:{runAfter:async()=>{}}};
-  await recordPaidCheckoutReceipt.handler(bookingCtx,{bookingId:'booking-credit',sessionId:'cs-booking-credit',paymentIntentId:'pi_paid',amountTotalPence:9000,currency:'GBP',paymentStatus:'paid'});
-  await confirm.handler(bookingCtx,{bookingId:'booking-credit',paymentIntentId:'pi_paid'});
+  const creditReceipt = await recordPaidCheckoutReceipt.handler(bookingCtx,{bookingId:'booking-credit',sessionId:'cs-booking-credit',paymentIntentId:'pi_paid',amountTotalPence:9000,currency:'GBP',paymentStatus:'paid'});
+  const creditConfirmation = await confirm.handler(bookingCtx,{bookingId:'booking-credit',paymentIntentId:'pi_paid'});
+  assert.equal(booking.status,'confirmed',JSON.stringify({creditReceipt,creditConfirmation,issue:booking.verificationConfirmationIssue}));
   assert.equal(reminderPlans.length,1,'confirmation queues one durable reminder plan despite repeated sync requests');
   assert.ok(patches.some(p=>p.id==='credit-1'&&p.patch.remaining===0&&p.patch.status==='spent'));
   assert.deepEqual(queuedEmails.map(x=>x.kind),["verification"],

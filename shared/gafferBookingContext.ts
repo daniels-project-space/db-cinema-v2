@@ -7,7 +7,7 @@ import { gafferVerificationCheckFacts, requestedPersonalDocumentCheck } from "./
 import { bookingVerificationProvenance, renterHandoverDetailsReady, renterRentalActionReady } from "./renterRentalActionGate";
 import { displayListingTitle } from "./verifiedRentalCopy";
 import { isPersonalReturnDueQuestion } from "./gafferReturnIntent";
-import { rentalUsesTrafalgarMeetingPoint } from "./pickupLocation";
+import { normalizeEquipmentName } from "./equipmentIdentity";
 
 type RentalLine = {
   title?: unknown;
@@ -41,6 +41,7 @@ type RentalRecord = {
   discount?: unknown;
   creditApplied?: unknown;
   membershipCreditApplied?: unknown;
+  extensionNeedsReview?: boolean;
   pendingLateOffer?: { awaitingRenterAcceptance?: unknown; accepted?: unknown } | null;
   cancellation?: {
     termsVersion?: unknown;
@@ -49,7 +50,7 @@ type RentalRecord = {
     timingBasis?: unknown;
     decisionPending?: unknown;
   } | null;
-  handoverDetails?: { pickupAddress?: unknown; returnAddress?: unknown; phone?: unknown; pickupInstructions?: unknown } | null;
+  handoverDetails?: { pickupAddress?: unknown; returnAddress?: unknown; phone?: unknown; pickupInstructions?: unknown; returnInstructions?: unknown } | null;
   fulfilment?: unknown;
   deliveryLegs?: unknown;
   deliveryFee?: unknown;
@@ -123,14 +124,64 @@ const pronounClarificationPattern = /\b(?:which|what)\s+(?:one|of\s+(?:them|thes
 const differentRentalPattern = /\b(?:another|other|different|second|first|last|latest|newest|earliest)\s+(?:of\s+)?(?:(?:my|our|the)\s+)?(?:bookings?|rentals?|reservations?|orders?|hires?|pickups?|returns?|collections?)\b|\b(?:my|our|the)\s+(?:other|second|different|first|last|latest|newest|earliest)\s+(?:bookings?|rentals?|reservations?|orders?|hires?|pickups?|returns?|collections?)\b/i;
 const otherRentalPronounPattern = /\b(?:the|my|our)\s+other\s+one\b/i;
 
-function isHandoverDateClarification(thread: unknown[], latestUserIndex: number, content: string): boolean {
-  if (!/^(?:(?:today|tomorrow|(?:(?:this|next)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:january|february|march|april|may|june|july|august|september|october|november|december))(?:\s+please)?)[.?!]*$/i.test(content)) return false;
+const handoverDate = "(?:today|tomorrow|(?:(?:this|next)\\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:january|february|march|april|may|june|july|august|september|october|november|december))";
+const handoverClock = "(?:(?:[01]?\\d|2[0-3]):[0-5]\\d|(?:1[0-2]|0?[1-9])(?::[0-5]\\d)?\\s*(?:am|pm))";
+const handoverAnswer = new RegExp(
+  `^(?:${handoverDate}(?:\\s+(?:at\\s+)?${handoverClock})?|(?:at\\s+)?${handoverClock}(?:\\s+(?:on\\s+)?${handoverDate})?)(?:,?\\s+please)?[.?!]*$`, "i",
+);
+const handoverClockInAnswer = new RegExp(`(?:^|\\s)${handoverClock}(?=\\s|[,.?!]|$)`, "i");
+const handoverDirectionPatterns = {
+  pickup: /\b(?:pick(?:ed|ing)?[ -]?up|collect(?:ed|ing|ion)?)\b/i,
+  return: /\b(?:return(?:ed|ing)?|drop(?:ped|ping)?[ -]?off|bring\b[^?]{0,40}\bback)\b/i,
+  delivery: /\bdeliver(?:y|ed|ing)?\b/i,
+};
+
+function handoverDirections(text: string) {
+  return (Object.keys(handoverDirectionPatterns) as (keyof typeof handoverDirectionPatterns)[])
+    .filter(direction => handoverDirectionPatterns[direction].test(text));
+}
+
+function isNamedHandoverTimeChange(content: string): boolean {
+  return /\b(?:change|move|adjust|reschedule)\s+(?:my|our)\s+[^.!?;]{0,80}\b(?:pickup|pick[ -]?up|collection|return|drop[ -]?off)\s+(?:time|date)\b/i.test(content) &&
+    requestedModelCodes(content).length > 0 && handoverDirections(content).length === 1;
+}
+
+function handoverClarification(thread: unknown[], latestUserIndex: number, content: string) {
+  if (!handoverAnswer.test(content)) return null;
   const previous = thread[latestUserIndex - 1];
-  if (!previous || typeof previous !== "object" || (previous as { role?: unknown }).role !== "assistant") return false;
+  if (!previous || typeof previous !== "object" || (previous as { role?: unknown }).role !== "assistant") return null;
   const question = safeText((previous as { content?: unknown }).content, 600);
-  if (/\b(?:recommend\w*|alternative\w*|another option|instead|upgrade\w*|different (?:camera|lens|kit|item|gear))\b/i.test(question)) return false;
-  if (!/\b(?:what|which|when)\b[^?]{0,100}\b(?:delivery|deliver(?:ed)?|collection|collect(?:ed)?|pickup|pick(?:ed)? up|return(?:ed)?|drop(?:ped)? off)\b[^?]*\?/i.test(question)) return false;
-  return gafferNeedsRenterBookingContext(thread.slice(0, latestUserIndex - 1));
+  if (/\b(?:recommend\w*|alternative\w*|another option|instead|upgrade\w*|different (?:camera|lens|kit|item|gear))\b/i.test(question) || differentRentalPattern.test(question)) return null;
+  const prompt = question.match(/\b(?:what|which|when)\b[^?]{0,160}\?\s*$/i)?.[0];
+  if (!prompt || (handoverClockInAnswer.test(content) && !/\b(?:time|when)\b/i.test(prompt))) return null;
+  const directions = handoverDirections(prompt);
+  if (directions.length !== 1) return null;
+  const earlier = thread.slice(0, latestUserIndex - 1);
+  const request = [...earlier].reverse().find(message =>
+    !!message && typeof message === "object" && (message as { role?: unknown }).role === "user");
+  const requestDirections = handoverDirections(safeText((request as { content?: unknown } | undefined)?.content, 600));
+  if (requestDirections.length !== 1 || requestDirections[0] !== directions[0]) return null;
+  return gafferNeedsRenterBookingContext(earlier) ? { question, direction:directions[0] } : null;
+}
+
+export function gafferHandoverClarificationKind(messages: unknown) {
+  if (!Array.isArray(messages)) return null;
+  const thread = messages.slice(-12);
+  const latest = thread.findLastIndex(message => message?.role === "user");
+  if (latest < 0) return null;
+  return handoverClarification(thread, latest, safeText(thread[latest].content, 600))?.direction ?? null;
+}
+
+export function gafferRentalClarificationQuestion(messages: unknown, prompt: string): string | null {
+  if (!Array.isArray(messages)) return null;
+  const thread = messages.slice(-12);
+  const latest = thread.findLastIndex(message => message?.role === "user");
+  if (latest < 2) return null;
+  const reply = thread[latest - 1];
+  const question = thread[latest - 2];
+  if (reply?.role !== "assistant" || reply?.author === "owner" || reply?.content !== prompt ||
+      question?.role !== "user" || !isRentalClarificationAnswer(thread, latest, safeText(thread[latest].content, 600))) return null;
+  return safeText(question.content, 600);
 }
 
 function isRentalClarificationAnswer(thread: unknown[], latestUserIndex: number, content: string): boolean {
@@ -197,6 +248,7 @@ function isOwnLateChargeQuestion(content: string): boolean {
 function isBookingIntentText(content: string): boolean {
   if (gafferBookedKitQuestion(content) === "personal") return true;
   if (isPersonalReturnDueQuestion(content)) return true;
+  if (isNamedHandoverTimeChange(content)) return true;
   return gafferIsRenterHistoryQuestion(content) || isOwnDeliveryChargeQuestion(content) || isOwnLateChargeQuestion(content) || /\bdbc-[a-z0-9]+\b/i.test(content) || /\b(?:my|our)\s+(?:current\s+)?hire\b(?!\s+(?:options?|choices?|rates?|prices|deals?|packages?|equipment|gear|products?)\b)/i.test(content) || /\b(?:what|which(?:\s+(?:items?|equipment|gear))?)\s+(?:did|have)\s+(?:i|we)\s+(?:order(?:ed)?|book(?:ed)?|rent(?:ed)?|hire(?:d)?)\b/i.test(content) || /\b(?:has|is|was)\s+(?:my|our)\s+(?:id|identity|verification)\s+(?:(?:been|already|fully)\s+)*(?:approved|verified|passed|complete|completed)\b|\b(?:have|did)\s+(?:i|we)\s+(?:(?:already|fully)\s+)*(?:pass(?:ed)?|complete(?:d)?)\s+(?:my\s+|our\s+)?(?:id|identity)?\s*verification\b/i.test(content) || isOwnVerificationCheckQuestion(content) || definiteRentalQuestionPattern.test(content) || bookingIntentPattern.test(content) || differentRentalPattern.test(content) || isKeepRentalExtensionIntent(content) || isNamedItemHandover(content) || isNamedItemPaymentQuestion(content) || isRentalReadinessQuestion(content) || isOwnRentalExistenceQuestion(content) || isOwnCurrentRentalItemsQuestion(content);
 }
 
@@ -215,6 +267,20 @@ export function gafferBookedKitQuestion(content: unknown): "personal" | "follow-
   const question = /^(?:(?:and|also)\s+)?(?:what(?:['’]s| is| are)|which\s+(?:items?|accessories)\s+(?:are|were))\s+included(?:\s+(?:in|with)\s+((?:my|our)\s+(?:(?:booked|rental)\s+)?(?:kit|equipment|gear|package)|(?:my|our)\s+(?:booking|rental)|(?:the|this)\s+(?:kit|package)|it))?\s*[?.!]*$/i.exec(content.trim());
   if (!question) return null;
   return /^(?:my|our)\b/i.test(question[1] ?? "") ? "personal" : "follow-up";
+}
+
+export function emailBookedKitQuestionText(content: string): string {
+  const lines = content.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const greeting = /^(?:hi|hello|hey|dear|good morning|good afternoon)(?: (?:gaffer|(?:db cinema(?: rentals)? )?team|there))?[,!.]?$/i;
+  const signOff = /^(?:thanks(?: a lot)?|thank you|cheers|kind regards|best regards|regards|best)[,!.]?$/i;
+  if (greeting.test(lines[0] ?? "")) lines.shift();
+  const signature = lines.findIndex(line => signOff.test(line));
+  if (signature >= 0 && (signature === lines.length - 1 ||
+      signature === lines.length - 2 && /^\p{Lu}[\p{L}\p{M}'’-]*(?: +\p{Lu}[\p{L}\p{M}'’-]*){0,3}$/u.test(lines.at(-1) ?? ""))) {
+    lines.splice(signature);
+  }
+  const question = lines.join("\n");
+  return gafferBookedKitQuestion(question) ? question : content;
 }
 
 export function existingRentalEquipmentTarget(messages: { role?: string; author?: string; content?: unknown }[]) {
@@ -393,7 +459,7 @@ export function gafferNeedsRenterBookingContext(messages: unknown): boolean {
   const latestUserMessage = thread[latestUserIndex] as { content?: unknown };
   const latestContent = safeText(latestUserMessage.content, 600);
   if (/\bdbc-[a-z0-9]+\b/i.test(latestContent)) return true;
-  if (isHandoverDateClarification(thread, latestUserIndex, latestContent)) return true;
+  if (handoverClarification(thread, latestUserIndex, latestContent)) return true;
   if (explicitPersonalHandoverQuestion(latestContent)) return true;
   if (explicitPersonalBookingDetail(latestContent) || gafferBookedKitQuestion(latestContent) === "personal") return true;
   if (assistantChangedBookingSubject(thread, latestUserIndex, latestContent)) return false;
@@ -533,9 +599,14 @@ export function buildGafferRenterBookingFacts(bookings: unknown): string[] {
         : deliveryLegs === "one_way" ? safeText(handoverDetails?.returnAddress, 240) || "not listed"
           : "return leg/address not recorded"
       : safeText(handoverDetails?.returnAddress, 240) || "not listed";
-    const instructions = rentalUsesTrafalgarMeetingPoint({ fulfilment, deliveryLegs }) ? safeText(handoverDetails?.pickupInstructions, 240) : "";
+    const pickupInstructions = fulfilment === "delivery" ? "" : safeText(handoverDetails?.pickupInstructions, 240);
+    const returnInstructions = fulfilment !== "delivery" || deliveryLegs === "one_way" ? safeText(handoverDetails?.returnInstructions, 240) : "";
+    const instructions = pickupInstructions && pickupInstructions === returnInstructions
+      ? ` Pickup and return instructions: ${pickupInstructions}`
+      : (pickupInstructions ? ` Pickup instructions: ${pickupInstructions}` : "") +
+        (returnInstructions ? ` Return instructions: ${returnInstructions}` : "");
     const handover = handoverDetails
-      ? ` Approved handover details: pickup ${handoverPickup}; return ${handoverReturn}; contact Leo ${safeText(handoverDetails.phone, 32) || "not listed"}.${instructions ? ` ${instructions}` : ""}`
+      ? ` Approved handover details: pickup ${handoverPickup}; return ${handoverReturn}; contact Leo ${safeText(handoverDetails.phone, 32) || "not listed"}.${instructions}`
       : " Exact handover address and Leo's phone remain hidden unless this booking's payment, Didit approval and confirmed status passed the shared handover gate.";
     const lateVerification = booking.verificationLateApprovalBlocked === true
       ? " Verification passed only after this rental's cutoff and is not cleared for handover."
@@ -559,7 +630,7 @@ const nonDistinctiveRentalTitleWords = new Set([
 ]);
 
 function distinctiveRentalTitleWords(value: unknown): string[] {
-  return [...new Set(safeText(value, 240).toLowerCase().match(/[a-z0-9]+/g) ?? [])]
+  return [...new Set(normalizeEquipmentName(safeText(value, 240)).match(/[a-z0-9]+/g) ?? [])]
     .filter((word) => word.length > 1 && !nonDistinctiveRentalTitleWords.has(word));
 }
 
@@ -580,7 +651,8 @@ function isDistinctiveModelCode(word: string): boolean {
 function requestedModelCodes(question: string): string[] {
   return distinctiveRentalTitleWords(question
     .replace(/\bdbc-[a-z0-9]+\b/gi, "")
-    .replace(/\b(?:gir\s*0aa|[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2})\b/gi, ""))
+    .replace(/\b(?:gir\s*0aa|[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2})\b/gi, "")
+    .replace(/\b\d+[\s–—-]+(?:minutes?|hours?|days?|nights?|weeks?|months?|years?)\b/gi, " "))
     .filter(isDistinctiveModelCode);
 }
 
@@ -591,10 +663,19 @@ function requestedRentalBrands(question: string): string[] {
 
 const rentalDatePattern = /\b(?:(\d{4}-\d{2}-\d{2})|(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?|(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?|(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?)\b/gi;
 
+function existingHandoverDate(question: string, index: number): "start" | "end" | null {
+  const prefix = question.slice(0, index);
+  // A named scheduled handover identifies a rental. A request to pick up or
+  // return on a new day is handled separately and carries no such identity.
+  const handover = /(?:^\s*|\b(?:with|whose|scheduled|my|our|the|its)\s+)(?:(?:scheduled|original)\s+)?(pick[ -]?up|collection|return|drop[ -]?off)(?:\s+date)?\s+(?:on\s+)?(?:the\s+)?$/i.exec(prefix);
+  if (!handover) return null;
+  return /^(?:return|drop)/i.test(handover[1]) ? "end" : "start";
+}
+
 function rentalDateReferences(question: string): RegExpMatchArray[] {
   return [...question.matchAll(rentalDatePattern)].filter((match) => {
     const index = match.index ?? 0;
-    if (isRequestedExtensionDate(question, index)) return false;
+    if (!existingHandoverDate(question, index) && isRequestedExtensionDate(question, index)) return false;
     const preceding = question.slice(Math.max(0, index - 30), index);
     return !(match[8] && !match[10] && match[0].includes("-") && Number(match[9]) > 12 && !/\b(?:on|from|dated|date|pickup|return)\s*$/i.test(preceding));
   });
@@ -607,6 +688,7 @@ function questionMatchesRentalPeriod(question: string, booking: RentalRecord): b
   const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   const rentalDates = rentalDateReferences(question);
   return rentalDates.length > 0 && rentalDates.every((match) => {
+    const handover = existingHandoverDate(question, match.index ?? 0);
     return lines.some((line) => {
       const recordedStart = safeDate(line.start);
       const recordedEnd = safeDate(line.end);
@@ -619,7 +701,8 @@ function questionMatchesRentalPeriod(question: string, booking: RentalRecord): b
       const month = match[9] ?? String(months.indexOf((match[3] ?? match[5] ?? "").slice(0, 3).toLowerCase()) + 1);
       const day = match[2] ?? match[6] ?? match[8] ?? "";
       const candidates = match[1] ? [safeDate(match[1])] : years.map((year) => safeDate(`${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`));
-      return candidates.some((date) => date !== null && date >= start && date <= end);
+      return candidates.some((date) => date !== null && (handover === "start" ? date === recordedStart
+        : handover === "end" ? date === recordedEnd : date >= start && date <= end));
     });
   });
 }
@@ -740,8 +823,14 @@ export function selectGafferRenterBooking(bookings: unknown, messages: unknown):
   if (explicitPersonalHandoverQuestion(latestContent) && assistantChangedBookingSubject(thread, latestUserIndex, latestContent)) {
     return records.length === 1 ? records[0] : null;
   }
-  if (isHandoverDateClarification(thread, latestUserIndex, latestContent)) {
-    return selectGafferRenterBooking(bookings, thread.slice(0, latestUserIndex - 1));
+  const clarified = handoverClarification(thread, latestUserIndex, latestContent);
+  if (clarified) {
+    const selected = selectGafferRenterBooking(records, thread.slice(0, latestUserIndex - 1));
+    if (!selected) return null;
+    const handoverQuestion = clarified.question;
+    const namesRental = /\bdbc-[a-z0-9]+\b/i.test(handoverQuestion) || requestedModelCodes(handoverQuestion).length > 0 ||
+      requestedRentalBrands(handoverQuestion).length > 0 || namedReturnItemWords(handoverQuestion).length > 0;
+    return !namesRental || matchingRentalReferences(records, handoverQuestion).includes(selected) ? selected : null;
   }
   if (otherRentalPronounPattern.test(latestContent)) {
     const previousRental = selectGafferRenterBooking(bookings, thread.slice(0, latestUserIndex));

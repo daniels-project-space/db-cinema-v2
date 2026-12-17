@@ -127,9 +127,12 @@ export async function POST(request: NextRequest) {
       if (row.keys?.length !== 1 || !date || daily.get(date) !== null) throw new Error("google_search_unavailable");
       daily.set(date, row);
     }
-    const series = Array.from(daily, ([date, row]) => ({ date, metrics: row ? summarizeSearchConsoleRows([row]) : null }));
+    // Search Analytics omits dates with no data. Treat an omitted final day as
+    // zero activity; it is not a missing or failed API response.
+    const emptyDay = { clicks: 0, impressions: 0, ctr: 0, position: 0 };
+    const series = Array.from(daily, ([date, row]) => ({ date, metrics: row ? summarizeSearchConsoleRows([row]) : emptyDay }));
     const reported = Array.from(daily.values()).filter(row => row !== null);
-    const summary = reported.length ? summarizeSearchConsoleRows(reported) : null;
+    const summary = summarizeSearchConsoleRows(reported);
     return json({
       status: "connected",
       property: GOOGLE_SEARCH_CONSOLE_PROPERTY,

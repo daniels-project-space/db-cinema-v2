@@ -1,5 +1,13 @@
 import {stripeApprovalLink} from "./stripeApprovalLink";
 export type DepositRefundState="not_started"|"processing"|"awaiting_approval"|"pending"|"succeeded"|"failed";
+type StoredRefundReceipt={
+ stripeRefundId?:string;
+ amountPence:number;
+ status:string;
+ approvalUrl?:string;
+ approvalRequestId?:string;
+ attemptKey?:string;
+};
 function confirmedReceiptTotal(receipts:any[],expectedPence:number):number|null{
  const sources=new Set<string>(),refunds=new Set<string>();let total=0;
  for(const receipt of receipts){
@@ -33,8 +41,18 @@ export function depositRefundState(receipts:any[],expectedPence:number):DepositR
 }
 export function depositRefundProjection(b:any){
  const expectedPence=b.returnDecision?.legacyRefundPence??Math.round(Math.max(0,(b.depositAmount??0)-(b.returnDecision?.depositKept??b.depositKept??0))*100);
- const rows=b.depositReturnReceipts??[];
- return {state:depositRefundState(rows,expectedPence),amount:expectedPence/100,receipts:rows.map((r:any)=>({refundId:r.stripeRefundId??null,amount:r.amountPence/100,status:r.status,approvalUrl:r.status==="awaiting_approval"?stripeApprovalLink(r.approvalUrl,r.approvalRequestId)??null:null,attemptKey:r.attemptKey??null}))};
+ const rows:StoredRefundReceipt[]=b.depositReturnReceipts??[];
+ return {state:depositRefundState(rows,expectedPence),amount:expectedPence/100,receipts:rows.map(r=>({refundId:r.stripeRefundId??null,amount:r.amountPence/100,status:r.status,approvalUrl:r.status==="awaiting_approval"?stripeApprovalLink(r.approvalUrl,r.approvalRequestId)??null:null,attemptKey:r.attemptKey??null}))};
+}
+export function capturedHoldRefundProjection(b:any) {
+ const allocations=b.returnDecision?.capturedHoldRefunds??[];
+ const expectedPence=allocations.reduce((sum:number,row:{amountPence:number})=>sum+row.amountPence,0);
+ const rows:StoredRefundReceipt[]=b.depositHoldReturnReceipts??[];
+ return {state:depositRefundState(rows,expectedPence),amount:expectedPence/100,
+  receipts:rows.map(r=>({
+   refundId:r.stripeRefundId??null,amount:r.amountPence/100,status:r.status,
+   approvalUrl:r.status==="awaiting_approval"?stripeApprovalLink(r.approvalUrl,r.approvalRequestId)??null:null,
+  }))};
 }
 export function depositRefundStatementFields(b:any){
  const expected=b.returnDecision?.legacyRefundPence??Math.round(Math.max(0,(b.depositAmount??0)-(b.returnDecision?.depositKept??b.depositKept??0))*100),rows=b.depositReturnReceipts??[];

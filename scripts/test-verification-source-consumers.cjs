@@ -47,6 +47,12 @@ const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,s
  const thread=h.put('email_threads',{accountId:account._id,bookingId:booking._id,email:account.email,verifiedRenterEmail:account.email,status:'open',subject:'Pickup'});
  async function emailContext(suffix){const message=h.put('email_messages',{threadId:thread._id,bookingId:booking._id,direction:'in',sender:account.email,state:'received',replyCapabilityVerified:true,providerId:`source-email-${suffix}`,at:now,text:'What is the pickup address?'});return inbox.claimInbound.handler(ctx,{secret:'source-inbound-secret',inboundId:message._id,humanRequested:false});}
  assert((await emailContext('ready')).rentalContext.booking.handoverDetails,'email projection exposes handover only when source is valid');
+ booking.fulfilment='delivery';booking.deliveryLegs='one_way';
+ const oneWayEmailHandover=(await emailContext('one-way')).rentalContext.booking.handoverDetails;
+ assert.equal(oneWayEmailHandover.pickupAddress,'Private test address');
+ assert.equal(oneWayEmailHandover.pickupInstructions,null,'email delivery guidance never gets the Trafalgar Square meeting instructions');
+ assert.match(oneWayEmailHandover.returnInstructions,/outside the Waterstones/);
+ booking.fulfilment='pickup';delete booking.deliveryLegs;
  assert((await chat.getConversation.handler(ctx,{token:'source-renter-token',bookingId:booking._id})).handoverDetails,'customer chat exposes handover when source is valid');
  assert.equal((await chat.getConversation.handler(ctx,{token:'source-renter-token',bookingId:booking._id})).verificationReadinessExpiresAt,source.idVerifiedAt+90*86400000,'a reused approval inherits the proven source expiry');
  const originalSource=booking.verificationReusedFrom;booking.verificationReusedFrom=undefined;
@@ -59,14 +65,22 @@ const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,s
  assert.equal(readyAccountContext.accountRentals.find(row=>row.items.some(item=>item.title==='Camera'&&item.start===new Date(day).toISOString().slice(0,10))).status,'confirmed','an account-wide summary reflects the approved source');
  assert.equal((await extensions.state.handler(ctx,{token:'source-renter-token',bookingId:booking._id})).actionReady,true);
  booking.invoiceSnapshot={pickupDetailsVisible:true,billingAddress:'Private test address',address:'Private test address'};
- const quote=h.put('rental_delivery_quotes',{accountId:account._id,bookingId:booking._id,status:'paid',deliveryLegs:'round_trip',amountPence:500});
+ const quote=h.put('rental_delivery_quotes',{accountId:account._id,bookingId:booking._id,status:'paid',deliveryLegs:'round_trip',amountPence:500,checkoutSessionId:'cs_source_delivery',paymentIntentId:'pi_source_delivery'});
+ h.put('rental_delivery_receipts',{quoteId:quote._id,bookingId:booking._id,accountId:account._id,issuedAt:now,deliveryLegs:'round_trip',amountPence:500,cardPaidPence:500,creditAppliedPence:0});
  const issuedInvoiceSnapshot=booking.invoiceSnapshot;delete booking.invoiceSnapshot;
  assert.equal(await bookings.invoiceData.handler(ctx,{token:'source-renter-token',bookingId:booking._id}),null,'a changed rental without its issued invoice cannot manufacture a historical invoice');
  booking.invoiceSnapshot=issuedInvoiceSnapshot;
  assert(await deliveryState.customerQuote.handler(ctx,{token:'source-renter-token',id:quote._id}),'a valid source permits the delivery quote projection');
- const notice=h.put('renter_notifications',{accountId:account._id,bookingId:booking._id,kind:'booking',notice:'verification_approved',createdAt:now,messageAt:now});
- const delivery=h.put('renter_push_deliveries',{subscriptionId:subscription._id,notificationId:notice._id,subscriptionUpdatedAt:1,status:'queued',nextAttemptAt:0,attempts:0});
- const emailDelivery=h.put('rental_email_deliveries',{bookingId:booking._id,kind:'verification',verificationStatus:'verified',state:'sending',generation:1,dueAt:now+60000,createdAt:now});
+ await h.db.patch(booking._id,{verificationEvidenceRevision:1});
+ const {verificationUpdateMessage}=h.load('convex/lib/verificationReuse.ts');
+ await verificationUpdateMessage(ctx,booking._id,'processing','verified');
+ const notice=h.tables.get('renter_notifications').find(row=>row.bookingId===booking._id&&row.notice==='verification_approved');
+ assert.ok(notice?.messageId,'The approval push is queued by its actual verification chat producer');
+ const delivery=h.tables.get('renter_push_deliveries').find(row=>row.subscriptionId===subscription._id&&row.notificationId===notice._id);
+ const {queueRentalEmail}=h.load('convex/lib/rentalEmailQueue.ts');
+ const emailDeliveryId=await queueRentalEmail(ctx,booking._id,'verification',{verificationStatus:'verified'});
+ await h.db.patch(emailDeliveryId,{state:'sending',generation:1,dueAt:now+60000});
+ const emailDelivery=await h.db.get(emailDeliveryId);
  assert(await email.ready.handler(ctx,{deliveryId:emailDelivery._id,generation:1}),'a valid source permits the actual verification email');
  assert(await push.claim.handler(ctx,{deliveryId:delivery._id,claimId:'ready'}),'a valid source permits the actual approval push');
  const reviewSource=h.put('bookings',{accountId:account._id,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',diditSessionId:'review-source-session',idVerifiedAt:now-5*86400000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
@@ -85,6 +99,7 @@ const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,s
  reviewDelivery.state='sending';
  assert.equal(await reviewState.recordCheck.handler(ctx,{bookingId:reviewBooking._id,fingerprint:reviewRules.reviewFingerprint(reviewBooking),claim:true}),false,'Scheduled follow-up rechecks the source');await assert.rejects(reviews.submitNative.handler(ctx,{token:'source-renter-token',bookingId:reviewBooking._id,rating:5,text:'This is a sufficiently long test review.'}),/available after/i);
  reviewSource.diditProviderPendingRevision=undefined;reviewSource.diditSessionId='changed-review-session';assert.notEqual(reviewRules.reviewSettlementFingerprint(await reviewContext(ctx,reviewBooking)),reviewFingerprint,'A changed source session cannot revive an older provider check');
+ reviewSource.diditSessionId='review-source-session';assert.equal((await reviewInvitations.adminStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:reviewBooking._id})).state,'sending','A current eligible invitation still reports an active send and cannot be duplicated');reviewSource.diditSessionId='changed-review-session';
  source.diditProviderPendingRevision=1;delivery.status='queued';delivery.nextAttemptAt=0;
  const legacyChanges=h.load('convex/changes.ts');
  const extensionLink=h.put('booking_change_requests',{bookingId:booking._id,accountId:account._id,type:'extend',status:'awaiting_payment',paymentLinkUrl:'https://checkout.stripe.com/c/pay/cs_test_source',priceDelta:10});
@@ -128,11 +143,33 @@ const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,s
  assert.equal(activeReturn.ok,true,`active return preview should succeed with a valid allocation while source review is pending: ${activeReturn.reason}`);
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...returnArgs,token:'not-admin',requestId:'source-active-return-0001',expectedSnapshot:activeReturn.controlsSnapshot}),/unauthorized/i);
  const paymentRowsBefore=(h.tables.get('rental_refunds')??[]).length+(h.tables.get('rental_price_adjustments')??[]).length+(h.tables.get('rental_additions')??[]).length;
- const result=await operations.changeHandoverTimes.handler(ctx,{...returnArgs,requestId:'source-active-return-0001',expectedSnapshot:activeReturn.controlsSnapshot});
+ const submittedReturn={...returnArgs,requestId:'source-active-return-0001',expectedSnapshot:activeReturn.controlsSnapshot};
+ const result=await operations.changeHandoverTimes.handler(ctx,submittedReturn);
  assert.equal(result.ok,true);assert.equal(activeBooking.lineItems[0].returnTime,'19:00');assert.equal(activeBooking.lineItems[0].pickupTime,'10:00');assert.equal(activeBooking.status,'active');assert.equal(activeBooking.total,20);assert.equal(allocation.status,'active');
  assert.equal((h.tables.get('rental_refunds')??[]).length+(h.tables.get('rental_price_adjustments')??[]).length+(h.tables.get('rental_additions')??[]).length,paymentRowsBefore,'changing return time does not create a payment or refund');
- const replay=await operations.changeHandoverTimes.handler(ctx,{...returnArgs,requestId:'source-active-return-0001',expectedSnapshot:activeReturn.controlsSnapshot});assert.deepEqual(replay,result,'active return retries are idempotent');
+ assert.equal(result.replayed,false);
+ assert.equal(result.emailQueued,true);
+ const returnEffects=()=>({
+  notices:(h.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===activeBooking._id&&row.kind==='time_change').length,
+  messages:(h.tables.get('messages')??[]).filter(row=>row.bookingId===activeBooking._id&&row.sender==='system').length,
+  receipts:(h.tables.get('rental_time_changes')??[]).filter(row=>row.bookingId===activeBooking._id).length,
+  jobs:jobs.length,
+ });
+ const originalEffects=returnEffects();
+ assert.equal(originalEffects.notices,1);
+ assert.equal(originalEffects.messages,1);
+ assert.equal(originalEffects.receipts,1);
+ const returnEnd=allocation.end;
+ const replay=await operations.changeHandoverTimes.handler(ctx,submittedReturn);
+ assert.deepEqual(replay,{ok:true,detail:result.detail,replayed:true,emailQueued:false},'a retry returns the saved change without queuing a fresh email');
+ await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...submittedReturn,time:'20:00'}),/already used for a different change/i);
+ assert.deepEqual(returnEffects(),originalEffects,'a replay or request-key collision adds no message, email, receipt or background job');
+ assert.equal(activeBooking.lineItems[0].returnTime,'19:00');
+ assert.equal(allocation.end,returnEnd,'replaying cannot move stock again');
  h.put('sessions',{accountId:returnOwner._id,token:'return-source-token',expiresAt:now+86400000});
+ const returnHistory=await chat.messages.handler(ctx,{token:'return-source-token',bookingId:activeBooking._id,paginationOpts:{numItems:10,cursor:null}});
+ const returnMessage=returnHistory.page.find(row=>row.meta?.kind==='rental_handover_applied');
+ assert.equal(returnMessage?.meta.unchangedListingCount,0,'renter chat receives the listing count for a whole-rental update');
  ctx.runQuery=async(ref,args)=>{const name=String(ref);if(name.endsWith('rentalOperations.renterHandoverPreview'))return await operations.renterHandoverPreview.handler(ctx,args);if(name.endsWith('rentalOperations.previewHandoverTimes'))return await operations.previewHandoverTimes.handler(ctx,args);if(name.endsWith('rentalRequests.approvedExecutionContext'))return await requests.approvedExecutionContext.handler(ctx,args);throw Error(`Unexpected query ${name}`)};
  ctx.runMutation=async(ref,args)=>{const name=String(ref);if(name.endsWith('rentalRequests.review'))return await requests.review.handler(ctx,args);if(name.endsWith('rentalOperations.changeHandoverTimes'))return await operations.changeHandoverTimes.handler(ctx,args);throw Error(`Unexpected mutation ${name}`)};
  const renterArgs={token:'return-source-token',bookingId:activeBooking._id};
@@ -149,11 +186,18 @@ const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,s
  activeBooking.status='confirmed';assert.equal((await requests.context.handler(ctx,renterArgs)).canRequestActiveReturnTime,false);await assert.rejects(requests.submit.handler(ctx,returnRequest),/payment and Didit verification/i);activeBooking.status='active';
  returnOwner.blockedAt=now;assert.equal(await requests.context.handler(ctx,renterArgs),null);await assert.rejects(requests.submit.handler(ctx,returnRequest),/sign in/i);returnOwner.blockedAt=undefined;
  await assert.rejects(requests.submit.handler(ctx,{...returnRequest,expectedItemKeys:['stale']}),/items changed/i);
- const submitted=await requests.submit.handler(ctx,returnRequest);assert.equal((await requests.submit.handler(ctx,returnRequest)).messageId,submitted.messageId,'same request retry does not duplicate it');
+ await assert.rejects(requests.submit.handler(ctx,returnRequest),error=>error.data?.code==='HANDOVER_PREVIEW_CHANGED','An active return cannot submit without a reviewed preview');
+ await assert.rejects(requests.submit.handler(ctx,{...returnRequest,displayedHandoverSnapshot:'outdated'}),error=>error.data?.code==='HANDOVER_PREVIEW_CHANGED','An active return cannot submit with a stale reviewed preview');
+ const reviewedReturnRequest={...returnRequest,displayedHandoverSnapshot:renterPreview.controlsSnapshot};
+ const submitted=await requests.submit.handler(ctx,reviewedReturnRequest);
+ assert.equal((await requests.submit.handler(ctx,reviewedReturnRequest)).messageId,submitted.messageId,'same request retry does not duplicate it');
  const requested=(h.tables.get('rental_change_requests')??[]).find(row=>row.messageId===submitted.messageId);assert(requested);
  const actionArgs={token:process.env.ADMIN_TOKEN,bookingId:activeBooking._id,id:requested._id,note:'Approved the requested return time'};
  returnOwner.blockedAt=now;await assert.rejects(requests.review.handler(ctx,{...actionArgs,decision:'approved'}),/payment and Didit verification/i);returnOwner.blockedAt=undefined;
  const applied=await requests.approveAndApply.handler(ctx,actionArgs);assert.equal(applied.status,'applied');assert.equal(activeBooking.lineItems[0].returnTime,'20:00');assert.equal(activeBooking.lineItems[0].pickupTime,'10:00');assert.equal(activeBooking.total,20);assert.equal(allocation.status,'active');
+ const updatedReturnHistory=await chat.messages.handler(ctx,{token:'return-source-token',bookingId:activeBooking._id,paginationOpts:{numItems:10,cursor:null}});
+ assert(updatedReturnHistory.page.some(row=>row.meta?.kind==='rental_handover_applied'&&row.meta?.changeRequestId===requested._id&&row.meta.changes[0]?.toTime==='20:00'),
+   'The published handover receipt belongs to the exact approved request');
  assert.equal((await requests.approveAndApply.handler(ctx,actionArgs)).status,'applied','admin approval and application replay safely');
  assert.equal((h.tables.get('rental_refunds')??[]).length+(h.tables.get('rental_price_adjustments')??[]).length+(h.tables.get('rental_additions')??[]).length,paymentRowsBefore,'the request and approval create no financial operation');
  now=beforeReturnNow;stockState.lastSyncedAt=now;stockState.cursor=JSON.stringify({checkedAt:now});
@@ -166,15 +210,19 @@ const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,s
  const unpaidAddition=h.put('rental_additions',{bookingId:booking._id,status:'prepared',creditOptIn:false,creditAppliedPence:0});booking.activeAdditionId=unpaidAddition._id;
  await assert.rejects(additions.markSessionCreation.handler(ctx,{id:unpaidAddition._id,creditOptIn:false,creditAppliedPence:0}),/Verification source needs checking/,'new addition payment session is fenced');booking.activeAdditionId=undefined;
  booking.activeAdditionId=unpaidAddition._id;await assert.rejects(additions.apply.handler(ctx,{id:unpaidAddition._id}),/Verification source needs checking/,'credit-only and complimentary application is fenced before consumption');assert.equal(booking.activeAdditionId,unpaidAddition._id,'the original operation remains locked');booking.activeAdditionId=undefined;
- const unpaidPrice=h.put('rental_price_adjustments',{bookingId:booking._id,status:'accepted',acceptedAt:now});booking.activePriceAdjustmentId=unpaidPrice._id;
+ const unpaidPrice=h.put('rental_price_adjustments',{bookingId:booking._id,accountId:account._id,status:'accepted',acceptedAt:now,acceptedEmail:account.email,expiresAt:now+60000});booking.activePriceAdjustmentId=unpaidPrice._id;
  await assert.rejects(prices.authorizeNewSession.handler(ctx,{id:unpaidPrice._id}),/Verification source needs checking/,'new price payment session is fenced');booking.activePriceAdjustmentId=undefined;
  const unpaidSwap=h.put('rental_item_swaps',{bookingId:booking._id,accountId:account._id,status:'accepted',acceptedAt:now,quote:{deltaPence:1000},paymentSessionState:'not_started'});booking.activeItemSwapId=unpaidSwap._id;
  await assert.rejects(swaps.markSessionCreationStarted.handler(ctx,{id:unpaidSwap._id}),/Verification source needs checking/,'new swap session is fenced');
  unpaidSwap.paymentSessionState='creating';await assert.rejects(swaps.markSessionCreationStarted.handler(ctx,{id:unpaidSwap._id}),/Verification source needs checking/,'an ambiguous creation is not replayed while the source is pending');
  source.diditProviderPendingRevision=undefined;assert.equal((await swaps.markSessionCreationStarted.handler(ctx,{id:unpaidSwap._id})).replayed,true,'the original idempotent creation can resume after source reconciliation');source.diditProviderPendingRevision=1;
  unpaidSwap.status='withdrawn';booking.activeItemSwapId=undefined;
- const paidPrice=h.put('rental_price_adjustments',{bookingId:booking._id,status:'applied',sessionId:'paid-session',paymentIntentId:'paid-intent',delta:1});
- assert.equal((await prices.applyPaid.handler(ctx,{id:paidPrice._id,sessionId:'paid-session',paymentIntentId:'paid-intent',amountPence:100})).already,true,'paid settlement replay remains recoverable while source is pending');
+ const paidPrice=h.put('rental_price_adjustments',{bookingId:booking._id,accountId:account._id,status:'applied',sessionId:'cs_paid_session',paymentIntentId:'pi_paid_intent',delta:1,acceptedAt:now-1000,paidAt:now,acceptanceText:'Accepted'});
+ const previousPriceCharges=booking.priceAdjustmentCharges;
+ booking.priceAdjustmentCharges=[{id:paidPrice._id,lineTotal:1}];
+ assert.equal((await prices.applyPaid.handler(ctx,{id:paidPrice._id,sessionId:paidPrice.sessionId,paymentIntentId:paidPrice.paymentIntentId,amountPence:100})).already,true,'paid settlement replay remains recoverable while source is pending');
+ booking.priceAdjustmentCharges=previousPriceCharges;
+ await h.db.delete(paidPrice._id);
  const pendingEmail=(await emailContext('pending')).rentalContext.booking;assert.equal(pendingEmail.handoverDetails,undefined);assert.equal(pendingEmail.verificationApprovalProven,false,'Gaffer does not receive stale approval as proven');
  assert.equal(pendingEmail.diditProviderPendingRevision,0);assert.equal(pendingEmail.verificationChecks,null,'email Gaffer cannot see stale document approvals while the source is pending');
  const pendingEmailFacts=h.load('shared/gafferBookingContext.ts').buildGafferRenterBookingFacts([pendingEmail]).join('\n');assert.match(pendingEmailFacts,/latest verification result is being checked/i);assert.doesNotMatch(pendingEmailFacts,/marked approved|identity: approved|selfie: approved|address: approved/i);
@@ -233,7 +281,9 @@ const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,s
  const declineContext=await requests.context.handler(ctx,{token:'return-source-token',bookingId:activeBooking._id});
  assert.equal(declineContext.canRequestActiveReturnTime,true,'the renter may request an active return after source decline');
  const declinePaymentRowsBefore=(h.tables.get('rental_refunds')??[]).length+(h.tables.get('rental_price_adjustments')??[]).length+(h.tables.get('rental_additions')??[]).length;
- const declineRequest=await requests.submit.handler(ctx,{token:'return-source-token',bookingId:activeBooking._id,requestId:'source-declined-return-0001',kind:'handover',handoverKind:'return',handoverTime:'21:00',handoverLineIndexes:[0],expectedItemKeys:[declineContext.items[0].selectionKey],detail:'Arrange a safe return'});
+ const declineRenterPreview=await operations.renterHandoverPreview.handler(ctx,{...renterArgs,lineIndexes:[0],kind:'return',time:'21:00',reason:'Arrange a safe return'});
+ assert.equal(declineRenterPreview.ok,true,declineRenterPreview.reason);
+ const declineRequest=await requests.submit.handler(ctx,{...renterArgs,requestId:'source-declined-return-0001',kind:'handover',handoverKind:'return',handoverTime:'21:00',handoverLineIndexes:[0],expectedItemKeys:[declineContext.items[0].selectionKey],displayedHandoverSnapshot:declineRenterPreview.controlsSnapshot,detail:'Arrange a safe return'});
  const declineRow=(h.tables.get('rental_change_requests')??[]).find(row=>row.messageId===declineRequest.messageId);assert(declineRow);
  const declineApplied=await requests.approveAndApply.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:activeBooking._id,id:declineRow._id,note:'Approved return time'});
  assert.equal(declineApplied.status,'applied');assert.equal(activeBooking.lineItems[0].returnTime,'21:00');assert.equal(activeBooking.lineItems[0].pickupTime,'10:00');assert.equal(allocation.status,'active');

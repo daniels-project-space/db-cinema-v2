@@ -6,6 +6,9 @@ import { ensureReferralCode } from "./lib/referrals";
 import { droneDocumentType } from "./lib/droneDocument";
 import { deletePrivateFile } from "./lib/privateStorage";
 import { enqueueVerifiedGuestClaims } from "./lib/guestRentalClaimQueue";
+import { canUseGmailTransactional } from "./gmailConnection";
+import { assertNormalizedAccountEmailAvailable, findAccountByNormalizedEmail } from "./lib/normalizedAccountEmail";
+import { revokeAccountSession } from "./lib/accountSessionRevocation";
 
 export const reserveAvatar = internalMutation({args:{challengeHash:v.string(),leaseKey:v.string()},handler:async(ctx,{challengeHash,leaseKey})=>{
  const row=await ctx.db.query("account_codes").withIndex("by_challenge",q=>q.eq("challengeHash",challengeHash)).unique();
@@ -55,12 +58,26 @@ export const prepare = internalMutation({args:{email:v.string(),name:v.optional(
  const email=a.email.trim().toLowerCase();
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)throw Error("Enter a valid email address.");
  if(!(await bump(ctx,`account-code:${email}`,3,3600000)).allowed||!(await bump(ctx,"account-code:global",120,3600000)).allowed)return null;
- const account=await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",email)).unique();
+ const emailLookup=await findAccountByNormalizedEmail(ctx,email);
+ if(!emailLookup.ready||emailLookup.ambiguous)return null;
+ const account=emailLookup.account;
  if(account?.blockedAt!=null||a.purpose==="reset"&&!account||a.purpose==="setup"&&account?.emailVerifiedAt!=null)return null;
  if(a.cartKey){const cart=await ctx.db.query("checkout_carts").withIndex("by_share",q=>q.eq("shareKey",a.cartKey!)).unique();if(!cart||cart.email!==email||cart.expiresAt<=Date.now())throw Error("This cart does not belong to this email.");}
  const old=await ctx.db.query("account_codes").withIndex("by_email",q=>q.eq("email",email)).collect();
  for(const code of old){
   if(code.deliveryState!=="sending"&&code.deliveryState!=="uncertain")continue;
+  // An explicit new request supersedes an uncertain Resend code. Resend may
+  // have accepted the previous message, but the code and link are one time;
+  // expiring it makes the newest email the only usable one. Keep Gmail's
+  // stricter evidence fence because a Gmail dispatch may still be ambiguous.
+  if(code.deliveryTransport==="resend"&&code.deliveryState==="uncertain"){
+   await ctx.db.patch(code._id,{expiresAt:Date.now()});
+   continue;
+  }
+  if(code.deliveryTransport==="resend"&&code.deliveryState==="sending"&&code.expiresAt<=Date.now()){
+   await ctx.db.patch(code._id,{expiresAt:Date.now(),deliveryState:"uncertain"});
+   continue;
+  }
   const attempt=code.deliveryTransport==="gmail"&&code.gmailAttemptKey?await ctx.db.query("gmail_send_attempts").withIndex("by_key",q=>q.eq("keyDigest",code.gmailAttemptKey!)).unique():null;
   if(attempt?.privacyClass==="account_security"&&attempt.state==="claimed"&&attempt.leaseUntil<=Date.now()){
    await ctx.db.patch(attempt._id,{state:"failed_before_dispatch",updatedAt:Date.now()});
@@ -71,7 +88,8 @@ export const prepare = internalMutation({args:{email:v.string(),name:v.optional(
   await ctx.db.patch(code._id,{deliveryState:attempt.state==="accepted"?"sent":"failed"});
  }
  for(const code of old)if(!code.usedAt)await ctx.db.patch(code._id,{expiresAt:Date.now()});
- const deliveryTransport=process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail" as const:"resend" as const;
+ const mailbox=await ctx.db.query("gmail_connections").first();
+ const deliveryTransport=canUseGmailTransactional(mailbox)?"gmail" as const:"resend" as const;
  await ctx.db.insert("account_codes",{...a,email,name:a.name?.trim().slice(0,100),phone:a.phone?.trim().slice(0,40),attempts:0,expiresAt:Date.now()+3600000,deliveryTransport,deliveryState:"sending"});
  return {email,deliveryTransport};
 }});
@@ -79,6 +97,11 @@ export const finishDelivery = internalMutation({args:{challengeHash:v.string(),r
  const row=await ctx.db.query("account_codes").withIndex("by_challenge",q=>q.eq("challengeHash",challengeHash)).unique();
  if(!row||row.deliveryState!=="sending")return false;
  await ctx.db.patch(row._id,{deliveryState:result,...(result==="failed"?{expiresAt:Date.now()}: {})});return true;
+}});
+export const fallbackGmailDeliveryToResend = internalMutation({args:{challengeHash:v.string()},handler:async(ctx,{challengeHash})=>{
+ const row=await ctx.db.query("account_codes").withIndex("by_challenge",q=>q.eq("challengeHash",challengeHash)).unique();
+ if(!row||row.deliveryState!=="sending"||row.deliveryTransport!=="gmail"||row.usedAt||row.expiresAt<=Date.now())return false;
+ await ctx.db.patch(row._id,{deliveryTransport:"resend"});return true;
 }});
 export const verify = internalMutation({args:{challengeHash:v.string(),codeHash:v.string(),setupHash:v.string()},handler:async(ctx,a)=>{
  const row=await ctx.db.query("account_codes").withIndex("by_challenge",q=>q.eq("challengeHash",a.challengeHash)).unique();
@@ -88,13 +111,16 @@ export const verify = internalMutation({args:{challengeHash:v.string(),codeHash:
  if(row.codeHash!==a.codeHash)return {ok:false};
  await ctx.db.patch(row._id,{verifiedAt:Date.now(),setupHash:a.setupHash});return {ok:true};
 }});
-export const finish = internalMutation({args:{setupHash:v.string(),salt:v.string(),hash:v.string(),sessionToken:v.string(),termsAndPrivacyAcknowledged:v.optional(v.boolean()),termsVersion:v.optional(v.string()),privacyNoticeVersion:v.optional(v.string()),acceptPendingAvatar:v.optional(v.boolean())},handler:async(ctx,a)=>{
+export const finish = internalMutation({args:{setupHash:v.string(),salt:v.string(),hash:v.string(),sessionToken:v.string(),termsAndPrivacyAcknowledged:v.optional(v.boolean()),termsVersion:v.optional(v.string()),privacyNoticeVersion:v.optional(v.string()),acceptPendingAvatar:v.optional(v.boolean()),previousSessionToken:v.optional(v.string())},handler:async(ctx,a)=>{
  const row=await ctx.db.query("account_codes").withIndex("by_setup",q=>q.eq("setupHash",a.setupHash)).unique();
  if(!row||!row.verifiedAt||row.usedAt||row.expiresAt<=Date.now())throw Error("Your code has expired or was already used. Request a new code.");
  if(row.purpose==="setup"&&(!a.termsAndPrivacyAcknowledged||!a.termsVersion||!a.privacyNoticeVersion))throw Error("Please accept the current Terms and Conditions and Privacy Notice before setting up your account.");
- let account=await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",row.email)).unique();
+ const email=row.email.trim().toLowerCase();
+ const emailLookup=await findAccountByNormalizedEmail(ctx,email);
+ if(emailLookup.ambiguous)throw Error("Account access is unavailable. Contact DB Cinema Rentals.");
+ let account=emailLookup.account;
  if(account?.blockedAt!=null||row.purpose==="reset"&&!account||row.purpose==="setup"&&account?.emailVerifiedAt!=null)throw Error("Account access is unavailable.");
- if(!account){const id=await ctx.db.insert("accounts",{email:row.email,normalizedEmail:row.email.trim().toLowerCase(),name:row.name,phone:row.phone,createdAt:Date.now()});await ensureReferralCode(ctx,id);account=(await ctx.db.get(id))!;}
+ if(!account){await assertNormalizedAccountEmailAvailable(ctx,email);const id=await ctx.db.insert("accounts",{email,normalizedEmail:email,name:row.name,phone:row.phone,createdAt:Date.now()});await ensureReferralCode(ctx,id);account=(await ctx.db.get(id))!;}
  if(row.pendingAvatarId){
   if(a.acceptPendingAvatar===true){
    if(account!.avatarStorageId&&account!.avatarStorageId===account!.avatarOwnedStorageId)await deletePrivateFile(ctx,account!.avatarStorageId);
@@ -102,6 +128,10 @@ export const finish = internalMutation({args:{setupHash:v.string(),salt:v.string
   }else await deletePrivateFile(ctx,row.pendingAvatarId);
  }
  const needsVerificationRecovery=!account.emailVerifiedAt||account.emailVerificationRequired;
+ if (a.previousSessionToken) {
+  const previous = await ctx.db.query("sessions").withIndex("by_token", query => query.eq("token", a.previousSessionToken!)).first();
+  if (previous) await revokeAccountSession(ctx, previous);
+ }
  const sessions=await ctx.db.query("sessions").withIndex("by_account",q=>q.eq("accountId",account!._id)).collect();for(const s of sessions)await ctx.db.delete(s._id);
  const acceptedAt=Date.now();
  await ctx.db.patch(account!._id,{salt:a.salt,hash:a.hash,emailVerifiedAt:acceptedAt,emailVerificationRequired:false,passwordSignInWindowStartedAt:undefined,passwordSignInAttemptCount:undefined,...(row.purpose==="setup"?{accountTermsVersion:a.termsVersion,accountTermsAcceptedAt:acceptedAt,privacyNoticeVersion:a.privacyNoticeVersion,privacyNoticeAcknowledgedAt:acceptedAt}:{})});

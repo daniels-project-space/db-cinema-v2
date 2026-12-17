@@ -1,6 +1,5 @@
 import { REVIEW_PRIZE_GBP } from "../../shared/reviewPrize";
 import Link from "next/link";
-import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
 import { Marquee } from "@/components/Marquee";
 import { GafferCall } from "@/components/GafferCall";
@@ -8,13 +7,10 @@ import {HIRE_CATEGORIES} from "@/lib/hireCategories";
 import { HOURS_LABEL } from "@/lib/site";
 import { EmailLink } from "@/components/EmailLink";
 import { CookieSettingsButton } from "@/components/CookieConsent";
+import { publicContentQuery } from "@/lib/publicContentClient";
 
 export async function Footer() {
-  let cfg: any = {};
-  try {
-    const c = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
-    cfg = await c.query(api.settings.get, {});
-  } catch {}
+  const cfg = await publicContentQuery(api.settings.get, {}).catch(() => null);
 
   return (
     <footer className="section-glass mt-24 border-t border-white/5">
@@ -42,7 +38,7 @@ export async function Footer() {
           <address className="mt-4 not-italic font-mono text-[11px] leading-relaxed text-white/30">
             <div className="text-white/45">Db Cinema Rentals</div>
             <div>London, United Kingdom</div>
-            {cfg.businessPhone && (
+            {cfg?.businessPhone && (
               <div>
                 <a href={`tel:${String(cfg.businessPhone).replace(/\s/g, "")}`} className="transition-colors hover:text-white">
                   {cfg.businessPhone}
@@ -52,7 +48,7 @@ export async function Footer() {
             <div>
               <EmailLink className="transition-colors hover:text-white" />
             </div>
-            <div>Open {cfg.openingHours ?? HOURS_LABEL}</div>
+            <div>Open {cfg?.openingHours ?? HOURS_LABEL}</div>
           </address>
           <div className="mt-5">
             <GafferCall label="Talk to Gaffer" />

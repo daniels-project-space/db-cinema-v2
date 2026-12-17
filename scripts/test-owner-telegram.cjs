@@ -9,10 +9,12 @@ const scheduled=[],ctx={db,scheduler:{runAfter:async(...args)=>scheduled.push(ar
 ctx.runMutation=async(ref,args)=>ref==='ownerTelegram.claim'?telegram.claim.handler(ctx,args):telegram.finish.handler(ctx,args);
 ctx.runQuery=async(ref,args)=>ref==='ownerTelegram.beforeDelivery'?telegram.beforeDelivery.handler(ctx,args):telegram.due.handler(ctx,args);
 const deliveryRefs=notificationId=>scheduled.filter(([,ref,job])=>job?.notificationId===notificationId).map(([,ref])=>ref).sort();
+put('admin_push_subscriptions',{deviceId:'route-test-phone',endpoint:'https://fcm.googleapis.com/fcm/send/route-test',p256dh:'A'.repeat(87),auth:'A'.repeat(22),enabled:true,updatedAt:Date.now()});
 (async()=>{
  const managerPreferredId=await queueOwnerNotification(ctx,{eventKey:'route:manager-preferred',kind:'checkout_failure',title:'Checkout needs attention',body:'Review the booking.'});
  const managerPreferred=await db.get(managerPreferredId);
  assert.equal(managerPreferred.managerStatus,'queued');assert.equal(managerPreferred.telegramStatus,undefined,'Operational alerts use the configured Manager route instead of duplicating to Telegram');
+ assert.equal((await db.query('admin_push_deliveries').collect()).filter(row=>row.notificationId===managerPreferredId).length,0,'The Manager primary route suppresses a duplicate device push while delivery is pending');
  assert.deepEqual(deliveryRefs(managerPreferredId),['managerNotifications.deliver']);
  delete process.env.TELEGRAM_BOT_TOKEN;delete process.env.TELEGRAM_ADMIN_CHAT_ID;
  const managerOnlyId=await queueOwnerNotification(ctx,{eventKey:'route:manager-only',kind:'gaffer_resume_failure',title:'Gaffer needs attention',body:'Review the conversation.'});
@@ -22,8 +24,22 @@ const deliveryRefs=notificationId=>scheduled.filter(([,ref,job])=>job?.notificat
  process.env.TELEGRAM_BOT_TOKEN='test-token';process.env.TELEGRAM_ADMIN_CHAT_ID='-100123';process.env.RMV2_OUTBOUND_ENABLED='false';
  const pausedId=await queueOwnerNotification(ctx,{eventKey:'route:manager-paused',kind:'checkout_failure',title:'Checkout needs attention',body:'Review the booking.'});
  const paused=await db.get(pausedId);
- assert.equal(paused.managerStatus,'queued');assert.equal(paused.telegramStatus,undefined,'The explicit Manager outbound pause remains a hard gate, not a reason to bypass it through Telegram');
- assert.deepEqual(deliveryRefs(pausedId),['managerNotifications.deliver']);
+ assert.equal(paused.managerStatus,undefined,'A disabled Manager bridge is not treated as an active primary route');assert.equal(paused.telegramStatus,'queued','An available Telegram route carries operational alerts when Manager outbound is paused');
+ assert.deepEqual(deliveryRefs(pausedId),['ownerTelegram.deliver']);
+ assert.equal((await db.query('admin_push_deliveries').collect()).filter(row=>row.notificationId===pausedId).length,0,'Telegram fallback suppresses the duplicate device push while it is queued');
+ delete process.env.TELEGRAM_BOT_TOKEN;delete process.env.TELEGRAM_ADMIN_CHAT_ID;
+ const pausedNoFallbackId=await queueOwnerNotification(ctx,{eventKey:'route:manager-paused-no-telegram',kind:'checkout_failure',title:'Checkout needs attention',body:'Review the booking.'});
+ const pausedNoFallback=await db.get(pausedNoFallbackId);
+ assert.equal(pausedNoFallback.managerStatus,undefined);assert.equal(pausedNoFallback.telegramStatus,undefined,'A paused Manager and absent Telegram route do not create phantom provider deliveries');
+ assert.equal((await db.query('admin_push_deliveries').collect()).filter(row=>row.notificationId===pausedNoFallbackId).length,1,'The device push is used when neither primary route can receive the alert');
+ delete process.env.RMV2_WEBHOOK_URL;delete process.env.RMV2_WEBHOOK_SECRET;process.env.TELEGRAM_BOT_TOKEN='test-token';process.env.TELEGRAM_ADMIN_CHAT_ID='-100123';delete process.env.RMV2_OUTBOUND_ENABLED;
+ const emailThreadId='email-thread-fallback-fixture';
+ const emailThreadFallbackId=await queueOwnerNotification(ctx,{eventKey:'route:email-thread-device-fallback',kind:'checkout_failure',emailThreadId,title:'Checkout needs attention',body:'Review the booking.'});
+ const emailThreadFallback=await db.get(emailThreadFallbackId);
+ assert.equal(emailThreadFallback.telegramStatus,undefined,'Email-thread alerts are not sent through Telegram when that route was intentionally excluded');
+ assert.equal(emailThreadFallback.managerStatus,undefined);
+ assert.equal((await db.query('admin_push_deliveries').collect()).filter(row=>row.notificationId===emailThreadFallbackId).length,1,'A configured but unqueued Telegram route cannot suppress the device fallback');
+ Object.assign(process.env,{RMV2_WEBHOOK_URL:'https://manager.test/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'test-secret'});
  delete process.env.RMV2_OUTBOUND_ENABLED;
  const originalUrl=process.env.RMV2_WEBHOOK_URL;process.env.RMV2_WEBHOOK_URL='not a Manager endpoint';
  const malformedId=await queueOwnerNotification(ctx,{eventKey:'route:manager-malformed',kind:'checkout_failure',title:'Checkout needs attention',body:'Review the booking.'});
@@ -36,6 +52,15 @@ const deliveryRefs=notificationId=>scheduled.filter(([,ref,job])=>job?.notificat
  const telegramOnly=await db.get(telegramOnlyId);
  assert.equal(telegramOnly.managerStatus,undefined);assert.equal(telegramOnly.telegramStatus,'queued','Telegram is the fallback when the Manager route is not configured');
  assert.deepEqual(deliveryRefs(telegramOnlyId),['ownerTelegram.deliver']);
+ assert.equal((await db.query('admin_push_deliveries').collect()).filter(row=>row.notificationId===telegramOnlyId).length,0,'Telegram is not duplicated as a browser push while its primary delivery is pending');
+ global.fetch=async()=>({ok:true,json:async()=>({ok:true,result:{message_id:1234}})});await telegram.deliver.handler(ctx,{notificationId:telegramOnlyId});
+ assert.equal((await db.query('admin_push_deliveries').collect()).filter(row=>row.notificationId===telegramOnlyId).length,0,'A confirmed Telegram receipt suppresses the duplicate browser push');
+ const telegramRejectedId=await queueOwnerNotification(ctx,{eventKey:'route:telegram-rejected',kind:'checkout_failure',title:'Checkout needs attention',body:'Review the booking.'});
+ global.fetch=async()=>({ok:false,status:401,json:async()=>({ok:false,error_code:401})});await telegram.deliver.handler(ctx,{notificationId:telegramRejectedId});
+ assert.equal((await db.query('admin_push_deliveries').collect()).filter(row=>row.notificationId===telegramRejectedId).length,1,'A definite Telegram rejection queues one browser push fallback');
+ global.fetch=async()=>{throw Error('response lost after send')};
+ const telegramUncertainId=await queueOwnerNotification(ctx,{eventKey:'route:telegram-uncertain',kind:'checkout_failure',title:'Checkout needs attention',body:'Review the booking.'});await telegram.deliver.handler(ctx,{notificationId:telegramUncertainId});
+ assert.equal((await db.query('admin_push_deliveries').collect()).filter(row=>row.notificationId===telegramUncertainId).length,0,'An uncertain Telegram send is not duplicated to the device');
  delete process.env.TELEGRAM_BOT_TOKEN;delete process.env.TELEGRAM_ADMIN_CHAT_ID;
  const noRouteId=await queueOwnerNotification(ctx,{eventKey:'route:none',kind:'gaffer_provider_failure',title:'Gaffer needs attention',body:'Review the conversation.'});
  const noRoute=await db.get(noRouteId);
@@ -61,6 +86,10 @@ const message=put('messages',{accountId:account._id,bookingId:booking._id,sender
  await telegram.deliver.handler(ctx,{notificationId:id});const row=await db.get(id);
  assert.equal(row.telegramStatus,'sent');assert.equal(row.telegramMessageId,123);assert.match(payload.text,/Verification did not open/);assert.match(payload.text,/\/admin\?rental=/);
  await telegram.deliver.handler(ctx,{notificationId:id});assert.equal(requests,1,'successful event is not sent twice');
+ const longRenterMessage=put('messages',{accountId:account._id,bookingId:booking._id,sender:'renter',text:'Please help me check the extension and availability for tomorrow. '.repeat(20)});
+ const longMessageAlert=await queueOwnerNotification(ctx,{eventKey:`renter-message:${longRenterMessage._id}`,kind:'renter_message',accountId:account._id,bookingId:booking._id,title:'New rental message',body:'A renter replied'});
+ global.fetch=async(_url,options)=>{payload=JSON.parse(options.body);return{ok:true,json:async()=>({ok:true,result:{message_id:124}})}};await telegram.deliver.handler(ctx,{notificationId:longMessageAlert});
+ const renterPreview=payload.text.split('\n\n')[2];assert.equal(Array.from(renterPreview).length,320,'Aria gets a compact renter-message preview');assert(renterPreview.endsWith('…'),'The preview clearly signals that the conversation continues');assert.match(payload.text,/Open conversation:/,'The team can open the full message in the website');
  const replyAccount=put('accounts',{email:'reply-route@example.invalid'});const replyThread=put('chat_threads',{accountId:replyAccount._id,escalated:true,gafferGeneration:7,updatedAt:Date.now(),unreadOwner:0,unreadRenter:0});
  const replyId=await queueOwnerNotification(ctx,{eventKey:'human-request:reply-fixture',kind:'human_request',accountId:replyAccount._id,title:'Human requested',body:'Open conversation'});
  global.fetch=async()=>({ok:true,json:async()=>({ok:true,result:{message_id:888}})});await telegram.deliver.handler(ctx,{notificationId:replyId});assert.equal(replyThread.tgMessageId,888,'The durable handoff receipt binds the live thread for Telegram replies');assert.equal(replyThread.tgChatId,'-100123');
@@ -85,6 +114,16 @@ const message=put('messages',{accountId:account._id,bookingId:booking._id,sender
  await telegram.deliver.handler(ctx,{notificationId:uncertainId});assert.equal(uncertainSends,1,'An ambiguous accepted send is not automatically repeated');
  await assert.rejects(telegram.retry.handler(ctx,{token:'owner-test-admin',notificationId:uncertainId}),/cannot be retried/,'An ambiguous send cannot be blindly retried by an admin');
  const settings=await load('convex/adminNotifications.ts').settings.handler(ctx,{token:'owner-test-admin'});const visible=settings.telegramDeliveries.find(item=>item._id===uncertainId);assert.equal(visible.status,'uncertain');assert.equal(visible.canRetry,false);assert.match(visible.lastError,/Check Telegram/);
+ const recoveredBooking=put('bookings',{status:'pending_verification',checkoutLocalStockStatus:'allocated_local'});
+ const pastStockNotice=put('admin_notifications',{
+  eventKey:`checkout-local-stock-review:${recoveredBooking._id}`,kind:'checkout_failure',bookingId:recoveredBooking._id,
+  title:'Paid rental needs stock review',body:'Previously unresolved allocation',read:true,createdAt:Date.now(),
+  telegramStatus:'sending',telegramDueAt:0,telegramAttempts:1,telegramGeneration:1,
+ });
+ assert.equal(await telegram.claim.handler(ctx,{notificationId:pastStockNotice._id}),null);
+ assert.equal(pastStockNotice.telegramStatus,'skipped','A resolved stock issue should not be sent for human delivery review after its lease expires');
+ assert.equal(pastStockNotice.telegramOutcomeUncertain,true,'The expired lease still records uncertainty about previous delivery');
+ assert.equal(pastStockNotice.telegramAttempts,1);
  const crashedId=await queueOwnerNotification(ctx,{...args,eventKey:'human-request:worker-lost',kind:'human_request'});const crashed=await telegram.claim.handler(ctx,{notificationId:crashedId});await db.patch(crashedId,{telegramDueAt:0});assert.equal(await telegram.claim.handler(ctx,{notificationId:crashedId}),null);assert.equal((await db.get(crashedId)).telegramOutcomeUncertain,true,'An expired worker lease is not silently resent');assert.equal(await telegram.finish.handler(ctx,{notificationId:crashedId,generation:crashed.generation,result:'sent',messageId:999}),false,'A late worker cannot overwrite recovery review');
  const serverErrorId=await queueOwnerNotification(ctx,{...args,eventKey:'human-request:server-error',kind:'human_request'});global.fetch=async()=>({ok:false,status:503});await telegram.deliver.handler(ctx,{notificationId:serverErrorId});assert.equal((await db.get(serverErrorId)).telegramOutcomeUncertain,true,'A server error can occur after acceptance and is not retried');
  const timeoutId=await queueOwnerNotification(ctx,{...args,eventKey:'human-request:http-timeout',kind:'human_request'});let timeoutSends=0;global.fetch=async()=>{timeoutSends++;return {ok:false,status:408}};await telegram.deliver.handler(ctx,{notificationId:timeoutId});await telegram.deliver.handler(ctx,{notificationId:timeoutId});assert.equal((await db.get(timeoutId)).telegramOutcomeUncertain,true);assert.equal(timeoutSends,1,'An HTTP timeout is not proof that Telegram rejected the message');await assert.rejects(telegram.retry.handler(ctx,{token:'owner-test-admin',notificationId:timeoutId}),/cannot be retried/);
@@ -102,8 +141,31 @@ const message=put('messages',{accountId:account._id,bookingId:booking._id,sender
  await assert.rejects(telegram.retry.handler(ctx,{token:'wrong',notificationId:missingId}),/unauthorized/);
  await telegram.retry.handler(ctx,{token:'owner-test-admin',notificationId:missingId});assert.equal(tables.get('admin_notifications').find(item=>item._id===missingId).telegramStatus,'queued');
  process.env.TELEGRAM_BOT_TOKEN='test-token';const readId=await queueOwnerNotification(ctx,{...args,eventKey:'human-request:read',kind:'human_request'});await db.patch(readId,{read:true});await telegram.deliver.handler(ctx,{notificationId:readId});assert.equal(tables.get('admin_notifications').find(item=>item._id===readId).telegramStatus,'skipped');
+ async function verifyStaleAfterClaim(eventKey,patch,label){
+  const notificationId=await queueOwnerNotification(ctx,{...args,eventKey,kind:'human_request'});let sends=0;const runMutation=ctx.runMutation;
+  ctx.runMutation=async(ref,mutationArgs)=>{const result=await runMutation(ref,mutationArgs);if(ref==='ownerTelegram.claim'&&mutationArgs.notificationId===notificationId)await db.patch(notificationId,patch());return result;};
+  global.fetch=async()=>{sends++;return{ok:true,json:async()=>({ok:true,result:{message_id:777}})}};
+  try{await telegram.deliver.handler(ctx,{notificationId});}finally{ctx.runMutation=runMutation;}
+  assert.equal(sends,0,`${label} after claim suppresses Telegram delivery`);assert.equal((await db.get(notificationId)).telegramStatus,'skipped');
+ }
+ await verifyStaleAfterClaim('human-request-read-race',()=>({read:true}),'A notification read while queued');
+ await verifyStaleAfterClaim('human-request-expired-race',()=>({createdAt:Date.now()-86400001}),'A notification that ages out while queued');
  process.env.TELEGRAM_BOT_TOKEN='test-token';const archiveBridge={url:process.env.RMV2_WEBHOOK_URL,secret:process.env.RMV2_WEBHOOK_SECRET};delete process.env.RMV2_WEBHOOK_URL;delete process.env.RMV2_WEBHOOK_SECRET;const failureId=await queueOwnerNotification(ctx,{...args,eventKey:'verification-archive:failure',kind:'verification_archive',title:'Verification files need attention',body:'Open this rental to review the archive.'});Object.assign(process.env,{RMV2_WEBHOOK_URL:archiveBridge.url,RMV2_WEBHOOK_SECRET:archiveBridge.secret});
  global.fetch=async(_url,options)=>{payload=JSON.parse(options.body);return{ok:true,json:async()=>({ok:true,result:{message_id:125}})}};await telegram.deliver.handler(ctx,{notificationId:failureId});assert.match(payload.text,/Verification files need attention/);assert.match(payload.text,/review the archive/);assert(!payload.text.includes('New renter message'));
+ const syncBooking=put('bookings',{status:'confirmed',rmv2SyncStatus:'attention',rmv2SyncAttempts:12,rmv2Revision:8,rmv2DeliveredRevision:7,rmv2SyncIncidentGeneration:8});
+ const syncId=put('admin_notifications',{eventKey:`rental-manager-sync:${syncBooking._id}:8:attention`,kind:'checkout_failure',bookingId:syncBooking._id,title:'Rental Manager sync needs attention',body:'Check the most recent attempted sync.',createdAt:Date.now(),read:false,telegramStatus:'queued',telegramDueAt:0})._id;
+ await telegram.deliver.handler(ctx,{notificationId:syncId});
+ assert(payload.text.includes(`Open sync status: ${new URL(process.env.APP_URL??'https://dbcinemarentals.com').origin}/admin?rental=${syncBooking._id}&action=manager-sync`),'The sent Telegram alert opens the exact live sync panel');
+ const refundBooking=put('bookings',{status:'returned',depositHoldReturnReceipts:[{stripeRefundId:'re_hidden',status:'failed',attemptedAt:100,amountPence:10000}]});
+ const refundId=put('admin_notifications',{eventKey:`captured-hold-return-refund-failed:${refundBooking._id}:re_hidden`,kind:'deposit_refund_failure',title:'Captured card refund failed',body:'Check the refund.',bookingId:refundBooking._id,createdAt:Date.now(),read:false,telegramStatus:'queued',telegramDueAt:0})._id;
+ await telegram.deliver.handler(ctx,{notificationId:refundId});
+ assert(payload.text.includes(`Open refund status: ${new URL(process.env.APP_URL??'https://dbcinemarentals.com').origin}/admin?rental=${refundBooking._id}&action=captured-refund-status`),'The sent refund alert opens the exact captured-card receipt');
+ const movedAfterClaimId=await queueOwnerNotification(ctx,{eventKey:'human-request:move-before-delivery',kind:'human_request',accountId:oldOwner._id,bookingId:movedBooking._id,title:'Human requested',body:'Open conversation'});
+ await db.patch(movedBooking._id,{accountId:oldOwner._id});
+ const movedAfterClaim=await telegram.claim.handler(ctx,{notificationId:movedAfterClaimId});
+ assert(movedAfterClaim);
+ await db.patch(movedBooking._id,{accountId:newOwner._id});
+ assert.equal(await telegram.beforeDelivery.handler(ctx,{notificationId:movedAfterClaimId,generation:movedAfterClaim.generation}),null,'Telegram rechecks the owner before sending a claimed chat alert');
  const bookings=load('convex/bookings.ts');await db.patch(booking._id,{verificationProvider:'didit',diditSessionId:'bound-session'});const diditBridge={url:process.env.RMV2_WEBHOOK_URL,secret:process.env.RMV2_WEBHOOK_SECRET};delete process.env.RMV2_WEBHOOK_URL;delete process.env.RMV2_WEBHOOK_SECRET;
  const count=tables.get('admin_notifications').length;await bookings.flagDiditProcessingFailure.handler(ctx,{bookingId:booking._id,sessionId:'foreign-session'});assert.equal(tables.get('admin_notifications').length,count,'foreign provider sessions cannot alert for this booking');
  await bookings.flagDiditProcessingFailure.handler(ctx,{bookingId:booking._id,sessionId:'bound-session'});await bookings.flagDiditProcessingFailure.handler(ctx,{bookingId:booking._id,sessionId:'bound-session'});

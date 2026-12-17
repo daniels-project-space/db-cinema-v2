@@ -3,6 +3,7 @@ const {load, db, put, tables, putFreshSharedStock} = require('./lib/rentalTestHa
 const bookings = load('convex/bookings.ts'), availability = load('convex/availability.ts');
 const {assertRentalInventory} = load('convex/lib/rentalInventory.ts');
 const {reservationOccupancy} = load('convex/lib/reservationOccupancy.ts');
+const {verificationDeadlineAt, verificationWindowClosed, diditApprovalWithinVerificationWindow} = load('shared/verificationProgress.ts');
 const realNow = Date.now, day = 86400000, now = Date.UTC(2026, 9, 8, 12);
 let clock = now; Date.now = () => clock;
 const ctx = {db,scheduler:{runAfter:async()=>{}}}, start = Date.UTC(2027, 0, 1), end = start + day;
@@ -103,7 +104,7 @@ const reserve = (booking,ttlMs=60000) => bookings.placeHolds.handler(ctx,{bookin
  }
  const pendingUnit=put('inventory_units',{name:'Paid pending fixture',active:true,quantityOwned:1});
  const pendingListing=put('listings',{title:'Paid pending fixture',active:true,components:[{inventoryUnitId:pendingUnit._id,qty:1}]});
- const pendingLine=line(pendingListing),pendingBooking=put('bookings',{status:'pending_payment',verificationProvider:'didit',idVerifyStatus:'required',stripeCheckoutSessionId:'cs_paid_pending_fixture',lineItems:[pendingLine],total:100,currency:'GBP'});
+ const pendingLine={...line(pendingListing),pickupTime:'09:00'},pendingBooking=put('bookings',{status:'pending_payment',verificationProvider:'didit',idVerifyStatus:'required',stripeCheckoutSessionId:'cs_paid_pending_fixture',lineItems:[pendingLine],total:100,currency:'GBP'});
  pendingBooking.itemPaymentLedgerVersion=1;pendingBooking.checkoutLineFunding=[{listingId:pendingLine.listingId,start:pendingLine.start,end:pendingLine.end,qty:pendingLine.qty,gross:100,discount:0,membershipCredit:0,accountCredit:0,card:100}];
  const pendingHold=put('reservations',{bookingId:pendingBooking._id,inventoryUnitId:pendingUnit._id,listingId:pendingListing._id,start:pendingLine.start,end:pendingLine.end,qty:1,source:'site',status:'hold',holdExpiresAt:clock-1});
  assert.equal(await reservationOccupancy(ctx,pendingHold),null,'Even an expired checkout marker remains advisory until the verified Stripe receipt arrives');
@@ -126,9 +127,18 @@ const reserve = (booking,ttlMs=60000) => bookings.placeHolds.handler(ctx,{bookin
  assert.equal(pendingBooking.itemPaymentLedger[0].sources.length,1,'replaying the same receipt does not duplicate the recorded card source');
  assert.equal(Number.isSafeInteger(pendingBooking.checkoutPaidAt),true,'Only the receipt mutation records the payment attestation');assert.equal(pendingBooking.paidConfirmedAt,undefined,'Payment alone does not mark a rental confirmed');
  assert.equal(pendingBooking.status,'pending_verification');assert.equal(pendingHold.holdExpiresAt,undefined,'A paid Didit hold no longer expires with the pre-payment cart TTL');
+ const verificationDeadline=verificationDeadlineAt(pendingBooking);
+ assert(Number.isSafeInteger(verificationDeadline),'The fixture has a concrete two-hour verification deadline');
+ clock=verificationDeadline+60000;
+ putFreshSharedStock();
+ assert.equal(verificationWindowClosed(pendingBooking,clock),true,'The two-hour cutoff closes verification after pickup');
+ assert.equal(diditApprovalWithinVerificationWindow(pendingBooking,verificationDeadline,clock),false,'Approval at the cutoff is too late');
+ pendingHold.holdExpiresAt=clock-1;
  assert((await reservationOccupancy(ctx,pendingHold)),'Paid pending Didit equipment is occupied across the verification wait');
  assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,'Other renters cannot book stock held by a paid pending verification');
- await bookings.releaseExpiredHolds.handler(ctx,{});assert(await db.get(pendingHold._id),'The expiry worker preserves a paid pending Didit allocation');
+ const laterStart=pendingLine.end+7*day,laterEnd=laterStart+day;
+ assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start:laterStart,end:laterEnd})).available,1,'A later, nonoverlapping rental is available after the booked window without changing the paid booking state');
+ await bookings.releaseExpiredHolds.handler(ctx,{});assert(await db.get(pendingHold._id),'The expiry worker preserves a paid pending Didit allocation beyond both the verification cutoff and stale prepayment TTL');
  const paidAt=pendingBooking.checkoutPaidAt;
  for(const invalidPaidAt of [0,-1]){
   pendingBooking.checkoutPaidAt=invalidPaidAt;pendingHold.holdExpiresAt=clock-1;
@@ -156,5 +166,5 @@ const reserve = (booking,ttlMs=60000) => bookings.placeHolds.handler(ctx,{bookin
  assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,'An unresolved swap remains occupied even if the base rental was cancelled');
  pendingSwap.status='expired';
  assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,1,'Availability returns after the separate swap is reconciled');
- console.log('PASS unpaid checkout markers never reserve stock; paid Didit bookings remain held during rejection, resubmission, or manual review; explicit cancellation releases stock. Synthetic database; no provider writes.');
+ console.log('PASS unpaid checkout markers never reserve stock; paid Didit bookings remain held beyond the verification cutoff and stale prepayment TTL; later rental windows remain available; explicit cancellation releases stock. Synthetic database; no provider writes.');
 }finally{Date.now=realNow}})().catch(e=>{console.error(e);process.exitCode=1});

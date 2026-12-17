@@ -61,6 +61,12 @@ export function membershipRentalBenefitsActiveNow(a:any,now=Date.now()){
   return Number.isSafeInteger(a.membershipPaidThrough)&&a.membershipPaidThrough>now;
  return true;
 }
+/** Pro/Studio weekend pricing is a paid-subscription perk, not a generic tier grant. */
+export function paidSubscriptionRentalBenefitsActiveNow(a:any,now=Date.now()){
+ if(!membershipRentalBenefitsActiveNow(a,now))return false;
+ if(a?.adminMembershipTier||a?.membershipAdminGranted===true||a?.membershipSource==="collective-comp"||a?.membershipIsCollectiveComp===true)return false;
+ return !!(a?.stripeSubscriptionId||a?.membershipHasBillingSubscription===true)&&Number.isSafeInteger(a?.membershipPaidThrough)&&a.membershipPaidThrough>now;
+}
 
 export const MEMBERSHIP_TERMS_VERSION = "2026-11-membership-v11";
 

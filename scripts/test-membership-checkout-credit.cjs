@@ -7,7 +7,9 @@ const realNow=Date.now,now=realNow();Date.now=()=>now;
 const mail=[];setMock('./mailer',{sendBusinessMailTracked:async m=>{mail.push(m);return {sent:true,resendEmailId:'resend-fixture'}}});
 const billing=load('convex/membershipBenefits.ts'),bookings=load('convex/bookings.ts'),checkout=load('convex/checkout.ts'),accounts=load('convex/accounts.ts');
 const {calculateRentalPrice}=load('convex/lib/rentalPrice.ts'),catalog=load('convex/catalog.ts');
-const {MEMBERSHIP_TERMS_VERSION}=load('shared/membership.ts');
+const {MEMBERSHIP_TERMS_VERSION,TIERS}=load('shared/membership.ts');
+const {agreementsForSecurityPolicy}=load('src/lib/legal.ts');
+const {currentRentalSecurityPolicy}=load('shared/rentalSecurity.ts');
 const {shouldResetMembershipPreference}=load('shared/membershipSelection.ts');
 const {checkoutMembershipCredit}=load('shared/checkoutMembershipCredit.ts');
 for(const debt of [-1,0.5,NaN,Number.MAX_SAFE_INTEGER+1])assert.throws(()=>checkoutMembershipCredit('plus','none',10000,debt),/needs reconciliation/i,'an invalid debt must not produce an immediate-credit quote');
@@ -29,6 +31,7 @@ function renderQuotedHook(quote,member,variant='basket'){
  renderingAccount=member;
  return renderToStaticMarkup(React.createElement(uiModule.exports.CheckoutMembership,{variant,suggestions:quote?.recommendations,selected:null,onChange:()=>{},appliedSavings:quote}));
 }
+const visibleStudioSaving = /<strong[^>]*aria-label="Subscribe to save £39\.70"[^>]*><span data-money-part="currency">£<\/span><span data-money-part="integer">39<\/span><span data-money-part="decimal">\.<\/span><span data-money-part="fraction">70<\/span><\/strong>/;
 const unit=put('inventory_units',{name:'Camera',quantityOwned:100,active:true});
 const camera=put('listings',{active:true,title:'Camera',pricing:{daily:300},depositAmount:1000,components:[{inventoryUnitId:unit._id,qty:1}]});
 let account;
@@ -48,9 +51,13 @@ const input=()=>({items:[{listingId:camera._id,title:'Camera',start:Date.UTC(202
 async function prepare(tier='plus') {
  const args=input(),price=await calculateRentalPrice(ctx,{...args,customer:{email:account.email},selectedMembership:{tier,intro:'none'}});
  const reservation=await billing.reserveCheckout.handler(ctx,{accountId:account._id,tier,intro:'none',requestId:'r-'+account._id,termsVersion:MEMBERSHIP_TERMS_VERSION});
- const pendingArgs={pricingVersion:price.pricingVersion,benefitKind:price.benefitKind,refundCreditApplied:price.refundCreditApplied,earnedCreditApplied:price.earnedCreditApplied,customerEmail:account.email,phone:'+447700900123',fulfilment:'pickup',pickupTime:args.pickupTime,deliveryFee:0,lineItems:price.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:price.subtotal,depositAmount:price.depositAmount,discount:price.totalReduction,total:price.totalBeforeCredit,expectedTotalDue:price.totalDue,creditAccountId:account._id,membershipCheckoutId:reservation._id,membershipCreditApplied:price.membershipCreditApplied,membershipSignupOfferSaving:price.membershipSignupOfferSaving,currency:'GBP'};
+ const securityPolicyVersion=currentRentalSecurityPolicy(process.env);
+ assert.equal(price.securityPolicyVersion,securityPolicyVersion,'the membership checkout quote uses the active security policy');
+ const pendingArgs={pricingVersion:price.pricingVersion,benefitKind:price.benefitKind,refundCreditApplied:price.refundCreditApplied,earnedCreditApplied:price.earnedCreditApplied,customerEmail:account.email,customerName:'Synthetic Membership Renter',billingAddress:'1 Synthetic Street, London SW1A 1AA',phone:'+447700900123',fulfilment:'pickup',pickupTime:args.pickupTime,returnTime:'18:00',deliveryFee:0,lineItems:price.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:price.subtotal,depositAmount:price.depositAmount,securityPolicyVersion,savedCardLimit:price.savedCardLimit,securityHoldConsent:true,laterChargeConsent:true,agreementName:'Synthetic Membership Renter',agreementRequestId:`membership-checkout-${account._id}`,agreementDocs:agreementsForSecurityPolicy(securityPolicyVersion,process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==='true'),discount:price.totalReduction,total:price.totalBeforeCredit,expectedTotalDue:price.totalDue,accountId:account._id,accountAccessRequired:false,creditAccountId:account._id,membershipCheckoutId:reservation._id,membershipCreditApplied:price.membershipCreditApplied,membershipSignupOfferSaving:price.membershipSignupOfferSaving,currency:'GBP'};
  const pending=await createPending(pendingArgs);
- await assert.rejects(createPending(pendingArgs),/already reserved/);
+ const retry=await createPending(pendingArgs);
+ assert.equal(retry.bookingId,pending.bookingId,'a repeated accepted checkout request reuses the same pending booking');
+ assert.equal(retry.reused,true,'the idempotent request does not reserve a second membership or rental checkout');
  await billing.bindCheckout.handler(ctx,{id:reservation._id,sessionId:'cs-'+account._id,bookingId:pending.bookingId});
  await billing.syncSubscription.handler(ctx,{accountId:account._id,subscriptionId:'sub-'+account._id,tier,status:'active',subscriptionCreatedAt:now,cancelAtPeriodEnd:false,checkoutId:reservation._id});
  return {price,reservation,booking:await db.get(pending.bookingId)};
@@ -67,6 +74,7 @@ async function passDidit(fixture) {
 }
 async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') {
  const sessionId='cs-rental-'+fixture.booking._id;
+ await db.patch(fixture.booking._id,{savedCardStatus:'saved',savedCardCustomerId:'cus-membership-fixture',savedCardPaymentMethodId:'pm-membership-fixture'});
  fixture.booking._creationTime=now;
  await bookings.placeHolds.handler(ctx,{bookingId:fixture.booking._id,ttlMs:60000});
  await bookings.bindCheckoutSession.handler(ctx,{bookingId:fixture.booking._id,sessionId});
@@ -77,6 +85,22 @@ async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') 
  assert(!renderQuotedHook(undefined,null).includes('membership-upsell'),'Initial loading must not show an empty savings card');
  assert.equal(renderQuotedHook(undefined,null),'','No fallback membership chooser before a savings quote');
  assert.equal(renderQuotedHook(undefined,null,'checkout'),'','Checkout offers nothing before a positive authoritative quote');
+for(const tier of TIERS){
+ const html=renderQuotedHook({membershipNetSaving:1,recommendations:[{tier:tier.key,netSaving:1}]},null,'checkout');
+ const list=html.match(/<ul[^>]*data-testid="membership-pitch-benefits"[^>]*>[\s\S]*?<\/ul>/)?.[0];
+ assert(list,`${tier.name} checkout recommendation presents its benefits`);
+ assert.equal((list.match(/<li\b/g)||[]).length,4,`${tier.name} checkout presents four benefits`);
+ const plainBenefits=list.replace(/<[^>]*>/g,'').replace(/<!--.*?-->/g,'');
+ assert(plainBenefits.includes(tier.key==='studio'?'One London delivery included monthly':`${tier.deliveryPct}% off future delivery`));
+ assert(plainBenefits.includes(tier.key==="plus" ? `£${tier.monthlyCredit.toFixed(2)} credit per paid month` : `£${tier.monthlyCredit.toFixed(2)} monthly rental credit`));
+ if(tier.key==="plus") {
+  assert(plainBenefits.includes("Use credit on gear"));
+  assert(plainBenefits.includes("£15 Film Fund entry"));
+ } else {
+  assert(plainBenefits.includes("Weekend deals"));
+  assert(plainBenefits.includes("Film Fund entry included when open"));
+ }
+}
  account=put('accounts',{email:'thresholds@example.invalid'});
  for(const [spend,tier] of [[99,null],[100,'plus'],[199,'plus'],[200,'pro'],[299,'pro'],[300,'studio']]) {
   camera.pricing.daily=spend;
@@ -94,11 +118,11 @@ async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') 
    assert(html.includes('data-testid="add-membership"'),'Server join offer must remain selectable rather than becoming an existing-member card');
    assert(checkoutHtml.includes('Subscribe to save £'+offer.netSaving.toFixed(2)));
    assert.equal((checkoutHtml.match(/data-testid="add-membership"/g)||[]).length,1);
-   assert(checkoutHtml.includes('Selecting this card confirms the'),'One-click recurring-payment consent must be visible');
-   assert(checkoutHtml.includes('text-3xl'),'Checkout savings hook must be prominent');
+   assert(checkoutHtml.includes('I agree to the'),'One-click recurring-payment consent must be visible');
+   assert(checkoutHtml.includes('membership-savings-amount'),'Checkout savings amount must be prominent');
    const checkoutBenefits=checkoutHtml.match(/<ul[^>]*data-testid="membership-pitch-benefits"[^>]*>[\s\S]*?<\/ul>/)?.[0];
    assert(checkoutBenefits,'The compact checkout subscription pitch visibly lists its benefits');
-   assert.equal((checkoutBenefits.match(/<li\b/g)||[]).length,4,'Checkout presents exactly four tier-specific benefits');
+   assert.equal((checkoutBenefits.match(/<li\b/g)||[]).length,4,'The quoted offer retains all four benefits for its tier');
   } else {
    assert.equal(checkoutHtml,'','No actual net saving means no checkout offer or fallback button');
   }
@@ -173,7 +197,7 @@ async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') 
  assert.equal(retiredBase.items[1].total,90,'Saved discounted client prices and offer markers cannot revive a retired offer');
  assert.equal(retiredBase.benefitKind,'none');assert.equal(retiredBase.totalReduction,0);
  assert.deepEqual(retiredBase.membershipOffer,{tier:'studio',netSaving:39.7,state:'join'});
- for(const variant of ['basket','drawer','checkout'])assert.match(renderQuotedHook(retiredBase,account,variant),/<h3[^>]*>Subscribe to save £39\.70<\/h3>/);
+ for(const variant of ['basket','drawer','checkout'])assert.match(renderQuotedHook(retiredBase,account,variant),visibleStudioSaving);
  const retiredSelected=await checkout.priceQuote.handler(ctx,{...restoredBasket,selectedMembership:{tier:'studio',intro:'none'}});
  assert.equal(retiredSelected.membershipCreditApplied,128.7);assert.equal(retiredSelected.membershipSignupOfferSaving,10);
  assert.equal(retiredSelected.combinedTotalDue-retiredSelected.depositAmount,1865.3,'Savings includes the £99 subscription fee and excludes security');
@@ -182,7 +206,7 @@ async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') 
  assert.equal(legacyDealIgnored.benefitKind,'none');assert.equal(legacyDealIgnored.totalReduction,0);
  assert.deepEqual(legacyDealIgnored.membershipOffer,{tier:'studio',netSaving:39.7,state:'join'},'A stale Quiet Deal cannot suppress valid membership benefits');
  assert.equal(legacyDealIgnored.recommendations.find(r=>r.tier==='studio').netSaving,39.7);
- assert.match(renderQuotedHook(legacyDealIgnored,account),/<h3[^>]*>Subscribe to save £39\.70<\/h3>/,'A legacy deal field cannot replace a genuine membership saving');
+ assert.match(renderQuotedHook(legacyDealIgnored,account),visibleStudioSaving,'A legacy deal field cannot replace a genuine membership saving');
  extras[0].quietDeal=undefined;
  account=put('accounts',{email:'large@example.invalid'});camera.pricing.daily=300;
  const large=await checkout.priceQuote.handler(ctx,input());assert.equal(large.recommendations[0].netSaving,39.7);
@@ -190,7 +214,9 @@ async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') 
  const f=await prepare();assert.equal(f.price.membershipCreditApplied,20.9);assert.equal(f.price.membershipSignupOfferSaving,5);assert.equal(f.price.combinedTotalDue,f.price.depositAmount+93.1);
  assert.equal(await bookings.availableCheckoutCredit.handler({db},{accountId:account._id}),0,'unpaid credit is unavailable to other rentals');
  await passDidit(f);
- await assert.rejects(bookings.confirm.handler(ctx,{bookingId:f.booking._id}),/has not settled/);
+ await assert.rejects(bookings.confirm.handler(ctx,{bookingId:f.booking._id}),/successful reusable-card setup/,'the current policy requires a completed SetupIntent before confirmation');
+ await db.patch(f.booking._id,{savedCardStatus:'saved',savedCardCustomerId:'cus_membership_fixture',savedCardPaymentMethodId:'pm_membership_fixture'});
+ await assert.rejects(bookings.confirm.handler(ctx,{bookingId:f.booking._id}),/has not settled/,'an accepted membership credit is not treated as settled before its verified invoice grant');
  assert.equal(f.price.depositAmount,0,"first checkout never takes security money");account.membershipTier='studio';const receipt=await pay(f,1900,{historicalBonusPercent:10,historicalPriceId:'price_fixture',historicalTermsVersion:'fixture'});account.membershipTier='plus';assert.equal(receipt.grant.earnedCreditPence,2090,'first-month checkout uses invoice terms even if the current tier changes');assert.equal(account.membershipPerksPendingBookingId,f.booking._id);assert.equal(load("shared/membership.ts").paidDepositExempt(account),false);assert.equal(load("shared/membership.ts").membershipRentalBenefitsActiveNow(account),false,'the attached membership checkout does not unlock recurring benefits while its first rental is pending');assert.equal(receipt.credit.remaining,0);assert.equal(!!account.membershipSignupOfferUsed,true);
  const rentalPaymentIntent=await recordRentalPayment(f);
  await bookings.confirm.handler(ctx,{bookingId:f.booking._id,paymentIntentId:rentalPaymentIntent});
@@ -235,6 +261,15 @@ async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') 
  await billing.revokeRefundedInvoice.handler(ctx,{invoiceId:paid.args.invoiceId,membershipRefundedPence:1900});assert.equal(account.membershipCreditDebtPence,2090);
  await bookings._finalizeCancellation.handler(ctx,{bookingId:second.booking._id,accountId:account._id,mode:'refund',refundAmount:second.booking.total,creditAmount:second.booking.creditApplied,currency:'GBP'});
  assert.equal(account.membershipCreditDebtPence,0);assert.equal(await bookings.availableCheckoutCredit.handler({db},{accountId:account._id}),0,'restoration clears the reversal offset without gifting new credit');
+ const finalizedOffsetBooking=await db.get(second.booking._id);
+ assert.deepEqual(finalizedOffsetBooking.cancellationCreditSettlement,{issuedPence:0,offsetPence:2090});
+ assert.equal((await db.query("messages").collect()).some(message=>message.bookingId===second.booking._id&&message.text?.includes("£20.90 was applied to a previous membership credit reversal")),true,"The automated cancellation chat records the offset without promising newly spendable credit");
+ const cancellationEmail = await load('convex/notify.ts').cancellationEmail.handler({
+  runQuery: async (_ref,args) => ({...await bookings.get.handler({db},args),guestEmail:account.email}),
+ },{prepareOnly:true,bookingId:second.booking._id,mode:'refund',refundAmount:second.booking.total,creditAmount:second.booking.creditApplied});
+ assert.match(cancellationEmail.html,/Applied to previous membership credit reversal/);
+ assert.match(cancellationEmail.html,/£20\.90/);
+ assert.doesNotMatch(cancellationEmail.html,/Account credit restored/);
  account.membershipActive=false;account.membershipStatus='canceled';const rejoin=await calculateRentalPrice(ctx,{...input(),customer:{email:account.email},selectedMembership:{tier:'plus',intro:'none'}});assert.equal(rejoin.membershipSignupOfferSaving,0,'Starter cannot repeat its £5 joining discount');
  camera.pricing.daily=300;const starterUpgrade=await calculateRentalPrice(ctx,{...input(),customer:{email:account.email},selectedMembership:{tier:'studio',intro:'none'}});assert.equal(starterUpgrade.membershipSignupOfferSaving,0,'Starter joining discount blocks another Studio joining discount');
  account=put('accounts',{email:'pro-welcome@example.invalid'});camera.pricing.daily=200;const welcome=await prepare('pro');assert.equal(welcome.price.membershipSignupOfferSaving,10);assert.equal(welcome.price.combinedTotalDue,welcome.price.depositAmount+180.2);await pay(welcome,4900);assert.equal(!!account.membershipSignupOfferUsed,true);account.membershipActive=false;account.membershipStatus='canceled';camera.pricing.daily=300;const upgrade=await calculateRentalPrice(ctx,{...input(),customer:{email:account.email},selectedMembership:{tier:'studio',intro:'none'}});assert.equal(upgrade.membershipSignupOfferSaving,0,'switching/rejoining Studio cannot repeat the Pro signup discount');
@@ -258,10 +293,10 @@ async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') 
  const earned=put('credits',{accountId:account._id,amount:20,remaining:20,kind:'earned',createdAt:now,expiresAt:now+86400000,status:'active'});
  const combined=await calculateRentalPrice(ctx,{...input(),customer:{email:account.email},useAccountCredit:true});
  assert.equal(combined.benefitKind,'loyalty');assert.equal(combined.loyaltySaving,10);assert.equal(combined.earnedCreditApplied,20);assert.equal(combined.totalDue,70);
- const combinedArgs={pricingVersion:combined.pricingVersion,benefitKind:combined.benefitKind,useAccountCredit:true,refundCreditApplied:combined.refundCreditApplied,earnedCreditApplied:combined.earnedCreditApplied,customerEmail:account.email,phone:'+447700900123',accountId:account._id,creditAccountId:account._id,fulfilment:'pickup',pickupTime:'10:00',deliveryFee:0,lineItems:combined.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:combined.subtotal,depositAmount:combined.depositAmount,discount:combined.totalReduction,loyaltySaving:combined.loyaltySaving,total:combined.totalBeforeCredit,expectedTotalDue:combined.totalDue,currency:'GBP'};
+ const combinedPolicy=currentRentalSecurityPolicy(process.env),combinedArgs={pricingVersion:combined.pricingVersion,benefitKind:combined.benefitKind,useAccountCredit:true,refundCreditApplied:combined.refundCreditApplied,earnedCreditApplied:combined.earnedCreditApplied,customerEmail:account.email,customerName:'Combined Benefit Renter',billingAddress:'1 Synthetic Street, London SW1A 1AA',phone:'+447700900123',accountId:account._id,creditAccountId:account._id,fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',deliveryFee:0,lineItems:combined.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:combined.subtotal,depositAmount:combined.depositAmount,securityPolicyVersion:combinedPolicy,savedCardLimit:combined.savedCardLimit,securityHoldConsent:true,laterChargeConsent:true,agreementName:'Combined Benefit Renter',agreementRequestId:`combined-${account._id}-1`,agreementDocs:agreementsForSecurityPolicy(combinedPolicy,process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==='true'),discount:combined.totalReduction,loyaltySaving:combined.loyaltySaving,total:combined.totalBeforeCredit,expectedTotalDue:combined.totalDue,currency:'GBP'};
  const combinedPending=await createPending(combinedArgs);
  assert.equal(await bookings.availableCheckoutCredit.handler({db},{accountId:account._id}),0,'pending rental reserves earned credit once');
- await assert.rejects(createPending(combinedArgs),/credit|balance/i,'concurrent checkout cannot spend reserved credit');
+ await assert.rejects(createPending({...combinedArgs,agreementRequestId:`combined-${account._id}-2`}),/credit|balance/i,'a separate concurrent checkout cannot spend reserved credit');
  await passDidit({booking:await db.get(combinedPending.bookingId)});
  const combinedFixture={booking:await db.get(combinedPending.bookingId)};
  const combinedPayment=await recordRentalPayment(combinedFixture);
@@ -276,7 +311,7 @@ async function recordRentalPayment(fixture,paymentIntentId='pi-rental-fixture') 
  put('credits',{accountId:account._id,amount:0.2,remaining:0.2,kind:'earned',createdAt:now,expiresAt:now+86400000,status:'active'});
  const pennies=await calculateRentalPrice(ctx,{...input(),customer:{email:account.email},useAccountCredit:true});
  assert.equal(pennies.refundCreditApplied,0.1);assert.equal(pennies.earnedCreditApplied,0.2);
- const pennyArgs={...combinedArgs,accountId:account._id,creditAccountId:account._id,customerEmail:account.email,benefitKind:pennies.benefitKind,refundCreditApplied:pennies.refundCreditApplied,earnedCreditApplied:pennies.earnedCreditApplied,lineItems:pennies.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:0.3})),subtotal:0.3,depositAmount:0,discount:0,loyaltySaving:0,total:0.3,expectedTotalDue:0};
+ const pennyArgs={...combinedArgs,accountId:account._id,creditAccountId:account._id,customerEmail:account.email,agreementRequestId:`penny-${account._id}`,benefitKind:pennies.benefitKind,refundCreditApplied:pennies.refundCreditApplied,earnedCreditApplied:pennies.earnedCreditApplied,lineItems:pennies.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:0.3})),subtotal:0.3,depositAmount:0,discount:0,loyaltySaving:0,total:0.3,expectedTotalDue:0};
  assert.equal((await createPending(pennyArgs)).creditApplied,0.3,'£0.10 plus £0.20 can exactly fund £0.30');
  console.log('PASS same-checkout membership credit: charge-only thresholds, net fees, one-time £5/£10 joining offers, no unpaid/double spending, capped/unused credit, renewals, restoration and refund ordering.');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{Date.now=realNow});

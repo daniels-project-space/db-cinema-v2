@@ -45,7 +45,7 @@ async function screenshot(browser, name) {
     function Scene() {
       const pathname = usePathname();
       return <div id="main-content" tabIndex={-1}>
-        {pathname === "/gear" ? <main data-testid="gear-page" style={{ minHeight: "100vh", display: "grid", placeItems: "center", textAlign: "center", background: "radial-gradient(ellipse at center,#30251d,#090909 62%)" }}><div><h1>Real gear catalogue</h1><p>Camera, lens, lighting and audio listings.</p></div></main> : <HomeClosingAperture />}
+        {pathname === "/gear" ? <main id="gear-toolbar" data-catalogue-ready="true" data-testid="gear-page" style={{ minHeight: "100vh", display: "grid", placeItems: "center", textAlign: "center", background: "radial-gradient(ellipse at center,#30251d,#090909 62%)" }}><div><h1>Real gear catalogue</h1><p>Camera, lens, lighting and audio listings.</p></div></main> : <HomeClosingAperture />}
       </div>;
     }
     createRoot(document.getElementById("root")).render(<HomeApertureTransitionProvider><Scene /></HomeApertureTransitionProvider>);

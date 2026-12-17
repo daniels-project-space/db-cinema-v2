@@ -18,9 +18,8 @@ import { bookingStockLines, dateLabel, STOCK_DAY } from "../shared/rentalWindow"
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import { assertUnambiguousLineSelection } from "./lib/rentalControlsSnapshot";
 import { deliveryAddressHasConflictingPostcode, normalizeDeliveryPostcode } from "../shared/deliveryPostcode";
-import { itemSelectionKey, publicItemSelectionKey, resolveRequestedItemIndexes } from "./lib/rentalRequestItems";
-import { bookingRequestSummary, completedCleanReturnForRefund, hasBlockingRentalOperation, paidPendingDiditCancellationReady, paidRefundReviewReady, rentalRequestCapabilities } from "./lib/rentalRequestCapabilities";
-import { oneWayCollectionRequestEligible } from "../shared/collectionQuoteEligibility";
+import { itemSelectionKey, itemSelectionMatches, publicItemSelectionKey, resolveRequestedItemIndexes } from "./lib/rentalRequestItems";
+import { activeReplacementLineIndexes, currentActiveReplacementEnquiry, bookingRequestSummary, completedCleanReturnForRefund, hasBlockingRentalOperation, paidPendingDiditCancellationReady, paidRefundReviewReady, rentalDeliveryRequestRouteAvailable, rentalRequestCapabilities } from "./lib/rentalRequestCapabilities";
 import { MAX_CHECKOUT_LINES } from "../shared/checkoutLineLimit";
 import { hasValidPaidConfirmationTimestamp, isPaidPendingVerificationBooking } from "../shared/renterRentalActionGate";
 import { hasStockCheckoutPaymentEvidence } from "./lib/bookingStockClaim";
@@ -69,7 +68,7 @@ const enquiryDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "s
 
 /** Advisory only. Checkout's payment, consent and stock checks are independent of this prompt. */
 export const checkoutOverlap = query({
-  args: { token: v.string(), lines: v.array(v.object({ start: v.number(), end: v.number() })) },
+  args: { token: v.string(), lines: v.array(v.object({ start: v.number(), end: v.number() })), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, lines }) => {
     if (!lines.length || lines.length > MAX_CHECKOUT_LINES ||
       !lines.every(isCheckoutCalendarRange)) return { rentals: [] };
@@ -134,11 +133,17 @@ export const requestAdditionReview = mutation({
       throw Error("These dates no longer match this rental.");
     const listings = new Map(await Promise.all([...new Set(lines.map(line => line.listingId))]
       .map(async listingId => [listingId, await ctx.db.get(listingId)] as const)));
+    const gear = new Map<string, { title: string; qty: number; start: number; end: number; imageSources: string[] }>();
     const itemText = lines.map(({ listingId, start, end }) => {
       const listing = listings.get(listingId);
       if (!listing?.active || listing.suppressed || listing.marketingOnly)
         throw Error("An item is no longer available for an enquiry. Review your basket and try again.");
-      return `• ${displayListingTitle(listing.title)} · ${start === end ? enquiryDate.format(start) : `${enquiryDate.format(start)} to ${enquiryDate.format(end)}`}`;
+      const title = displayListingTitle(listing.title);
+      const key = JSON.stringify([listingId, start, end]);
+      const prior = gear.get(key);
+      if (prior) prior.qty += 1;
+      else gear.set(key, { title, qty: 1, start, end, imageSources: listingRentalImages(listing).slice(0, 3) });
+      return `• ${title} · ${start === end ? enquiryDate.format(start) : `${enquiryDate.format(start)} to ${enquiryDate.format(end)}`}`;
     });
     await enforceRenterMessageRate(ctx, account._id);
     await startRentalRequestHandoff(ctx, account._id, bookingId);
@@ -146,7 +151,53 @@ export const requestAdditionReview = mutation({
       accountId: account._id, bookingId, clientRequestId, sender: "renter",
       text: ["Can I add this equipment to my rental?", ...itemText,
         "Enquiry only. The team will check availability and send a quote if the items can be added."].join("\n"),
-      meta: { kind: "equipment_addition_enquiry", items: savedLines },
+      meta: { kind: "equipment_addition_enquiry", items: savedLines, gear: [...gear.values()].slice(0, 8), gearCount: gear.size },
+    });
+    return { messageId };
+  },
+});
+
+export const requestActiveReplacement = mutation({
+  args: { token: v.string(), bookingId: v.id("bookings"), requestId: v.string(), lineIndex: v.number(), selectionKey: v.string(), detail: v.string() },
+  handler: async (ctx, { token, bookingId, requestId, lineIndex, selectionKey, detail: rawDetail }) => {
+    const detail = rawDetail.trim();
+    if (!/^[a-zA-Z0-9_-]{16,80}$/.test(requestId) || !Number.isSafeInteger(lineIndex) || lineIndex < 0 ||
+      !/^sha256:[a-f0-9]{64}$/.test(selectionKey) || detail.length < 5 || detail.length > 500)
+      throw Error("Choose equipment and describe the replacement you need.");
+    const account = await accountForToken(ctx, token, true);
+    if (!account) throw Error("Please sign in again.");
+    const booking = await ctx.db.get(bookingId);
+    if (!booking || booking.accountId !== account._id || !belongsToRentalAccount(booking, account))
+      throw Error("This rental is not available to your account.");
+
+    const clientRequestId = `active-replacement:${requestId}`;
+    const prior = await ctx.db.query("messages").withIndex("by_account_client_request", q =>
+      q.eq("accountId", account._id).eq("clientRequestId", clientRequestId)).first();
+    if (prior) {
+      if (prior.sender !== "renter" || prior.bookingId !== bookingId || prior.meta?.kind !== "active_replacement_enquiry" ||
+        prior.meta.lineIndex !== lineIndex || prior.meta.selectionKey !== selectionKey || prior.meta.detail !== detail)
+        throw Error("This retry no longer matches the original request.");
+      return { messageId: prior._id };
+    }
+
+    const line = booking.lineItems[lineIndex];
+    if (!line || selectionKey !== await publicItemSelectionKey(line) ||
+      !(await activeReplacementLineIndexes(ctx, booking)).includes(lineIndex))
+      throw Error("This equipment is no longer available for a replacement request.");
+    await assertRenterRentalActionReadyWithSource(ctx, booking);
+    const requestSummary = await bookingRequestSummary(ctx, booking._id);
+    if (!requestSummary.ready || requestSummary.any) throw Error("Another rental request is still in progress.");
+    const title = displayListingTitle(line.title);
+    const gear = { title, qty: line.qty, start: line.start, end: line.end, imageSources: listingRentalImages(await ctx.db.get(line.listingId)).slice(0, 3) };
+    const open = await ctx.db.query("messages").withIndex("by_booking_account_replacement_open", q =>
+      q.eq("bookingId", bookingId).eq("accountId", account._id).eq("meta.replacementOpenLineKey", selectionKey)).first();
+    if (open) throw new ConvexError({ message: "A replacement request for this equipment is already open. Continue in this rental chat." });
+    await enforceRenterMessageRate(ctx, account._id);
+    await startRentalRequestHandoff(ctx, account._id, bookingId);
+    const messageId = await postRentalMessage(ctx, {
+      accountId: account._id, bookingId, clientRequestId, sender: "renter",
+      text: `Replacement requested for ${title}.\n${detail}`,
+      meta: { kind: "active_replacement_enquiry", lineIndex, selectionKey, replacementOpenLineKey: selectionKey, detail, gear: [gear], gearCount: 1 },
     });
     return { messageId };
   },
@@ -162,9 +213,82 @@ async function assertRentalRequestRead(ctx: QueryCtx, token: string): Promise<vo
   await assertAdminScopeSession(ctx, token, "rentals:read");
 }
 
+export const activeReplacementReview = query({
+  args: { token: v.string(), bookingId: v.id("bookings"), messageId: v.id("messages"), readAttempt: v.optional(v.number()) },
+  handler: async (ctx, { token, bookingId, messageId }) => {
+    await assertRentalRequestRead(ctx, token);
+    const [booking, message] = await Promise.all([ctx.db.get(bookingId), ctx.db.get(messageId)]);
+    if (!booking || !message || message.bookingId !== bookingId || booking.accountId !== message.accountId ||
+        message.sender !== "renter" || !message.clientRequestId?.startsWith("active-replacement:") ||
+        message.meta?.kind !== "active_replacement_enquiry") return null;
+    const decision: unknown = message.meta.resolution?.decision;
+    if (decision === "declined" || decision === "closed") return { state: decision } as const;
+    const open = await currentActiveReplacementEnquiry(ctx, booking, message);
+    return open ? { state: "open" as const, ...open } : null;
+  },
+});
+
+export const resolveActiveReplacement = mutation({
+  args: {
+    token: v.string(), bookingId: v.id("bookings"), messageId: v.id("messages"),
+    decision: v.union(v.literal("closed"), v.literal("declined")), note: v.string(),
+  },
+  handler: async (ctx, { token, bookingId, messageId, decision, note }) => {
+    if (rentalFinanceSessionMigrationEnabled()) {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertCustomerReadSession(ctx, token);
+      await assertAdminScopeSession(ctx, token, "rentals:write");
+    } else await assertAdmin(ctx, token, "rentalRequests.resolveActiveReplacement", { entityId: String(messageId) });
+    const detail = note.trim();
+    if (detail.length < 5 || detail.length > 500) throw new ConvexError("Add a short reply for the renter.");
+    const [booking, message] = await Promise.all([ctx.db.get(bookingId), ctx.db.get(messageId)]);
+    const meta = message?.meta;
+    if (!booking || !message || message.bookingId !== bookingId || message.accountId !== booking.accountId ||
+        message.sender !== "renter" || !message.clientRequestId?.startsWith("active-replacement:") ||
+        meta?.kind !== "active_replacement_enquiry") throw Error("This request is not available for this rental.");
+    const account = await ctx.db.get(message.accountId);
+    if (!account || !belongsToRentalAccount(booking, account)) throw Error("This request is not available for this rental.");
+    if (meta.resolution) {
+      if (meta.resolution.decision !== decision || meta.resolution.detail !== detail)
+        throw new ConvexError("This request already has a response.");
+      return { messageId: meta.resolution.messageId as Id<"messages"> };
+    }
+    if (!await currentActiveReplacementEnquiry(ctx, booking, message))
+      throw new ConvexError("This request no longer matches collected equipment on the rental.");
+    const replyId = await postRentalMessage(ctx, {
+      bookingId, accountId: message.accountId, sender: "owner",
+      text: `${decision === "declined" ? "Replacement request declined." : "Replacement request closed."}\n${detail}`,
+      meta: { kind: "active_replacement_outcome", requestMessageId: messageId, decision },
+    });
+    const { replacementOpenLineKey: _openKey, ...original } = meta;
+    await ctx.db.patch(messageId, { meta: { ...original, resolution: { decision, detail, messageId: replyId } } });
+    return { messageId: replyId as Id<"messages"> };
+  },
+});
+
+async function equipmentRequestCompleted(ctx: QueryCtx, booking: Doc<"bookings">, request: Doc<"rental_change_requests">) {
+  const { requestId, requestedItems } = request;
+  const count = requestedItems?.selections?.length;
+  if (request.kind !== "items" || request.status !== "approved" || !requestId || !requestedItems || !count ||
+      count !== requestedItems.lineIndexes.length || request.accountId !== booking.accountId) return false;
+  const candidates = await ctx.db.query("rental_item_swaps").withIndex("by_linked_request_status", q =>
+    q.eq("bookingId", booking._id).eq("linkedChangeRequestId", requestId).eq("status", "applied")).take(2);
+  if (candidates.length !== 1) return false;
+  const [swap] = candidates;
+  if (swap.accountId !== request.accountId || swap._id === booking.activeItemSwapId || !Number.isSafeInteger(swap.acceptedAt) || !swap.acceptedAt || !swap.acceptanceText) return false;
+  // Proposal creation and acceptance already bind each edit to a resolved requested line.
+  // The saved indexes can differ from the original selection if unrelated lines moved.
+  const changedIndexes = swap.changes?.length ? swap.changes.map(change => change.lineIndex) : [swap.lineIndex];
+  if (changedIndexes.length !== count || new Set(changedIndexes).size !== count) return false;
+  const receipt = await ctx.db.query("swap_stock_applied_receipts").withIndex("by_swap", q => q.eq("swapId", swap._id)).unique();
+  return receipt?.bookingId === booking._id && receipt.deliveryState === "acknowledged" && receipt.stockRisk !== true &&
+    typeof receipt.confirmationSentAt === "number" && Number.isSafeInteger(receipt.confirmationSentAt) &&
+    receipt.confirmationSentAt >= swap.acceptedAt && receipt.confirmationSentAt <= Date.now();
+}
+
 /** Bounded, reactive request history for the selected rental only. */
 export const list = query({
-  args: { token: v.string(), bookingId: v.id("bookings"), admin: v.optional(v.boolean()), paginationOpts: paginationOptsValidator },
+  args: { token: v.string(), bookingId: v.id("bookings"), admin: v.optional(v.boolean()), paginationOpts: paginationOptsValidator, readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId, admin, paginationOpts }) => {
     if (!Number.isSafeInteger(paginationOpts.numItems) || paginationOpts.numItems < 1 || paginationOpts.numItems > 50) throw Error("Choose 1–50 requests per page.");
     let accountId: Id<"accounts"> | undefined;
@@ -183,6 +307,14 @@ export const list = query({
     const rows = await (admin ? scoped : scoped.filter(q => q.eq(q.field("accountId"), accountId))).paginate(paginationOpts);
     const cleanReturn = admin && await completedCleanReturnForRefund(ctx, booking);
     const refundReviewUnavailable = admin && rows.page.some(row => row.kind === "refund" && (row.status ?? "pending") === "pending") && !await paidRefundReviewReady(ctx, booking);
+    const requestPhotos = new Map<Id<"listings">, Promise<string[]>>();
+    function photosForListing(listingId: Id<"listings">) {
+      const cached = requestPhotos.get(listingId);
+      if (cached) return cached;
+      const photos = ctx.db.get(listingId).then(listing => listingRentalImages(listing).slice(0, 3));
+      requestPhotos.set(listingId, photos);
+      return photos;
+    }
     return { ...rows, page: await Promise.all(rows.page.map(async row => ({
       _id: row._id, kind: row.kind, detail: row.detail, createdAt: row.createdAt,
       ...(admin ? { requestId: row.requestId } : {}),
@@ -201,14 +333,20 @@ export const list = query({
         return listing?.active && !listing.suppressed && !listing.marketingOnly ? { requestedAlternative: { id: listing._id, title: displayListingTitle(listing.title) } } : {};
       })() : {}),
       ...(row.requestedDeliveryLegs ? { requestedDeliveryLegs: row.requestedDeliveryLegs } : {}),
-      ...(row.requestedItems ? (() => {
-        const currentLineIndexes = resolveRequestedItemIndexes(row.requestedItems, booking.lineItems ?? []);
+      ...(row.requestedItems ? await (async (requestedItems) => {
+        const equipmentChangeCompleted = await equipmentRequestCompleted(ctx, booking, row);
+        const currentLineIndexes = equipmentChangeCompleted ? null : resolveRequestedItemIndexes(requestedItems, booking.lineItems ?? []);
         return {
-          requestedItems: { lineIndexes: row.requestedItems.lineIndexes },
-          itemChangeItems: (row.requestedItems.selections ?? []).map((selection: any) => ({ lineIndex: selection.originalIndex, title: displayListingTitle(selection.title), qty: selection.qty })),
-          ...(admin ? { currentLineIndexes: currentLineIndexes ?? undefined, itemSelectionStale: currentLineIndexes === null } : {}),
+          requestedItems: { lineIndexes: requestedItems.lineIndexes },
+          itemChangeItems: await Promise.all((requestedItems.selections ?? []).map(async (selection, index) => ({
+            lineIndex: selection.originalIndex, title: displayListingTitle(selection.title), qty: selection.qty,
+            imageSources: index < 8 ? await photosForListing(selection.listingId) : [],
+          }))),
+          equipmentChangeCompleted,
+          itemSelectionStale: !equipmentChangeCompleted && currentLineIndexes === null,
+          ...(admin ? { currentLineIndexes: currentLineIndexes ?? undefined } : {}),
         };
-      })() : {}),
+      })(row.requestedItems) : {}),
       ...(row.requestedHandover ? {
         requestedHandover: row.requestedHandover,
         handoverItems: row.requestedHandoverItems?.map(item => ({ ...item, title: displayListingTitle(item.title) })),
@@ -257,8 +395,8 @@ export const blockingActionsInternal = internalQuery({
  * Those changes retain their existing inventory, bank and verification gates. */
 export const review = mutation({
   args: { token: v.string(), bookingId: v.id("bookings"), id: v.id("rental_change_requests"),
-    decision: v.union(v.literal("approved"), v.literal("declined")), note: v.string() },
-  handler: async (ctx, { token, bookingId, id, decision, note }) => {
+    decision: v.union(v.literal("approved"), v.literal("declined")), note: v.string(), closeApproved: v.optional(v.literal(true)) },
+  handler: async (ctx, { token, bookingId, id, decision, note, closeApproved }) => {
     await assertAdmin(ctx, token, "rentalRequests.review");
     const request = await ctx.db.get(id);
     const booking = await ctx.db.get(bookingId);
@@ -266,12 +404,14 @@ export const review = mutation({
     if (!request || !booking || request.bookingId !== bookingId || !await rentalOwnedByAccount(ctx, booking, account)) throw Error("This request is not available for this rental.");
     const text = note.trim();
     if (text.length < 5 || text.length > 1000) throw Error("Record a reply in 5–1000 characters.");
-    const closeApprovedUnappliedRequest = request.status === "approved" && decision === "declined" &&
+    if (closeApproved && decision !== "declined") throw Error("Closing an approval requires a decline decision.");
+    const closeApprovedUnappliedRequest = closeApproved && request.status === "approved" && decision === "declined" &&
       ["dates", "cancel", "handover"].includes(request.kind) && !request.execution;
     if (request.status && request.status !== "pending" && !closeApprovedUnappliedRequest) {
       if (request.status !== decision || request.decisionNote !== text) throw Error("This request has already been reviewed. Discuss any further change in the conversation.");
       return { ok: true, status: decision, messageId: request.decisionMessageId };
     }
+    if (closeApproved && !closeApprovedUnappliedRequest) throw Error("This request is no longer an open approval.");
     if (decision === "approved" && request.kind === "cancel" && request.creditOfferId) {
       const offer = await ctx.db.get(request.creditOfferId);
       if (!offer || offer.accountId !== request.accountId || offer.status !== "offered") throw Error("This credit offer is no longer available for this renter.");
@@ -289,7 +429,7 @@ export const review = mutation({
         throw Error("The renter’s selected items have changed. Ask them to select the current kit items again before approving.");
       if (request.kind === "items" && booking.status !== "confirmed")
         throw Error("Equipment changes can only be approved before pickup. This rental is already active; handle an in-rental damage or replacement case through the rental case workflow instead.");
-      if (request.kind === "delivery" && (!request.requestedDeliveryLegs || (request.requestedDeliveryLegs === "collection_only" ? !oneWayCollectionRequestEligible(booking, process.env.RENTAL_COLLECTION_REQUEST_ENABLED === "true") : booking.status !== "confirmed" || booking.fulfilment !== "pickup" || booking.deliveryLegs)))
+      if (request.kind === "delivery" && !rentalDeliveryRequestRouteAvailable(booking, request.requestedDeliveryLegs))
         throw Error("Delivery can only be quoted for a verified, confirmed pickup rental. No delivery or payment was changed.");
       if (request.kind === "extension") throw Error("This older free-text request has no availability or price quote. Use the live extension panel instead.");
       const competing = await bookingRequestSummary(ctx, bookingId, String(id));
@@ -327,7 +467,7 @@ export const review = mutation({
     }
     const cleanReturnRefund = request.kind === "refund" && await completedCleanReturnForRefund(ctx, booking);
     if (decision === "approved" && (!(["pending_payment", "confirmed", "active"].includes(booking!.status) ||
-        request.kind === "cancel" && paidPendingDiditCancellationReady(booking) || cleanReturnRefund) || booking!.cancellationDecision || booking!.returnDecision && !cleanReturnRefund))
+        request.kind === "cancel" && await paidPendingDiditCancellationReady(ctx, booking) || cleanReturnRefund) || booking!.cancellationDecision || booking!.returnDecision && !cleanReturnRefund))
       throw Error("This rental can no longer accept a new change. Reply in the conversation instead.");
     if (decision === "approved" && request.kind === "cancel" && booking!.status === "active") throw Error("This rental has started. Arrange an early return in the conversation instead.");
     const requestType = request.kind === "dates" ? "date-change" : request.kind === "cancel" ? "cancellation" : request.kind === "delivery" ? "delivery quote" : "pickup/return time-change";
@@ -346,7 +486,7 @@ export const review = mutation({
         : `The team declined your ${labels[request.kind].toLowerCase()} request: ${text} Your rental is unchanged. Reply here if you would like to discuss another option.`;
     const messageId = await postRentalMessage(ctx, { accountId: request.accountId, bookingId, sender: "system",
       text: responseText,
-      meta: { type: "rental_change_decision", changeRequestId: id, decision, requestKind: request.kind, outcome: closeApprovedUnappliedRequest ? "closed" : decision } });
+      meta: { type: "rental_change_decision", changeRequestId: id, requestMessageId: request.messageId, decision, requestKind: request.kind, outcome: closeApprovedUnappliedRequest ? "closed" : decision } });
     await ctx.db.patch(id, { status: decision, decisionNote: text, decidedAt: Date.now(), decisionMessageId: messageId });
     return { ok: true, status: decision, messageId };
   },
@@ -478,6 +618,18 @@ export const context = query({
 });
 
 /** Requests reach a human; they never mutate dates, prices or payments. */
+export const customerReceipt = query({
+  args: { token: v.string(), bookingId: v.id("bookings"), requestId: v.string() },
+  handler: async (ctx, { token, bookingId, requestId }) => {
+    if (!/^[a-zA-Z0-9-]{16,80}$/.test(requestId)) return null;
+    const account = await accountForToken(ctx, token, true);
+    if (!account) return null;
+    await ownedBooking(ctx, account, bookingId);
+    const receipt = await ctx.db.query("rental_change_requests").withIndex("by_request", q => q.eq("requestId", requestId)).first();
+    return receipt && receipt.accountId === account._id && receipt.bookingId === bookingId ? { messageId: receipt.messageId } : null;
+  },
+});
+
 export const submit = mutation({
   args: { token: v.string(), bookingId: v.id("bookings"), requestId: v.string(),
     kind: v.union(v.literal("dates"), v.literal("items"), v.literal("extension"), v.literal("cancel"), v.literal("handover"), v.literal("refund"), v.literal("delivery")), detail: v.string(),
@@ -490,12 +642,13 @@ export const submit = mutation({
     handoverKind: v.optional(v.union(v.literal("pickup"), v.literal("return"))),
     handoverTime: v.optional(v.string()),
     handoverLineIndexes: v.optional(v.array(v.number())),
+    displayedHandoverSnapshot: v.optional(v.string()),
     cancellationChoice: v.optional(v.union(v.literal("refund"), v.literal("credit"))),
     displayedCancellationKind: v.optional(v.union(v.literal("full_refund"), v.literal("store_credit"), v.literal("no_refund"))),
     displayedCancellationVersion: v.optional(v.string()),
     creditOfferId: v.optional(v.id("rental_credit_offers")),
     deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"), v.literal("collection_only"))) },
-  handler: async (ctx, { token, bookingId, requestId, kind, detail, proposedStart, displayedDatePreview, itemLineIndexes, expectedItemKeys, requestedAlternativeListingId, requestedAlternativeMessageId, handoverKind, handoverTime, handoverLineIndexes, cancellationChoice, displayedCancellationKind, displayedCancellationVersion, creditOfferId, deliveryLegs }) => {
+  handler: async (ctx, { token, bookingId, requestId, kind, detail, proposedStart, displayedDatePreview, itemLineIndexes, expectedItemKeys, requestedAlternativeListingId, requestedAlternativeMessageId, handoverKind, handoverTime, handoverLineIndexes, displayedHandoverSnapshot, cancellationChoice, displayedCancellationKind, displayedCancellationVersion, creditOfferId, deliveryLegs }) => {
     const a = await accountForToken(ctx, token, true);
     if (!a) throw Error("Please sign in.");
     const b = await ownedBooking(ctx, a, bookingId);
@@ -505,17 +658,19 @@ export const submit = mutation({
       if (previous.accountId !== a._id || previous.bookingId !== bookingId || previous.kind !== kind || previous.detail !== detail.trim() || previous.cancellationChoice !== cancellationChoice || (displayedCancellationKind !== undefined && previous.cancellationKindAtRequest !== displayedCancellationKind) || (displayedCancellationVersion !== undefined && previous.cancellationTermsVersion !== displayedCancellationVersion) || previous.creditOfferId !== creditOfferId || previous.requestedStart !== proposedStart || previous.requestedDeliveryLegs !== deliveryLegs || JSON.stringify(previous.requestedItems?.lineIndexes ?? null) !== JSON.stringify(itemLineIndexes ? [...itemLineIndexes].sort((left, right) => left - right) : null) || previous.requestedHandover?.kind !== handoverKind || previous.requestedHandover?.time !== handoverTime || JSON.stringify(previous.requestedHandover?.lineIndexes ?? null) !== JSON.stringify(handoverLineIndexes ? [...handoverLineIndexes].sort((left, right) => left - right) : null)) throw Error("Request belongs to a different change.");
       if (displayedDatePreview && (kind !== "dates" || previous.requestedSnapshot !== displayedDatePreview.snapshot || previous.requestedEnd !== displayedDatePreview.end))
         throw Error("Request belongs to a different change.");
+      if (displayedHandoverSnapshot !== undefined && (kind !== "handover" || previous.requestedSnapshot !== displayedHandoverSnapshot))
+        throw Error("Request belongs to a different change.");
       if (JSON.stringify(previous.expectedItemKeys ?? null) !== JSON.stringify(expectedItemKeys ?? null)) throw Error("Request belongs to a different change.");
       if (previous.requestedAlternativeListingId !== requestedAlternativeListingId || previous.requestedAlternativeMessageId !== requestedAlternativeMessageId) throw Error("Request belongs to a different change.");
       return { ok: true, messageId: previous.messageId };
     }
     if (creditOfferId !== undefined && kind !== "cancel") throw Error("A credit offer can only be linked to a cancellation request.");
     if (["cancelled", "declined", "expired"].includes(b.status) || b.status === "returned" && kind !== "refund") throw Error("This rental has finished. Please message the team instead.");
-    const paidPendingDiditCancellation = kind === "cancel" && paidPendingDiditCancellationReady(b);
+    const paidPendingDiditCancellation = kind === "cancel" && await paidPendingDiditCancellationReady(ctx, b);
     const paidRefundReview = kind === "refund" && await paidRefundReviewReady(ctx, b);
     if (!paidPendingDiditCancellation && !paidRefundReview && !(kind === "handover" && handoverKind === "return" && activeReturnTimeRequestReady(b))) await assertRenterRentalActionReadyWithSource(ctx,b);
     if (kind === "extension") throw Error("Use the extension panel to check availability and request a priced extension.");
-    if (kind === "delivery" && (deliveryLegs === undefined || (deliveryLegs === "collection_only" ? !oneWayCollectionRequestEligible(b, process.env.RENTAL_COLLECTION_REQUEST_ENABLED === "true") : b.status !== "confirmed" || b.fulfilment !== "pickup" || b.deliveryLegs))) throw Error("Delivery quotes are available for verified, confirmed pickup rentals. Choose one-way or return delivery and request again.");
+    if (kind === "delivery" && !rentalDeliveryRequestRouteAvailable(b, deliveryLegs)) throw Error("Delivery quotes are available for verified, confirmed pickup rentals. Choose one-way or return delivery and request again.");
     if (kind !== "delivery" && deliveryLegs !== undefined) throw Error("Delivery legs are only valid for a delivery request.");
     if (kind === "items" && b.status !== "confirmed") throw Error("Kit changes can only be requested before pickup. Message the team here about an in-rental replacement.");
     if (kind === "items" && (!itemLineIndexes || !itemLineIndexes.length || new Set(itemLineIndexes).size !== itemLineIndexes.length || itemLineIndexes.some(index => !Number.isSafeInteger(index) || index < 0 || index >= b.lineItems.length))) throw Error("Choose one or more items from this rental.");
@@ -525,7 +680,9 @@ export const submit = mutation({
       if (kind !== "items" || !requestedAlternativeListingId || !requestedAlternativeMessageId) throw Error("Choose an alternative from this rental conversation.");
       const source = await ctx.db.get(requestedAlternativeMessageId);
       const listing = await ctx.db.get(requestedAlternativeListingId);
-      if (!source || source.accountId !== a._id || source.bookingId !== bookingId || source.sender !== "bot" || !Array.isArray(source.meta?.catalogueItems) || !source.meta.catalogueItems.some((item: any) => item.listingId === requestedAlternativeListingId) || !listing?.active || listing.suppressed || listing.marketingOnly) throw Error("This suggested item is no longer available. Ask Gaffer to check it again.");
+      if (!source || source.accountId !== a._id || source.bookingId !== bookingId || source.sender !== "bot" || !Array.isArray(source.meta?.catalogueItems) || !source.meta.catalogueItems.some((item: any) => item.listingId === requestedAlternativeListingId) || !listing?.active || listing.suppressed || listing.marketingOnly) {
+        throw new ConvexError({ code: "KIT_ALTERNATIVE_UNAVAILABLE", message: "The suggested replacement is no longer available." });
+      }
     }
     if (kind !== "items" && kind !== "handover" && expectedItemKeys !== undefined) throw Error("Item snapshots are only valid for item or time-change requests.");
     if (kind !== "items" && itemLineIndexes !== undefined) throw Error("Item selections are only valid for a kit-change request.");
@@ -561,7 +718,7 @@ export const submit = mutation({
       throw Error("Enter a valid delivery address and matching UK postcode.");
     if (kind === "dates" && (b.status !== "confirmed" || !Number.isSafeInteger(proposedStart))) throw Error("Choose a new collection date and wait for the live availability check.");
     if (kind !== "dates" && (proposedStart !== undefined || displayedDatePreview !== undefined)) throw Error("A collection date and its preview are only valid for a date-change request.");
-    if (kind !== "handover" && (handoverKind !== undefined || handoverTime !== undefined || handoverLineIndexes !== undefined)) throw Error("A handover time is only valid for a pickup or return-time request.");
+    if (kind !== "handover" && (handoverKind !== undefined || handoverTime !== undefined || handoverLineIndexes !== undefined || displayedHandoverSnapshot !== undefined)) throw Error("Handover details are only valid for a pickup or return-time request.");
     if (kind === "handover" && (!handoverKind || !handoverTime || !handoverLineIndexes)) throw Error("Choose pickup or return, the items affected, and a new time.");
     if (kind === "handover" && handoverKind === "pickup" && b.status !== "confirmed") throw Error("Pickup time can only change before collection. Ask the team about return time instead.");
     const proposedHandover = kind === "handover" ? {
@@ -571,7 +728,7 @@ export const submit = mutation({
     } : undefined;
     if (proposedHandover && (proposedHandover.lineIndexes.length !== handoverLineIndexes!.length || !proposedHandover.lineIndexes.length || proposedHandover.lineIndexes.some(index => !Number.isSafeInteger(index) || index < 0 || index >= b.lineItems.length))) throw Error("Choose one or more items from this rental.");
     if (proposedHandover) assertUnambiguousLineSelection(b.lineItems, proposedHandover.lineIndexes);
-    if (proposedHandover && JSON.stringify(await Promise.all(proposedHandover.lineIndexes.map(index => publicItemSelectionKey(b.lineItems[index])))) !== JSON.stringify(expectedItemKeys ?? null)) throw Error("Your booked items changed. Review your selection and try again.");
+    if (proposedHandover && !await itemSelectionMatches(b.lineItems, proposedHandover.lineIndexes, expectedItemKeys)) throw Error("Your booked items changed. Review your selection and try again.");
     if (kind === "handover" && proposedHandover) {
       const effectiveLines = bookingStockLines(b);
       if (proposedHandover.lineIndexes.every(index => (handoverKind === "pickup" ? effectiveLines[index].pickupTime : effectiveLines[index].returnTime) === handoverTime)) throw Error("Choose a new time for at least one selected item.");
@@ -588,7 +745,14 @@ export const submit = mutation({
     let handoverSnapshot: string | undefined;
     if (proposedHandover) {
       const preview = await ctx.runQuery(api.rentalOperations.renterHandoverPreview, { token, bookingId, ...proposedHandover, reason: text });
-      if (preview.ok !== true || typeof preview.controlsSnapshot !== "string" || JSON.stringify(preview.lineIndexes) !== JSON.stringify(proposedHandover.lineIndexes)) throw Error(preview.reason ?? "That handover time is not currently available.");
+      if (preview.ok !== true || typeof preview.controlsSnapshot !== "string" || !preview.controlsSnapshot ||
+        preview.kind !== proposedHandover.kind || preview.time !== proposedHandover.time ||
+        JSON.stringify(preview.lineIndexes) !== JSON.stringify(proposedHandover.lineIndexes) || preview.controlsSnapshot !== displayedHandoverSnapshot) {
+        throw new ConvexError({
+          code: "HANDOVER_PREVIEW_CHANGED",
+          message: "The time or availability changed. Review the current handover check before sending your request.",
+        });
+      }
       handoverSnapshot = preview.controlsSnapshot;
     }
     const createdAt = Date.now();
@@ -596,7 +760,10 @@ export const submit = mutation({
     const cancellationKindAtRequest = kind === "cancel" && ["confirmed", "pending_verification"].includes(b.status) ? bookingCancelKind(b, createdAt) : undefined;
     if (kind === "cancel" && ["confirmed", "pending_verification"].includes(b.status) &&
         (displayedCancellationKind !== cancellationKindAtRequest || displayedCancellationVersion !== cancellationTermsVersion)) {
-      throw Error("Cancellation options changed or need a refresh. Review the current terms and outcome before requesting cancellation.");
+      throw new ConvexError({
+        code: "CANCELLATION_OPTIONS_CHANGED",
+        message: "Cancellation options changed or need a refresh. Review the current terms and outcome before requesting cancellation.",
+      });
     }
     if (kind !== "cancel" && (displayedCancellationKind !== undefined || displayedCancellationVersion !== undefined)) throw Error("Cancellation details are only valid for a cancellation request.");
     if (isNoRefundWithin48HoursCancellationVersion(cancellationTermsVersion) && ["confirmed", "pending_verification"].includes(b.status)) {
@@ -627,13 +794,25 @@ export const submit = mutation({
         : cancellationKindAtRequest === "no_refund"
           ? "\nCancellation terms at request: No rental refund or account credit under the accepted terms."
           : "";
-    const itemChangeSummary = requestedItems ? ` Selected items: ${requestedItems.lineIndexes.map(index => { const line = b.lineItems[index]; const returnDate = new Date(line.end); const returnDetails = Number.isFinite(returnDate.getTime()) ? `booked return ${new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short" }).format(returnDate)}${line.returnTime ? ` at ${line.returnTime}` : " at the scheduled time"}` : "return date unavailable; ask the team to confirm"; return `${line.qty}× ${displayListingTitle(line.title)} (${returnDetails})`; }).join(", ")}. Keep the current kit and original return times unless you accept a new proposal.` : "";
+    const itemChangeLines = requestedItems ? bookingStockLines<Doc<"bookings">["lineItems"][number]>(b).filter((_, index) => requestedItems.lineIndexes.includes(index)) : [];
+    const itemChangeSummary = itemChangeLines.length ? ` Selected items: ${itemChangeLines.map(line => { const returnDate = new Date(line.end); const returnDetails = Number.isFinite(returnDate.getTime()) ? `booked return ${new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" }).format(returnDate)}${line.returnTime ? ` at ${line.returnTime}` : " at the scheduled time"}` : "return date unavailable; ask the team to confirm"; return `${line.qty}× ${displayListingTitle(line.title)} (${returnDetails})`; }).join(", ")}. Keep the current kit and original return times until the change completes.` : "";
+    const kitRequest = itemChangeLines.length ? {
+      detail: text,
+      count: itemChangeLines.length,
+      items: await Promise.all(itemChangeLines.slice(0, 8).map(async line => ({
+        title: displayListingTitle(line.title) || "Rental item",
+        qty: line.qty,
+        end: line.end,
+        returnTime: line.returnTime ?? null,
+        imageSources: listingRentalImages(await ctx.db.get(line.listingId)).slice(0, 3),
+      }))),
+    } : undefined;
     const dateSummary = dateProposal ? ` All items requested to move together to ${new Date(dateProposal.start).toISOString().slice(0, 10)}; estimated return date ${new Date(dateProposal.end).toISOString().slice(0, 10)}.` : "";
     const handoverSummary = proposedHandover ? ` ${proposedHandover.kind === "pickup" ? "Pickup" : "Return"} time requested: ${proposedHandover.time} for ${proposedHandover.lineIndexes.map(index => `${b.lineItems[index].qty}× ${displayListingTitle(b.lineItems[index].title)}`).join(", ")}.` : "";
     const deliveryDetailsIncluded = !!deliveryDetails;
     const deliverySummary = deliveryLegs ? ` Requested service: ${deliveryLegs === "one_way" ? "one-way delivery with return in person at Trafalgar Square" : deliveryLegs === "collection_only" ? "courier collection of the existing one-way delivery" : "delivery and courier collection"}.${deliveryDetailsIncluded ? "" : " Please share your delivery address and postcode in this chat so the team can prepare a quote."}` : "";
     const requestText = `${label} request: ${text}${itemChangeSummary}${dateSummary}${handoverSummary}${deliverySummary}${cancellationSummary}`;
-    const messageId = await postRentalMessage(ctx, { accountId: a._id, bookingId, sender: "renter", text: requestText, meta: { type: "rental_change_request", kind, requestedStage: b.status, ...(requestedItems ? { requestedItems: { lineIndexes: requestedItems.lineIndexes } } : {}), ...(dateProposal ? { requestedStart: dateProposal.start, requestedEnd: dateProposal.end } : {}), ...(proposedHandover ? { requestedHandover: proposedHandover } : {}), ...(deliveryLegs ? { requestedDeliveryLegs: deliveryLegs } : {}), ...(cancellationKindAtRequest ? { cancellationKindAtRequest } : {}), ...(cancellationTermsVersion ? { cancellationTermsVersion } : {}), ...(cancellationChoice ? { cancellationChoice } : {}), ...(creditOfferId ? { creditOfferId } : {}) } });
+    const messageId = await postRentalMessage(ctx, { accountId: a._id, bookingId, sender: "renter", text: requestText, meta: { type: "rental_change_request", kind, requestedStage: b.status, ...(requestedItems ? { requestedItems: { lineIndexes: requestedItems.lineIndexes }, kitRequest } : {}), ...(dateProposal ? { requestedStart: dateProposal.start, requestedEnd: dateProposal.end } : {}), ...(proposedHandover ? { requestedHandover: proposedHandover } : {}), ...(deliveryLegs ? { requestedDeliveryLegs: deliveryLegs } : {}), ...(cancellationKindAtRequest ? { cancellationKindAtRequest } : {}), ...(cancellationTermsVersion ? { cancellationTermsVersion } : {}), ...(cancellationChoice ? { cancellationChoice } : {}), ...(creditOfferId ? { creditOfferId } : {}) } });
     await ctx.db.insert("rental_change_requests", { requestId, accountId: a._id, bookingId, kind, detail: text, messageId, createdAt, ...(expectedItemKeys ? { expectedItemKeys } : {}), ...(requestedAlternativeListingId && requestedAlternativeMessageId ? { requestedAlternativeListingId, requestedAlternativeMessageId } : {}), ...(requestedItems ? { requestedItems } : {}), ...(dateProposal ? { requestedStart: dateProposal.start, requestedEnd: dateProposal.end, requestedSnapshot: dateProposal.snapshot } : {}), ...(proposedHandover ? { requestedHandover: proposedHandover, requestedHandoverItems: proposedHandover.lineIndexes.map(index => ({ title: b.lineItems[index].title, qty: b.lineItems[index].qty })), requestedSnapshot: handoverSnapshot } : {}), ...(deliveryLegs ? { requestedDeliveryLegs: deliveryLegs } : {}), ...(cancellationKindAtRequest ? { cancellationKindAtRequest } : {}), ...(cancellationTermsVersion ? { cancellationTermsVersion } : {}), ...(cancellationChoice ? { cancellationChoice } : {}), ...(creditOfferId ? { creditOfferId } : {}), status: "pending" });
     return { ok: true, messageId };
   },

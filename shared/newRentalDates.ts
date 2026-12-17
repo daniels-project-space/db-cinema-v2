@@ -1,4 +1,5 @@
 const DAY = 86_400_000;
+export const MAX_RENTAL_DATE_SPAN_DAYS = 365;
 
 export class PickupTimePassedError extends Error {
   constructor() {
@@ -12,7 +13,7 @@ export function validNewRentalDateRange(start: unknown, end: unknown): boolean {
     && Number.isSafeInteger(start) && Number.isSafeInteger(end)
     && start > 0 && start % DAY === 0 && end % DAY === 0
     && Number.isFinite(new Date(start).getTime()) && Number.isFinite(new Date(end).getTime())
-    && end >= start && end - start <= 365 * DAY;
+    && end >= start && end - start <= MAX_RENTAL_DATE_SPAN_DAYS * DAY;
 }
 import { londonRentalInstant } from "./rentalWindow";
 import { londonDateKey } from "./sameDayRentalFee";

@@ -1,9 +1,37 @@
-import { internalMutation, internalQuery, query } from "./_generated/server";
+import { internalMutation, internalQuery, query, type QueryCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { swapAdjustmentDocumentIdentity } from "../shared/swapAdjustmentDocument";
 import { hasUniqueVerifiedRentalEmail, rentalOwnedByAccount } from "./lib/rentalAccount";
 
 const SWAP_ADJUSTMENT_EMAIL_LEASE_MS = 5 * 60_000;
+
+async function swapAdjustmentSource(ctx: Pick<QueryCtx, "db">, receipt: Doc<"rental_swap_adjustment_receipts">) {
+  const [swap, booking, account] = await Promise.all([
+    ctx.db.get(receipt.swapId), ctx.db.get(receipt.bookingId), ctx.db.get(receipt.accountId),
+  ]);
+  if (!swap || swap.status !== "applied" || !booking || !account || booking._id !== swap.bookingId ||
+      swap.accountId !== receipt.accountId || !await rentalOwnedByAccount(ctx, booking, account)) return null;
+  if (receipt.requiresStockAck) {
+    if (booking.activeItemSwapId === swap._id) return null;
+    const stock = await ctx.db.query("swap_stock_applied_receipts").withIndex("by_swap", q => q.eq("swapId", swap._id)).unique();
+    if (!stock || stock.bookingId !== booking._id || stock.deliveryState !== "acknowledged" || stock.stockRisk === true) return null;
+  }
+  return { swap, booking, account };
+}
+
+export async function currentSwapAdjustmentEmail(ctx: Pick<QueryCtx, "db">, args: {
+  bookingId: Id<"bookings">; receiptId: Id<"rental_swap_adjustment_receipts">; claimAt: number; recipientEmail: string;
+}) {
+  const { bookingId, receiptId, claimAt, recipientEmail } = args;
+  const receipt = await ctx.db.get(receiptId);
+  if (!receipt || receipt.bookingId !== bookingId || receipt.emailState !== "pending" || receipt.lastAttemptAt !== claimAt ||
+      claimAt <= Date.now() - SWAP_ADJUSTMENT_EMAIL_LEASE_MS) return false;
+  const source = await swapAdjustmentSource(ctx, receipt);
+  const recipient = recipientEmail.trim().toLowerCase();
+  return !!source && source.account.blockedAt == null && source.account.email.trim().toLowerCase() === recipient &&
+    receipt.recipientEmail?.trim().toLowerCase() === recipient;
+}
 
 /** Server-only invoice renderer data. The existing rental invoice remains immutable. */
 export const swapAdjustmentInvoiceData = query({
@@ -23,23 +51,9 @@ export const swapAdjustmentInvoiceData = query({
         !Number.isSafeInteger(receipt.accountCreditAppliedPence ?? 0) || (receipt.accountCreditAppliedPence ?? 0) < 0 ||
         (receipt.cardChargePence > 0 && receipt.cardRefundPence > 0)) return null;
 
-    const [swap, booking, account] = await Promise.all([
-      ctx.db.get(receipt.swapId),
-      ctx.db.get(receipt.bookingId),
-      ctx.db.get(receipt.accountId),
-    ]);
-    if (!swap || swap.status !== "applied" || !booking || !account ||
-        booking._id !== swap.bookingId || swap.accountId !== receipt.accountId ||
-        !(await rentalOwnedByAccount(ctx, booking, account))) return null;
-
-    if (receipt.requiresStockAck) {
-      if (booking.activeItemSwapId === swap._id) return null;
-      const stock = await ctx.db
-        .query("swap_stock_applied_receipts")
-        .withIndex("by_swap", (q) => q.eq("swapId", swap._id))
-        .unique();
-      if (!stock || stock.deliveryState !== "acknowledged" || stock.stockRisk === true) return null;
-    }
+    const source = await swapAdjustmentSource(ctx, receipt);
+    if (!source) return null;
+    const { swap, booking, account } = source;
 
     const identity = swapAdjustmentDocumentIdentity(
       String(swap._id), receipt.cardChargePence, receipt.cardRefundPence, receipt.accountCreditAppliedPence ?? 0,
@@ -94,33 +108,9 @@ export const claimSwapAdjustmentEmail = internalMutation({
       return null;
     }
 
-    const [swap, booking, account] = await Promise.all([
-      ctx.db.get(receipt.swapId),
-      ctx.db.get(receipt.bookingId),
-      ctx.db.get(receipt.accountId),
-    ]);
-    if (
-      !swap ||
-      swap.status !== "applied" ||
-      !booking ||
-      !account ||
-      booking._id !== swap.bookingId ||
-      swap.accountId !== receipt.accountId ||
-      !(await rentalOwnedByAccount(ctx, booking, account))
-    ) {
-      return null;
-    }
-
-    if (receipt.requiresStockAck) {
-      if (booking.activeItemSwapId === swap._id) return null;
-      const stock = await ctx.db
-        .query("swap_stock_applied_receipts")
-        .withIndex("by_swap", (q) => q.eq("swapId", swap._id))
-        .unique();
-      if (!stock || stock.deliveryState !== "acknowledged" || stock.stockRisk === true) {
-        return null;
-      }
-    }
+    const source = await swapAdjustmentSource(ctx, receipt);
+    if (!source || source.account.blockedAt != null) return null;
+    const { booking, account } = source;
 
     let recipientEmail = receipt.recipientEmail || booking.guestEmail || account.email;
     if (typeof account.email === "string" && recipientEmail?.trim().toLowerCase() !== account.email.trim().toLowerCase()) {

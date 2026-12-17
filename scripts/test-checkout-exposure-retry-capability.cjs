@@ -11,6 +11,8 @@ const booking = put('bookings',{accountId:account._id,guestEmail:account.email,s
 const renter = {accountId:account._id,customerEmail:account.email,status:'pending_payment',lineItems:lines};
 const ctx={db};
 (async()=>{
+  assert.equal((await assertRenterExposure(ctx,renter)).peakPence,700000,"an unpaid pending checkout does not reserve renter exposure");
+  await db.patch(booking._id,{checkoutPaidAt:Date.now()});
   await assert.rejects(assertRenterExposure(ctx,renter),/£12,000.*limit/i,'An ordinary sibling caller cannot omit the pending booking');
   for (const untrusted of [booking._id, {}, null])
     await assert.rejects(assertRenterExposure(ctx,renter,lines,undefined,undefined,untrusted),/invalid checkout retry exposure/i,'Raw IDs and forged objects cannot exclude a booking');

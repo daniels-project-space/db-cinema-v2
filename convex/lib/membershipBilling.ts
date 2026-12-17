@@ -1,9 +1,19 @@
 import type Stripe from "stripe";
 import { MEMBERSHIP_CREDIT_START } from "../../shared/membership";
 
+// Some installed Stripe SDK versions lag the Invoice API's runtime field
+// declarations. Keep the check fail-closed: only an explicit false means the
+// invoice was paid through Stripe rather than marked paid out of band.
+type InvoiceWithPaidOutOfBand = Stripe.Invoice & { paid_out_of_band?: boolean };
+export function wasInvoiceCollectedByStripe(invoice: Stripe.Invoice): boolean {
+  return (invoice as InvoiceWithPaidOutOfBand).paid_out_of_band === false;
+}
+
 /** No credit for free invoices, rentals, taxes, trial days or proration adjustments. */
 export function paidRecurringMembership(invoice: Stripe.Invoice, lines: Stripe.InvoiceLineItem[], subscription: Stripe.Subscription) {
-  if (invoice.status !== "paid" || invoice.currency !== "gbp" || invoice.amount_paid <= 0 || !["subscription_create", "subscription_cycle"].includes(invoice.billing_reason ?? "")) return null;
+  // `invoice.paid` also fires when an invoice is manually marked paid out of band.
+  // That is not a Stripe-collected renewal and must not mint account credit.
+  if (invoice.status !== "paid" || !wasInvoiceCollectedByStripe(invoice) || invoice.currency !== "gbp" || invoice.amount_paid <= 0 || !["subscription_create", "subscription_cycle"].includes(invoice.billing_reason ?? "")) return null;
   const invoiceSubscription = invoice.parent?.subscription_details?.subscription;
   const invoiceSubscriptionId = typeof invoiceSubscription === "string" ? invoiceSubscription : invoiceSubscription?.id;
   const invoiceCustomerId = typeof invoice.customer === "string" ? invoice.customer : invoice.customer?.id;

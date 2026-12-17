@@ -24,7 +24,7 @@ setMock('@/lib/pricing',{formatRate:value=>String(value)});
 setMock('@/lib/voiceDates',{londonToday:()=> '2026-11-23',resolveDate:()=>null,speak:value=>value});
 const voice=load('src/app/api/voice/route.ts');
 const voiceBackend=load('convex/voice.ts');
-const request=(message='I need an FX3')=>({url:'https://fixture.invalid/api/voice',headers:new Headers({'x-voice-secret':'fixture-secret'}),json:async()=>({name:'capture_lead',args:{name:'Renter',email:'renter@example.invalid',message}})});
+const request=(message='I need an FX3',contact={email:'renter@example.invalid'})=>({url:'https://fixture.invalid/api/voice',headers:new Headers({'x-voice-secret':'fixture-secret'}),json:async()=>({name:'capture_lead',args:{name:'Renter',...contact,message}})});
 (async()=>{
  const previous={secret:process.env.VOICE_WEBHOOK_SECRET,url:process.env.NEXT_PUBLIC_CONVEX_URL};
  try {
@@ -74,6 +74,25 @@ const request=(message='I need an FX3')=>({url:'https://fixture.invalid/api/voic
   assert.equal(directWrites.length,0,'direct action independently blocks a persisted existing-rental lead');
   assert.deepEqual(await voiceBackend.prepareQuotedCart.handler(directCtx,{...directArgs,leadId:newHireLead._id}),{ok:true});
   assert.equal(directWrites.length,1);
+  const beforeContactRecovery=sent.length;
+  const invalid=await voice.POST(request('Please call me',{email:'renter at example',phone:'maybe 12'}));
+  assert.equal(invalid.body.needs,'contact','malformed phone and email prompt for corrected contact');
+  assert.equal(leadPayloads.at(-1).email,undefined,'an unusable fragment is not stored as a reply address');
+  assert.equal(leadPayloads.at(-1).phone,undefined,'an unusable fragment is not stored as a phone number');
+  assert.equal(sent.length,beforeContactRecovery,'a malformed address does not trigger a send');
+  const reachable=await voice.POST(request('Please call me',{email:'not an address',phone:' +44 (0)20 7946 0958 '}));
+  assert.equal(reachable.body.needs,undefined,'a valid phone can be used when the email is unreadable');
+  assert.equal(leadPayloads.at(-1).phone,'+44 (0)20 7946 0958');
+  const longEmail=`${'contact'.repeat(7)}@production.notifications.example.co.uk`;
+  await voice.POST(request('Please email me',{email:` ${longEmail} `}));
+  assert.equal(sent.at(-1).email,longEmail,'a long multi-label email is preserved in the sender');
+  assert.equal(leadPayloads.at(-1).email,longEmail,'the saved reply address matches the supplied address');
+  const {isEmail,sendVoice}=load('convex/followUp.ts');
+  assert.equal(isEmail(longEmail),true,'the centralized sender accepts the same valid address');
+  assert.equal(isEmail('person@example..co.uk'),false);
+  const routed=[];
+  assert.deepEqual(await sendVoice.handler({runMutation:async()=>({allowed:true}),runAction:async(_reference,args)=>{routed.push(args);return {ok:true};}},sent.at(-1)),{ok:true});
+  assert.equal(routed[0].email,longEmail,'the actual centralized sender passes the complete address to the mail outbox');
   console.log('PASS voice follow-up route: real POST delegates to the centralized sender and handles uncertain delivery.');
  } finally {
   if(previous.secret===undefined)delete process.env.VOICE_WEBHOOK_SECRET;else process.env.VOICE_WEBHOOK_SECRET=previous.secret;

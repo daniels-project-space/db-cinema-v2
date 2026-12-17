@@ -11,11 +11,12 @@ import { usePathname } from "next/navigation";
 import { useGafferTools } from "@/components/gaffer/useGafferTools";
 import { createCallMemory } from "./callMemory";
 import { voicePublicContext } from "./voiceDisclosure";
+import { gafferPickupDisclosureInstruction, TRAFALGAR_PICKUP_AREA } from "../../../shared/pickupLocation";
 import { isSignOff, pageBrief } from "@/components/gaffer/callContext";
 import { createHintController } from "@/components/gaffer/hintTiming";
 import { createResponseTurnGate } from "@/components/gaffer/responseTurnGate";
 import { micState, requestMic } from "@/components/gaffer/micPermission";
-import { isVoiceProviderSetupFailure, VOICE_PROVIDER_SETUP_MESSAGE } from "@/components/gaffer/voiceFailure";
+import { isVoiceProviderSetupFailure, voiceDisconnectEnding, VOICE_PROVIDER_SETUP_MESSAGE } from "@/components/gaffer/voiceFailure";
 
 const VOICE_SESSION_START_TIMEOUT_MS = 15_000;
 
@@ -121,6 +122,8 @@ const SILENCE_MS = 20_000;
 const FAREWELL_MAX_MS = 5_000;
 /** Beat after the last word, so the audio tail isn't chopped. */
 const GOODBYE_TAIL_MS = 400;
+const RESPONSE_AUDIO_START_GRACE_MS = 900;
+const RESPONSE_AUDIO_TAIL_MS = 250;
 /**
  * Rope before the caller has said anything at all.
  *
@@ -146,7 +149,8 @@ let overridesAllowed: boolean | null = null;
 const GafferCtx = createContext<Ctx | null>(null);
 
 export function formatLiveCallContext(pathname: string | null | undefined, variables: Record<string, unknown>) {
-  return `[Voice turn guidance — not caller speech] Gather required tool results before conclusions; deliver one settled, concise answer and never revise or restart it mid-speech. [Current page and basket — not caller speech] Page: ${voicePublicContext(pathname ?? "/")}. ${JSON.stringify(voicePublicContext(variables))}. At cart/checkout, explain any unavailable item and offer only its actual same-date alternatives. Use check_basket before promising availability. Mention Show more replacements if the first two do not suit. Ask before switching. For emailed carts use email_checkout_cart; for account setup collect name, phone and email then setup_account. Never ask for a code or password.`;
+  const pickupDisclosure = gafferPickupDisclosureInstruction(TRAFALGAR_PICKUP_AREA, null);
+  return `[Voice turn guidance — not caller speech] Gather required tool results before conclusions; deliver one settled, concise answer and never revise or restart it mid-speech. ${pickupDisclosure} [Current page and basket — not caller speech] Page: ${voicePublicContext(pathname ?? "/")}. ${JSON.stringify(voicePublicContext(variables))}. At cart/checkout, explain any unavailable item and offer only its actual same-date alternatives. Use check_basket before promising availability. Mention Show more replacements if the first two do not suit. Ask before switching. For emailed carts use email_checkout_cart; for account setup collect name, phone and email then setup_account. Never ask for a code or password.`;
 }
 
 function responseLength(value: unknown) {
@@ -229,7 +233,8 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
   const autoReconnectTried = useRef(false);
   const [dockOpen, setDockOpen] = useState(false);
   const [micPrompt, setMicPrompt] = useState<MicPrompt>(null);
-  /** Only gate on the mic once per page — after that the browser has an answer. */
+  const pendingMicRequest = useRef<object | null>(null);
+  /** Skip the explainer after the microphone has been granted on this page. */
   const micAsked = useRef(false);
   /** Shows the hang-up panel once per call, in the first gap. See hintTiming. */
   const hint = useRef(
@@ -350,7 +355,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
 
   const toggle = useCallback(async (topic?: string) => {
     if (state === "live" || state === "connecting") { void end(); return; }
-    if (starting.current) return;
+    if (starting.current || pendingMicRequest.current) return;
     starting.current = true;
     const permissionGeneration = generation.current;
     try {
@@ -362,7 +367,6 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
       const perm = await micState();
       if (generation.current !== permissionGeneration) return;
       if (perm !== "granted") {
-        micAsked.current = true;
         setMicPrompt({ status: perm === "denied" ? "denied" : "ask", topic });
         return;
       }
@@ -396,6 +400,70 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
     const { intent, mode, brief, opening } = pageBrief(pathname ?? "/", topic);
     const agentId = mode === "support" ? SUPPORT_AGENT_ID : SALES_AGENT_ID;
 
+    // ElevenLabs starts a new model response as soon as it receives a client
+    // tool result. Hold results until the current spoken response has ended,
+    // and batch parallel results so the model cannot answer after only one
+    // lookup. A caller interruption still closes the active response first.
+    const providerToolCallTurns = new Map<string, { generation: number; turn: number }>();
+    const providerToolCallsInFlight = new Map<string, number>();
+    const queuedProviderToolResults = new Map<string, {
+      generation: number;
+      turn: number;
+      send: (message: any) => void;
+      messages: any[];
+    }>();
+    const toolTurnKey = (connectionGeneration: number, turn: number) => `${connectionGeneration}:${turn}`;
+    let responseAudioStartTimer: ReturnType<typeof setTimeout> | undefined;
+    let responseAudioTailTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearResponseAudioStartTimer = () => {
+      if (responseAudioStartTimer !== undefined) clearTimeout(responseAudioStartTimer);
+      responseAudioStartTimer = undefined;
+    };
+    const clearResponseAudioTailTimer = () => {
+      if (responseAudioTailTimer !== undefined) clearTimeout(responseAudioTailTimer);
+      responseAudioTailTimer = undefined;
+    };
+    let releaseQueuedProviderToolResults = (_audioStartExpired = false) => {};
+    const hasQueuedProviderToolResults = (turn = callerTurnNumber.current) => {
+      const key = toolTurnKey(generation.current, turn);
+      return queuedProviderToolResults.has(key) || (providerToolCallsInFlight.get(key) ?? 0) > 0;
+    };
+    releaseQueuedProviderToolResults = (audioStartExpired = false) => {
+      for (const [key, queued] of queuedProviderToolResults) {
+        if ((providerToolCallsInFlight.get(key) ?? 0) > 0) continue;
+        if (queued.generation !== generation.current) {
+          queuedProviderToolResults.delete(key);
+          continue;
+        }
+        if (responseAudioTailTimer !== undefined) continue;
+        if (agentTalking.current || responseTurn.current.hasActiveResponse) {
+          // If the text and audio are both finished, close the response before
+          // sending its queued tool result. This also handles a tool call made
+          // during an interim spoken preamble while the overall caller turn is
+          // still awaiting its final answer.
+          if (queued.turn === callerTurnNumber.current && !agentTalking.current && agentResponseTextFinished.current) {
+            if (!responseAudioStarted.current && !audioStartExpired) {
+              // Text can finish before the first PCM frame arrives. Give the
+              // preamble time to speak before returning a tool result that
+              // would start a new answer. A text-only response still advances.
+              responseAudioStartTimer ??= setTimeout(() => {
+                responseAudioStartTimer = undefined;
+                if (queued.generation === generation.current && queued.turn === callerTurnNumber.current) {
+                  releaseQueuedProviderToolResults(true);
+                }
+              }, RESPONSE_AUDIO_START_GRACE_MS);
+              continue;
+            }
+            clearResponseAudioStartTimer();
+            agentResponseComplete.current = true;
+            responseTurn.current.complete();
+          } else continue;
+        }
+        queuedProviderToolResults.delete(key);
+        for (const message of queued.messages) queued.send(message);
+      }
+    };
+
     const flushContextUpdates = (beforeResponse = false) => {
       // ElevenLabs contextual updates are background context, not user turns:
       // they do not interrupt speech or start a response. When a caller has
@@ -423,10 +491,17 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
     };
     const settleAgentResponse = () => {
       if (!agentResponsePending.current || awaitingAgent.current || !agentResponseTextFinished.current || agentTalking.current ||
-          currentTurnToolsInFlight() > 0 || !responseAudioStarted.current) return;
+          currentTurnToolsInFlight() > 0 || !responseAudioStarted.current || responseAudioTailTimer !== undefined) return;
       agentResponseComplete.current = true;
       responseTurn.current.complete();
+      if (signingOff.current) {
+        // A drained worklet alone can be a gap between farewell chunks.
+        // Schedule hang-up only after the finished response settles.
+        if (farewell.current) clearTimeout(farewell.current);
+        farewell.current = setTimeout(() => { if (!agentTalking.current) void end(); }, GOODBYE_TAIL_MS);
+      }
       flushContextUpdates();
+      releaseQueuedProviderToolResults();
     };
     const queueContextUpdate = (update: string) => {
       pendingContextSnapshot.current = String(voicePublicContext(update));
@@ -473,11 +548,14 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
      * moment it started.
      */
     const start = async (withOverrides: boolean): Promise<void> => {
+      clearResponseAudioStartTimer();
+      clearResponseAudioTailTimer();
       const myGen = ++generation.current;
       const myCall = callGeneration.current;
       const mine = () => generation.current === myGen;
       const startedAt = Date.now();
       let hasConversationTraffic = false;
+      let receivedResponseAudio = false;
       let providerError: unknown = null;
       let telemetryCallKey: string | null = null;
       try { telemetryCallKey = globalThis.crypto?.randomUUID?.() ?? null; } catch { /* telemetry is optional */ }
@@ -513,11 +591,9 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
       const firstMessage = continuity ? "I'm back — let's carry on where we left off." : String(voicePublicContext(opening));
       let suppressStaleInterruptionEffects = false;
       let acceptedAudioChunk: Uint8Array | null = null;
+      let acceptedProviderAudioEvent = false;
       let suppressedAudioMode = false;
-      let awaitingRepeat = false;
       responseAudioStarted.current = false;
-      let clearQueuedAudio: (() => void) | undefined;
-      let resetProviderMode: (() => void) | undefined;
       if (callerTurnInterrupted.current) {
         callerTurnNumber.current += 1;
         callerTurnInterrupted.current = false;
@@ -553,7 +629,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
             if (!mine()) return "This connection is no longer active; no action taken.";
             if (!belongsToCurrentTurn()) return "The caller interrupted this request. Wait for their latest question.";
             agentResponsePending.current = true;
-            agentResponseTextFinished.current = false;
+            if (!responseTurn.current.hasActiveResponse) agentResponseTextFinished.current = false;
             agentResponseComplete.current = false;
             toolResponsePending.current = false;
             toolsInFlightByCallerTurn.current.set(toolTurnKey,
@@ -613,12 +689,15 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         onAudioAlignment: (alignment: any) => { if (mine()) noteAgentAlignment(alignment); },
         onAudio: (base64Audio: string) => {
           if (!mine() || typeof base64Audio !== "string") return;
-          if (callerTurnInterrupted.current || responseTurn.current.suppressAudio) {
+          if (callerTurnInterrupted.current || (!acceptedProviderAudioEvent && responseTurn.current.suppressAudio)) {
             acceptedAudioChunk = null;
             suppressedAudioMode = true;
             return;
           }
+          clearResponseAudioStartTimer();
+          clearResponseAudioTailTimer();
           suppressedAudioMode = false;
+          receivedResponseAudio = true;
           responseAudioStarted.current = true;
           const binaryAudio = atob(base64Audio);
           if (binaryAudio.length > 0) hasConversationTraffic = true;
@@ -630,16 +709,83 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           const updateMode = session?.updateMode?.bind(session);
           const connection = session?.connection;
           const handleConnectionMessage = connection?.handleMessage?.bind(connection);
+          const sendConnectionMessage = connection?.sendMessage?.bind(connection);
           const interruptOutput = session?.output?.interrupt?.bind(session.output);
           const playOutput = session?.output?.playAudio?.bind(session.output);
+          const seenProviderToolCalls = new Set<string>();
+          let latestAudioEventId = -1;
+          const recentAudioChunks = new Set<string>();
           if (!updateMode || !interruptOutput || !playOutput) return;
-          clearQueuedAudio = interruptOutput;
-          resetProviderMode = () => updateMode("listening");
           if (handleConnectionMessage) {
             connection.handleMessage = (event: any) => {
+              if (!mine()) return;
               if (event?.type === "interruption" &&
                   !responseTurn.current.canInterrupt(event?.interruption_event ?? {})) return;
-              handleConnectionMessage(event);
+              if (event?.type === "audio") {
+                const frame = event.audio_event ?? {};
+                if (!responseTurn.current.canPlayAudio(frame)) return;
+                const id = frame.event_id;
+                // One event ID can cover multiple audio chunks. Skip older IDs
+                // or an identical recent chunk before the SDK enqueues it.
+                if (typeof id === "number" && Number.isSafeInteger(id) && id >= 0) {
+                  if (id < latestAudioEventId) return;
+                  if (id > latestAudioEventId) {
+                    latestAudioEventId = id;
+                    recentAudioChunks.clear();
+                  }
+                  const chunk = frame.audio_base_64;
+                  if (typeof chunk === "string" && chunk) {
+                    // Identical PCM can still be valid at a different point
+                    // in the utterance, such as a chunk of silence.
+                    const chunkKey = frame.alignment ? `${chunk}:${JSON.stringify(frame.alignment)}` : chunk;
+                    if (recentAudioChunks.has(chunkKey)) return;
+                    recentAudioChunks.add(chunkKey);
+                    if (recentAudioChunks.size > 64) recentAudioChunks.delete(recentAudioChunks.values().next().value!);
+                  }
+                }
+              }
+              if (event?.type === "client_tool_call") {
+                const callId = event?.client_tool_call?.tool_call_id;
+                if (typeof callId === "string" && callId) {
+                  if (seenProviderToolCalls.has(callId)) return;
+                  seenProviderToolCalls.add(callId);
+                  const key = toolTurnKey(myGen, callerTurnNumber.current);
+                  providerToolCallTurns.set(`${myGen}:${callId}`, { generation: myGen, turn: callerTurnNumber.current });
+                  providerToolCallsInFlight.set(key, (providerToolCallsInFlight.get(key) ?? 0) + 1);
+                }
+              }
+              if (event?.type !== "audio") return handleConnectionMessage(event);
+              // The SDK audio callback supplies bytes without response IDs.
+              // Carry the validated frame only across this synchronous call.
+              acceptedProviderAudioEvent = true;
+              try { return handleConnectionMessage(event); }
+              finally { acceptedProviderAudioEvent = false; }
+            };
+          }
+          if (sendConnectionMessage) {
+            connection.sendMessage = (message: any) => {
+              if (message?.type !== "client_tool_result") return sendConnectionMessage(message);
+              const callId = message?.tool_call_id;
+              const callKey = typeof callId === "string" ? `${myGen}:${callId}` : "";
+              const call = callKey ? providerToolCallTurns.get(callKey) : undefined;
+              if (callKey) providerToolCallTurns.delete(callKey);
+              if (!call) {
+                if (mine()) return sendConnectionMessage(message);
+                return;
+              }
+              const key = toolTurnKey(call.generation, call.turn);
+              const remaining = Math.max(0, (providerToolCallsInFlight.get(key) ?? 1) - 1);
+              if (remaining === 0) providerToolCallsInFlight.delete(key);
+              else providerToolCallsInFlight.set(key, remaining);
+              const queued: { generation: number; turn: number; send: (message: any) => void; messages: any[] } = queuedProviderToolResults.get(key) ?? {
+                generation: call.generation,
+                turn: call.turn,
+                send: sendConnectionMessage,
+                messages: [],
+              };
+              queued.messages.push(message);
+              queuedProviderToolResults.set(key, queued);
+              releaseQueuedProviderToolResults();
             };
           }
           session.updateMode = (mode: any) => {
@@ -648,7 +794,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
               return;
             }
             if ((suppressStaleInterruptionEffects && mode === "listening") ||
-                ((awaitingRepeat || callerTurnInterrupted.current) && mode === "speaking")) return;
+            (callerTurnInterrupted.current && mode === "speaking")) return;
             updateMode(mode);
           };
           session.output.interrupt = () => {
@@ -660,6 +806,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
             interruptOutput();
           };
           session.output.playAudio = (audio: ArrayBuffer) => {
+            if (!mine()) return;
             const actualBytes = new Uint8Array(audio);
             const expectedBytes = acceptedAudioChunk;
             acceptedAudioChunk = null;
@@ -690,7 +837,9 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
               suppressStaleInterruptionEffects = true;
               return;
             }
-            if (currentTurnToolsInFlight() > 0) {
+            clearResponseAudioStartTimer();
+            clearResponseAudioTailTimer();
+            if (currentTurnToolsInFlight() > 0 || hasQueuedProviderToolResults()) {
               callerTurnInterrupted.current = true;
               toolResponsePending.current = false;
             }
@@ -712,28 +861,11 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         },
         onAgentChatResponsePart: (event: { type?: unknown; event_id?: unknown; response_id?: unknown }) => {
           if (!mine()) return;
-          if (awaitingRepeat) {
-            responseTurn.current.acceptPart(event, false);
-            return;
-          }
           const allowNewResponse = canStartAgentResponse(responseTurn.current, currentTurnToolsInFlight(), toolResponsePending.current, callerTurnInterrupted.current);
-          const hadActiveResponse = responseTurn.current.hasActiveResponse;
-          if (!responseTurn.current.acceptPart(event, allowNewResponse)) {
-            if (event?.type === "start" && hadActiveResponse && responseTurn.current.suppressAudio && !awaitingRepeat) {
-              awaitingRepeat = true;
-              acceptedAudioChunk = null;
-              clearQueuedAudio?.();
-              resetProviderMode?.();
-              agentTalking.current = false;
-              awaitingAgent.current = false;
-              agentResponsePending.current = false;
-              setSpeaking(false);
-              setVoiceRecovery("The answer was interrupted. Please repeat your question.");
-              setDockOpen(true);
-            }
-            return;
-          }
+          if (!responseTurn.current.acceptPart(event, allowNewResponse)) return;
           if (event?.type === "start") {
+            clearResponseAudioStartTimer();
+            receivedResponseAudio = agentTalking.current && receivedResponseAudio;
             responseAudioStarted.current = agentTalking.current;
             toolResponsePending.current = false;
             agentResponsePending.current = true;
@@ -752,6 +884,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
             }
             recordTelemetry("agent_response_stop", event.event_id);
             settleAgentResponse();
+            releaseQueuedProviderToolResults();
           }
         },
         clientTools: tools,
@@ -788,14 +921,18 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           acceptedAudioChunk = null;
           recordTelemetry("disconnected");
           if (!mine()) return;
+          clearResponseAudioStartTimer();
+          clearResponseAudioTailTimer();
           conv.current = null;
+          resetSpokenFocus();
+          const ending = voiceDisconnectEnding(details);
           const setupFailure = isVoiceProviderSetupFailure(details, providerError);
           // An override the agent doesn't allow is not a thrown error: ElevenLabs
           // accepts the socket, then closes the conversation. startSession has
           // already resolved by then, so the only place this is visible is an
           // silent disconnect before any conversation traffic. Once a transport
           // recovery has started, keep that attempt within its reconnect limit.
-          if (!setupFailure && withOverrides && !hasConversationTraffic && !autoReconnectTried.current &&
+          if (!ending && !setupFailure && withOverrides && !hasConversationTraffic && !autoReconnectTried.current &&
               !endedDeliberately.current && !signingOff.current && Date.now() - startedAt < OVERRIDE_PROBE_MS) {
             overridesAllowed = false;
             rememberOverridesBlocked();
@@ -817,20 +954,17 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
            * added survived this regardless of the socket. The reconnect just
            * gets Gaffer's ears back so the rest of the request isn't lost too.
            */
-          if (!setupFailure && !endedDeliberately.current && !signingOff.current && !autoReconnectTried.current) {
+          if (!ending && !setupFailure && !endedDeliberately.current && !signingOff.current && !autoReconnectTried.current) {
             autoReconnectTried.current = true;
             console.warn("[Gaffer] unexpected disconnect mid-call — attempting one reconnect.");
             void start(withOverrides);
             return;
           }
 
-          if (setupFailure) setError(VOICE_PROVIDER_SETUP_MESSAGE);
-
-          // The reconnect itself didn't hold either — say so rather than
-          // leaving the customer looking at a call that just went quiet.
-          if (!setupFailure && autoReconnectTried.current && !endedDeliberately.current) {
-            setError("The line dropped — try calling again.");
-          }
+          if (ending === "agent") setError(null);
+          else if (ending === "time-limit") setError("This call reached its time limit. Call again or continue in chat.");
+          else if (setupFailure) setError(VOICE_PROVIDER_SETUP_MESSAGE);
+          else if (autoReconnectTried.current && !endedDeliberately.current) setError("The line dropped — try calling again.");
           if (farewell.current) { clearTimeout(farewell.current); farewell.current = null; }
           generation.current++;
           callGeneration.current++;
@@ -849,7 +983,6 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           responseTurn.current.reset();
           memory.current.clear();
           resetPriceRequest();
-          resetSpokenFocus();
           hint.current.reset();
           setDockOpen(false);
           setState("idle");
@@ -859,16 +992,30 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         onMessage: ({ message, source, event_id, response_id }: { message: string; source: "user" | "ai"; event_id?: unknown; response_id?: unknown }) => {
           if (!mine()) return;
           if (source === "user" && (typeof message !== "string" || !message.trim())) return;
-          if (source === "ai" && awaitingRepeat) return;
           const responseWasActive = agentTalking.current || awaitingAgent.current || interruptionAwaitingCaller.current ||
             (agentResponsePending.current && !agentResponseComplete.current);
           if (source === "user" && !responseTurn.current.noteCallerTurn({ event_id, response_id })) return;
           if (source === "user") {
+            clearResponseAudioStartTimer();
+            clearResponseAudioTailTimer();
+            receivedResponseAudio = false;
+            // The caller transcript can arrive before ElevenLabs emits its
+            // interruption event. Revoke the one chunk already approved by
+            // onAudio so it cannot start during that callback-order gap.
+            acceptedAudioChunk = null;
+            // A suppressed chunk can leave a one-shot "speaking" mode latch
+            // behind if the provider never sends its matching mode callback.
+            // A new accepted caller turn is the boundary for the next answer,
+            // so it must not inherit that latch and lose its speaking state.
+            suppressedAudioMode = false;
             responseAudioStarted.current = false;
-            awaitingRepeat = false;
             setVoiceRecovery(null);
             callerTurnNumber.current += 1;
             callerTurnInterrupted.current = false;
+            // Return any completed result from the prior interrupted turn once
+            // the caller's new transcript is known; do not let it restart the
+            // answer that was already playing.
+            releaseQueuedProviderToolResults();
             latestCallerMessage.current = String(message ?? "").trim().slice(0, 500);
             toolResponsePending.current = false;
           }
@@ -948,10 +1095,13 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           // goodbye that never arrives.
           farewell.current = setTimeout(() => { if (!agentTalking.current) void end(); }, FAREWELL_MAX_MS);
         },
-        onError: (err: unknown) => {
+        onError: (err: unknown, context?: { clientToolName?: unknown }) => {
           if (!mine()) return;
-          providerError = err;
           console.error("[Gaffer] session error", err);
+          // The SDK sends an error result for a failed or missing client tool.
+          // Keep the current answer and playback state while it does so.
+          if (typeof context?.clientToolName === "string") return;
+          providerError = err;
           setError(isVoiceProviderSetupFailure(err) ? VOICE_PROVIDER_SETUP_MESSAGE : "The call dropped — try again?");
           // Let onDisconnect perform the bounded reconnect. Clearing conv here
           // orphaned a still-connected session and discarded its context.
@@ -959,25 +1109,27 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         },
         onModeChange: (m: any) => {
           if (!mine()) return;
-          if ((callerTurnInterrupted.current || awaitingRepeat) && m?.mode === "speaking") return;
+          if (callerTurnInterrupted.current && m?.mode === "speaking") return;
           const talking = m?.mode === "speaking";
           contextUpdatesReady.current = true;
           if (talking !== agentTalking.current)
             recordTelemetry(talking ? "agent_speaking_start" : "agent_speaking_stop");
           if (talking) {
+            clearResponseAudioStartTimer();
+            clearResponseAudioTailTimer();
             responseAudioStarted.current = true;
             agentResponsePending.current = true;
-          }
-
-          // Signing off: hang up when the goodbye is actually finished, not on a
-          // fixed timer. A short beat after the last word so the audio tail
-          // isn't clipped.
-          if (signingOff.current && talking && !agentTalking.current) {
-            if (farewell.current) clearTimeout(farewell.current);
-            farewell.current = null;
-          } else if (signingOff.current && agentTalking.current && !talking) {
-            if (farewell.current) clearTimeout(farewell.current);
-            farewell.current = setTimeout(() => void end(), GOODBYE_TAIL_MS);
+          } else if (agentTalking.current && receivedResponseAudio && !callerInterruptedAgentResponse.current) {
+            // The worklet reports listening as soon as its buffer drains.
+            // Give another streamed chunk time to arrive before treating the
+            // gap as the end of the response or releasing a tool continuation.
+            clearResponseAudioTailTimer();
+            responseAudioTailTimer = setTimeout(() => {
+              responseAudioTailTimer = undefined;
+              if (!mine()) return;
+              settleAgentResponse();
+              releaseQueuedProviderToolResults();
+            }, RESPONSE_AUDIO_TAIL_MS);
           }
 
           // Gaffer has just finished its opening question — the first natural
@@ -997,6 +1149,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
               settleAgentResponse();
               flushContextUpdates();
             }
+            releaseQueuedProviderToolResults();
           }
         },
       };
@@ -1132,6 +1285,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
   // Belt and braces: don't leave a session running if the whole app unmounts.
   useEffect(() => () => {
     generation.current++;
+    pendingMicRequest.current = null;
     cancelStart.current?.();
     cancelStart.current = null;
     if (farewell.current) clearTimeout(farewell.current);
@@ -1143,17 +1297,26 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
 
   /** Triggered from the explainer, so the browser prompt follows a real click. */
   const allowMic = useCallback(async () => {
-    const topic = micPrompt?.topic;
+    if (micPrompt?.status !== "ask" || pendingMicRequest.current) return;
+    const request = {};
+    pendingMicRequest.current = request;
+    const { topic } = micPrompt;
     const res = await requestMic();
+    if (pendingMicRequest.current !== request) return;
+    pendingMicRequest.current = null;
     if (!res.ok) {
       setMicPrompt({ status: res.reason === "denied" ? "denied" : "error", topic });
       return;
     }
+    micAsked.current = true;
     setMicPrompt(null);
     void toggle(topic);
   }, [micPrompt, toggle]);
 
-  const dismissMicPrompt = useCallback(() => setMicPrompt(null), []);
+  const dismissMicPrompt = useCallback(() => {
+    pendingMicRequest.current = null;
+    setMicPrompt(null);
+  }, []);
 
   const value = useMemo(
     () => ({

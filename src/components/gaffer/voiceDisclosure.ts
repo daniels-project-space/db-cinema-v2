@@ -22,18 +22,43 @@ export function voicePublicContext(value: unknown): unknown {
     const contact = typeof entry === "string" ? entry.trim() : "";
     const callerContactField = normalized === "deliverypostcode" && /^(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})$/i.test(contact) ||
       normalized === "customerphone" && /^\+?[\d\s().-]{9,20}$/.test(contact);
-    if (callerContactField && redactPickupDisclosureText(contact) === contact) return [key, entry];
+    // These are renter-owned inputs, not pickup disclosure. Keep them when they
+    // arrive in their structured fields; exact pickup/meeting fields still hit
+    // privateHandoverKey above, and free text is redacted by publicVoiceText.
+    if (callerContactField) return [key, entry];
     return [key, voicePublicContext(entry)];
   }));
   return value;
 }
 
-export function callerProvidedContactContext(value: string): string[] {
-  const safe = redactPickupDisclosureText(value);
-  const postcode = safe.match(/\b(?:my\s+)?delivery\s+postcode\s*(?:is|:|=)\s*(GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})\b/i)?.[1];
-  const phone = safe.match(/\b(?:my\s+(?:callback\s+)?(?:mobile|phone)(?:\s+number)?\s*(?:is|:|=)|call\s+me\s+(?:on|at))\s*((?:\+44|0044|0)(?:[\s().-]*\d){9,11})(?!\w)/i)?.[1];
+type CallerContactExpectation = {
+  deliveryPostcode?: boolean;
+  customerPhone?: boolean;
+};
+
+export function callerProvidedContactContext(value: string, expected: CallerContactExpectation = {}): string[] {
+  // Extract only values explicitly supplied as the caller's own contact data.
+  // Parsing after the generic transcript redactor used to erase every valid UK
+  // postcode and phone number before this narrow, labeled extraction ran.
+  const callerText = typeof value === "string" ? value.trim() : "";
+  // A contact question can be followed by a correction or a question for
+  // Gaffer. Only retain an unlabelled value when it is the entire reply.
+  const shortAnswer = callerText.replace(/^it(?:['’]s|\s+is)\s+/i, "").replace(/,?\s+(?:thanks|thank you)[.!]?$/i, "").replace(/[.!]$/, "").trim();
+  const postcode = callerText.match(/(?:^|\bmy\s+)delivery\s+postcode\s*(?:is|:|=)\s*(GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})\b/i)?.[1] ??
+    (expected.deliveryPostcode ? shortAnswer.match(/^(GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})$/i)?.[1] : undefined);
+  const phone = callerText.match(/(?:\bmy\s+(?:callback\s+)?(?:mobile|phone)(?:\s+number)?\s*(?:is|:|=)|^(?:please\s+)?call\s+me\s+(?:on|at))\s*((?:\+44|0044|0)(?:[\s().-]*\d){9,11})(?!\w)/i)?.[1] ??
+    (expected.customerPhone ? shortAnswer.match(/^((?:\+44|0044|0)(?:[\s().-]*\d){9,11})$/)?.[1] : undefined);
   return [
     ...(postcode ? [`Caller-provided delivery postcode: ${postcode}`] : []),
     ...(phone ? [`Caller-provided callback phone: ${phone.trim()}`] : []),
   ];
+}
+
+export function requestedCallerContactFields(value: string): CallerContactExpectation {
+  const text = typeof value === "string" ? value.toLowerCase() : "";
+  const asksForValue = /\b(?:what|which|need|tell me|provide|share|enter|send|give me|confirm)\b/.test(text);
+  return {
+    deliveryPostcode: asksForValue && /\bdelivery\b/.test(text) && /\b(?:postcode|postal code)\b/.test(text),
+    customerPhone: asksForValue && /\b(?:phone|mobile|callback number|contact number)\b/.test(text),
+  };
 }

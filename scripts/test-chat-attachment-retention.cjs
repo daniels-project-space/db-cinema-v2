@@ -84,10 +84,27 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
 (async () => {
   Date.now = () => now;
   const old = now - 91 * day;
+  const purge = async ({ failures } = {}) => {
+    const result = await attachments.purgeExpired.handler(ctx, {});
+    await runPublishedPurges(failures);
+    return result;
+  };
+  const runPublishedPurges = async failures => {
+    const jobs = scheduled.filter(job => job.reference === "chatAttachments.purgePublishedAttachment");
+    for (const job of jobs) {
+      scheduled.splice(scheduled.indexOf(job), 1);
+      try { await attachments.purgePublishedAttachment.handler(ctx, job.args); }
+      catch (error) {
+        if (!failures) throw error;
+        failures.push(error);
+      }
+    }
+  };
 
   const retryAccount = put("accounts", { email: "retry-expired@example.invalid" });
   const retryBooking = put("bookings", { accountId: retryAccount._id, status: "returned", returnedAt: old });
   const retryFile = addAttachment({ account: retryAccount, booking: retryBooking });
+  const healthyFile = addAttachment({ account: retryAccount, booking: retryBooking });
   const deleteStorage = ctx.storage.delete;
   let failDeleteOnce = true;
   ctx.storage.delete = async id => {
@@ -97,21 +114,42 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
     }
     return deleteStorage(id);
   };
-  await assert.rejects(attachments.purgeExpired.handler(ctx, {}), /temporary storage deletion failure/, "a storage outage fails the sweep without marking the file removed");
+  const failures = [];
+  await purge({ failures });
+  assert.equal(failures.length, 1);
+  assert.match(failures[0].message, /temporary storage deletion failure/);
+  assert.equal(healthyFile.attempt.status, "removed", "A different expired file on the same page still purges");
   assert.equal(retryFile.attempt.status, "published");
   assert.equal(blobs.has(retryFile.storageId), true, "failed storage cleanup leaves the original bytes intact");
   assert.equal((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", retryFile.attempt._id)).collect()).length, 0, "failed cleanup does not write a false deletion audit");
-  await attachments.purgeExpired.handler(ctx, {});
+  await purge();
   assert.equal(retryFile.attempt.status, "removed", "the next scheduled sweep retries the still-published expired file");
   assert.equal(blobs.has(retryFile.storageId), false);
   assert.equal((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", retryFile.attempt._id)).collect()).filter(row => row.action === "retention_removed").length, 1, "a successful retry writes exactly one deletion audit");
   ctx.storage.delete = deleteStorage;
 
+  const protectedWhileQueuedBooking = put("bookings", { accountId: retryAccount._id, status: "returned", returnedAt: old });
+  const archivedWhileQueued = addAttachment({ account: retryAccount, booking: protectedWhileQueuedBooking });
+  const heldWhileQueued = addAttachment({ account: retryAccount, booking: retryBooking });
+  await attachments.purgeExpired.handler(ctx, {});
+  assert(scheduled.some(job => job.reference === "chatAttachments.purgePublishedAttachment" && job.args.id === archivedWhileQueued.attempt._id));
+  put("rental_damage_cases", { bookingId: protectedWhileQueuedBooking._id, accountId: retryAccount._id, status: "open", openedAt: now });
+  await db.patch(heldWhileQueued.attempt._id, { retentionHoldReason: "Evidence review after expiry sweep queued" });
+  await runPublishedPurges();
+  assert(blobs.has(archivedWhileQueued.storageId), "Opening a case after selection preserves the archived attachment");
+  assert(blobs.has(heldWhileQueued.storageId), "A manual hold placed after selection preserves the attachment");
+  assert.equal(await attachments.purgePublishedAttachment.handler(ctx, { id: healthyFile.attempt._id }), false, "A replay cannot delete a file twice");
+
   const repairAccount = put("accounts", { email: "repair-closure@example.invalid" });
   const repairBooking = put("bookings", { accountId: repairAccount._id, status: "returned" });
+  put("sessions", { token: "missing-closure-session", accountId: repairAccount._id, expiresAt: now + 60_000 });
+  await assert.rejects(attachments.reserve.handler(ctx, {
+    token: "missing-closure-session", admin: false, bookingId: repairBooking._id,
+    marker: `application/vnd.dbcinema.chat-${"9".repeat(32)}`, requestKey: "8".repeat(32),
+  }), /retention dates need review/i, "new uploads are blocked when a closed rental lacks a trustworthy retention start date");
   const repaired = addAttachment({ account: repairAccount, booking: repairBooking });
   const corruptAfterRepair = addAttachment({ account: repairAccount, booking: repairBooking, brokenBinding: true });
-  await attachments.purgeExpired.handler(ctx, {});
+  await purge();
   assert.equal(repaired.attempt.retentionNeedsReview, true, "A missing return timestamp must be reviewed");
   assert(blobs.has(repaired.storageId), "An unknown retention deadline never deletes bytes");
   repairBooking.returnedAt = old;
@@ -119,12 +157,12 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   assert.equal((await readRetention(repaired)).expired, true);
   assert.equal((await readRetention(repaired)).needsReview, false, "Verified closure clears the obsolete review state in admin");
   assert.equal((await readRetention(corruptAfterRepair)).needsReview, true, "Closure alone cannot clear an invalid message binding");
-  await attachments.purgeExpired.handler(ctx, {});
+  await purge();
   assert.equal(repaired.attempt.status, "removed", "The sweep automatically retries a repaired record");
   assert.equal(blobs.has(repaired.storageId), false);
   assert.equal(corruptAfterRepair.attempt.status, "published");
   assert(blobs.has(corruptAfterRepair.storageId));
-  await attachments.purgeExpired.handler(ctx, {});
+  await purge();
   assert.equal((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", repaired.attempt._id)).collect()).filter(row => row.action === "retention_removed").length, 1);
 
   const expiredAccount = put("accounts", { email: "expired@example.invalid" });
@@ -159,6 +197,51 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   const activeAccount = put("accounts", { email: "active@example.invalid" });
   const activeBooking = put("bookings", { accountId: activeAccount._id, status: "confirmed" });
   const active = addAttachment({ account: activeAccount, booking: activeBooking });
+
+  const formerOwner = put("accounts", { email: "former-attachment-owner@example.invalid" });
+  const currentOwner = put("accounts", { email: "current-attachment-owner@example.invalid" });
+  const transferredBooking = put("bookings", { accountId: formerOwner._id, status: "returned", returnedAt: old });
+  const formerChat = put("chat_threads", { accountId: formerOwner._id, bookingId: transferredBooking._id, updatedAt: old });
+  const formerFile = addAttachment({ account: formerOwner, booking: transferredBooking, createdAt: old });
+  const transferCase = put("rental_damage_cases", { bookingId: transferredBooking._id, accountId: formerOwner._id, status: "closed", openedAt: old });
+  const transferArchive = await caseArchive.archiveCaseConversation(ctx, transferCase);
+  assert.equal(transferArchive.threadId, formerChat._id);
+  await db.patch(transferredBooking._id, { accountId: currentOwner._id });
+  await postRentalMessage(ctx, { accountId: currentOwner._id, bookingId: transferredBooking._id, sender: "renter", text: "My later rental conversation." });
+  const currentChat = await db.query("chat_threads").withIndex("by_account_booking", q => q.eq("accountId", currentOwner._id).eq("bookingId", transferredBooking._id)).first();
+  assert.equal(currentChat.caseArchivedAt, undefined, "A new renter’s chat cannot inherit a prior renter’s permanent case status");
+  await db.patch(currentChat._id, { caseArchivedAt: now });
+  const currentFile = addAttachment({ account: currentOwner, booking: transferredBooking, createdAt: old });
+  const currentAttachmentWindow = await readRetention(currentFile);
+  assert.equal(currentAttachmentWindow.caseArchived, false, "A stale thread marker cannot exempt another renter’s file");
+  assert.equal(currentAttachmentWindow.expired, true);
+  assert.equal((await readRetention(formerFile)).caseArchived, true, "The original archive remains protective after reassignment");
+  put("sessions", { token: "reassigned-attachment-session", accountId: currentOwner._id, expiresAt: now + 60_000 });
+  await assert.rejects(attachments.reserve.handler(ctx, {
+    token: "reassigned-attachment-session", admin: false, bookingId: transferredBooking._id,
+    marker: `application/vnd.dbcinema.chat-${"7".repeat(32)}`, requestKey: "7".repeat(32),
+  }), /retention period has ended/, "A former renter’s case cannot reopen the next renter’s expired attachment window");
+  assert.equal(await attachments.purgePublishedAttachment.handler(ctx, { id: currentFile.attempt._id }), true);
+  assert.equal(await attachments.purgePublishedAttachment.handler(ctx, { id: formerFile.attempt._id }), false);
+  assert(blobs.has(formerFile.storageId));
+
+  const unassignedBooking = put("bookings", { accountId: currentOwner._id, status: "returned", returnedAt: old });
+  const unassignedCase = put("rental_damage_cases", { bookingId: unassignedBooking._id, status: "closed", openedAt: old });
+  const unassignedArchive = await caseArchive.archiveCaseConversation(ctx, unassignedCase);
+  await postRentalMessage(ctx, { accountId: currentOwner._id, bookingId: unassignedBooking._id, sender: "renter", text: "My chat cannot adopt an unassigned case." });
+  assert.equal(unassignedArchive.accountId, undefined);
+  assert.equal(unassignedArchive.threadId, undefined);
+  const uncertainFile = addAttachment({ account: currentOwner, booking: unassignedBooking, createdAt: old });
+  assert.equal((await readRetention(uncertainFile)).needsReview, true, "Unknown historical ownership pauses destructive retention");
+  assert.equal(await attachments.purgePublishedAttachment.handler(ctx, { id: uncertainFile.attempt._id }), false);
+  assert(blobs.has(uncertainFile.storageId));
+  const conflictedBooking = put("bookings", { accountId: currentOwner._id, status: "returned", returnedAt: old });
+  const conflictedCase = put("rental_damage_cases", { bookingId: conflictedBooking._id, accountId: formerOwner._id, status: "closed", openedAt: old });
+  put("chat_case_archives", { caseId: conflictedCase._id, bookingId: conflictedBooking._id, accountId: currentOwner._id, archivedAt: old });
+  const conflictFile = addAttachment({ account: formerOwner, booking: conflictedBooking, createdAt: old });
+  assert.equal((await readRetention(conflictFile)).needsReview, true, "Conflicting archived and recorded owners pause deletion of the recorded owner's files");
+  assert.equal(await attachments.purgePublishedAttachment.handler(ctx, { id: conflictFile.attempt._id }), false);
+  assert(blobs.has(conflictFile.storageId));
 
   const supportAccount = put("accounts", { email: "support@example.invalid" });
   const supportThread = put("chat_threads", {
@@ -272,6 +355,18 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   Date.now = () => now + 1;
   await assert.rejects(attachments.publish.handler(ctx, { ...crossingScope, id: crossing.id, marker: crossingMarker, storageId: crossingFile._id, name: "evidence.png" }), /retention period/i, "publication rechecks expiry after the upload starts");
   Date.now = () => now;
+  const missingClosureAccount = put("accounts", { email: "closure-raced-upload@example.invalid" });
+  put("sessions", { token: "closure-race-session", accountId: missingClosureAccount._id, expiresAt: now + 60_000 });
+  const missingClosureBooking = put("bookings", { accountId: missingClosureAccount._id, status: "confirmed" });
+  const missingClosureScope = { token: "closure-race-session", admin: false, bookingId: missingClosureBooking._id };
+  const missingClosureMarker = `application/vnd.dbcinema.chat-${"7".repeat(32)}`;
+  const stagedForMissingClosure = await attachments.reserve.handler(ctx, { ...missingClosureScope, marker: missingClosureMarker, requestKey: "6".repeat(32) });
+  await attachments.recordScan.handler(ctx, { id: stagedForMissingClosure.id, marker: missingClosureMarker, sha256, size: bytes.length, contentType: "image/png", engine: "fixture", signatureVersion: "fixture", signatureUpdatedAt: now });
+  const unlinkedStorage = put("_storage", { size: bytes.length, contentType: missingClosureMarker, sha256: Buffer.from(sha256, "hex").toString("base64") });
+  missingClosureBooking.status = "returned";
+  await assert.rejects(attachments.publish.handler(ctx, { ...missingClosureScope, id: stagedForMissingClosure.id, marker: missingClosureMarker, storageId: unlinkedStorage._id, name: "evidence.png" }), /retention dates need review/i, "publication rechecks a closed rental whose closure timestamp is missing");
+  await attachments.fail.handler(ctx, { id: stagedForMissingClosure.id, marker: missingClosureMarker, storageId: unlinkedStorage._id });
+  assert.equal(await db.get(unlinkedStorage._id), null, "a failed publish removes its unlinked private bytes");
   const archivedReserve = await attachments.reserve.handler(ctx, { token: "archived-download-session", admin: false, bookingId: caseBooking._id, marker: `application/vnd.dbcinema.chat-${"c".repeat(32)}`, requestKey: "f".repeat(32) });
   assert.equal(archivedReserve.status, "ready", "an archived rental case can still receive attachments");
   await attachments.download.handler(ctx, { token: "retention-download-session", admin: false, bookingId: nearExpiryBooking._id, id: nearExpiry.attempt._id });
@@ -315,6 +410,14 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
     reason: "Legacy removal event without its attempt row",
     at: now,
   });
+  const orphanedHoldWithoutRemoval = put("chat_attachment_actions", {
+    attachmentId: "chat_attachment_attempts-missing-without-removal",
+    accountId: expiredAccount._id,
+    bookingId: expiredBooking._id,
+    action: "hold_added",
+    reason: "No file removal evidence survives",
+    at: now - day,
+  });
 
   const closedResult = await attachments.closeInactiveSupportThreads.handler(ctx, {});
   assert.equal(closedResult.closed, 2, "Only general chats idle for at least 90 days are closed");
@@ -349,12 +452,13 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   await assert.rejects(attachments.setRetentionHold.handler(ctx, { token: "fixture-admin", id: manualArchiveFile.attempt._id, hold: true, reason: "Archive retention is permanent", confirmed: true, expectedRevision: 0 }), /permanent rental case archive/);
   assert.equal(manualArchiveFile.attempt.status, "published", "An archived rental attachment cannot be removed by the ordinary admin action");
 
-  let sweep = await attachments.purgeExpired.handler(ctx, {});
+  let sweep = await purge();
   const firstSweepScanned = sweep.scanned;
   while (scheduled.some(job => job.reference === "chatAttachments.purgeExpired")) {
     const index = scheduled.findIndex(job => job.reference === "chatAttachments.purgeExpired");
     const continuation = scheduled.splice(index, 1)[0];
     sweep = await attachments.purgeExpired.handler(ctx, continuation.args);
+    await runPublishedPurges();
   }
   assert(firstSweepScanned >= 8);
   assert.equal(expired.attempt.status, "removed", "Rental attachments expire 90 days after return");
@@ -380,13 +484,63 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   assert.equal(blobs.has(corrupt.storageId), true, "A corrupt binding never deletes its file");
   assert.equal(notYetClosed.attempt.status, "published", "The 90-day idle period starts from the actual closure time");
 
+  const lateChatRenter = put("accounts", { email: "late-case-chat@example.invalid" });
+  const formerCaseRenter = put("accounts", { email: "former-case-chat@example.invalid" });
+  const lateChatBooking = put("bookings", { accountId: lateChatRenter._id, status: "returned", returnedAt: old });
+  const casesWithoutChat = Array.from({ length: 28 }, (_, i) => put("rental_damage_cases", {
+    accountId: lateChatRenter._id, bookingId: lateChatBooking._id, status: "closed", openedAt: old + i + 1,
+  }));
+  const oldRenterCase = put("rental_damage_cases", {
+    accountId: formerCaseRenter._id, bookingId: lateChatBooking._id, status: "closed", openedAt: old,
+  });
+  const lateArchives = await Promise.all(casesWithoutChat.map(record => caseArchive.archiveCaseConversation(ctx, record)));
+  const formerArchive = await caseArchive.archiveCaseConversation(ctx, oldRenterCase);
+  const archivedGuestBooking = put("bookings", { status: "returned", returnedAt: old });
+  put("chat_threads", { bookingId: archivedGuestBooking._id, accountId: formerCaseRenter._id, updatedAt: old, escalated: false });
+  const guestCase = put("rental_damage_cases", { bookingId: archivedGuestBooking._id, status: "closed", openedAt: old });
+  const guestArchive = await caseArchive.archiveCaseConversation(ctx, guestCase);
+  assert.equal(guestArchive.threadId, undefined, "A case without proven ownership cannot bind to an arbitrary legacy rental thread");
+  assert(lateArchives.every(row => !row.threadId), "Cases can precede their rental chat");
+  await postRentalMessage(ctx, { accountId: lateChatRenter._id, bookingId: lateChatBooking._id, sender: "renter", text: "Evidence for my rental cases." });
+  const lateChat = await db.query("chat_threads").withIndex("by_account_booking", q => q.eq("accountId", lateChatRenter._id).eq("bookingId", lateChatBooking._id)).first();
+  assert.equal(lateChat.caseArchivedAt, old + 1, "The archive date follows the oldest applicable case, not the new message");
+  assert.equal(lateArchives.filter(row => row.threadId === lateChat._id).length, 25, "The first message attaches a bounded page of case records");
+  while (scheduled.some(job => job.reference === "lib.chatCaseArchive.bindPendingCaseArchivesForThread")) {
+    const index = scheduled.findIndex(job => job.reference === "lib.chatCaseArchive.bindPendingCaseArchivesForThread");
+    const job = scheduled.splice(index, 1)[0];
+    await caseArchive.bindPendingCaseArchivesForThread.handler(ctx, job.args);
+  }
+  assert(lateArchives.every(row => row.threadId === lateChat._id), "All same-owner case archives link to the later rental chat");
+  assert.equal(formerArchive.threadId, undefined, "A later renter cannot become the thread for an earlier renter’s case");
+  assert.equal(formerArchive.accountId, formerCaseRenter._id);
+  const laterCase = put("rental_damage_cases", { accountId: lateChatRenter._id, bookingId: lateChatBooking._id, status: "closed", openedAt: now });
+  const linkedLater = await caseArchive.archiveCaseConversation(ctx, laterCase);
+  assert.equal(linkedLater.threadId, lateChat._id);
+  await db.patch(lateChatBooking._id, { accountId: formerCaseRenter._id });
+  await postRentalMessage(ctx, { accountId: formerCaseRenter._id, bookingId: lateChatBooking._id, sender: "renter", text: "A distinct rental chat." });
+  await db.patch(linkedLater._id, { accountId: undefined });
+  await caseArchive.archiveCaseConversation(ctx, laterCase);
+  assert.equal(linkedLater.threadId, lateChat._id, "Reconciliation must never move a case archive to another renter’s chat");
+  assert.equal(linkedLater.accountId, lateChatRenter._id, "A linked historical thread recovers its own archived account");
+
+  const inboundCaseAccount = put("accounts", { email: "rental-case-email@example.invalid", emailVerifiedAt: old });
+  const inboundCaseBooking = put("bookings", { accountId: inboundCaseAccount._id, status: "returned", returnedAt: old });
+  const inboundCase = put("rental_damage_cases", { accountId: inboundCaseAccount._id, bookingId: inboundCaseBooking._id, status: "closed", openedAt: old });
+  const inboundArchive = await caseArchive.archiveCaseConversation(ctx, inboundCase);
+  const inboundEmail = put("email_threads", { accountId: inboundCaseAccount._id, email: inboundCaseAccount.email, verifiedRenterEmail: inboundCaseAccount.email, status: "open" });
+  put("email_messages", { threadId: inboundEmail._id, bookingId: inboundCaseBooking._id, at: now - 1, direction: "in", text: "Case details and attachments." });
+  await emailInbox.copyVerifiedHistory.handler(ctx, { accountId: inboundCaseAccount._id, threadId: inboundEmail._id, cursor: null });
+  const inboundCaseChat = await db.query("chat_threads").withIndex("by_account_booking", q => q.eq("accountId", inboundCaseAccount._id).eq("bookingId", inboundCaseBooking._id)).first();
+  assert.equal(inboundArchive.threadId, inboundCaseChat?._id, "An imported rental email links the case to its new chat as well");
+  assert.equal(inboundCaseChat.caseArchivedAt, old);
+
   const action = (await db.query("chat_attachment_actions").collect()).find(row => row.attachmentId === expired.attempt._id && row.action === "retention_removed");
   assert.equal(action.action, "retention_removed");
   assert.match(action.reason, /90-day retention/);
 
   claim.status = "closed";
   claim.closedAt = now;
-  sweep = await attachments.purgeExpired.handler(ctx, {});
+  sweep = await purge();
   assert.equal(protectedByCase.attempt.status, "published", "Closing a case does not expire its permanently archived attachment");
   assert.equal((await db.get(protectedByCase.messageId)).text, "Attachment: evidence.png", "The archived rental chat retains its attachment entry");
   assert(blobs.has(protectedByCase.storageId), "The archived attachment bytes remain available after case closure");
@@ -394,25 +548,35 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
 
   let currentNow = now + 90 * day - 1;
   Date.now = () => currentNow;
-  await attachments.purgeExpiredActionAudits.handler(ctx, {});
+  const earlyAuditDeadline = (await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", manuallyDeleted.attempt._id)).first());
+  await db.patch(earlyAuditDeadline._id, { purgeAfter: currentNow });
+  const backfillPage = await attachments.purgeExpiredActionAudits.handler(ctx, {});
+  assert.equal(backfillPage.deleted, 0, "legacy backfill schedules expiry as a separate step");
+  const auditContinuation = scheduled.splice(scheduled.findIndex(job => job.reference === "chatAttachments.purgeExpiredActionAudits"), 1)[0];
+  assert.equal(auditContinuation.reference, "chatAttachments.purgeExpiredActionAudits");
+  await attachments.purgeExpiredActionAudits.handler(ctx, auditContinuation.args);
   assert((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", expired.attempt._id)).collect()).length > 0, "Deletion audit remains until the full 90 days elapse");
   assert.equal(legacyDeletionAudit.purgeAfter, now + 90 * day, "legacy deletion rows are backfilled to the correct 90-day expiry");
   assert.equal(orphanedHoldAudit.purgeAfter, now + 90 * day, "legacy hold history is tied to the surviving removal event when its attempt row is gone");
   assert.equal(orphanedDeletionAudit.purgeAfter, now + 90 * day, "an orphaned legacy removal audit receives a 90-day expiry from its own deletion time");
+  assert.equal(earlyAuditDeadline.purgeAfter, now + 90 * day, "inconsistent early expiry is repaired from the removal receipt without discarding the audit");
+  assert(await db.get(orphanedHoldWithoutRemoval._id), "an orphan hold audit without a proven removal date is outside the expiry scan");
   assert.equal(notYetClosed.attempt.status, "published", "A closure-based file remains through 90 days minus one millisecond");
 
   currentNow = now + 90 * day;
-  sweep = await attachments.purgeExpired.handler(ctx, {});
+  sweep = await purge();
   while (scheduled.some(job => job.reference === "chatAttachments.purgeExpired")) {
     const index = scheduled.findIndex(job => job.reference === "chatAttachments.purgeExpired");
     const continuation = scheduled.splice(index, 1)[0];
     sweep = await attachments.purgeExpired.handler(ctx, continuation.args);
+    await runPublishedPurges();
   }
   assert.equal(notYetClosed.attempt.status, "removed", "An attachment expires 90 days after automatic conversation closure");
   assert.equal(staleThread.closedAt, now);
   await attachments.purgeExpiredActionAudits.handler(ctx, {});
   assert.equal((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", expired.attempt._id)).collect()).length, 0, "Deletion audit metadata expires 90 days after the attachment is deleted");
   assert.equal((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", orphanedAttachmentId)).collect()).length, 0, "legacy audit rows without an attempt are removed after 90 days from the surviving deletion event");
+  assert(await db.get(orphanedHoldWithoutRemoval._id), "unknown deletion evidence stays available for review");
   assert.equal((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", manuallyDeleted.attempt._id)).collect()).length, 0, "interactive-removal audit rows follow the same 90-day lifecycle");
   assert.equal(await db.get(expired.attempt._id), null, "The removed upload metadata and its account/booking link expire with the final deletion-audit row");
   assert.equal(await db.get(manuallyDeleted.attempt._id), null, "interactive removal metadata is cleaned up after its audit expires");
@@ -420,6 +584,21 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   assert.equal((await db.get(protectedByCase.attempt._id)).status, "published", "Case attachment metadata remains with its permanent archive");
   assert((await db.query("chat_case_archives").withIndex("by_case", q => q.eq("caseId", claim._id)).first()), "The permanent chat archive remains linked to the attachment");
   assert.equal(caseThread.caseArchivedAt, old, "The preserved rental conversation remains marked as a case archive");
+
+  const manyAudits = Array.from({ length: 101 }, (_, index) => put("chat_attachment_actions", {
+    attachmentId: `chat_attachment_attempts-removed-audit-batch-${index}`,
+    accountId: expiredAccount._id,
+    action: "retention_removed",
+    reason: "Synthetic expired deletion audit",
+    at: now,
+    purgeAfter: currentNow,
+  }));
+  assert.equal((await attachments.purgeExpiredActionAudits.handler(ctx, {})).deleted, 100);
+  const nextAuditPage = scheduled.splice(scheduled.findIndex(job => job.reference === "chatAttachments.purgeExpiredActionAudits"), 1)[0];
+  assert.equal(nextAuditPage.reference, "chatAttachments.purgeExpiredActionAudits");
+  currentNow += 1;
+  assert.equal((await attachments.purgeExpiredActionAudits.handler(ctx, nextAuditPage.args)).deleted, 1);
+  assert.equal(await db.get(manyAudits.at(-1)._id), null, "later sweeps drain expired rows even after the clock advances");
 
   const manyThreads = Array.from({ length: 51 }, (_, index) => put("chat_threads", {
     accountId: put("accounts", { email: `batch-${index}@example.invalid` })._id,
@@ -443,7 +622,7 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
     const booking = put("bookings", { accountId: account._id, status: "returned", returnedAt: old });
     return addAttachment({ account, booking });
   });
-  const purgePageOne = await attachments.purgeExpired.handler(ctx, {});
+  const purgePageOne = await purge();
   assert.equal(purgePageOne.scanned, 10, "attachment expiry is bounded to one indexed page");
   assert.equal(purgePageOne.continued, true);
   let purgeContinuations = 0;
@@ -451,6 +630,7 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
     const index = scheduled.findIndex(job => job.reference === "chatAttachments.purgeExpired");
     const continuation = scheduled.splice(index, 1)[0];
     await attachments.purgeExpired.handler(ctx, continuation.args);
+    await runPublishedPurges();
     purgeContinuations++;
     assert(purgeContinuations < 5, "attachment expiry continuation terminates after bounded pages");
   }

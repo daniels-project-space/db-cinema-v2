@@ -5,7 +5,7 @@ process.env.INBOUND_EMAIL_SECRET = "lease-test-secret";
 const connection = load("convex/gmailConnection.ts");
 const inbox = load("convex/emailInbox.ts");
 const ctx = { db, scheduler: { runAfter: async () => {} } };
-const credential = { secret: "lease-test-secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: `v1.${"a".repeat(16)}.${"b".repeat(22)}.${"c".repeat(24)}`, historyId: "100" };
+const credential = { secret: "lease-test-secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: `v1.${"a".repeat(16)}.${"b".repeat(22)}.${"c".repeat(24)}`, historyId: "100", senderAliasEmail: "info@dbcinemarentals.com", senderAliasVerifiedAt: Date.now() };
 const inbound = { secret: credential.secret, providerId: "gmail:message-1", references: [], from: "renter@example.invalid", to: credential.email, subject: "Question", text: "Hello" };
 
 (async () => {
@@ -28,6 +28,20 @@ const inbound = { secret: credential.secret, providerId: "gmail:message-1", refe
   assert.ok(docs.get(stored.inboundId).at > providerReceivedAt, "arrival and retry time do not move backwards with mailbox source time");
   assert.doesNotMatch(docs.get(stored.inboundId).text,/PRIVATE_SECRET|OTHER_SECRET/,'quoted account links never persist in the inbox');
   assert.match(docs.get(stored.inboundId).text,/https:\/\/dbcinemarentals\.com\/gear/,'ordinary links remain intact');
+  const mailboxHistoryThread = docs.get(stored.threadId);
+  await db.patch(stored.inboundId, { messageId: "<current-question@example.invalid>", providerThreadId: "currentProviderThread" });
+  await db.patch(row._id, { backfillPendingMessageIds: ["older-import"] });
+  const oldArrival = await inbox.ingest.handler(ctx, { ...inbound, providerId: "gmail:older-import", providerThreadId: "currentProviderThread", messageId: "<old-question@example.invalid>", inReplyTo: "<current-question@example.invalid>", gmailLease: { ...lease, historical: true }, providerReceivedAt: providerReceivedAt - 60_000, text:"An older message that was imported late" });
+  assert.equal(oldArrival.threadId, stored.threadId);
+  assert.equal(mailboxHistoryThread.latestInboundMessageId, stored.inboundId, "A late archival import cannot replace the current reply anchor");
+  assert.equal(mailboxHistoryThread.lastInboundMessageId, stored.inboundId);
+  assert.equal(mailboxHistoryThread.unreadOwner, 1, "A late historical import cannot create a fresh unread alert for the active email thread");
+  assert.equal((await inbox.claimInbound.handler(ctx,{secret:credential.secret,inboundId:oldArrival.inboundId,humanRequested:false,gmailLease:{...lease,historical:true}})).state,"done","Backfill never sends an automatic answer to the old email");
+  const staffDraft = await inbox.reserveOwnerReply.handler(ctx,{threadId:stored.threadId,replyId:"11111111-2222-4333-8444-555555555555",text:"Draft only. This is the current question."});
+  assert.equal(staffDraft.state,"claimed");
+  assert.equal(staffDraft.inReplyTo,"<current-question@example.invalid>");
+  assert.equal(staffDraft.providerThreadId,"currentProviderThread");
+  await db.delete(staffDraft.outboundId);
   await connection.completeOAuth.handler(ctx, credential);
   await assert.rejects(() => inbox.ingest.handler(ctx, { ...inbound, gmailLease: lease }), /lease lost/);
   await assert.rejects(() => inbox.claimInbound.handler(ctx, { secret: credential.secret, inboundId: stored.inboundId, humanRequested: false, gmailLease: lease }), /lease lost/);

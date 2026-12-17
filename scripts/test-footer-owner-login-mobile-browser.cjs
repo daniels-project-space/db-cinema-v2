@@ -10,7 +10,7 @@ const connect = new Function("require", browserHarness.slice(0, browserHarness.i
 
 const mocks = {
   "next/link": 'import React from "react"; export default function Link({ href, children, ...props }) { return React.createElement("a", { href, ...props }, children); }',
-  "convex/browser": 'export class ConvexHttpClient { constructor() {} async query() { return {}; } }',
+  "@/lib/publicContentClient": 'export const publicContentQuery = async () => ({});',
   "@cvx/_generated/api": 'export const api = { settings: { get: "settings.get" } };',
   "@/components/Marquee": 'import React from "react"; export function Marquee({ items = [], className = "", itemClassName = "" }) { return React.createElement("div", { className, "aria-hidden": "true", style: { overflow: "hidden", maxWidth: "100%" } }, items.map((item) => React.createElement("span", { key: item, className: itemClassName }, item))); }',
   "@/components/GafferCall": 'import React from "react"; export function GafferCall({ label = "Talk to Gaffer" }) { return React.createElement("button", { type: "button" }, label); }',

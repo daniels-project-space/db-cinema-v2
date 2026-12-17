@@ -7,6 +7,7 @@ import { _applyPendingCollectiveGrant } from "./accounts";
 import { ConvexError } from "convex/values";
 import { accountAuthError } from "../shared/accountAuth";
 import { CURRENT_PRIVACY_NOTICE_VERSION, legalVersionForPolicy } from "../shared/legalVersioning";
+import { assertNormalizedAccountEmailAvailable, findAccountByNormalizedEmail } from "./lib/normalizedAccountEmail";
 
 const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days — mirrors accounts.ts
 const GOOGLE_CERTS = "https://www.googleapis.com/oauth2/v3/certs";
@@ -105,10 +106,10 @@ export const _upsertGoogle = internalMutation({
   },
   handler: async (ctx, a) => {
     const now = Date.now();
-    const acct = await ctx.db
-      .query("accounts")
-      .withIndex("by_email", (q) => q.eq("email", a.email))
-      .first();
+    const email = a.email.trim().toLowerCase();
+    const emailLookup = await findAccountByNormalizedEmail(ctx, email);
+    if (emailLookup.ambiguous) throw new ConvexError(accountAuthError("ACCOUNT_EXISTS"));
+    const acct = emailLookup.account;
     // The email on a Google profile can change while its stable OIDC `sub`
     // remains the same. Never create a second account for that identity or
     // link it to another email-matched account. Keep this check in the same
@@ -124,11 +125,12 @@ export const _upsertGoogle = internalMutation({
       throw new Error("This Google identity is already linked to a different account.");
     if (acct?.blockedAt != null) throw Error("This account is blocked. Contact DB Cinema Rentals.");
     if (!acct) {
+      await assertNormalizedAccountEmailAvailable(ctx, email);
       if (!a.termsAndPrivacyAcknowledged || !a.accountTermsVersion || !Number.isSafeInteger(a.accountTermsAcceptedAt) || !a.privacyNoticeVersion || !Number.isSafeInteger(a.privacyNoticeAcknowledgedAt))
         throw new ConvexError(accountAuthError("SIGNUP_TERMS_REQUIRED"));
       const id = await ctx.db.insert("accounts", {
-        email: a.email,
-        normalizedEmail: a.email.trim().toLowerCase(),
+        email,
+        normalizedEmail: email,
         name: a.name,
         googleId: a.googleId,
         googleAvatarUrl: a.picture,
@@ -141,7 +143,7 @@ export const _upsertGoogle = internalMutation({
         createdAt: now,
       });
       await ensureReferralCode(ctx,id);
-      await _applyPendingCollectiveGrant(ctx, id, a.email);
+      await _applyPendingCollectiveGrant(ctx, id, email);
       await ctx.scheduler.runAfter(0,internal.verificationArchive.linkVerifiedAccount,{accountId:id,cursor:null});
       await enqueueVerifiedGuestClaims(ctx,id);
       await ctx.db.insert("sessions", {

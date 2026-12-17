@@ -54,7 +54,7 @@ export function HowItWorksSteps() {
   }, []);
 
   return (
-    <section className="section-window px-6 py-20" aria-labelledby="how-it-works-heading">
+    <section className="section-window px-4 py-10 sm:px-6 sm:py-20" aria-labelledby="how-it-works-heading">
       <div className="mx-auto max-w-7xl">
         <Reveal className="text-center">
           <div className="hud-label !text-accent-400/90">How it works</div>
@@ -80,7 +80,7 @@ export function HowItWorksSteps() {
                 >
                   <div
                     className={styles.image}
-                    style={{ backgroundPosition: step.imagePosition }}
+                    style={{ "--step-image-position": step.imagePosition } as React.CSSProperties}
                     aria-hidden="true"
                   />
                   <div className={styles.scrim} aria-hidden="true" />
@@ -107,7 +107,7 @@ export function HowItWorksSteps() {
           })}
         </div>
         <Reveal className="mt-8 text-center">
-          <Link href="/how-it-works" className="arrow-link inline-flex min-h-[40px] items-center text-sm text-accent-400 transition-colors hover:text-accent-300">
+          <Link href="/how-it-works" className="arrow-link inline-flex min-h-11 items-center text-sm text-accent-400 transition-colors hover:text-accent-300">
             See the full rental process <span className="arrow">→</span>
           </Link>
         </Reveal>

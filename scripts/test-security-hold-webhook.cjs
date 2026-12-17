@@ -91,6 +91,7 @@ intents.set(hold.id, hold);
 paymentMethods.set("pm_saved", { id: "pm_saved", type: "card", customer: "cus_renter" });
 
 const rmv2Jobs = [];
+const managerSyncJobs = () => rmv2Jobs.filter(job => job.ref === "rmv2_webhook.push");
 const mutationCtx = {
   db,
   scheduler: { runAfter: async (delay, ref, args) => rmv2Jobs.push({ delay, ref, args }) },
@@ -139,12 +140,12 @@ const setState = (status, extra = {}) => Object.assign(hold, {
   await eventFor("payment_intent.amount_capturable_updated", { ...hold, status: "requires_action", amount_capturable: 0 });
   assert.equal(booking.depositHoldStatus, "held");
   assert.equal(booking.rmv2Revision, beforeHeld + 1);
-  assert.equal(rmv2Jobs.length, 1, "first provider reconciliation queues one Rental Manager sync");
+  assert.equal(managerSyncJobs().length, 1, "first provider reconciliation queues one Rental Manager sync");
   const heldRevision = booking.rmv2Revision;
   await eventFor("payment_intent.amount_capturable_updated", { ...hold, status: "requires_action", amount_capturable: 0 });
   assert.equal(booking.depositHoldStatus, "held");
   assert.equal(booking.rmv2Revision, heldRevision, "duplicate/replayed webhooks are idempotent");
-  assert.equal(rmv2Jobs.length, 1);
+  assert.equal(managerSyncJobs().length, 1);
 
   // A temporary provider read error fails the webhook so Stripe can retry;
   // it must not write a guessed failure or lose the still-valid hold state.

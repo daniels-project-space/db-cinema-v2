@@ -6,6 +6,7 @@ import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { postRentalMessage } from "./lib/rentalChat";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import { swapConfirmationReady } from "../shared/swapConfirmationReadiness";
+import { rentalItemDateFingerprint } from "./lib/rentalEmailQueue";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { assertRentalAllocation } from "./lib/rentalAllocation";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
@@ -46,7 +47,7 @@ async function exactAllocation(ctx:any,booking:any,receipt:any){
 
 export const due = internalQuery({args:{},handler:async ctx=>ctx.db.query("swap_stock_applied_receipts").withIndex("by_audit_due",q=>q.gte("auditDueAt",0).lte("auditDueAt",Date.now())).take(20)});
 
-export const conflicts = query({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,args)=>{
+export const conflicts = query({args:{token:v.string(),bookingId:v.id("bookings"),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   await stockAdminRead(ctx,args.token);
   const risks=await ctx.db.query("swap_stock_applied_receipts").withIndex("by_booking_stock_risk",q=>q.eq("bookingId",args.bookingId).eq("stockRisk",true)).take(20);
   const legacy=await ctx.db.query("swap_stock_applied_receipts").withIndex("by_booking_delivery",q=>q.eq("bookingId",args.bookingId).eq("deliveryState",undefined)).take(20);
@@ -194,7 +195,8 @@ export const record = internalMutation({args:{id:v.id("swap_stock_applied_receip
     await ctx.db.patch(booking._id,{activeItemSwapId:undefined});
     if(!receipt.confirmationSentAt){
       const detail=`${swap.oldLine.qty} × ${swap.oldLine.title} replaced by ${swap.newLine.qty} × ${swap.newLine.title}.`;
-      await postRentalMessage(ctx,{accountId:swap.accountId,bookingId:booking._id,sender:"system",text:`Your equipment change is confirmed: ${detail}`});
+      await postRentalMessage(ctx,{accountId:swap.accountId,bookingId:booking._id,sender:"system",text:`Your equipment change is confirmed: ${detail}`,
+        meta:{kind:"rental_item_swap_confirmed",swapId:swap._id,confirmationSentAt:now,kitFingerprint:rentalItemDateFingerprint(booking)}});
       await ctx.scheduler.runAfter(0,internal.notify.changeEmail,{bookingId:booking._id,expectedAccountId:swap.accountId,kind:"equipment updated",detail});
     }
   }

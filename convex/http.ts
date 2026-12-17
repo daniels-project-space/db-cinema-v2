@@ -309,9 +309,16 @@ http.route({ path: "/checkout-profile-photo", method: "POST", handler: httpActio
   const cors = documentCors(req);
   if (!cors) return new Response("Forbidden", { status: 403 });
   const headers = { ...cors, "Cache-Control": "private, no-store, max-age=0", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
+  const unavailable = () => new Response("Photo upload is temporarily unavailable. Please try again.", { status: 503, headers });
+  const email = (req.headers.get("x-checkout-email") ?? "").trim().toLowerCase();
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return new Response("Enter a valid email address.", { status: 422, headers });
+  }
+  const reservation = await ctx.runMutation((internal as any).checkoutPhotos.reserveUpload, { email }).catch(() => null);
+  if (reservation === null) return unavailable();
+  if (!reservation) return new Response("Please wait before uploading another photo.", { status: 429, headers });
+  let photoValidated = false;
   try {
-    const email = (req.headers.get("x-checkout-email") ?? "").trim().toLowerCase();
-    if (!await ctx.runMutation((internal as any).checkoutPhotos.reserveUpload, { email })) return new Response("Please wait before uploading another photo.", { status: 429, headers });
     const limit = 5 * 1024 * 1024;
     if (Number(req.headers.get("content-length")) > limit) throw Error("Image too large.");
     const reader = req.body?.getReader();
@@ -330,12 +337,15 @@ http.route({ path: "/checkout-profile-photo", method: "POST", handler: httpActio
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
     const contentType = droneDocumentType(bytes, req.headers.get("content-type") ?? "");
     if (!["image/jpeg", "image/png", "image/webp"].includes(contentType)) throw Error("Invalid image.");
+    photoValidated = true;
     const capability = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     const parts: ArrayBuffer[] = [];
     for (let start = 0; start < bytes.length; start += 512 * 1024) parts.push(bytes.slice(start, start + 512 * 1024).buffer);
-    await ctx.runMutation((internal as any).checkoutPhotos.stage, { capabilityHash: await returnEvidenceDigest(capability), email, contentType, chunks: parts });
-    return Response.json({ capability }, { headers });
+    const staged = await ctx.runMutation((internal as any).checkoutPhotos.stage, { capabilityHash: await returnEvidenceDigest(capability), email, contentType, chunks: parts });
+    if (!staged || !Number.isSafeInteger(staged.expiresAt)) throw Error("Photo stage unavailable.");
+    return Response.json({ capability, expiresAt: staged.expiresAt }, { headers });
   } catch {
+    if (photoValidated) return unavailable();
     return new Response("Photo could not be prepared. Choose a JPG, PNG or WebP up to 5 MB.", { status: 400, headers });
   }
 }) });
@@ -462,6 +472,7 @@ http.route({ path: "/chat-attachment", method: "POST", handler: httpAction(async
     if (error instanceof ChatAttachmentTooLargeError) return new Response("File is too large.", { status: 413, headers });
     if (error instanceof ChatAttachmentRejectedError) return new Response("This file could not pass the security check, so it was not shared.", { status: 422, headers });
     if (error instanceof ChatAttachmentScannerUnavailableError) return new Response("File security checks are temporarily unavailable. Please retry.", { status: 503, headers });
+    if (error instanceof Error && error.message.includes("attachment retention dates need review")) return new Response("Uploads are paused while this rental's file-retention dates are checked. Please contact the team.", { status: 409, headers });
     if (error instanceof Error && error.message.includes("This rental's attachment retention period has ended.")) return new Response("This rental's attachment retention period has ended. Please contact the team in account support instead.", { status: 410, headers });
     return new Response("Attachment unavailable.", { status: 403, headers });
   }

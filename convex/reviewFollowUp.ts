@@ -7,8 +7,21 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { unsubscribeToken } from "./referralMail";
 import { reviewPrizeRound,prizeDate,REVIEW_SOCIAL } from "../shared/reviewPrize";
-import { sendMail } from "./lib/mailer";
 import { reviewFingerprint, reviewGate, reviewSettlementFingerprint } from "./lib/reviewEligibility";
+
+async function verifiedRefundTotal(stripe:Stripe,paymentIntentId:string,excluded:ReadonlySet<string>=new Set()):Promise<number|null>{
+  const seen=new Set<string>();
+  let total=0;
+  for await(const refund of stripe.refunds.list({payment_intent:paymentIntentId,limit:100})){
+    const intent=typeof refund.payment_intent==="string"?refund.payment_intent:refund.payment_intent?.id;
+    if(!refund.id||seen.has(refund.id)||intent!==paymentIntentId||refund.status!=="succeeded"||
+       refund.currency!=="gbp"||!Number.isSafeInteger(refund.amount)||refund.amount<=0)return null;
+    seen.add(refund.id);
+    if(!excluded.has(refund.id))total+=refund.amount;
+    if(!Number.isSafeInteger(total))return null;
+  }
+  return total;
+}
 
 /** Provider reads only: creating a refund does not mean it succeeded. */
 export async function providerReviewGate(b: any, stripe: Stripe): Promise<string | null> {
@@ -17,17 +30,18 @@ export async function providerReviewGate(b: any, stripe: Stripe): Promise<string
     const securityByIntent=new Map<string,number>();
     for(const source of sources){if(typeof source.paymentIntentId!=="string"||!source.paymentIntentId||!Number.isSafeInteger(source.securityPence)||source.securityPence<0)return "refund_unverified";const total=(securityByIntent.get(source.paymentIntentId)??0)+source.securityPence;if(!Number.isSafeInteger(total))return "refund_unverified";securityByIntent.set(source.paymentIntentId,total);}
     if(!securityByIntent.size||[...securityByIntent.values()].reduce((sum,amount)=>sum+amount,0)!==Math.round(b.depositAmount*100))return "refund_unverified";
-    for(const [paymentIntentId,securityPence] of securityByIntent){if(!securityPence)continue;let refunded=0;
-      for await(const r of stripe.refunds.list({payment_intent:paymentIntentId,limit:100})){if(r.status!=="succeeded"||r.currency!=="gbp"||!Number.isSafeInteger(r.amount)||r.amount<0)return "refund_pending_or_failed";if(!(b.rentalRefundIds??[]).includes(r.id)){refunded+=r.amount;if(!Number.isSafeInteger(refunded))return "refund_pending_or_failed";}}
-      if(refunded<securityPence)return "refund_pending_or_failed";
+    const excludedRentalRefunds=new Set<string>(b.rentalRefundIds??[]);
+    for(const [paymentIntentId,securityPence] of securityByIntent){
+      if(!securityPence)continue;
+      const refunded=await verifiedRefundTotal(stripe,paymentIntentId,excludedRentalRefunds);
+      if(refunded===null||refunded<securityPence)return "refund_pending_or_failed";
     }
   }
   for(const id of b.unappliedSecurityPayments??[]){
     const payment=await stripe.paymentIntents.retrieve(id);
     if(!payment||payment.id!==id||payment.currency!=="gbp"||!Number.isSafeInteger(payment.amount_received)||payment.amount_received<0||!['succeeded','canceled'].includes(payment.status))return "addition_refund_pending_or_failed";
-    let refunded=0;
-    for await(const r of stripe.refunds.list({payment_intent:id,limit:100})){if(r.status!=="succeeded"||r.currency!=="gbp"||!Number.isSafeInteger(r.amount)||r.amount<0)return "addition_refund_pending_or_failed";refunded+=r.amount;if(!Number.isSafeInteger(refunded))return "addition_refund_pending_or_failed";}
-    if(payment.amount_received>refunded)return "addition_refund_pending_or_failed";
+    const refunded=await verifiedRefundTotal(stripe,id);
+    if(refunded===null||payment.amount_received!==refunded)return "addition_refund_pending_or_failed";
   }
   const holds = [...new Set([b.stripeDepositIntentId, b.depositHoldRenewalIntentId,
     ...(b.depositHoldPreviousIntentIds ?? [])].filter(Boolean))] as string[];
@@ -48,29 +62,46 @@ export const processDue = internalAction({
     const result = {checked: rows.length, sent: 0,queued:0, reasons: {} as Record<string, number>};
     for (const b of rows) {
       if (b.reviewInvitationMessageId) continue;
-      let reason = reviewGate(b);
-      if (!reason) {
+      try {
+        if (b.contextUnavailable) throw new Error("Review context unavailable");
+        let reason = reviewGate(b);
+        if (!reason) {
+          try {
+            reason = process.env.STRIPE_SECRET_KEY
+              ? await providerReviewGate(b, new Stripe(process.env.STRIPE_SECRET_KEY))
+              : "provider_unconfigured";
+          } catch { reason = "provider_unavailable"; }
+        }
+        result.reasons[reason ?? "fully_settled"] = (result.reasons[reason ?? "fully_settled"] ?? 0) + 1;
+        if (dryRun) continue;
+        await ctx.runMutation(internal.reviewInvitations.recordEligibility, {
+          bookingId: b._id, fingerprint: reviewSettlementFingerprint(b), eligible: !reason,
+          expectedRecipient: b.reviewRecipient,
+        });
+        // The interactive account-chat invitation is canonical for registered renters.
+        // Guest rentals without an account continue through the email follow-up.
+        if (b.reviewRecipient.accountId) continue;
+        const claimed = await ctx.runMutation(internal.reviewFollowUpState.recordCheck, {
+          bookingId: b._id, fingerprint: reviewFingerprint(b), reason: reason ?? undefined,
+          settlementFingerprint: reviewSettlementFingerprint(b),
+          expectedGuestRecipient: b.reviewRecipient.email,
+          claim: true,
+        });
+        if (!claimed) continue;
+        result.queued++;
+      } catch {
+        result.reasons.check_interrupted = (result.reasons.check_interrupted ?? 0) + 1;
+        if (dryRun) continue;
+        console.error("Rental review follow-up check interrupted", b._id);
         try {
-          reason = process.env.STRIPE_SECRET_KEY
-            ? await providerReviewGate(b, new Stripe(process.env.STRIPE_SECRET_KEY))
-            : "provider_unconfigured";
-        } catch { reason = "provider_unavailable"; }
+          await ctx.runMutation(internal.reviewFollowUpState.deferInterruptedCheck,{
+            bookingId:b._id,
+            ...(b.reviewFollowUpCheckedAt===undefined?{}:{checkedAt:b.reviewFollowUpCheckedAt}),
+          });
+        } catch {
+          console.error("Interrupted review check could not be deferred", b._id);
+        }
       }
-      result.reasons[reason ?? "fully_settled"] = (result.reasons[reason ?? "fully_settled"] ?? 0) + 1;
-      if (dryRun) continue;
-      await ctx.runMutation(internal.reviewInvitations.recordEligibility, {
-        bookingId: b._id, fingerprint: reviewSettlementFingerprint(b), eligible: !reason,
-      });
-      // The interactive account-chat invitation is canonical for registered renters.
-      // Guest rentals without an account continue through the email follow-up.
-      if (b.hasAccount) continue;
-      const claimed = await ctx.runMutation(internal.reviewFollowUpState.recordCheck, {
-        bookingId: b._id, fingerprint: reviewFingerprint(b), reason: reason ?? undefined,
-        settlementFingerprint: reviewSettlementFingerprint(b),
-        claim: true,
-      });
-      if (!claimed) continue;
-      result.queued++;
     }
     return result;
   },

@@ -1,6 +1,11 @@
 const assert=require('node:assert/strict');
 const {load,db,put}=require('./lib/rentalTestHarness.cjs');
 const checkout=load('convex/checkout.ts');
+  assert.deepEqual(checkout.checkoutMailTransportReadiness({gmailReady:false,resendReady:true,privateVerificationEnabled:false}),{confirmation:true,paidVerification:true},'a verified Resend sender keeps checkout available when Gmail is not ready');
+  assert.deepEqual(checkout.checkoutMailTransportReadiness({gmailReady:true,resendReady:false,privateVerificationEnabled:false}),{confirmation:true,paidVerification:true},'a verified Gmail sender can send ordinary paid-verification email when private Gmail-only mode is off');
+  assert.deepEqual(checkout.checkoutMailTransportReadiness({gmailReady:true,resendReady:false,privateVerificationEnabled:true}),{confirmation:true,paidVerification:true},'a ready Gmail business sender can support private verification mail');
+  assert.deepEqual(checkout.checkoutMailTransportReadiness({gmailReady:false,resendReady:true,privateVerificationEnabled:true}),{confirmation:true,paidVerification:false},'private verification mail cannot fall back to Resend when Gmail is unavailable');
+  assert.deepEqual(checkout.checkoutMailTransportReadiness({gmailReady:false,resendReady:false,privateVerificationEnabled:true}),{confirmation:false,paidVerification:false},'checkout fails closed when neither authorized sender is ready');
 const bookings=load('convex/bookings.ts');
 
 (async()=>{
@@ -10,6 +15,44 @@ const bookings=load('convex/bookings.ts');
     invoicePayments:{list:async()=>({data:[]})}};
   const receipt=await checkout.verifiedCheckoutReceipt(sb,session);
   assert.deepEqual(receipt,{paymentIntentId:'pi-receipt',amountTotalPence:10000,currency:'gbp',paymentStatus:'paid'});
+  const stripeCustomer=(customer)=>({...sb,paymentIntents:{retrieve:async id=>({...await sb.paymentIntents.retrieve(id),customer})}});
+  const ownedSession={...session,customer:{id:'cus_owner'}};
+  assert.deepEqual(await checkout.verifiedCheckoutReceipt(stripeCustomer('cus_owner'),ownedSession),receipt);
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(stripeCustomer({id:'cus_other'}),ownedSession),/payment customer does not match/);
+  const {payment_intent:directIntent,...invoiceSession}={...session,invoice:'in_receipt'};
+  const paymentRow={invoice:'in_receipt',status:'paid',amount_paid:10000,currency:'gbp',payment:{type:'payment_intent',payment_intent:directIntent}};
+  let invoiceHasMore=true;
+  let invoiceRows=[paymentRow];
+  let verifiedIntents=0;
+  const invoiceStripe={
+    invoicePayments:{list:async args=>{
+      assert.deepEqual(args,{invoice:'in_receipt',status:'paid',limit:100});
+      return {data:invoiceRows,has_more:invoiceHasMore};
+    }},
+    paymentIntents:{retrieve:async id=>{verifiedIntents++;return sb.paymentIntents.retrieve(id)}},
+  };
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),/payment history is incomplete/);
+  assert.equal(verifiedIntents,0,'A partial history cannot attest the first payment as the only one');
+  invoiceHasMore=false;
+  assert.deepEqual(await checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),receipt);
+  paymentRow.invoice='in_other';
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),/does not match the checkout invoice/);
+  paymentRow.invoice={id:'in_receipt'};
+  paymentRow.status='open';
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),/does not match the checkout invoice/);
+  paymentRow.status='paid';
+  assert.deepEqual(await checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),receipt);
+  paymentRow.amount_paid=9999;
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),/amount, currency or source/);
+  paymentRow.amount_paid=10000;
+  paymentRow.currency='eur';
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),/amount, currency or source/);
+  paymentRow.currency='gbp';
+  const externalPayment={...paymentRow,payment:{type:'payment_record',payment_record:'pr_external'}};
+  invoiceRows=[paymentRow,externalPayment];
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),/multiple payments/);
+  invoiceRows=[externalPayment];
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(invoiceStripe,invoiceSession),/amount, currency or source/);
   for(const status of ['open','expired',null]) await assert.rejects(()=>checkout.verifiedCheckoutReceipt(sb,{...session,status}),/complete checkout/);
   await assert.rejects(()=>checkout.verifiedCheckoutReceipt({...sb,paymentIntents:{retrieve:async()=>({status:'succeeded',amount_received:9999,currency:'gbp'})}},session),/amount or currency/);
   await assert.rejects(()=>checkout.verifiedCheckoutReceipt({...sb,paymentIntents:{retrieve:async()=>({status:'requires_capture',amount_received:10000,currency:'gbp'})}},session),/amount or currency/);
@@ -26,7 +69,8 @@ const bookings=load('convex/bookings.ts');
 
   const booking=put('bookings',{status:'pending_payment',stripeCheckoutSessionId:session.id,total:100,currency:'GBP',checkoutExpectedAmountPence:10000,
     verificationProvider:'didit',idVerifyStatus:'required',lineItems:[]});
-  const ctx={db,scheduler:{runAfter:async()=>{}}};
+  const receiptScheduled=[];
+  const ctx={db,scheduler:{runAfter:async(delay,ref,args)=>receiptScheduled.push({delay,ref,args})}};
   await assert.rejects(()=>bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:booking._id,sessionId:session.id,
     paymentIntentId:'pi-receipt',amountTotalPence:9999,currency:'gbp',paymentStatus:'paid'}),/amount or currency/);
   await assert.rejects(()=>bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:booking._id,sessionId:session.id,
@@ -38,6 +82,37 @@ const bookings=load('convex/bookings.ts');
     paymentIntentId:'pi-receipt',amountTotalPence:10000,currency:'gbp',paymentStatus:'paid'});
   assert.equal(booking.checkoutPaymentAmountPence,10000);assert.equal(booking.checkoutPaymentCurrency,'GBP');
   assert.equal(booking.checkoutPaymentStatus,'paid');assert.equal(booking.checkoutPaidAt>0,true);
+  const closedArgs={sessionId:session.id,paymentIntentId:'pi-receipt',amountTotalPence:10000,currency:'gbp',paymentStatus:'paid'};
+  for(const [status,noHandover] of [['returned',false],['cancelled',false],['returned',true]]){
+    const closed=put('bookings',{...booking,status,...(noHandover?{noHandoverClosureFence:{}}:{})});
+    const result=await bookings.recordPaidCheckoutReceipt.handler(ctx,{...closedArgs,bookingId:closed._id});
+    assert.equal(result.closed,true);
+    assert.equal(result.rentalReturned??false,status==='returned'&&!noHandover);
+    const confirmClosed=await bookings.confirm.handler(ctx,{bookingId:closed._id,paymentIntentId:'pi-receipt'});
+    assert.equal(confirmClosed.rentalReturned,status==='returned'&&!noHandover);
+  }
+  const approved=put('bookings',{status:'pending_verification',stripeCheckoutSessionId:'cs-verified-retry',stripePaymentIntentId:'pi-verified-retry',
+    total:100,currency:'GBP',checkoutExpectedAmountPence:10000,checkoutPaidAt:Date.now()-1000,checkoutPaymentAmountPence:10000,
+    checkoutPaymentCurrency:'GBP',checkoutPaymentStatus:'paid',checkoutLocalStockStatus:'allocated_local',
+    verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now()-2000,
+    diditDecisionAt:Date.now()-2000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[]});
+  receiptScheduled.length=0;
+  const approvedReceipt=await bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:approved._id,sessionId:'cs-verified-retry',
+    paymentIntentId:'pi-verified-retry',amountTotalPence:10000,currency:'gbp',paymentStatus:'paid'});
+  assert.equal(approvedReceipt.awaitingVerification,false,'Didit approval must let the guarded confirmation action continue');
+  const scheduledConfirmations=()=>receiptScheduled.filter(job=>job.ref==='checkout.confirmAfterVerification');
+  assert.deepEqual(scheduledConfirmations(),[],'An unchanged receipt replay preserves the existing confirmation worker backoff');
+
+  const approvedBeforeTransition=put('bookings',{...approved,status:'pending_payment'});
+  const transitionArgs={bookingId:approvedBeforeTransition._id,sessionId:'cs-verified-retry',paymentIntentId:'pi-verified-retry',
+    amountTotalPence:10000,currency:'gbp',paymentStatus:'paid'};
+  const transitionedReceipt=await bookings.recordPaidCheckoutReceipt.handler(ctx,transitionArgs);
+  assert.equal(transitionedReceipt.awaitingVerification,false);
+  assert.equal(approvedBeforeTransition.status,'pending_verification','Processing existing payment evidence advances the pending booking');
+  assert.deepEqual(scheduledConfirmations(),[{delay:0,ref:'checkout.confirmAfterVerification',args:{bookingId:approvedBeforeTransition._id,attempt:1}}],
+    'An approved booking that advances schedules the guarded confirmation once');
+  await bookings.recordPaidCheckoutReceipt.handler(ctx,transitionArgs);
+  assert.equal(scheduledConfirmations().length,1,'A second receipt with the same evidence never schedules another confirmation worker');
 
   const partial=put('bookings',{status:'pending_payment',stripeCheckoutSessionId:'cs-partial-credit',total:0,currency:'GBP',subtotal:100,discount:0,creditApplied:0.01,
     verificationProvider:'didit',idVerifyStatus:'required',lineItems:[]});
@@ -90,10 +165,10 @@ const bookings=load('convex/bookings.ts');
   const unready=put('bookings',{status:'pending_verification',securityPolicyVersion:security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,
     savedCardStatus:'needs_setup',lineItems:[],guestEmail:'unready@example.invalid'});
   await assert.rejects(()=>bookings.confirm.handler({db,scheduler:{runAfter:async()=>{}}},{bookingId:unready._id}),/successful reusable-card setup/);
-  unready.checkoutPaidAt=Date.now();const scheduled=[],alerts=[];let attempts=0;
+  unready.checkoutPaidAt=Date.now();unready.stripeCheckoutSessionId='cs-unready';const scheduled=[],alerts=[];let attempts=0;
   const recoveryCtx={runQuery:async()=>unready,runAction:async()=>{attempts++;throw Object.assign(Error('provider unavailable'),{type:'StripeConnectionError'})},runMutation:async(ref,a)=>alerts.push({ref,a}),scheduler:{runAfter:async(ms,ref,args)=>scheduled.push({ms,ref,args})}};
   await checkout.recoverPendingSavedCard.handler(recoveryCtx,{bookingId:unready._id,attempt:1});
-  assert.equal(scheduled[0].args.attempt,2);assert.equal(alerts.length,0);
+  assert.deepEqual(scheduled[0].args,{bookingId:unready._id,sessionId:unready.stripeCheckoutSessionId,attempt:2});assert.equal(alerts.length,0);
   await checkout.recoverPendingSavedCard.handler(recoveryCtx,{bookingId:unready._id,attempt:3});
   assert.equal(alerts[0].ref,'savedCardState.alertRecoveryFailure');
   unready.savedCardStatus='saved';await checkout.recoverPendingSavedCard.handler(recoveryCtx,{bookingId:unready._id,attempt:1});assert.equal(attempts,2,'saved receipts are not retried');

@@ -41,7 +41,14 @@ function installHostedProviderFixtures(workspace) {
   fs.writeFileSync(path.join(workspace, "convex/lib/checkoutHostedProviderFixture.ts"), `
 export async function checkoutHostedProviderFetch(raw: string, request: RequestInit): Promise<Response> {
   const url = new URL(raw);
-  if (url.href === "https://api.resend.com/emails") return Response.json({ id: "local-email-fixture" });
+  if (url.href === "https://api.resend.com/emails") {
+    const relay = new URL(process.env.APP_URL ?? "");
+    if (relay.protocol !== "http:" || relay.hostname !== "127.0.0.1" || !relay.port)
+      throw Error("Synthetic mail requires the loopback checkout relay");
+    return fetch(new URL("/synthetic-mail", relay), {
+      method: "POST", headers: { "content-type": "application/json" }, body: request.body,
+    });
+  }
   if (url.origin !== "https://checkout-fixture.convex.site" || request.method !== "POST")
     throw Error("Unexpected external provider request in isolated hosted checkout");
   const input = JSON.parse(String(request.body));
@@ -94,10 +101,27 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
 
   const events = new Map();
   const forwardStatus = new Map();
+  const mail = [];
   const relay = http.createServer(async (req, res) => {
     try {
       if (req.method === "GET" && req.url.startsWith("/checkout/success?")) {
         res.writeHead(200, { "content-type": "text/plain" }).end("Stripe returned to the local webhook verification fixture.");
+        return;
+      }
+      if (req.method === "POST" && req.url === "/synthetic-mail") {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          assert(size <= 1_000_000);
+          chunks.push(chunk);
+        }
+        const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        assert.match(input.to, /@example\.invalid$/);
+        assert.equal(input.from, "DB Cinema Rentals <info@dbcinemarentals.com>");
+        if (/^Payment received/.test(input.subject)) assert.match(input.reply_to, /^gaffer\+[a-f0-9]{24}@example\.invalid$/);
+        mail.push(input);
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: `local-email-fixture-${mail.length}` }));
         return;
       }
       assert(req.method === "POST" && typeof req.headers["stripe-signature"] === "string");
@@ -108,9 +132,21 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
       assert.equal(event.livemode, false);
       assert.equal(event.type, "checkout.session.completed");
       const sig = req.headers["stripe-signature"];
-      const response = await fetch(site + "/stripe-webhook", { method: "POST", headers: { "stripe-signature": sig }, body });
+      events.set(event.data.object.id, { body, sig, event });
+      const request = { method: "POST", headers: { "stripe-signature": sig }, body };
+      let response = await fetch(site + "/stripe-webhook", request);
+      for (const wait of [500, 1500, 4000]) {
+        if (response.status !== 500) break;
+        await response.body?.cancel();
+        await delay(wait);
+        response = await fetch(site + "/stripe-webhook", request);
+      }
       forwardStatus.set(event.data.object.id, response.status);
-      if (response.ok) events.set(event.data.object.id, { body, sig, event });
+      if (!response.ok) {
+        const detail = await response.text();
+        const codes = [...new Set(detail.match(/\b[A-Z][A-Z_]{8,}\b/g) ?? [])].slice(0, 12);
+        console.error("Checkout test webhook failed", { status: response.status, codes });
+      }
       res.writeHead(response.status).end();
     } catch { res.writeHead(500).end(); }
   });
@@ -151,7 +187,8 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
       BUSINESS_LEGAL_NAME: "Synthetic Rental Fixture",
       BUSINESS_INVOICE_ADDRESS: "1 Test Street, London SW1A 2AA",
       RESEND_API_KEY: "local-email-fixture",
-      RESEND_FROM: "fixture@dbcinemarentals.com",
+      RESEND_FROM: "info@dbcinemarentals.com",
+      INBOUND_REPLY_ADDRESS: "gaffer@example.invalid",
       RMV2_WEBHOOK_SECRET: "local-stock-fixture",
     })) await set(name, value);
   } catch (error) {
@@ -161,6 +198,11 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
   return {
     close,
     origin: `http://127.0.0.1:${relay.address().port}`,
+    mailFor(recipient) { return mail.filter(message => message.to === recipient); },
+    async guestAccessMail(recipient) {
+      return until(() => mail.find(message => message.to === recipient && /^Payment received/.test(message.subject)),
+        "The paid rental worker did not dispatch the guest verification notice to the local mail relay");
+    },
     async assertNoSessions() {
       assert.equal((await stripe.checkout.sessions.list({ limit: 1 })).data.length, 0,
         "Rejected configuration must leave the fresh Stripe sandbox without sessions");
@@ -178,9 +220,9 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
       assert.match(sessionId, /^cs_test_/);
       const { event, body, sig } = await until(() => {
         const status = forwardStatus.get(sessionId);
-        if (status && !events.has(sessionId)) throw Error(`Isolated Convex rejected the authentic Stripe webhook (HTTP ${status})`);
+        if (status && status !== 200) throw Error(`Isolated Convex rejected the authentic Stripe webhook (HTTP ${status})`);
         if (listener.exitCode !== null) throw Error(`Isolated Stripe CLI listener exited during payment (code ${listener.exitCode})`);
-        return events.get(sessionId);
+        return status === 200 ? events.get(sessionId) : null;
       }, "Authentic Stripe webhook did not reach isolated Convex");
       const session = await stripe.checkout.sessions.retrieve(sessionId);
       assert.equal(session.livemode, false);

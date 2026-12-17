@@ -21,6 +21,34 @@ type Suggestion = {
 };
 import type { MembershipSelection } from "../../shared/membershipSelection";
 export type { MembershipSelection } from "../../shared/membershipSelection";
+const membershipMoney = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });
+const membershipMonthlyMoney = new Intl.NumberFormat("en-GB", {
+  style: "currency",
+  currency: "GBP",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+const goldOrbSparks = [
+  [15, 31, 2, 0], [23, 12, 3, 3], [40, 4, 2, 5], [65, 8, 2, 1],
+  [78, 20, 4, 4], [91, 28, 2, 2], [96, 53, 2, 6], [84, 69, 3, 1],
+  [77, 90, 2, 5], [54, 95, 4, 3], [34, 86, 2, 7], [18, 75, 3, 2],
+  [7, 57, 2, 4], [32, 24, 1, 6], [69, 72, 1, 0], [6, 32, 1, 7],
+  [9, 17, 1, 2], [28, 6, 1, 5], [53, 9, 2, 2], [73, 4, 1, 3],
+  [89, 11, 2, 6], [93, 72, 1, 5], [89, 83, 2, 0], [61, 93, 2, 6],
+  [40, 93, 1, 2], [26, 91, 2, 4], [13, 85, 1, 1], [3, 42, 2, 5],
+  [10, 52, 2, 1], [15, 63, 1, 5], [21, 80, 2, 0], [25, 28, 2, 4],
+  [37, 15, 2, 5], [46, 10, 1, 3], [60, 16, 2, 4], [81, 29, 1, 6],
+  [85, 42, 3, 2], [91, 59, 2, 0], [73, 82, 2, 7], [47, 88, 1, 1],
+  [5, 23, 1, 4], [16, 16, 2, 7], [21, 37, 1, 2], [39, 11, 1, 6],
+  [58, 4, 1, 5], [76, 11, 2, 3], [84, 16, 1, 2], [95, 19, 3, 1],
+  [95, 38, 1, 4], [98, 62, 1, 7], [90, 77, 3, 5], [80, 95, 1, 2],
+  [70, 88, 2, 3], [58, 89, 1, 7], [47, 98, 1, 4], [33, 95, 2, 6],
+  [28, 79, 1, 2], [9, 79, 2, 5], [4, 67, 1, 3], [14, 45, 1, 1],
+  [24, 21, 1, 2], [35, 8, 2, 6], [48, 4, 1, 4], [69, 13, 1, 0],
+  [80, 8, 2, 3], [92, 23, 1, 5], [97, 44, 2, 7], [96, 68, 1, 2],
+  [85, 88, 2, 1], [65, 92, 1, 6], [53, 89, 2, 4], [23, 86, 1, 3],
+] as const;
+
 export function CheckoutMembership({
   suggestions,
   selected,
@@ -145,6 +173,9 @@ export function CheckoutMembership({
     };
   }, [open, removeOpen]);
   const displayTier = quotedTier ?? tier ?? recommendedTier;
+  const monthlyRate = membershipMonthlyMoney.format(displayTier.monthlyGbp);
+  const aperture = displayTier.key === "pro" || displayTier.key === "studio";
+  const goldCheckout = !aperture && variant === "checkout";
   useEffect(() => {
     if (loading || !showMembershipCard || !card.current) return;
     if (lastCard.current && lastCard.current.tier !== displayTier.key &&
@@ -158,13 +189,17 @@ export function CheckoutMembership({
     }
     lastCard.current = {tier: displayTier.key, height: card.current.getBoundingClientRect().height};
   }, [loading, showMembershipCard, displayTier.key]);
-  const savingsHook =
-    saving > 0 ? `Subscribe to save £${saving.toFixed(2)}` : null;
+  const savingParts = membershipMoney.formatToParts(saving);
+  const formattedSaving = savingParts.map(({ value }) => value).join("");
+  const wholeSaving = savingParts
+    .filter(({ type }) => type === "integer")
+    .map(({ value }) => value).join("");
+  const savingsHook = saving > 0 ? `Subscribe to save ${formattedSaving}` : null;
   const confirmed = !!selected?.termsAccepted;
   const confirmSelection = () => {
     if (current || confirmed) return;
     onChange({
-      tier: selected?.tier ?? recommendedTier.key,
+      tier: selected?.tier ?? displayTier.key,
       intro: "none",
       termsAccepted: true,
       accountTermsAcceptedVersion: selected?.accountTermsAcceptedVersion,
@@ -179,32 +214,21 @@ export function CheckoutMembership({
     if (variant === "checkout") setRemoveOpen(true);
     else onChange(null);
   };
-  const benefits = [
-    `£${displayTier.monthlyCredit.toFixed(2)} rental credit each paid month · rolls over for one year`,
-    displayTier.weekend
-      ? "Weekend 2-for-1 / 3-for-2 · save up to £100"
-      : "Use your monthly credit on rental charges",
-    displayTier.key === "studio"
-      ? "One London delivery included each month"
-      : `${displayTier.deliveryPct}% off future delivery`,
-    displayTier.filmFund
-      ? "Film Fund entry included when applications open"
-      : "Film Fund entry £15 per project when applications open",
-  ];
   return (
     <>
     {showMembershipCard && <section
       ref={card}
       data-testid="membership-upsell"
+      data-membership-design={aperture ? "aperture" : "gold"}
+      data-membership-placement={variant}
       aria-busy={pending || undefined}
       style={pending ? {minHeight: lastCard.current?.height} : undefined}
       data-membership-compact={compact || undefined}
       aria-label="Subscription for your rental"
       data-membership-selected={confirmed || undefined}
       data-membership-celebrating={celebrating || undefined}
-      className={`membership-pitch relative my-3 rounded-2xl border border-white/15 ${compact ? "p-2.5" : "p-4"}`}
+      className="membership-pitch relative my-3"
     >
-      <div className="membership-pitch-rim" aria-hidden="true" />
       {!current && !pending && (
         <button
           type="button"
@@ -215,13 +239,28 @@ export function CheckoutMembership({
               ? `${displayTier.name} subscription selected`
               : saving > 0
                 ? savingsHook!
-                : `Confirm ${displayTier.name} subscription at £${displayTier.monthlyGbp} per month`
+                : `Confirm ${displayTier.name} subscription at ${monthlyRate} per month`
           }
           aria-pressed={confirmed}
           aria-describedby={consentId}
           onClick={confirmSelection}
         />
       )}
+      {aperture && <div className="membership-pitch-art" aria-hidden="true">
+        <span className="membership-iris-glint" />
+        <span className="membership-iris-dust" />
+      </div>}
+      {goldCheckout && !pending && <span className="membership-gold-atmosphere" aria-hidden="true">
+        <span className="membership-gold-light-cone" />
+        <span className="membership-gold-particle-wake" />
+        <span className="membership-gold-dust" />
+        <span className="membership-gold-streaks" />
+        <span className="membership-gold-bokeh" />
+        <span className="membership-gold-starfield" />
+        <span className="membership-gold-light-trails" />
+        <span className="membership-gold-ember-ribbon" />
+        <span className="membership-gold-spark-shower" />
+      </span>}
       {celebrating && (
         <div
           className="membership-celebration absolute inset-0 z-[3] overflow-hidden rounded-2xl"
@@ -242,7 +281,7 @@ export function CheckoutMembership({
                     "--confetti-y": `${Math.sin(angle) * (100 + (i % 5) * 25) - 45}px`,
                     "--confetti-spin": `${(i % 2 ? 1 : -1) * (160 + i * 19)}deg`,
                     "--confetti-delay": `${(i % 6) * 24}ms`,
-                    background: ["#ffe59a", "#a8f0b8", "#fff8e7", "#68e6c6"][
+                    background: ["#ffe3ad", "#e8c17a", "#fff7e7", "#c9964e"][
                       i % 4
                     ],
                   } as CSSProperties
@@ -257,50 +296,96 @@ export function CheckoutMembership({
           <div aria-hidden="true" className="h-8 w-4/5 rounded-lg bg-white/5 motion-safe:animate-pulse" />
           <p className="mt-3 text-[10px] text-white/45">Updating rental savings…</p>
         </div> : <>
-        {savingsHook ? (
-          <h3
-            data-testid={
-              tier
-                ? "applied-membership-savings"
-                : "potential-membership-savings"
-            }
-            className="font-display text-3xl font-semibold leading-tight tracking-tight text-white"
-          >
-            {savingsHook}
-          </h3>
-        ) : !appliedSavings ? (
-          <div
-            role="status"
-            aria-label="Calculating savings"
-            className="h-14 rounded-lg bg-white/5 motion-safe:animate-pulse"
-          />
-        ) : null}
-        <div className={`${compact ? "mt-1" : "mt-2"} flex items-center justify-between gap-2`}>
-          <p className="font-mono text-xs uppercase tracking-[.08em] text-white/60">
-            {displayTier.name} subscription · £{displayTier.monthlyGbp}/month
-          </p>
-          {compact && selected && <button type="button" data-testid="remove-membership" onClick={removeSelection} className="shrink-0 text-xs text-white/60 underline">Remove membership</button>}
-        </div>
-        {!me && <p className="mt-2 text-xs leading-4 text-white/70">Membership creates an account. Verify your email to access it.</p>}
-        {!current && !pending && <ul
-          data-testid="membership-pitch-benefits"
-          aria-label="Four subscription benefits"
-          className={`mt-2 grid ${compact ? "grid-cols-2 gap-x-2 gap-y-1 text-xs leading-4" : "gap-1.5 text-[11px]"} text-white/70`}
-        >
-          {benefits.map((benefit, index) => (
-            <li key={benefit} className="flex min-w-0 items-start gap-1.5">
-              <SubscriptionBenefitSymbol benefit={benefit} index={index} />
-              <span className={index === 0 ? "font-medium text-white/90" : undefined}>{benefit}</span>
-            </li>
-          ))}
-        </ul>}
-        {compact ? (
-          <>
-            {!current && <label className="mt-1 flex cursor-pointer items-start gap-2 text-xs leading-4 text-white/70">
+          <div className="membership-offer-main">
+            {goldCheckout && savingsHook && <>
+              <span className="membership-gold-spill" aria-hidden="true" />
+              <span className="membership-gold-hero-dust" aria-hidden="true" />
+              <span className="membership-gold-near-field" aria-hidden="true" />
+              <span className="membership-gold-elliptic-trails" aria-hidden="true" />
+            </>}
+            <header className="membership-offer-header">
+              <p className="membership-tier-kicker">{displayTier.name}{aperture ? " membership" : ""}</p>
+              <h2 className="membership-offer-title">
+                {current ? "Your membership" : aperture ? "Subscribe & Save" : <>
+                  <strong>{monthlyRate}</strong>
+                  <span><span className="membership-rate-separator" aria-hidden="true">/</span> <span className="sr-only">per </span>month</span>
+                </>}
+              </h2>
+            </header>
+            {savingsHook && <div className="membership-offer-saving" data-wide-amount={wholeSaving.length >= 3 || undefined} data-long-amount={wholeSaving.length >= 5 || undefined}>
+              {!aperture && <span className="membership-orb-trail" aria-hidden="true" />}
+              {goldCheckout && <span className="membership-orb-particles" aria-hidden="true">
+                <span className="membership-orb-constellation" />
+                <span className="membership-orb-diffraction" />
+                <span className="membership-orb-corona" />
+                <span className="membership-orb-satellite" />
+                <span className="membership-orb-halo" />
+                <span className="membership-orb-lens-scatter" />
+                <span className="membership-orb-caustics" />
+                <span className="membership-orb-embers" />
+                <span className="membership-orb-flare" />
+                <span className="membership-orb-ribbons" />
+                <span className="membership-orb-comets" />
+                <span className="membership-orb-sparkstream" />
+                <span className="membership-orb-spark-fan" />
+                <span className="membership-orb-filaments" />
+                <span className="membership-orb-foreground" />
+                <span className="membership-orb-star-glints" />
+                <span className="membership-orb-comet-tracks" />
+                <span className="membership-orb-spark-orbits" />
+                <span className="membership-orb-ejecta">
+                  {[8, 24, 41, 53, 65, 88, 103, 117, 134, 151, 168, 189, 205, 228, 240, 262, 278, 299, 316, 339].map((angle, index) => (
+                    <span key={angle} style={{
+                      "--ember-angle": `${angle}deg`,
+                      "--ember-delay": `-${index * 0.63}s`,
+                      "--ember-duration": `${5 + index % 4}s`,
+                    } as CSSProperties} />
+                  ))}
+                </span>
+                {goldOrbSparks.map(([left, top, size, delay]) => (
+                  <i key={`${left}-${top}`} style={{
+                    "--spark-left": `${left}%`,
+                    "--spark-top": `${top}%`,
+                    "--spark-size": `${size}px`,
+                    "--spark-delay": `-${delay}s`,
+                  } as CSSProperties} />
+                ))}
+              </span>}
+              {!aperture && <span className="membership-saving-label">{current ? "Saved" : "Save"}</span>}
+              <strong className="membership-savings-amount"
+                data-testid={tier ? "applied-membership-savings" : "potential-membership-savings"}
+                aria-label={savingsHook}
+              >{savingParts.map(({ type, value }, index) => (
+                <span key={index} data-money-part={type}>{value}</span>
+              ))}</strong>
+              <span className="membership-saving-caption">{aperture ? (confirmed || current ? "rental savings" : "estimated savings") : variant === "basket" ? "on this basket" : "on this rental"}</span>
+            </div>}
+          </div>
+          {!current && <ul data-testid="membership-pitch-benefits" aria-label="Subscription benefits" className="membership-offer-benefits">
+            {[
+              { glyph: "Credits stack", label: <><strong>{membershipMoney.format(displayTier.monthlyCredit)}</strong><span>{aperture ? " monthly rental credit" : " credit per paid month"}</span></> },
+              { glyph: "Delivery", label: displayTier.key === "studio" ? <><strong>One London delivery</strong> included monthly</> : <><strong>{displayTier.deliveryPct}%</strong><span> off future delivery</span></> },
+              ...(displayTier.weekend ? [
+                { glyph: "Weekend deals", label: <><strong>Weekend deals</strong><span> · save up to £100</span></>, secondary: true },
+              ] : []),
+              ...(!aperture ? [
+                { glyph: "Rental credit", label: "Use credit on gear" },
+              ] : []),
+              displayTier.filmFund
+                ? { glyph: "Film Fund", label: <><strong>Film Fund entry</strong><span> included when open</span></>, secondary: true }
+                : { glyph: "Film Fund", label: <><strong>£15</strong><span> Film Fund entry</span></> },
+            ].map(({ glyph, label, secondary }, index) => (
+              <li key={glyph} className={secondary ? "membership-offer-secondary" : undefined}>
+                <SubscriptionBenefitSymbol benefit={glyph} index={index} /><span>{label}</span>
+              </li>
+            ))}
+          </ul>}
+          {!current && <div className="membership-offer-footer">
+            <label className="membership-offer-join">
               <input
                 type="checkbox"
-                className="mt-0.5 h-4 w-4 shrink-0 accent-[#acd17c]"
                 checked={confirmed}
+                aria-describedby={consentId}
                 onClick={(e) => {
                   if (variant === "checkout" && confirmed) {
                     e.preventDefault();
@@ -311,93 +396,24 @@ export function CheckoutMembership({
                   if (e.target.checked) confirmSelection();
                   else if (selected && variant !== "checkout") removeSelection();
                 }}
+                className="membership-offer-checkbox"
               />
-              <span id={consentId}>
-              Selecting this card confirms the{" "}
-              <Link
-                href="/legal/membership"
-                target="_blank"
-                className="underline"
-              >
-                subscription terms
-              </Link>{" "}
-              and £{displayTier.monthlyGbp}/month renewal. Cancel in account settings.
+              <span className="membership-offer-join-copy">
+                <strong>{confirmed ? `${displayTier.name} added` : aperture ? `Add ${displayTier.name} · ${monthlyRate}/month` : "Monthly subscription"}</strong>
+                <small id={consentId}>I agree to the terms and {monthlyRate}/month renewal. Cancel in account settings.</small>
               </span>
-            </label>}
-            {selected && <span role="status" className="sr-only">
-                {confirmed ? "Membership added · consent confirmed" : "Membership added · confirm terms"}
-              </span>}
-          </>
-        ) : (
-          <>
-            {savingsHook && (
-              <p className="mt-1 text-[10px] text-white/45">
-                Net saving includes today’s membership fee.
-              </p>
-            )}
-            {!current && (
-              <p
-                id={consentId}
-                className="mt-2 text-[10px] leading-4 text-white/55"
-              >
-                {confirmed ? "Selected · " : "Tap anywhere to add. "}Selecting
-                this card confirms the{" "}
-                <Link
-                  href="/legal/membership"
-                  target="_blank"
-                  className="underline"
-                >
-                  membership terms
-                </Link>{" "}
-                and £{displayTier.monthlyGbp}/month renewal. Cancel in account
-                settings.
-              </p>
-            )}
-            {!current && !selected && (
-              <button
-                type="button"
-                onClick={confirmSelection}
-                className="btn-primary mt-3 w-full py-2.5 text-xs"
-              >
-                Start my membership now
-              </button>
-            )}
-            {selected && (
-              <div className="mt-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span role="status" className="text-[10px] text-emerald-300">
-                    {selected.termsAccepted
-                      ? "Membership added · consent confirmed"
-                      : "Membership added · confirm terms"}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="remove-membership"
-                    onClick={removeSelection}
-                    className="text-[10px] text-white/45 underline"
-                  >
-                    Remove membership
-                  </button>
-                </div>
-              </div>
-            )}
-          </>
-        )}
-        {!current && (
-          <p className={compact ? "mt-1 text-xs leading-4 text-white/65" : "mt-2 text-[10px] leading-4 text-white/45"}>
-            {compact
-              ? "First rental: verify & save a card. Perks start next booking."
-              : "This first rental still requires verification and saved-card setup. Other perks start on future bookings."}
-          </p>
-        )}
-        {variant !== "checkout" && <button
-          type="button"
-          data-testid="membership-benefits"
-          onClick={() => setOpen(true)}
-          className="mt-2 text-xs text-white/65 underline underline-offset-4"
-        >
-          See the subscription benefits
-        </button>}
+            </label>
+            {!aperture && !confirmed && <span className="membership-offer-cta" aria-hidden="true">Add {displayTier.name} to my rental <span>→</span></span>}
+            <div className="membership-offer-links">
+              {variant !== "checkout" && <button type="button" data-testid="membership-benefits" onClick={() => setOpen(true)} className="membership-benefits-link">Plan benefits</button>}
+              <Link href="/legal/membership" target="_blank" className="membership-benefits-link">Subscription terms</Link>
+            </div>
+          </div>}
+          {selected && <div className="membership-offer-selected" role="status">
+            <span>{confirmed ? "Monthly terms accepted" : "Confirm the monthly terms"}</span>
+            <button type="button" data-testid="remove-membership" onClick={removeSelection}>Remove</button>
+          </div>}
+          {selected && !current && <p className="membership-next-booking-note">Future perks start on your next rental.{!me && " Membership creates an account. Verify your email to access it."}</p>}
         </>}
       </div>
     </section>}
@@ -406,7 +422,7 @@ export function CheckoutMembership({
           <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={`${consentId}-remove-title`} aria-describedby={`${consentId}-remove-copy`} data-testid="membership-remove-dialog" onClick={e => e.stopPropagation()} className="w-full max-w-sm rounded-3xl border border-accent-300/25 bg-[#151a17] p-6 shadow-[0_0_70px_#acd17c12]">
             <h2 id={`${consentId}-remove-title`} className="font-display text-3xl text-white">Are you sure?</h2>
             <p id={`${consentId}-remove-copy`} className="mt-3 text-sm leading-6 text-white/65">
-              {saving > 0 ? <>If you remove the subscription, you’ll lose <strong className="text-accent-200">£{saving.toFixed(2)} in savings on this booking</strong> and the other great membership benefits.</> : <>Removing the subscription also removes its credit and future membership benefits.</>}
+              {saving > 0 ? <>If you remove the subscription, you’ll lose <strong className="text-accent-200">{formattedSaving} in savings on this booking</strong> and the other great membership benefits.</> : <>Removing the subscription also removes its credit and future membership benefits.</>}
             </p>
             <div className="mt-5 grid gap-2">
               <button type="button" data-testid="keep-membership" onClick={() => setRemoveOpen(false)} className="btn-primary w-full py-3 text-sm">{saving > 0 ? "Keep my savings" : "Keep my membership"}</button>

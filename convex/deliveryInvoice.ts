@@ -1,11 +1,14 @@
-import { internalMutation, internalQuery, query, mutation } from "./_generated/server";
+import { internalMutation, internalQuery, query, mutation, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { hasVerifiedRentalEmail, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { checkAdminToken, assertAdmin } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { internal } from "./_generated/api";
-import { rentalFinanceSessionMigrationEnabled } from "./lib/adminRentalFinanceAccess";
+import { hasRentalFinanceReadAccess, rentalFinanceSessionMigrationEnabled } from "./lib/adminRentalFinanceAccess";
+import { accountForToken } from "./lib/rentalChat";
+import type { Doc, Id } from "./_generated/dataModel";
+import { confirmedDeliverySettlementReceipt } from "./lib/deliverySettlementReceipt";
 
 const LEASE_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 3;
@@ -29,11 +32,24 @@ async function eligible(ctx: any, receipt: any) {
       !Number.isSafeInteger(receipt.creditAppliedPence) || receipt.creditAppliedPence < 0 ||
       receipt.cardPaidPence + receipt.creditAppliedPence !== receipt.amountPence) return null;
   const [quote, booking, account] = await Promise.all([ctx.db.get(receipt.quoteId), ctx.db.get(receipt.bookingId), ctx.db.get(receipt.accountId)]);
-  if (!quote || quote.status !== "paid" || quote.bookingId !== receipt.bookingId || quote.accountId !== receipt.accountId ||
-      quote.amountPence !== receipt.amountPence || quote.deliveryLegs !== receipt.deliveryLegs ||
-      (quote.cardPaidPence ?? 0) !== receipt.cardPaidPence || (quote.creditAppliedPence ?? 0) !== receipt.creditAppliedPence ||
+  if (!quote || (await confirmedDeliverySettlementReceipt(ctx, quote))?._id !== receipt._id ||
       !booking || !account || !(await rentalOwnedByAccount(ctx, booking, account))) return null;
   return { booking, account };
+}
+
+function emailDocumentSnapshot(receipt: Doc<"rental_delivery_receipts">) {
+  return JSON.stringify([receipt.quoteId, receipt.accountId, receipt.issuedAt, receipt.originalInvoiceNumber,
+    receipt.deliveryLegs, receipt.amountPence, receipt.cardPaidPence, receipt.creditAppliedPence]);
+}
+
+export async function currentDeliveryAdjustmentEmail(ctx: Pick<QueryCtx, "db">, args: {
+  receiptId: Id<"rental_delivery_receipts">; bookingId: Id<"bookings">; recipientEmail: string; claimAt: number; documentSnapshot: string;
+}) {
+  const receipt = await ctx.db.get(args.receiptId);
+  return !!receipt && receipt.bookingId === args.bookingId && receipt.emailState === "pending" &&
+    receipt.lastAttemptAt === args.claimAt && args.claimAt > Date.now() - LEASE_MS &&
+    receipt.recipientEmail?.trim().toLowerCase() === args.recipientEmail.trim().toLowerCase() &&
+    emailDocumentSnapshot(receipt) === args.documentSnapshot && await recipientEligible(ctx, receipt, await eligible(ctx, receipt));
 }
 
 export const deliveryInvoiceData = query({
@@ -45,6 +61,92 @@ export const deliveryInvoiceData = query({
     const owner = await eligible(ctx, receipt);
     if (!owner) return null;
     return { ...receipt, documentNumber: `DBC-D-${receipt.quoteId}`, customerName: owner.booking.invoiceSnapshot?.customerName ?? owner.booking.guestName ?? owner.account.name ?? null };
+  },
+});
+
+function customerReceiptSummary(receipt: Doc<"rental_delivery_receipts">) {
+  return {
+    bookingId: receipt.bookingId,
+    receiptId: receipt._id,
+    number: `DBC-D-${receipt.quoteId}`,
+    issuedAt: receipt.issuedAt,
+    originalInvoiceNumber: receipt.originalInvoiceNumber,
+    deliveryLegs: receipt.deliveryLegs,
+    amountPence: receipt.amountPence,
+    cardPaidPence: receipt.cardPaidPence,
+    creditAppliedPence: receipt.creditAppliedPence,
+  };
+}
+
+const staffSelection = { token: v.string(), bookingId: v.id("bookings"), expectedAccountId: v.id("accounts") };
+const STAFF_DOCUMENT_LIMIT = 25;
+
+export const selectedDeliveryInvoices = internalQuery({
+  args: staffSelection,
+  handler: async (ctx, { token, bookingId, expectedAccountId }) => {
+    if (!await hasRentalFinanceReadAccess(ctx, token)) throw Error("unauthorized");
+    const [booking, account] = await Promise.all([ctx.db.get(bookingId), ctx.db.get(expectedAccountId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    const rows = await ctx.db.query("rental_delivery_receipts").withIndex("by_booking", q => q.eq("bookingId", bookingId))
+      .order("desc").take(STAFF_DOCUMENT_LIMIT + 1);
+    const documents = [];
+    let incomplete = rows.length > STAFF_DOCUMENT_LIMIT;
+    for (const receipt of rows.slice(0, STAFF_DOCUMENT_LIMIT)) {
+      if (receipt.accountId !== expectedAccountId || !await eligible(ctx, receipt)) {
+        incomplete = true;
+        continue;
+      }
+      documents.push({ receiptId: receipt._id, deliveryLegs: receipt.deliveryLegs, issuedAt: receipt.issuedAt });
+    }
+    return { documents, incomplete };
+  },
+});
+
+export const staffDeliveryInvoiceData = query({
+  args: { ...staffSelection, receiptId: v.id("rental_delivery_receipts") },
+  handler: async (ctx, { token, bookingId, expectedAccountId, receiptId }) => {
+    try {
+      if (!await hasRentalFinanceReadAccess(ctx, token)) return null;
+    } catch { return null; }
+    const receipt = await ctx.db.get(receiptId);
+    if (!receipt || receipt.bookingId !== bookingId || receipt.accountId !== expectedAccountId) return null;
+    const owner = await eligible(ctx, receipt);
+    if (!owner) return null;
+    const summary = customerReceiptSummary(receipt);
+    return { ...summary, documentNumber: summary.number, customerName: owner.booking.invoiceSnapshot?.customerName ?? owner.booking.guestName ?? owner.account.name ?? null };
+  },
+});
+
+export const customerReceiptSummaries = query({
+  args: { token: v.string(), bookingIds: v.array(v.id("bookings")), refreshKey: v.optional(v.number()) },
+  handler: async (ctx, { token, bookingIds }) => {
+    if (bookingIds.length > 100) throw Error("Load fewer rental documents at once.");
+    const account = await accountForToken(ctx, token, true);
+    if (!account) return [];
+    const summaries: ReturnType<typeof customerReceiptSummary>[] = [];
+    for (const bookingId of new Set(bookingIds)) {
+      const booking = await ctx.db.get(bookingId);
+      if (!await rentalOwnedByAccount(ctx, booking, account)) continue;
+      const receipts = await ctx.db.query("rental_delivery_receipts").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect();
+      for (const receipt of receipts) {
+        if (receipt.accountId === account._id && await eligible(ctx, receipt)) summaries.push(customerReceiptSummary(receipt));
+      }
+    }
+    return summaries;
+  },
+});
+
+export const customerReceiptData = query({
+  args: { token: v.string(), receiptId: v.id("rental_delivery_receipts"), bookingId: v.id("bookings") },
+  handler: async (ctx, { token, receiptId, bookingId }) => {
+    const account = await accountForToken(ctx, token, true);
+    if (!account) return null;
+    const receipt = await ctx.db.get(receiptId);
+    if (!receipt || receipt.bookingId !== bookingId || receipt.accountId !== account._id) return null;
+    const owner = await eligible(ctx, receipt);
+    if (!owner) return null;
+    const summary = customerReceiptSummary(receipt);
+    return { ...summary, documentNumber: summary.number, customerName: owner.booking.invoiceSnapshot?.customerName ?? owner.booking.guestName ?? owner.account.name ?? null };
   },
 });
 
@@ -71,12 +173,12 @@ export const claimDeliveryInvoiceEmail = internalMutation({
     }
     await ctx.db.patch(receiptId, { lastAttemptAt: now, emailAttempts: (receipt.emailAttempts ?? 0) + 1 });
     if (!await recipientEligible(ctx, receipt, owner)) return null;
-    return { ...receipt, claimAt: now };
+    return { ...receipt, claimAt: now, documentSnapshot: emailDocumentSnapshot(receipt) };
   },
 });
 
 export const adminReceiptReview = query({
-  args: { token: v.string(), bookingId: v.id("bookings") },
+  args: { token: v.string(), bookingId: v.id("bookings"), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId }) => {
     if (rentalFinanceSessionMigrationEnabled()) {
       if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");

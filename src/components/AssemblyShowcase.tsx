@@ -30,7 +30,7 @@ type ShowcaseBrief = {
 type ShowcaseScenario = { brief: ShowcaseBrief; low: ExampleKit; high: ExampleKit };
 
 const stages = ["Brief", "Needs", "Budget", "Fit"];
-const stageSlogans = ["Name the shoot", "Match the essentials", "Compare kit budgets", "Refine a compatible kit"];
+const stageSlogans = ["Choose a shoot idea", "Match useful gear", "Compare daily prices", "Review a suggested kit"];
 const showcaseStageMs = 3800;
 const showcaseBriefs: ShowcaseBrief[] = [
   {
@@ -39,7 +39,7 @@ const showcaseBriefs: ShowcaseBrief[] = [
     crew: "small",
     crewLabel: "Small crew",
     cameraCount: 1,
-    notes: ["LOW LIGHT", "CLEAN DIALOGUE"],
+    notes: ["LOW LIGHT", "AUDIO OPTIONS"],
     preferences: ["lens", "audio"],
     description: "small-crew low-light handheld interview with one camera and a zoom lens",
   },
@@ -49,7 +49,7 @@ const showcaseBriefs: ShowcaseBrief[] = [
     crew: "large",
     crewLabel: "Large production",
     cameraCount: 1,
-    notes: ["PRODUCT SHOTS", "LIGHTING & SOUND"],
+    notes: ["PRODUCT SHOTS", "LIGHTING OPTIONS"],
     preferences: ["lighting", "wirelessMic"],
     description: "studio commercial with one camera, dedicated lighting and wireless audio",
   },
@@ -441,19 +441,19 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
   const activeBudgetItemCount = (budgetRaised ? examples.high : examples.low).items.length;
 
   const preferenceLabels: Record<PreferenceKind, string> = {
-    lens: "Optics",
-    lighting: "Light",
-    audio: "Sound",
+    lens: "Lens",
+    lighting: "Lighting",
+    audio: "Audio gear",
     wirelessMic: "Wireless mic",
-    stabilisation: "Movement",
+    stabilisation: "Support",
   };
   const matchedPreferences = [...selectedPreferences];
   const unmatchedPreferenceLabels = showcaseBrief.preferences
     .filter((preference) => !selectedPreferences.has(preference))
     .map((preference) => preferenceLabels[preference].toUpperCase());
-  const needsCaption = matchedPreferences.length
-    ? `MATCHED: ${matchedPreferences.map((preference) => preferenceLabels[preference].toUpperCase()).join(" · ")}${unmatchedPreferenceLabels.length ? ` · REFINE ${unmatchedPreferenceLabels.join(" · ")}` : ""}`
-    : "NO LIVE MATCH · EXPLORE BUILDER";
+  const needsCaption = unmatchedPreferenceLabels.length
+    ? `Choose in builder: ${unmatchedPreferenceLabels.join(" · ").toLowerCase()}`
+    : matchedPreferences.length ? "All selected needs are included" : "Choose gear needs in the builder";
   const finalMissingPreferences = showcaseBrief.preferences
     .filter(preference => !supportsPreference(examples.high, preference))
     .map(preference => preferenceLabels[preference].toLowerCase());
@@ -461,8 +461,8 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
   const highKitSummary = `${highKitTitles.join(" · ")}${examples.high.items.length > highKitTitles.length ? ` +${examples.high.items.length - highKitTitles.length} more` : ""}`;
   const orbitClasses = [styles.orbitOne, styles.orbitTwo, styles.orbitThree, styles.orbitFour];
   const finalKitDetail = hasHigherKit
-    ? `+${currency(budgetGap)}/day vs starting kit`
-    : hasAlternativeGear ? "Another kit at the same rate" : "Matches the brief";
+    ? `+${currency(budgetGap)}/day vs core kit`
+    : hasAlternativeGear ? "Different gear · same daily rate" : "Covers the selected needs";
 
   return (
     <Link
@@ -480,28 +480,28 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
 
       <div className={styles.identity}>
         <div className={styles.brandLockup}><b>DB</b><span>CINEMA<br />RENTALS</span></div>
-        <h2 id="assembly-showcase-title" className={styles.assemblyName}><span>AI ITEM</span>{" "}<span className={styles.assemblySecondLine}>ASSEMBLY</span></h2>
-        <p className={styles.identityNote}>Describe the shoot, crew and budget. Explore compatible gear from the live catalogue, then check dates in the builder.</p>
-        <span className={styles.openBuilder}>Explore the builder <i aria-hidden="true">↗</i></span>
+        <h2 id="assembly-showcase-title" className={styles.assemblyName}><span>GAFFER</span>{" "}<span className={styles.assemblySecondLine}>KIT BUILDER</span></h2>
+        <p className={styles.identityNote}>Tell Gaffer about the shoot, crew and budget. It suggests compatible cameras, lenses, lighting, audio and support gear from our catalogue; check dates in the builder.</p>
+        <span className={styles.openBuilder}>Build your kit <i aria-hidden="true">↗</i></span>
       </div>
 
       <div className={styles.demo}>
         <div className={styles.demoHeader}>
-          <h3 className={styles.slogan} key={`slogan-${flow.scene}-${stage}`}>{stageSlogans[stage]}</h3>
+          <h3 className={styles.slogan} data-showcase-heading key={`slogan-${flow.scene}-${stage}`}>{stageSlogans[stage]}</h3>
           <div className={styles.progress} aria-hidden="true">
             {stages.map((name, index) => <i key={name} data-active={stage === index} data-complete={stage > index} />)}
           </div>
         </div>
 
         <div className={styles.sceneViewport} data-changing={sceneChanging} aria-hidden="true">
-          <div className={styles.scene} key={`scene-${flow.scene}-${stage}`} data-stage={stage}>
+          <div className={styles.scene} data-showcase-panel key={`scene-${flow.scene}-${stage}`} data-stage={stage}>
             {stage === 0 && (
               <div className={styles.briefScene}>
                 <div className={styles.briefIris}><ApertureMark /></div>
                 <div className={styles.briefDetails}>
-                  <span className={styles.sceneKicker}>A BRIEF TAKES SHAPE</span>
+                  <span className={styles.sceneKicker}>SHOOT TYPE</span>
                   <strong>{showcaseBrief.label}</strong>
-                  <div className={styles.crewLine}><CrewGlyph size={showcaseBrief.crew} /><span>{showcaseBrief.crewLabel} <i /> {showcaseBrief.cameraCount} camera</span></div>
+                  <div className={styles.crewLine}><CrewGlyph size={showcaseBrief.crew} /><span>{showcaseBrief.crewLabel} <i /> {showcaseBrief.cameraCount} {showcaseBrief.cameraCount === 1 ? "camera" : "cameras"}</span></div>
                   <p>{showcaseBrief.notes.join(" · ")}</p>
                 </div>
                 <div className={styles.focusSweep} />
@@ -518,7 +518,7 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
                     <span>{preferenceLabels[kind]}</span>
                   </div>
                 ))}
-                <span className={styles.needsCaption}>{needsCaption}</span>
+                <span className={styles.needsCaption} data-showcase-summary>{needsCaption}</span>
               </div>
             )}
 
@@ -526,9 +526,9 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
               <div className={styles.budgetScene}>
                 <BudgetDial total={budgetRaised ? examples.high.total : examples.low.total} position={budgetRaised ? highPosition : lowPosition} loading={loading} animateChanges={moving && !loading && !reducedMotion} />
                 <div className={styles.budgetCopy}>
-                  <span className={styles.sceneKicker}>{budgetRaised ? "MORE ROOM" : "STARTING FIT"}</span>
-                  <strong>{loading ? "Matching live gear" : !hasExampleGear ? "Set your budget" : budgetRaised && hasHigherKit ? "Higher-budget kit" : "Balanced kit"}</strong>
-                  <p>{hasExampleGear ? `${activeBudgetItemCount} compatible ${activeBudgetItemCount === 1 ? "item" : "items"} · live daily rates.` : "Choose a budget in the builder."}</p>
+                  <span className={styles.sceneKicker}>{budgetRaised ? "EXPANDED OPTION" : "CORE OPTION"}</span>
+                  <strong>{loading ? "Matching catalogue gear" : !hasExampleGear ? "Choose a budget" : budgetRaised && hasHigherKit ? "Expanded kit" : "Core kit"}</strong>
+                  <p>{hasExampleGear ? `${activeBudgetItemCount} ${activeBudgetItemCount === 1 ? "item" : "items"} · catalogue rate per day.` : "Choose a budget in the builder."}</p>
                 </div>
                 <div className={styles.budgetEcho} aria-hidden="true" />
               </div>
@@ -547,14 +547,14 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
                   <div className={styles.upgradeArc} />
                 </div>
                 <div className={styles.refinedCopy}>
-                  <span className={styles.sceneKicker}>KIT TOTAL</span>
+                  <span className={styles.sceneKicker}>SUGGESTED TOTAL</span>
                   <strong>{loading ? "···" : examples.high.total > 0 ? currency(examples.high.total) : "—"}<small> / DAY</small></strong>
                   <p title={highKitSummary || undefined}>{hasExampleGear ? highKitSummary : "Explore suggestions for your shoot"}</p>
                   {hasExampleGear && (hasHigherKit || hasAlternativeGear || finalMissingPreferences.length === 0) && (
                     <div className={styles.refinedRule}><i /><span>{finalKitDetail}</span></div>
                   )}
                   {hasExampleGear && finalMissingPreferences.length > 0 && (
-                    <div className={styles.refinedMissing}>Still needs {finalMissingPreferences.join(" and ")}</div>
+                    <div className={styles.refinedMissing}>Not included: {finalMissingPreferences.join(" and ")}</div>
                   )}
                 </div>
               </div>

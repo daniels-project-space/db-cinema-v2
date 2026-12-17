@@ -34,7 +34,7 @@ export const stage = internalMutation({ args: { capabilityHash: v.string(), emai
   const expiresAt = Date.now() + STAGE_LIFETIME;
   const id = await ctx.db.insert("checkout_profile_photos", { capabilityHash: args.capabilityHash, email, storageId, contentType, size, expiresAt, cleanupDueAt: expiresAt });
   await ctx.scheduler.runAt(expiresAt, (internal as any).checkoutPhotos.expire, { id, storageId });
-  return id;
+  return { id, expiresAt };
 } });
 
 export const expire = internalMutation({ args: { id: v.id("checkout_profile_photos"), storageId: v.id("_storage"), attempt: v.optional(v.number()) }, handler: async (ctx, { id, storageId, attempt = 0 }) => {
@@ -50,7 +50,7 @@ export const expire = internalMutation({ args: { id: v.id("checkout_profile_phot
     if (owner || owned || deadline === undefined || deadline > now) {
       const account = booking?.accountId ? await ctx.db.get(booking.accountId) : null;
       const ownedAvatar = account?.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId && await ctx.db.system.get(account.avatarStorageId);
-      const adoptionRetry = booking?.checkoutPhotoAutoAdopt === true && account && !ownedAvatar && hasVerifiedRentalEmail(account) && !account.blockedAt && ["paid", "no_payment_required"].includes(booking.checkoutPaymentStatus ?? "");
+      const adoptionRetry = booking?.checkoutPhotoAutoAdopt === true && booking.checkoutPhotoProfileConsent === true && account && !ownedAvatar && hasVerifiedRentalEmail(account) && !account.blockedAt && ["paid", "no_payment_required"].includes(booking.checkoutPaymentStatus ?? "");
       await ctx.db.patch(id, { cleanupDueAt: adoptionRetry ? now + STAGE_LIFETIME : deadline ? Math.max(now + STAGE_LIFETIME, deadline) : now + STAGE_LIFETIME });
       return;
     }
@@ -72,7 +72,7 @@ export const recoverDue = internalMutation({ args: {}, handler: async ctx => {
     if (row.bookingId) {
       const booking = await ctx.db.get(row.bookingId);
       const account = booking?.accountId ? await ctx.db.get(booking.accountId) : null;
-      if (booking?.checkoutPhotoAutoAdopt === true && account && hasVerifiedRentalEmail(account) && !account.blockedAt && ["paid", "no_payment_required"].includes(booking.checkoutPaymentStatus ?? "") && await adoptCheckoutPhotoAfterOwnership(ctx, account._id, booking._id)) continue;
+      if (booking?.checkoutPhotoAutoAdopt === true && booking.checkoutPhotoProfileConsent === true && account && hasVerifiedRentalEmail(account) && !account.blockedAt && ["paid", "no_payment_required"].includes(booking.checkoutPaymentStatus ?? "") && await adoptCheckoutPhotoAfterOwnership(ctx, account._id, booking._id)) continue;
     }
     await ctx.scheduler.runAfter(0, (internal as any).checkoutPhotos.expire, { id: row._id, storageId: row.storageId });
   }

@@ -81,7 +81,7 @@ async function currentStock(ctx: any, stockInput: any) {
 
 async function currentCatalog(ctx: any, items: any[]) {
   const prices = await repriceRentalLines(ctx, items);
-  if (prices.some(price => !price)) throw Error("The basket pricing changed. Review it again.");
+  if (prices.some(price => !price || price.marketingOnly || price.displayOnly)) throw Error("The basket pricing changed. Review it again.");
   return prices;
 }
 

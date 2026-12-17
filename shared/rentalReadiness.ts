@@ -1,6 +1,6 @@
 import {isSavedCardRental} from './savedCardSecurity';
 import {bookingVerificationExpired, verificationPickupIssue} from './verificationProgress';
-import {hasBookingDiditApproval} from './renterRentalActionGate';
+import {hasBookingDiditApproval, hasValidPaidCheckoutTimestamp} from './renterRentalActionGate';
 export type VerificationBooking = {
   status: string;
   fulfilment?: string | null;
@@ -18,10 +18,14 @@ export type VerificationBooking = {
   depositHoldExpiresAt?: number | null;
   verificationArchiveReady?: boolean;
   verificationWindowClosed?: boolean;
+  verificationRetryPending?: boolean;
+  noHandoverClosurePending?: boolean;
   verificationExpiresAt?: number | null;
   idVerifiedAt?: number | null;
   paidConfirmedAt?: number | null;
   checkoutPaidAt?: number | null;
+  stockReviewPending?: boolean;
+  verificationConfirmationIssue?: "inventory_unavailable" | "manager_capacity_conflict" | "provider_confirmation_failed" | "credit_reconciliation" | "rental_window_expired" | "renter_exposure_review" | null;
   documentExpiresAt?: number | null;
   pickupVerificationIssue?: "unknown" | "expires" | null;
   laterPickupStatus?: "ready" | "needs_verification" | "unknown" | null;
@@ -33,9 +37,23 @@ export function rentalStageLabel(b: VerificationBooking): string {
   if (b.status === "active") return "On hire";
   if (b.status === "returned") return "Returned";
   if (b.status === "cancelled") return "Cancelled";
+  if (b.status === "no_handover_closed") return "Closed without pickup";
+  if (b.noHandoverClosurePending) return "Closing without pickup";
+  if (b.status === "pending_verification" && hasValidPaidCheckoutTimestamp(b)) {
+    switch (b.verificationConfirmationIssue) {
+      case "manager_capacity_conflict": return "Equipment reservation needs review";
+      case "inventory_unavailable": return "Booking availability needs review";
+      case "rental_window_expired": return "Rental dates need updating";
+      case "renter_exposure_review": return "Insurance capacity needs review";
+      case "provider_confirmation_failed":
+      case "credit_reconciliation": return "Booking confirmation needs review";
+    }
+  }
+  if ((b.status === "pending_verification" || b.status === "pending_payment") && b.stockReviewPending && hasValidPaidCheckoutTimestamp(b))
+    return "Equipment reservation under review";
   const pickupIssue = b.pickupVerificationIssue ?? (Array.isArray(b.lineItems) ? verificationPickupIssue(b) : null);
   if (b.status === "pending_verification") {
-    if (b.diditProviderPendingRevision != null) return "Verification being checked";
+    if (b.diditProviderPendingRevision != null || b.verificationRetryPending) return "Verification being checked";
     if (b.idVerifyStatus === "verified" && bookingVerificationExpired(b)) return "Verification expired";
     if (b.idVerifyStatus === "verified" && pickupIssue === "expires") return "Verify again before pickup";
     if (b.idVerifyStatus === "verified" && pickupIssue === "unknown") return "Pickup time needs review";
@@ -47,7 +65,7 @@ export function rentalStageLabel(b: VerificationBooking): string {
     return "Verification pending";
   }
   if (b.status !== "confirmed") return "Awaiting payment";
-  if (b.diditProviderPendingRevision != null) return "Verification being checked";
+  if (b.diditProviderPendingRevision != null || b.verificationRetryPending) return "Verification being checked";
   if (b.idVerifyStatus === "verified" && pickupIssue === "expires") return "Verify again before pickup";
   if (b.idVerifyStatus === "verified" && pickupIssue === "unknown") return "Pickup time needs review";
   if (isSavedCardRental(b) && b.savedCardStatus !== 'saved') return "Awaiting saved-card setup";

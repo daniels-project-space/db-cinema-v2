@@ -1,12 +1,16 @@
 const assert=require('node:assert/strict');
 const {load,db,put,tables,setMock}=require('./lib/rentalTestHarness.cjs');
 const {legalVersionForPolicy,CURRENT_PRIVACY_NOTICE_VERSION}=load('shared/legalVersioning.ts');
+const confirmedNoticeQueue=[];
+setMock('./lib/rentalEmailQueue',{queueRentalEmail:async(_ctx,bookingId,kind,detail)=>{confirmedNoticeQueue.push({bookingId,kind,detail});return `notice-${confirmedNoticeQueue.length}`}});
 const claims=load('convex/accountClaims.ts');
 const {agreementsForSecurityPolicy}=load('src/lib/legal.ts'),{IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION}=load('shared/rentalSecurity.ts');
 const acceptedDocuments=agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);
 function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking.guestName;Object.assign(booking,{agreementName:signer,agreementSignedAt:acceptedAt,agreementDocs:acceptedDocuments.map(({kind,version})=>({kind,version})),agreementSnapshot:JSON.stringify({format:1,version:acceptedDocuments.find(doc=>doc.kind==='rental-agreement').version,acceptedAt,signer,documents:acceptedDocuments.map(doc=>({...doc,text:{title:doc.title,updated:'November 2026',sections:[]}})),particulars:{timeZone:'Europe/London',lineItems:[]}})});}
+const putAccount=account=>put('accounts',{...account,normalizedEmail:account.normalizedEmail??account.email.trim().toLowerCase()});
 (async()=>{
- const recoveryJobs=[];const ctx={db,scheduler:{runAfter:async(...args)=>recoveryJobs.push(args)}};await assert.rejects(load('convex/rateLimit.ts').hit.handler(ctx,{key:'account-signin:owner@example.invalid',limit:999,windowMs:1}),/Reserved/);const account=put('accounts',{email:'owner@example.invalid',createdAt:Date.now()});
+ put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
+ const recoveryJobs=[];const ctx={db,scheduler:{runAfter:async(...args)=>recoveryJobs.push(args)}};await assert.rejects(load('convex/rateLimit.ts').hit.handler(ctx,{key:'account-signin:owner@example.invalid',limit:999,windowMs:1}),/Reserved/);const account=putAccount({email:'owner@example.invalid',normalizedEmail:'owner@example.invalid',createdAt:Date.now()});
  assert.equal(await claims.prepareSignIn.handler(ctx,{email:'missing@example.invalid',secretHash:'unknown'}),null);
  assert.equal(tables.get('account_access_links'),undefined,'unknown email never creates an account or link');
  await claims.prepareSignIn.handler(ctx,{email:' OWNER@example.invalid ',secretHash:'first'});
@@ -42,13 +46,13 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  await claims.prepareSignup.handler(ctx,{email:pending.email,credentialHash:pending.hash,secretHash:'signup-confirm'});
  const confirmed=await claims.exchange.handler(ctx,{secretHash:'signup-confirm',sessionToken:'verified-signup'});assert.equal(confirmed.token,'verified-signup');assert.equal(pending.hash,'pending-password-hash');assert.ok(pending.emailVerifiedAt);assert.equal(pending.emailVerificationRequired,false);
  assert.equal(await chat.accountForToken(ctx,'forged-pending'),null,'pre-verification sessions are evicted');assert.equal((await chat.accountForToken(ctx,'verified-signup'))._id,pendingId);
- const preempt=put('accounts',{email:'preempt@example.invalid',hash:'attacker-password',salt:'attacker-salt',emailVerificationRequired:true});
+ const preempt=putAccount({email:'preempt@example.invalid',hash:'attacker-password',salt:'attacker-salt',emailVerificationRequired:true});
  put('sessions',{accountId:preempt._id,token:'attacker',expiresAt:Date.now()+10000});
  await claims.prepareSignup.handler(ctx,{email:preempt.email,credentialHash:preempt.hash,secretHash:'attacker-signup-link'});
  await claims.prepareSignIn.handler(ctx,{email:preempt.email,secretHash:'actual-owner-email-link'});
  await claims.exchange.handler(ctx,{secretHash:'actual-owner-email-link',sessionToken:'actual-owner'});
  assert.equal(preempt.hash,undefined,'email recovery cannot activate an unverified password set by someone else');assert.equal(await chat.accountForToken(ctx,'attacker'),null);
- const stale=put('accounts',{email:'stale-recovery@example.invalid',hash:'old-password',salt:'old-salt',emailVerificationRequired:true,emailVerifiedAt:Date.now()-10000});
+ const stale=putAccount({email:'stale-recovery@example.invalid',hash:'old-password',salt:'old-salt',emailVerificationRequired:true,emailVerifiedAt:Date.now()-10000});
  put('sessions',{accountId:stale._id,token:'stale-old-session',expiresAt:Date.now()+10000});
  assert.equal(await chat.accountForToken(ctx,'stale-old-session'),null,'a stale verification timestamp cannot defeat the explicit verification requirement');
  await claims.prepareSignIn.handler(ctx,{email:stale.email,secretHash:'stale-recovery-link'});
@@ -56,7 +60,7 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  assert.equal(stale.hash,undefined,'email recovery clears untrusted old credentials even when an old verification timestamp exists');
  assert.equal(await chat.accountForToken(ctx,'stale-old-session'),null,'email recovery revokes the pre-recovery session');
  assert.equal((await chat.accountForToken(ctx,'stale-owner-session'))._id,stale._id,'email proof restores access through a fresh session');
- const stalePending=put('accounts',{email:'stale-pending@example.invalid',hash:'old-pending-hash',salt:'old-pending-salt',emailVerificationRequired:true,emailVerifiedAt:Date.now()-10000});
+ const stalePending=putAccount({email:'stale-pending@example.invalid',hash:'old-pending-hash',salt:'old-pending-salt',emailVerificationRequired:true,emailVerifiedAt:Date.now()-10000});
  put('sessions',{accountId:stalePending._id,token:'stale-pending-old-session',expiresAt:Date.now()+10000});
  assert.equal(await claims.prepareSignup.handler(ctx,{email:stalePending.email,credentialHash:stalePending.hash,secretHash:'stale-unsafe-signup'}),null,'an old verification timestamp must not reactivate an untrusted signup password');
  const pendingBooking=put('bookings',{accountId:stalePending._id,guestEmail:stalePending.email,status:'pending_verification',verificationProvider:'didit',checkoutPaidAt:Date.now(),idVerifyStatus:'processing'});
@@ -67,6 +71,79 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  assert.equal(stalePending.hash,undefined,'rental-link recovery cannot activate the stale password');
  assert.equal(await chat.accountForToken(ctx,'stale-pending-old-session'),null,'rental-link recovery invalidates old sessions');
  assert.equal((await chat.accountForToken(ctx,'stale-pending-new-session'))._id,stalePending._id,'the verified renter can access the rental with a fresh session');
+ const existingEmailGuest=putAccount({email:'existing-email-guest@example.invalid',normalizedEmail:'existing-email-guest@example.invalid',emailVerificationRequired:true});
+ const existingEmailBooking=put('bookings',{accountAccessRequired:true,guestEmail:existingEmailGuest.email,guestPhone:'07700987654',billingAddress:'14 Sample Road, London SW1A 1AA',status:'pending_verification',verificationProvider:'didit',checkoutPaidAt:Date.now(),checkoutPaymentStatus:'paid',checkoutPaymentCurrency:'GBP',currency:'GBP',checkoutExpectedAmountPence:24500,checkoutPaymentAmountPence:24500,paidCheckoutRecipientEmail:existingEmailGuest.email,checkoutRecipientEmail:existingEmailGuest.email,stripeCheckoutSessionId:'cs_existing_email_guest',stripePaymentIntentId:'pi_existing_email_guest'});
+ put('account_access_links',{accountId:existingEmailGuest._id,bookingId:existingEmailBooking._id,secretHash:'existing-email-guest-link',expiresAt:Date.now()+60000});
+ const existingEmailSession=await claims.exchange.handler(ctx,{secretHash:'existing-email-guest-link',sessionToken:'existing-email-guest-session'});
+ assert.equal(existingEmailSession.bookingId,existingEmailBooking._id,'existing-email guest checkout remains linked to its rental after email proof');
+ assert.equal(existingEmailBooking.accountId,existingEmailGuest._id);
+ assert.equal(existingEmailGuest.phone,'07700987654','verified guest email claim fills an empty account phone from that checkout');
+ assert.equal(existingEmailGuest.address,'14 Sample Road, London SW1A 1AA','verified guest email claim fills an empty account address from that checkout');
+ const legacyContactGuest=putAccount({email:'legacy-contact-claim@example.invalid',normalizedEmail:'legacy-contact-claim@example.invalid',emailVerificationRequired:true});
+ put('customers',{email:legacyContactGuest.email,phone:'07733334444',savedAddress:'22 Legacy Claim Road, London SW1A 1AA'});
+ const legacyContactClaimBooking=put('bookings',{accountAccessRequired:true,guestEmail:legacyContactGuest.email,status:'pending_verification',verificationProvider:'didit',checkoutPaidAt:Date.now(),checkoutPaymentStatus:'paid',checkoutPaymentCurrency:'GBP',currency:'GBP',checkoutExpectedAmountPence:24500,checkoutPaymentAmountPence:24500,paidCheckoutRecipientEmail:legacyContactGuest.email,checkoutRecipientEmail:legacyContactGuest.email,stripeCheckoutSessionId:'cs_legacy_contact_claim',stripePaymentIntentId:'pi_legacy_contact_claim'});
+ put('account_access_links',{accountId:legacyContactGuest._id,bookingId:legacyContactClaimBooking._id,secretHash:'legacy-contact-claim-link',expiresAt:Date.now()+60000});
+ await claims.exchange.handler(ctx,{secretHash:'legacy-contact-claim-link',sessionToken:'legacy-contact-claim-session'});
+ assert.equal(legacyContactGuest.phone,'07733334444','Verified rental email claim recovers a matching customer phone when the legacy booking omitted contact and customerId');
+ assert.equal(legacyContactGuest.address,'22 Legacy Claim Road, London SW1A 1AA','Verified rental email claim recovers a matching customer address when the legacy booking omitted contact and customerId');
+ const makeVerifiedPaidGuest=(suffix)=>{
+  const at=Date.now(),email=`approved-before-email-proof-${suffix}@example.invalid`,owner=putAccount({email,emailVerificationRequired:true});
+  const booking=put('bookings',{accountId:owner._id,accountAccessRequired:true,guestEmail:email,checkoutRecipientEmail:email,paidCheckoutRecipientEmail:email,
+   status:'confirmed',checkoutPaidAt:at-120000,paidConfirmedAt:at-60000,checkoutPaymentStatus:'paid',checkoutPaymentCurrency:'GBP',currency:'GBP',
+   checkoutExpectedAmountPence:10000,checkoutPaymentAmountPence:10000,stripeCheckoutSessionId:`cs_approved_${suffix}`,stripePaymentIntentId:`pi_approved_${suffix}`,
+   verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',diditSessionId:`didit_${suffix}`,idVerifiedAt:at-180000,
+   verificationExpiresAt:at+89*86400000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup',
+   lineItems:[{title:'Synthetic camera',start:at+3*86400000,end:at+4*86400000,lineTotal:100,pickupTime:'10:00'}]});
+  const link=put('account_access_links',{accountId:owner._id,bookingId:booking._id,secretHash:`verified-proof-${suffix}`,expiresAt:at+60000});
+  return {owner,booking,link};
+ };
+ const approvedBeforeEmail=makeVerifiedPaidGuest('skipped');
+ put('rental_email_deliveries',{bookingId:approvedBeforeEmail.booking._id,kind:'verification',verificationStatus:'verified',state:'skipped',sequence:1,createdAt:Date.now(),updatedAt:Date.now(),key:`${approvedBeforeEmail.booking._id}:verification:1`});
+ const queuedBeforeProof=confirmedNoticeQueue.length;
+ await claims.exchange.handler(ctx,{secretHash:approvedBeforeEmail.link.secretHash,sessionToken:'approved-before-email-session'});
+ assert.deepEqual(confirmedNoticeQueue.slice(queuedBeforeProof),[{bookingId:approvedBeforeEmail.booking._id,kind:'verification',detail:{verificationStatus:'verified'}}],
+  'When final Didit approval and booking confirmation precede email proof, proving the checkout email requeues the canonical invoice/pickup confirmation once');
+ const expiredConfirmed=makeVerifiedPaidGuest('expired');
+ expiredConfirmed.link.expiresAt=Date.now()-1000;
+ await assert.rejects(claims.exchange.handler(ctx,{secretHash:expiredConfirmed.link.secretHash,sessionToken:'expired-confirmed-no-session'}),
+   error=>error.data?.code==='ACCESS_LINK_EXPIRED'&&error.data?.recoveryBookingId===expiredConfirmed.booking._id,
+   'A recently expired Didit notice keeps the exact paid rental recovery path after the booking was confirmed');
+ assert(!(tables.get('sessions')??[]).some(row=>row.token==='expired-confirmed-no-session'));
+ assert.equal(expiredConfirmed.booking.accountAccessEmailVerifiedAt,undefined,'An expired link does not prove a renter’s email');
+ await claims.prepareSignIn.handler(ctx,{email:expiredConfirmed.owner.email,secretHash:'fresh-account-link-after-confirmed-expiry'});
+ const recoveredAccount=await claims.exchange.handler(ctx,{secretHash:'fresh-account-link-after-confirmed-expiry',sessionToken:'fresh-account-session-after-confirmed-expiry'});
+ const pendingExpiredRental=await claims.pendingGuestRecoveries.handler(ctx,{token:recoveredAccount.token});
+ assert.deepEqual(pendingExpiredRental.map(rental=>rental._id),[expiredConfirmed.booking._id]);
+ const recoveryHashForConfirmed='b'.repeat(64);
+ const newRentalLink=await claims.prepareGuestRecovery.handler(ctx,{token:recoveredAccount.token,bookingId:expiredConfirmed.booking._id,secretHash:recoveryHashForConfirmed});
+ assert.equal(newRentalLink.email,expiredConfirmed.owner.email);
+ const beforeRestoredConfirmation=confirmedNoticeQueue.length;
+ const restoredConfirmed=await claims.exchange.handler(ctx,{secretHash:recoveryHashForConfirmed,sessionToken:'restored-confirmed-rental-session'});
+ assert.equal(restoredConfirmed.bookingId,expiredConfirmed.booking._id);
+ assert.equal(confirmedNoticeQueue[beforeRestoredConfirmation].bookingId,expiredConfirmed.booking._id,'The new exact rental link restores the original confirmation, not account-wide notification');
+ for(const change of [{status:'cancelled'},{paidConfirmedAt:undefined},{diditProviderPendingRevision:2},{guestEmail:'new-recipient@example.invalid'}]) {
+  const invalid=makeVerifiedPaidGuest(`excluded-${Object.keys(change)[0]}`);
+  invalid.link.expiresAt=Date.now()-1000;
+  await db.patch(invalid.booking._id,change);
+  await assert.rejects(claims.exchange.handler(ctx,{secretHash:invalid.link.secretHash,sessionToken:'excluded-expired-confirmed'}),
+    error=>error.data?.code==='ACCESS_LINK_EXPIRED'&&error.data?.recoveryBookingId===undefined);
+ }
+ const queuedBeforeEmail=makeVerifiedPaidGuest('queued');
+ put('rental_email_deliveries',{bookingId:queuedBeforeEmail.booking._id,kind:'verification',verificationStatus:'verified',state:'pending',attempts:0,sequence:1,confirmationRecipient:{accountId:queuedBeforeEmail.owner._id,email:''},createdAt:Date.now(),updatedAt:Date.now(),key:`${queuedBeforeEmail.booking._id}:verification:1`});
+ const beforePendingProof=confirmedNoticeQueue.length;
+ await claims.exchange.handler(ctx,{secretHash:queuedBeforeEmail.link.secretHash,sessionToken:'approval-pending-before-email-proof'});
+ assert.deepEqual(confirmedNoticeQueue.slice(beforePendingProof),[{bookingId:queuedBeforeEmail.booking._id,kind:'verification',detail:{verificationStatus:'verified'}}],
+  'Email proof requeues a pending notice whose recipient was unavailable when Didit confirmed the booking');
+ const pinnedBeforeEmail=makeVerifiedPaidGuest('pinned');
+ put('rental_email_deliveries',{bookingId:pinnedBeforeEmail.booking._id,kind:'verification',verificationStatus:'verified',state:'pending',attempts:0,sequence:1,confirmationRecipient:{accountId:pinnedBeforeEmail.owner._id,email:pinnedBeforeEmail.owner.email},createdAt:Date.now(),updatedAt:Date.now(),key:`${pinnedBeforeEmail.booking._id}:verification:1`});
+ const beforePinnedProof=confirmedNoticeQueue.length;
+ await claims.exchange.handler(ctx,{secretHash:pinnedBeforeEmail.link.secretHash,sessionToken:'approval-pinned-before-email-proof'});
+ assert.equal(confirmedNoticeQueue.length,beforePinnedProof,'Email proof does not duplicate a notice already pinned to an actual recipient');
+ const alreadySentApproval=makeVerifiedPaidGuest('sent');
+ put('rental_email_deliveries',{bookingId:alreadySentApproval.booking._id,kind:'verification',verificationStatus:'verified',state:'sent',sequence:1,createdAt:Date.now(),updatedAt:Date.now(),key:`${alreadySentApproval.booking._id}:verification:1`});
+ const queuedAfterSent=confirmedNoticeQueue.length;
+ await claims.exchange.handler(ctx,{secretHash:alreadySentApproval.link.secretHash,sessionToken:'already-sent-approval-session'});
+ assert.equal(confirmedNoticeQueue.length,queuedAfterSent,'Email ownership recovery never duplicates a confirmation already delivered');
  await assert.rejects(claims.exchange.handler(ctx,{secretHash:'attacker-signup-link',sessionToken:'attack-reactivate'}),/expired|no longer valid/);
  const guestCustomer=put('customers',{email:'paid-guest@example.invalid',name:'Old customer name',phone:'old'});
  const unpaid=put('bookings',{status:'pending_payment',guestEmail:'paid-guest@example.invalid',guestName:'Booking Name',guestPhone:'07700000000',customerId:guestCustomer._id,billingAddress:'Booking address'});
@@ -77,11 +154,30 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  assert.equal(unpaid.accountId,paid._id,'The booked basket is permanently owned by the paid account');
  assert.equal(paid.name,'Booking Name');assert.equal(paid.phone,'07700000000');assert.equal(paid.address,'Booking address');assert.equal(paid.emailVerificationRequired,true);assert.equal(paid.emailVerifiedAt,undefined);assert.equal(tables.get('sessions').some(s=>s.accountId===paid._id),false);
  assert.equal((await claims.ensurePaidBookingAccount(ctx,unpaid))._id,paid._id,'Paid event replay is idempotent');
- const seeded=put('accounts',{email:'seed@example.invalid',name:'Pending',checkoutSeedHash:'seed',emailVerificationRequired:true});
+ const customerOnly=put('customers',{email:'legacy-customer-only@example.invalid',name:'Legacy customer',phone:'07722223333',savedAddress:'21 Legacy Road, London SW1A 1AA'});
+ const customerOnlyBooking=put('bookings',{status:'confirmed',guestEmail:customerOnly.email,guestName:'Legacy customer'});attachAcceptedTerms(customerOnlyBooking);
+ const customerOnlyAccount=await claims.ensurePaidBookingAccount(ctx,customerOnlyBooking);
+ assert.equal(customerOnlyAccount.phone,'07722223333','Automatic account creation recovers a matching customer phone when a legacy booking omitted customerId and guestPhone');
+ assert.equal(customerOnlyAccount.address,'21 Legacy Road, London SW1A 1AA','Automatic account creation recovers a matching saved address when a legacy booking omitted customerId and billingAddress');
+ const seeded=putAccount({email:'seed@example.invalid',name:'Pending',checkoutSeedHash:'seed',emailVerificationRequired:true});
  const seededBooking=put('bookings',{status:'confirmed',guestEmail:seeded.email,guestName:'Paid name',guestPhone:'07711111111',billingAddress:'Paid address'});
  await claims.ensurePaidBookingAccount(ctx,seededBooking);assert.equal(seeded.phone,'07711111111');assert.equal(seeded.address,'Paid address');assert.equal(seeded.name,'Paid name');assert.equal(seededBooking.accountCreatedAtCheckout,true);
- const existingBooking=put('bookings',{status:'confirmed',guestEmail:account.email,guestName:'Do not replace owner',guestPhone:'wrong',billingAddress:'wrong'});
+ const existingBooking=put('bookings',{status:'confirmed',guestEmail:account.email,guestName:'Do not replace owner',guestPhone:'07700000000',billingAddress:'12 Test Road, London SW1A 1AA'});
  const oldProfile=account.name;await claims.ensurePaidBookingAccount(ctx,existingBooking);assert.equal(account.name,oldProfile,'Guest payment never overwrites an established account profile');
+ assert.equal(account.phone,'07700000000','A confirmed checkout backfills a missing phone from its own booking');assert.equal(account.address,'12 Test Road, London SW1A 1AA','A confirmed checkout backfills a missing address from its own booking');
+ const contactOwner=putAccount({email:'contact-owner@example.invalid',normalizedEmail:'contact-owner@example.invalid',name:'Existing renter',phone:'+44 7000 123456',address:'Existing account address'});
+ const differentContactBooking=put('bookings',{accountId:contactOwner._id,accountAccessRequired:false,status:'confirmed',guestEmail:contactOwner.email,guestName:'Changed name',guestPhone:'+44 7999 000000',billingAddress:'Changed checkout address'});
+ await claims.ensurePaidBookingAccount(ctx,differentContactBooking);assert.equal(contactOwner.name,'Existing renter');assert.equal(contactOwner.phone,'+44 7000 123456','A renter-entered phone is never overwritten');assert.equal(contactOwner.address,'Existing account address','A renter-entered address is never overwritten');
+ const mismatchedContactOwner=putAccount({email:'correct-owner@example.invalid',normalizedEmail:'correct-owner@example.invalid'});
+ const mismatchedContactBooking=put('bookings',{accountId:mismatchedContactOwner._id,accountAccessRequired:false,status:'confirmed',guestEmail:'different-guest@example.invalid',guestName:'Different guest',guestPhone:'+44 7999 111111',billingAddress:'Foreign checkout address'});
+ await claims.ensurePaidBookingAccount(ctx,mismatchedContactBooking);assert.equal(mismatchedContactOwner.phone,undefined,'A mismatched legacy booking cannot backfill another account’s phone');assert.equal(mismatchedContactOwner.address,undefined,'A mismatched legacy booking cannot backfill another account’s address');assert.equal(mismatchedContactOwner.firstRentalPaidAt,undefined,'A mismatched guest email cannot claim the account’s first rental');
+ const repairAccount=putAccount({email:'repair@example.invalid',normalizedEmail:'repair@example.invalid',name:'Repair renter'});
+ const repairBooking=put('bookings',{accountId:repairAccount._id,accountAccessRequired:false,status:'confirmed',guestEmail:repairAccount.email,guestPhone:'07712345678',billingAddress:'8 Example Street, London SW1A 1AA',checkoutPaidAt:Date.now(),paidConfirmedAt:Date.now(),checkoutPaymentStatus:'paid',checkoutPaymentCurrency:'GBP',currency:'GBP',checkoutExpectedAmountPence:15730,checkoutPaymentAmountPence:15730,stripePaymentIntentId:'pi_contact_repair'});
+ assert.equal(await claims.backfillConfirmedRentalContact.handler(ctx,{bookingId:repairBooking._id}),true,'The internal repair uses only the linked paid booking');assert.equal(repairAccount.phone,'07712345678');assert.equal(repairAccount.address,'8 Example Street, London SW1A 1AA');
+ assert.equal(await claims.backfillConfirmedRentalContact.handler(ctx,{bookingId:repairBooking._id}),false,'Repeated repair is idempotent once contact fields are filled');
+ const pendingContactAccount=putAccount({email:'pending-contact@example.invalid',normalizedEmail:'pending-contact@example.invalid'});
+ const pendingContactBooking=put('bookings',{accountId:pendingContactAccount._id,accountAccessRequired:false,status:'pending_verification',guestEmail:pendingContactAccount.email,guestPhone:'07787654321',billingAddress:'9 Example Street, London SW1A 1AA',checkoutPaidAt:Date.now(),paidConfirmedAt:undefined,checkoutPaymentStatus:'paid',checkoutPaymentCurrency:'GBP',currency:'GBP',checkoutExpectedAmountPence:15730,checkoutPaymentAmountPence:15730,stripePaymentIntentId:'pi_pending_contact'});
+ assert.equal(await claims.backfillConfirmedRentalContact.handler(ctx,{bookingId:pendingContactBooking._id}),false,'The repair cannot write contact details before booking confirmation');assert.equal(pendingContactAccount.phone,undefined);assert.equal(pendingContactAccount.address,undefined);
  const paidCaller=put('bookings',{status:'pending_payment',guestEmail:'confirmed-caller@example.invalid',guestName:'Paid Caller',guestPhone:'07700123456',billingAddress:'London booking address',lineItems:[]});
  attachAcceptedTerms(paidCaller);
  const scheduled=[];const paidCtx={db,scheduler:{runAfter:async(_delay,ref)=>scheduled.push(ref)}};
@@ -93,14 +189,14 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  await db.patch(paidCaller._id,{guestEmail:'old-mailbox@example.invalid'});
  assert.equal((await rentalAccount.accountForRental(ctx,paidCaller))._id,actualAccount._id,'Correspondence follows the permanent account ID');
  assert.equal((await chat.ownedBooking(ctx,actualAccount,paidCaller._id))._id,paidCaller._id);
- const mailboxOwner=put('accounts',{email:'old-mailbox@example.invalid'});
+ const mailboxOwner=putAccount({email:'old-mailbox@example.invalid'});
  await assert.rejects(chat.ownedBooking(ctx,mailboxOwner,paidCaller._id),/not available/,'Reused email cannot take a linked rental');
  const followUp=load('convex/followUp.ts');
  const foreignMail=put('gaffer_follow_ups',{email:'foreign@example.invalid',replyKey:'foreign-key'});
  assert.equal((await followUp.claimForAccount.handler(ctx,{token:'authenticated',email:foreignMail.email})).ok,false);
  assert.equal(foreignMail.accountId,undefined);
  const ownMail=put('gaffer_follow_ups',{email:account.email,replyKey:'own-key'});
- const legacy=put('accounts',{email:'legacy-followup@example.invalid'}),legacyMail=put('gaffer_follow_ups',{email:legacy.email,replyKey:'legacy-key'});
+ const legacy=putAccount({email:'legacy-followup@example.invalid'}),legacyMail=put('gaffer_follow_ups',{email:legacy.email,replyKey:'legacy-key'});
  put('sessions',{accountId:legacy._id,token:'legacy-session',expiresAt:Date.now()+10000});
  assert.equal((await followUp.claimForAccount.handler(ctx,{token:'legacy-session',email:legacy.email})).ok,false,'An unverified account cannot claim historical follow-ups');
  assert.equal(legacyMail.accountId,undefined);
@@ -109,7 +205,7 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  await db.patch(legacy._id,{emailVerificationRequired:false});
  put('sessions',{accountId:legacy._id,token:'no-expiry'});
  assert.equal((await followUp.claimForAccount.handler(ctx,{token:'no-expiry',email:legacy.email})).ok,false,'A session without an expiry cannot claim history');
- const duplicate=put('accounts',{email:legacy.email,emailVerifiedAt:Date.now()});
+ const duplicate=putAccount({email:legacy.email,emailVerifiedAt:Date.now()});
  assert.equal((await followUp.claimForAccount.handler(ctx,{token:'legacy-session',email:legacy.email})).ok,false,'Ambiguous verified accounts cannot claim history');
  await db.delete(duplicate._id);
  assert.equal((await followUp.claimForAccount.handler(ctx,{token:'legacy-session',email:legacy.email})).ok,true);
@@ -118,8 +214,64 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  process.env.INBOUND_EMAIL_SECRET='fixture-inbound-secret';
  assert.equal((await followUp.resolveInbound.handler(ctx,{secret:process.env.INBOUND_EMAIL_SECRET,replyKey:ownMail.replyKey,email:foreignMail.email})).ok,false,'A reply address cannot be claimed by a different sender');
  delete process.env.INBOUND_EMAIL_SECRET;
- let allowMail=false;const outbox=[];setMock('./lib/mailer',{sendMail:async(_ctx,message)=>{outbox.push(message);return allowMail;},sendBusinessMailTracked:async(message)=>{if(message.subject==='Sign in to DB Cinema Rentals')assert.match(message.deliveryKey??'',/^account-signin:[a-f0-9]{64}$/,'sign-in mail supplies a stable idempotency key');outbox.push(message);return {sent:allowMail};}});
+ let allowMail=false,ambiguousDelivery=false;const outbox=[],mailCalls=[];setMock('./lib/mailer',{businessResendConfigured:()=>true,sendMailWithOutcome:async(...args)=>{outbox.push(args.at(-1));mailCalls.push(args);return allowMail?{sent:true,provider:'resend'}:{sent:false,failure:{provider:'resend',code:ambiguousDelivery?'resend_network_uncertain':'resend_http_rejected',ambiguous:ambiguousDelivery}}},sendMail:async(...args)=>{const message=args.at(-1);outbox.push(message);mailCalls.push(args);return allowMail;},sendBusinessMailTracked:async(message)=>{if(message.subject==='Sign in to DB Cinema Rentals')assert.match(message.deliveryKey??'',/^account-signin:[a-f0-9]{64}$/,'sign-in mail supplies a stable idempotency key');outbox.push(message);return {sent:allowMail};}});
  const access=load('convex/accountAccess.ts'),scheduledMail=[],actionCtx={...ctx,runMutation:async(ref,args)=>claims[ref.split('.')[1]].handler(ctx,args),runQuery:async(ref,args)=>claims[ref.split('.')[1]].handler(ctx,args),scheduler:{runAfter:async(delay,ref,args)=>scheduledMail.push({delay,ref,args})}};
+ const uncertainRental=put('bookings',{accountId:actualAccount._id,guestEmail:actualAccount.email,status:'confirmed'});
+ ambiguousDelivery=true;
+ const uncertainFirstSend=outbox.length;
+ await access.sendForRental.handler(actionCtx,{bookingId:uncertainRental._id});
+ const uncertainClaim=await db.get(uncertainRental.accountAccessEmailClaimId);
+ assert.equal(outbox.length,uncertainFirstSend+1);
+ assert.equal(outbox.at(-1).privacyClass,'account_security');
+ assert.match(outbox.at(-1).deliveryKey,/^rental-account-access:account_access_links-/);
+ assert.equal(uncertainRental.accountAccessEmailRetryAt,Number.MAX_SAFE_INTEGER);
+ assert.equal(uncertainRental.accountAccessEmailSentAt,undefined,'An uncertain response cannot be mislabeled as sent');
+ const uncertainAlert=(await db.query('admin_notifications').collect()).find(row=>row.eventKey===`rental-access-email-uncertain:${uncertainRental._id}:${uncertainClaim._id}`);
+ assert(uncertainAlert);
+ assert.doesNotMatch(JSON.stringify(uncertainAlert),/paid-access-audit|#|https?:\/\//,'the attention alert contains no private link or destination');
+ const beforeOutage=Date.now;Date.now=()=>beforeOutage()+6*60_000;
+ try {
+  assert(!(await claims.dueRentalAccess.handler(ctx,{})).includes(uncertainRental._id));
+  await access.sendForRental.handler(actionCtx,{bookingId:uncertainRental._id});
+  assert.equal(outbox.length,uncertainFirstSend+1,'an uncertain email never triggers a second provider call');
+  assert(uncertainClaim.expiresAt>Date.now(),'the original emailed one-use link remains valid');
+ } finally {Date.now=beforeOutage;ambiguousDelivery=false;}
+ const currentAlerts=load('convex/adminNotifications.ts');
+ assert(await currentAlerts.currentAdminNotification(ctx,uncertainAlert),'The ambiguous paid-rental access alert remains actionable');
+ await db.patch(uncertainClaim._id,{usedAt:Date.now()});
+ assert.equal(await currentAlerts.currentAdminNotification(ctx,uncertainAlert),null,'Redeeming the original claim clears the active alert');
+ const crashRental=put('bookings',{
+  guestEmail:actualAccount.email,accountId:actualAccount._id,status:'confirmed',accountAccessRequired:true,
+  checkoutPaidAt:Date.now(),stripeCheckoutSessionId:'cs_paid_crash_fixture',stripePaymentIntentId:'pi_paid_crash_fixture',
+  checkoutPaymentStatus:'paid',checkoutExpectedAmountPence:12000,checkoutPaymentAmountPence:12000,checkoutPaymentCurrency:'GBP',
+  checkoutRecipientEmail:actualAccount.email,paidCheckoutRecipientEmail:actualAccount.email,
+ });
+ const crashPrepared=await claims.prepare.handler(ctx,{bookingId:crashRental._id,secretHash:'a'.repeat(64)});
+ assert(crashPrepared);
+ const crashArgs={bookingId:crashRental._id,claimId:crashPrepared.claimId};
+ assert.equal(await claims.beginRentalAccessDispatch.handler(ctx,{...crashArgs,email:actualAccount.email}),true);
+ assert.equal(await rentalAccount.accountForRental(ctx,crashRental),null,'Paid guest email proof still gates rental ownership');
+ const leaseWatch=recoveryJobs.find(([delay,ref,args])=>ref==='accountClaims.uncertainRentalAccess'&&args.bookingId===crashRental._id&&delay>0);
+ assert(leaseWatch,'The same transaction parks uncertain delivery and schedules its lease watchdog');
+ const crashEventKey=`rental-access-email-uncertain:${crashRental._id}:${crashPrepared.claimId}`;
+ const crashAlert=()=>db.query('admin_notifications').withIndex('by_event',q=>q.eq('eventKey',crashEventKey)).first();
+ assert.equal(await crashAlert(),null,'Staff do not see a delivery warning during the original worker lease');
+ const crashFixtureNow=Date.now,watchNow=crashRental.accountAccessEmailLeaseUntil+1;Date.now=()=>watchNow;
+ try {
+  assert(!(await claims.dueRentalAccess.handler(ctx,{})).includes(crashRental._id));
+  await claims.uncertainRentalAccess.handler(ctx,leaseWatch[2]);
+  await claims.uncertainRentalAccess.handler(ctx,leaseWatch[2]);
+  const alert=await crashAlert();assert(alert);
+  assert(await currentAlerts.currentAdminNotification(ctx,alert),'Staff can see the exact current delivery alert before the renter has proven ownership');
+  assert.equal((await db.query('admin_notifications').withIndex('by_event',q=>q.eq('eventKey',crashEventKey)).collect()).length,1);
+  assert.equal(crashRental.accountAccessEmailRetryAt,Number.MAX_SAFE_INTEGER);
+  assert((await db.get(crashPrepared.claimId)).expiresAt>Date.now(),'The watchdog leaves the original link live');
+  assert.equal(await claims.prepare.handler(ctx,{bookingId:crashRental._id,secretHash:'b'.repeat(64)}),null);
+  assert.equal(await rentalAccount.accountForRental(ctx,crashRental),null,'The watchdog grants no renter access');
+  await claims.sent.handler(ctx,crashArgs);
+  await claims.uncertainRentalAccess.handler(ctx,leaseWatch[2]);
+  assert.equal(await currentAlerts.currentAdminNotification(ctx,alert),null,'Late acceptance removes the exact warning');
+ } finally {Date.now=crashFixtureNow;}
  await assert.rejects(access.sendForRental.handler(actionCtx,{bookingId:paidCaller._id}),/queued for retry/);
  assert.equal(paidCaller.accountAccessEmailSentAt,undefined);assert.equal(paidCaller.accountAccessEmailLeaseUntil,undefined);assert(paidCaller.accountAccessEmailRetryAt>Date.now());
  assert.equal(await claims.prepare.handler(ctx,{bookingId:paidCaller._id,secretHash:'premature-retry'}),null);
@@ -162,16 +314,103 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
   await db.patch(activeClaim._id,{expiresAt:Date.now()});await access.sendSignIn.handler(actionCtx,verificationJob.args);assert.equal(outbox.length,sentCount,'expired links are not re-sent');
   assert.equal(accountAccessDestination(paidCaller._id,'verification'),`/account/verification/${paidCaller._id}`);
   assert.equal(accountAccessDestination('//foreign.example/path','verification'),'/account/verification/%2F%2Fforeign.example%2Fpath','an untrusted rental value cannot become an external redirect');
-  const reviewSignup=put('accounts',{email:'review-signup@example.invalid',hash:'review-password-hash',salt:'review-salt',emailVerificationRequired:true});
+  const invoiceUser=putAccount({email:'invoice-link@example.invalid'});
+  const invoiceTarget=accountAccessTarget('','#invoices');
+  await access.requestSignIn.handler(actionCtx,{email:invoiceUser.email,...invoiceTarget});
+  await access.sendSignIn.handler(actionCtx,scheduledMail.at(-1).args);
+  const invoiceLink=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^"]*)"/)[1]);
+  assert.equal(invoiceLink.searchParams.get('next'),'invoices','The fallback email retains the Invoices destination');
+  assert.equal(invoiceLink.searchParams.has('rental'),false,'The destination is bound to the authenticated account, not a supplied booking');
+  await access.exchange.handler(actionCtx,{secret:invoiceLink.hash.slice(1)});
+  assert.equal(accountAccessDestination(undefined,invoiceLink.searchParams.get('next')),'/account#invoices');
+  const reviewSignup=putAccount({email:'review-signup@example.invalid',hash:'review-password-hash',salt:'review-salt',emailVerificationRequired:true});
   await access.sendForSignup.handler(actionCtx,{email:reviewSignup.email,credentialHash:reviewSignup.hash,next:'review',bookingId:paidCaller._id});
   const signupLink=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^\"]*)"/)[1].replace(/&amp;/g,'&'));
   assert.equal(signupLink.searchParams.get('next'),'review');assert.equal(signupLink.searchParams.get('rental'),paidCaller._id,'New-account confirmation keeps the review target');
-  const chatSignup=put('accounts',{email:'chat-signup@example.invalid',hash:'chat-password-hash',salt:'chat-salt',emailVerificationRequired:true});
+  const guestRecoveryOwner=putAccount({email:'guest-recovery@example.invalid',emailVerifiedAt:Date.now()});put('sessions',{accountId:guestRecoveryOwner._id,token:'guest-recovery-session',expiresAt:Date.now()+3600000});
+  const guestRecoveryBooking=put('bookings',{accountId:guestRecoveryOwner._id,accountAccessRequired:true,guestEmail:guestRecoveryOwner.email,checkoutRecipientEmail:guestRecoveryOwner.email,paidCheckoutRecipientEmail:guestRecoveryOwner.email,stripeCheckoutSessionId:'cs_guest_recovery_mail',stripePaymentIntentId:'pi_guest_recovery_mail',checkoutPaidAt:Date.now()-1000,checkoutPaymentStatus:'paid',checkoutPaymentCurrency:'GBP',currency:'GBP',checkoutExpectedAmountPence:10000,checkoutPaymentAmountPence:10000});
+  const beforeUncertainGuest=mailCalls.length;
+  allowMail=false;ambiguousDelivery=true;
+  assert.deepEqual(await access.requestGuestRecovery.handler(actionCtx,{token:'guest-recovery-session',bookingId:guestRecoveryBooking._id}),{sent:false,uncertain:true});
+  assert.equal(mailCalls.length,beforeUncertainGuest+1);
+  assert.equal(outbox.at(-1).privacyClass,'account_security');
+  allowMail=true;ambiguousDelivery=false;
+  const guestRecoveryMailStart=mailCalls.length;assert.deepEqual(await access.requestGuestRecovery.handler(actionCtx,{token:'guest-recovery-session',bookingId:guestRecoveryBooking._id}),{sent:true});
+  const guestRecoveryCall=mailCalls[guestRecoveryMailStart];assert.equal(guestRecoveryCall.length,2,'Guest recovery uses the shared sender with its transport context');
+  assert.match(guestRecoveryCall[1].deliveryKey,new RegExp(`^guest-rental-access:${guestRecoveryBooking._id}:[a-f0-9]{64}$`),'Guest recovery has a stable, secret-derived idempotency key');
+  const guestRecoveryUrl=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^"]*)"/)[1].replace(/&amp;/g,'&'));
+  assert.equal(guestRecoveryUrl.searchParams.get('next'),'chat');assert.equal(guestRecoveryUrl.searchParams.get('rental'),guestRecoveryBooking._id,'Recovery returns to the exact rental conversation');
+  const recoveryHash=require('node:crypto').createHash('sha256').update(guestRecoveryUrl.hash.slice(1)).digest('hex');
+  const recoveryLink=await db.query('account_access_links').withIndex('by_hash',q=>q.eq('secretHash',recoveryHash)).unique();
+  assert.equal(recoveryLink.purpose,'guest_recovery');
+  const recoveryArgs={secretHash:recoveryHash,sessionToken:'guest-recovered-session'};
+  for(const delta of [{accountAccessRequired:false},{accountAccessEmailVerifiedAt:Date.now()},{paidCheckoutRecipientEmail:'changed@example.invalid'}]){
+   const original=Object.fromEntries(Object.keys(delta).map(key=>[key,guestRecoveryBooking[key]]));
+   await db.patch(guestRecoveryBooking._id,delta);
+   assert.deepEqual(await claims.pendingGuestRecoveries.handler(ctx,{token:'guest-recovery-session'}),[]);
+   assert.deepEqual(await access.requestGuestRecovery.handler(actionCtx,{token:'guest-recovery-session',bookingId:guestRecoveryBooking._id}),{sent:false});
+   assert.equal(mailCalls.length,guestRecoveryMailStart+1,'Changed proof eligibility must not send another email');
+   await assert.rejects(claims.exchange.handler(ctx,recoveryArgs),error=>error?.data?.code==='ACCESS_LINK_EXPIRED');
+   assert.equal(recoveryLink.usedAt,undefined,'An ineligible rental cannot consume the old link or issue a session');
+   assert.equal(await chat.accountForToken(ctx,recoveryArgs.sessionToken),null);
+   await db.patch(guestRecoveryBooking._id,original);
+  }
+  assert.equal((await claims.exchange.handler(ctx,recoveryArgs)).bookingId,guestRecoveryBooking._id);
+  const unlinkedDate=Date.UTC(2031,0,20);
+  const unlinkedRental=put('bookings',{...guestRecoveryBooking,_id:'unlinked-paid-guest-rental',accountId:undefined,
+   accountAccessEmailVerifiedAt:undefined,status:'pending_verification',verificationProvider:'didit',
+   stripeCheckoutSessionId:'cs_guest_recovery_unlinked',stripePaymentIntentId:'pi_guest_recovery_unlinked',
+   lineItems:[{start:unlinkedDate}]});
+  const unlinkedRecovery={token:'guest-recovery-session',bookingId:unlinkedRental._id};
+  const duplicate=putAccount({email:guestRecoveryOwner.email,emailVerifiedAt:Date.now()});
+  assert.deepEqual(await claims.pendingGuestRecoveries.handler(ctx,unlinkedRecovery),[]);
+  assert.deepEqual(await access.requestGuestRecovery.handler(actionCtx,unlinkedRecovery),{sent:false});
+  await db.delete(duplicate._id);
+  await db.patch(unlinkedRental._id,{noHandoverClosureFence:{decisionId:'closed',decidedAt:Date.now()}});
+  assert.deepEqual(await claims.pendingGuestRecoveries.handler(ctx,unlinkedRecovery),[]);
+  assert.deepEqual(await access.requestGuestRecovery.handler(actionCtx,unlinkedRecovery),{sent:false});
+  await db.patch(unlinkedRental._id,{noHandoverClosureFence:undefined});
+  assert.deepEqual(await claims.pendingGuestRecoveries.handler(ctx,unlinkedRecovery),[{_id:unlinkedRental._id,start:unlinkedDate}]);
+  assert.equal(await accounts._ownsRental.handler(ctx,unlinkedRecovery),false,'The recovery list does not grant rental access');
+  assert.deepEqual(await access.requestGuestRecovery.handler(actionCtx,unlinkedRecovery),{sent:true});
+  assert.equal(unlinkedRental.accountId,undefined,'An emailed link alone does not grant rental access');
+  const unlinkedUrl=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^"]*)"/)[1].replace(/&amp;/g,'&'));
+  assert.equal(unlinkedUrl.searchParams.get('rental'),unlinkedRental._id);
+  const foreign=putAccount({email:'unlinked-foreign@example.invalid',emailVerifiedAt:Date.now()});
+  await db.patch(unlinkedRental._id,{accountId:foreign._id});
+  await assert.rejects(access.exchange.handler(actionCtx,{secret:unlinkedUrl.hash.slice(1)}),error=>error?.data?.code==='ACCESS_LINK_EXPIRED');
+  await db.patch(unlinkedRental._id,{accountId:undefined});
+  const restored=await access.exchange.handler(actionCtx,{secret:unlinkedUrl.hash.slice(1)});
+  assert.equal(restored.bookingId,unlinkedRental._id);
+  assert.equal(unlinkedRental.accountId,guestRecoveryOwner._id);
+  assert.equal(await accounts._ownsRental.handler(ctx,{token:restored.token,bookingId:restored.bookingId}),true);
+  assert.equal(unlinkedRental.idVerifyStatus,undefined,'Proving the rental email does not verify identity');
+  assert.deepEqual(await claims.pendingGuestRecoveries.handler(ctx,unlinkedRecovery),[]);
+  for(const change of ['recipient','account','session','used','expired']){
+   const email=`recovery-dispatch-${change}@example.invalid`;
+   const owner=putAccount({email,emailVerifiedAt:Date.now()});
+   const session=put('sessions',{accountId:owner._id,token:`recover-${change}`,expiresAt:Date.now()+3600000});
+   const rental=put('bookings',{...unlinkedRental,_id:`recovery-dispatch-${change}`,accountId:undefined,
+    accountAccessEmailVerifiedAt:undefined,guestEmail:email,checkoutRecipientEmail:email,paidCheckoutRecipientEmail:email});
+   const before=mailCalls.length;
+   const racingCtx={...actionCtx,runQuery:async(ref,args)=>{
+    assert.equal(ref,'accountClaims.guestRecoveryDeliveryEligible');
+    if(change==='recipient')await db.patch(rental._id,{paidCheckoutRecipientEmail:'changed@example.invalid'});
+    if(change==='account')await db.patch(owner._id,{blockedAt:Date.now()});
+    if(change==='session')await db.delete(session._id);
+    if(change==='used')await db.patch(args.claimId,{usedAt:Date.now()});
+    if(change==='expired')await db.patch(args.claimId,{expiresAt:Date.now()});
+    return actionCtx.runQuery(ref,args);
+   }};
+   assert.deepEqual(await access.requestGuestRecovery.handler(racingCtx,{token:session.token,bookingId:rental._id}),{sent:false});
+   assert.equal(mailCalls.length,before,`${change}: the prepared stale rental link cannot reach the mail transport`);
+  }
+  const chatSignup=putAccount({email:'chat-signup@example.invalid',hash:'chat-password-hash',salt:'chat-salt',emailVerificationRequired:true});
   await access.sendForSignup.handler(actionCtx,{email:chatSignup.email,credentialHash:chatSignup.hash,next:'chat',bookingId:paidCaller._id});
   const chatSignupHref=outbox.at(-1).html.split('href="')[1].split('"')[0].replace(/&amp;/g,'&');
   const chatSignupLink=new URL(chatSignupHref);
   assert.equal(chatSignupLink.searchParams.get('next'),'chat');assert.equal(chatSignupLink.searchParams.get('rental'),paidCaller._id,'New-account confirmation retains the rental chat target without granting ownership');
-  const verificationSignup=put('accounts',{email:'verification-signup@example.invalid',hash:'verification-hash',salt:'verification-salt',emailVerificationRequired:true});
+  const verificationSignup=putAccount({email:'verification-signup@example.invalid',hash:'verification-hash',salt:'verification-salt',emailVerificationRequired:true});
   await access.sendForSignup.handler(actionCtx,{email:verificationSignup.email,credentialHash:verificationSignup.hash,next:'verification',bookingId:paidCaller._id});
   const verificationSignupLink=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^\"]*)"/)[1].replace(/&amp;/g,'&'));
   assert.equal(verificationSignupLink.searchParams.get('next'),'verification');assert.equal(verificationSignupLink.searchParams.get('rental'),paidCaller._id,'New-account confirmation keeps the verification target');

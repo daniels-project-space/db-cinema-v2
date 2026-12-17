@@ -42,9 +42,16 @@ const convex={query:async(name,args)=>{
  if(name==='voiceCatalog.recommend'){recommendArgs=args;return recommend.handler({db},args)}
  if(name==='availability.forListing'){stockCalls.push(args);if(listingStockMode==='missing')return {};return{available:1}}
  if(name==='availability.forCart'){cartStockCalls.push(args);if(cartStockMode==='error')throw Error('fixture outage');if(cartStockMode==='missing'||(cartStockMode==='mixed'&&String(args.items.at(-1).listingId)===String(wide._id)))return {};return Object.fromEntries((args.items??[]).map(item=>[String(item.listingId),{ok:cartStockMode!=='unavailable'&&!(cartStockMode==='existing-unavailable'&&String(item.listingId)===String(camera._id))&&!(cartStockMode==='mixed'&&String(item.listingId)===String(gm._id)),available:cartStockMode==='unavailable'||(cartStockMode==='existing-unavailable'&&String(item.listingId)===String(camera._id))||(cartStockMode==='mixed'&&String(item.listingId)===String(gm._id))?0:1,demanded:1}]));}
+ if(name==='availability.forCartLines'){
+  const grouped=await convex.query('availability.forCart',args);
+  if(cartStockGate)await cartStockGate;
+  return {grouped,lines:args.items.map(item=>grouped[item.listingId])};
+ }
  if(name==='cartReplacements.forCart'){replacementReads.push(args);if(replacementQueryGate)await replacementQueryGate;return structuredClone(replacementResults);}
+ if(name==='promo.validate'){if(promoReadGate)await promoReadGate;return {valid:true,discount:10};}
  throw Error('Unexpected query '+name);
 }};
+let cartStockGate=null,promoReadGate=null;
 convex.action=async(name,args)=>{
  if(name==='checkout.priceQuote'){
   priceQuoteCalls.push(args);
@@ -328,6 +335,28 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  assert.doesNotMatch(unknownStock,/booked out|free/,'An incomplete listing response is not invented as booked or available');
  cartStockMode='available';
  assert.match(await tools.clientTools.check_basket(),/available/);
+ const stockCheckedItems=cart.items;
+ for(const name of ['check_basket','review_basket']){
+  let releaseStock;
+  cartStockGate=new Promise(resolve=>{releaseStock=resolve;});
+  const pendingStockReply=tools.clientTools[name]();
+  cart.items=stockCheckedItems.map(item=>({...item,end:'2026-11-24'}));
+  releaseStock();
+  assert.match(await pendingStockReply,/basket changed.*check again/i,`${name} must not report stock for the previous rental dates`);
+  cart.items=stockCheckedItems;
+  cartStockGate=null;
+ }
+ let releasePromo;
+ promoReadGate=new Promise(resolve=>{releasePromo=resolve;});
+ cart.promo='OLD';
+ tools=useGafferTools();
+ const pendingSummary=tools.clientTools.show_basket();
+ cart.promo='NEW';
+ releasePromo();
+ assert.match(await pendingSummary,/basket changed.*check again/i,'show_basket must not read out an obsolete promotion');
+ cart.promo=null;
+ promoReadGate=null;
+ tools=useGafferTools();
  assert.match(tools.dynamicVariables.basket_availability,/availability unconfirmed/,'The model never infers stock from missing replacement rows');
  for(const mode of ['error','missing']){
    cartStockMode=mode;
@@ -465,6 +494,7 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
      const fits=[...totals].every(([pool,qty])=>qty<=(pool==='body'?2:1));
      return{validPairs:fits?[{pickupTime:'10:00',returnTime:'18:00'}]:[]};
    }
+   if(name==='availability.forCartLines')return {lines:args.items.map(item=>({ok:true,available:1,demanded:item.qty}))};
    if(name==='availability.forCart')return Object.fromEntries(args.items.map(item=>[item.listingId,{ok:true,available:1,demanded:item.qty}]));
    throw Error(name);
  } async mutation(name,args){return saveLead(name,args)}}});
@@ -524,6 +554,14 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  noDate=await webhook({item:'DJI Mic 1'},'get_price');
  assert.match(noDate.result,/2-day minimum/i,'date-free price discloses the listing minimum');
  assert.equal(stockCalls.length,before,'date-free multi-item and minimum-period responses never check imaginary stock');
+ for (const dateDetails of [{end:'2026-11-21'}, {end:'2026-11-21',return_time:'18:00'}, {pickup_time:'10:00',return_time:'18:00'}]) {
+   const partialDates=await webhook({item:'FX3',...dateDetails},'get_price');
+   assert.equal(partialDates.needs,'dates');
+   assert.match(partialDates.result,/What is your pickup date\?/i,'Dates supplied in part should prompt for the missing pickup date');
+   if (dateDetails.end) assert.doesNotMatch(partialDates.result,/pickup and return dates/i,'An existing return date should not be requested again');
+   assert.doesNotMatch(partialDates.result,/I can supply|available on|same-day/i);
+ }
+ assert.equal(stockCalls.length,before,'partial phone dates never trigger an assumed stock window');
  let spoken=await webhook({item:'FX3',start:'2026-11-20',end:'2026-11-21'});
  assert(phoneRefreshCalls>0,'phone availability refreshes shared stock before suggesting times');
  assert.equal(spoken.enquiry.complete,true,'a date-only phone query checks exact quantity against a compatible time window');
@@ -564,6 +602,11 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  assert.equal(spoken.enquiry.recommendedAddOn,undefined,'explicit wording in the caller item suppresses the optional lens');
  assert.equal(phoneRecommendationReads,1,'raw item wording is checked before normalization strips an explicit restriction');
  assert.equal(stockCalls.length,before,"date-only stock uses the shared time-window availability query");
+ spoken=await webhook({item:'FX3',start:'2026-11-20',end:'2026-11-21',pickup_time:'09:30',return_time:'17:30'});
+ assert.equal(spoken.enquiry?.timed,true,'Phone quotes accept exact valid minute-level pickup and return clocks');
+ assert.equal(spoken.enquiry?.stockVerified,true,'The exact clocks are used to verify stock');
+ assert.equal(spoken.enquiry?.pickupTime,'09:30');
+ assert.equal(spoken.enquiry?.returnTime,'17:30');
  spoken=await webhook({item:'FX 3',start:'2026-11-03',end:'2026-11-03',pickup_time:'10:00',return_time:'18:00',allowOptionalAddOns:false},'get_price');
  assert.equal(spoken.enquiry.requests[0].lines[0].listingId,liveFx3Quote._id,'the phone quote selects the same live FX3 listing used by the email quote');
  assert.equal(spoken.enquiry.requests[0].lines[0].slug,LIVE_FX3_BODY_KIT.slug);
@@ -658,11 +701,13 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  failedPool=null;providerFailure=true;
  spoken=await webhook({item:'FX3',start:'2026-11-20',end:'2026-11-21',pickup_time:'10:00',return_time:'17:00'});
  assert.equal(spoken.needs,'availability');assert(!spoken.result.includes('already booked'));
+ assert.match(spoken.result,/recheck the same rental times/i,'A total stock lookup failure offers to retry the caller’s existing window');
+ assert.doesNotMatch(spoken.result,/another time window|another date|are your times flexible/i,'A failed lookup cannot establish that the caller needs different dates');
  const originalVoiceCart=[{...existingItems[0]}];
  const voiceReplacement={listingId:wide._id,title:wide.title,slug:wide.slug,heroImage:'https://example.invalid/wide.jpg',imageSources:[],total:45.25,days:3,included:['Lens hood'],verifiedComponentContents:[]};
  const resetVoiceSwitchFixture=()=>{cart.items=originalVoiceCart.map(item=>({...item}));cart.count=1;replacementResults={status:'ready',results:{'fx3-line':[structuredClone(voiceReplacement)]},lineStatusByKey:{'fx3-line':'unavailable'}};replacementSwitches.length=0;replacementEvents.length=0;tools=useGafferTools();};
- const documentBeforeVoiceSwitch=global.document,cssBeforeVoiceSwitch=global.CSS;
- global.document={querySelector:()=>null};global.CSS={escape:value=>value};
+const documentBeforeVoiceSwitch=global.document,cssBeforeVoiceSwitch=global.CSS,windowBeforeVoiceSwitch=global.window;
+global.document={documentElement:{dataset:{}},querySelector:()=>null};global.CSS={escape:value=>value};global.window={setTimeout:()=>0,location:{pathname:'/gear'}};
  resetVoiceSwitchFixture();
  const basketItem=cart.items[0].title;
  replacementResults.results['fx3-line']=[];
@@ -674,6 +719,19 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  replacementResults.coverageByKey={'fx3-line':'review_required'};
  cartStockMode='unavailable';
  assert.match(await tools.clientTools.check_basket(),/team.*complete replacement/i);
+ for(const name of ['check_basket','review_basket','go_to_checkout']){
+  let releaseReplacements;
+  replacementQueryGate=new Promise(resolve=>{releaseReplacements=resolve;});
+  const reads=replacementReads.length;
+  const pendingAlternatives=tools.clientTools[name]();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(replacementReads.length,reads+1,`${name} starts the replacement lookup`);
+  cart.items=[{...originalVoiceCart[0],end:'2026-11-24'}];
+  releaseReplacements();
+  assert.match(await pendingAlternatives,/basket changed.*check again/i,`${name} must not present alternatives for the previous rental dates`);
+  cart.items=originalVoiceCart.map(item=>({...item}));
+  replacementQueryGate=null;
+ }
  assert.match(await tools.clientTools.suggest_alternatives({item:basketItem}),/team.*complete replacement/i);
  assert.match(await tools.clientTools.switch_unavailable({item:basketItem,replacement:wide.title}),/team.*complete replacement/i);
  assert.equal(replacementSwitches.length,0);
@@ -879,6 +937,6 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  assert.equal(removed.length,removedBeforeRace);
  convex.query=originalQuery;
  cartStockMode='available';
- global.document=documentBeforeVoiceSwitch;global.CSS=cssBeforeVoiceSwitch;
+ global.document=documentBeforeVoiceSwitch;global.CSS=cssBeforeVoiceSwitch;global.window=windowBeforeVoiceSwitch;
  console.log('PASS Gaffer browser and phone quote paths: shared multi-item basket checks, one-day minimum enforcement, exact 24-hour billing, BOM context, alias deduplication, mount fit, incomplete-time gate and exact clock forwarding. Controlled catalogue transport; no call, messages or financial execution.');
 })().catch(error=>{console.error(error);process.exitCode=1});

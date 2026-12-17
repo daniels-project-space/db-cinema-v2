@@ -4,6 +4,7 @@ const path = require("node:path");
 const ts = require("typescript");
 const { load } = require("./lib/rentalTestHarness.cjs");
 const sharedKnowledge = load("shared/gafferPublicKnowledge.ts");
+const securityPolicy = load("shared/rentalSecurity.ts");
 const setupFaq = sharedKnowledge.faqsForSecurityPolicy({}).find(faq => /set up.*equipment/i.test(faq.q));
 assert.match(setupFaq?.a ?? "", /do not set up/i, "Gaffer must not promise onsite equipment setup");
 const voiceKnowledge = fs.readFileSync(path.join(__dirname, "gaffer-knowledge.js"), "utf8");
@@ -11,6 +12,14 @@ assert.match(voiceKnowledge, /do not set up equipment/i, "the voice knowledge so
 assert.match(voiceKnowledge, /one-way delivery\s+with return in Trafalgar Square/i, "voice knowledge must describe the one-way option");
 assert.match(voiceKnowledge, /delivery and collection/i, "voice knowledge must also describe the round-trip option");
 assert.doesNotMatch(voiceKnowledge, /quoted both ways/i, "voice must not imply delivery only has a round-trip quote");
+assert.doesNotMatch(voiceKnowledge, /Refundable damage hold|5% of replacement value, min £50, max £200/i,
+  "voice listing knowledge must not repeat the retired per-item deposit/hold policy");
+assert.match(voiceKnowledge, /7 days 30%, 14 days 35%, and 30 days 40%/,
+  "voice fallback rates must match the current rental-duration ladder");
+assert.match(voiceKnowledge, /only the single best eligible gear benefit/i,
+  "voice must not stack or promise blanket membership and Encore discounts");
+assert.doesNotMatch(voiceKnowledge, /Members save a further 10-30% on every rental/i,
+  "voice must not repeat the superseded member-percentage claim");
 assert.equal(sharedKnowledge.isCancellationProtectionEnabled({ cancellationProtectionEnabled: true, assessmentSecurityEnabled: false }), false,
   "cancellation protection is unavailable unless the required assessment policy is active too");
 assert.equal(sharedKnowledge.isCancellationProtectionEnabled({ cancellationProtectionEnabled: true, assessmentSecurityEnabled: true }), true);
@@ -141,15 +150,20 @@ assert.ok(currentFaqFactsSource, "Rental-chat Gaffer exposes its current-policy 
 const currentFaqFactsJs = ts.transpileModule(currentFaqFactsSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText;
-const currentFaqFacts = new Function("process", "faqsForSecurityPolicy", "isCancellationProtectionEnabled", `${currentFaqFactsJs}\nreturn currentFaqFacts;`)({
-  env: {
-    SETUP_INTENT_SECURITY_POLICY_ENABLED: "true",
-    CARD_HOLD_SECURITY_POLICY_ENABLED: "false",
-    ASSESSMENT_SECURITY_POLICY_ENABLED: "false",
-    CANCELLATION_PROTECTION_POLICY_ENABLED: "false",
-    REFUNDABLE_DEPOSIT_POLICY_ENABLED: "false",
-  },
-}, sharedKnowledge.faqsForSecurityPolicy, sharedKnowledge.isCancellationProtectionEnabled);
+const currentFaqFactsFactory = new Function(
+  "process", "faqsForSecurityPolicy", "isCancellationProtectionEnabled", "currentRentalSecurityPolicy",
+  "isImmediateClaimSecurityPolicy", "isScaledImmediateClaimSecurityPolicy", "isSetupIntentSecurityPolicy",
+  "hasCashDepositPolicy", "ASSESSMENT_SECURITY_POLICY_VERSION", "CARD_HOLD_SECURITY_POLICY_VERSION",
+  `${currentFaqFactsJs}\nreturn currentFaqFacts;`,
+);
+const buildCurrentFaqFacts = (env = {}) => currentFaqFactsFactory(
+  { env }, sharedKnowledge.faqsForSecurityPolicy, sharedKnowledge.isCancellationProtectionEnabled,
+  securityPolicy.currentRentalSecurityPolicy, securityPolicy.isImmediateClaimSecurityPolicy,
+  securityPolicy.isScaledImmediateClaimSecurityPolicy, securityPolicy.isSetupIntentSecurityPolicy,
+  securityPolicy.hasCashDepositPolicy, securityPolicy.ASSESSMENT_SECURITY_POLICY_VERSION,
+  securityPolicy.CARD_HOLD_SECURITY_POLICY_VERSION,
+);
+const currentFaqFacts = buildCurrentFaqFacts();
 const currentRentalChatCancellation = currentFaqFacts("09:00–22:00, daily")
   .find((fact) => fact.startsWith(`${questions.cancellations} `)) ?? "";
 assert.match(currentRentalChatCancellation, /seven or more London calendar days before the earliest equipment start/);
@@ -157,6 +171,13 @@ assert.match(currentRentalChatCancellation, /at least 48 hours before scheduled 
 assert.match(currentRentalChatCancellation, /less than 48 hours before scheduled pickup allows no rental refund or credit; exactly 48 hours remains credit-only/);
 assert.match(currentRentalChatCancellation, /DB Cinema cancels a confirmed rental before pickup for any reason/);
 assert.doesNotMatch(currentRentalChatCancellation, /v24 terms|unexpectedly unavailable/);
+const currentDepositFact = currentFaqFacts("09:00–22:00, daily").find(fact => fact.startsWith(`${questions.deposits} `)) ?? "";
+assert.match(currentDepositFact, /rises by £100 per extra £1,000/,
+  "Gaffer uses the default scaled cap when the rollout flag is unset");
+const legacyHoldFacts = buildCurrentFaqFacts({ CARD_HOLD_SECURITY_POLICY_ENABLED: "true" });
+const legacyHoldDepositFact = legacyHoldFacts("09:00–22:00, daily").find(fact => fact.startsWith(`${questions.deposits} `)) ?? "";
+assert.match(legacyHoldDepositFact, /temporary card authorisation of £50 below £1,000/,
+  "Gaffer keeps its answers aligned with an explicitly selected legacy card-hold policy");
 assert.match(supportGafferSource, /inclusiveSevenDayCancellationBoundary: currentImmediateClaimTerms/);
 assert.match(supportGafferSource, /lessThan48HourCancellationBoundary: currentImmediateClaimTerms/);
 assert.match(supportGafferSource, /companyCancellationForAnyReasonEnabled: currentImmediateClaimTerms/);

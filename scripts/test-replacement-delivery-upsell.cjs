@@ -16,10 +16,11 @@ const ctx = { runQuery: async (ref, args) => {
 (async () => {
   process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED = "true";
   global.fetch = async () => ({ ok: true, json: async () => ({ result: { latitude: 51.5095, longitude: -0.1281, region: "London" } }) });
+  const day = 86_400_000, first = Date.UTC(2030, 0, 1);
   const items = [
-    { listingId: "kit", start: 1, end: 2 },
-    { listingId: "kit", start: 1, end: 2, componentReplacementOptionId: "a".repeat(64), pickupTime: "10:00", returnTime: "12:00" },
-    { listingId: "light", start: 3, end: 4 },
+    { listingId: "kit", start: first, end: first + day },
+    { listingId: "kit", start: first, end: first + day, componentReplacementOptionId: "a".repeat(64), pickupTime: "10:00", returnTime: "12:00" },
+    { listingId: "light", start: first + 2 * day, end: first + 3 * day },
   ];
   const result = await delivery.quoteReplacement.handler(ctx, { postcode: "SW1A 1AA", items });
   assert.equal(result.ok, true);

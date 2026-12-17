@@ -1,8 +1,10 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useQuery, useAction } from "convex/react";
+import { useAction } from "convex/react";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { IdVerify } from "@/components/IdVerify";
@@ -15,31 +17,99 @@ import {
   verificationSessionCanOpen,
 } from "../../../shared/verificationProgress";
 import { verificationJourney, verificationLinkLabel } from "../../../shared/verificationJourney";
-import { customerDiditRetryAvailable } from "../../../shared/diditFailureReason";
-import { rentalStageLabel, type VerificationBooking } from "../../../shared/rentalReadiness";
+import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp } from "../../../shared/renterRentalActionGate";
+import { customerDiditRetryAvailable, DIDIT_DOCUMENT_EXPIRED, needsDiditSessionRestart } from "../../../shared/diditFailureReason";
+import { DIDIT_RETRY_STATUS_PENDING } from "../../../shared/diditRenterRetryPending";
+import type { VerificationBooking } from "../../../shared/rentalReadiness";
 import { SmartImage } from "@/components/SmartImage";
 import { IconCheck, IconLock } from "@/components/icons";
 import { ManagementShell } from "@/components/management/ManagementShell";
 import styles from "./VerificationProgress.module.css";
 import { DroneLicenceUpload } from "./DroneLicence";
-import { VerificationReuseClaim } from "./VerificationReuseClaim";
 import { useVerificationRefresh } from "./useVerificationRefresh";
+import type { Id } from "@cvx/_generated/dataModel";
+import { withActionDeadline } from "@/lib/withActionDeadline";
 import {isSavedCardRental} from '../../../shared/savedCardSecurity';
 
-function SavedCardSetup({token,booking}:{token?:string|null;booking:any}) {
-  const retry=useAction(api.checkout.retrySavedCard);
-  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
-  return <section className={styles.hold} aria-label="Rental saved-card setup"><strong>{booking.savedCardStatus==='saved'?'Checkout card saved':'Saved-card setup needs attention'}</strong><p>{booking.depositAmount>0?<>Refundable deposit paid: {formatGbp(booking.depositAmount)}. Unused deposit returns to your original card after completion, and any retained deposit reduces later collections. </>:<>No security money is taken or blocked. </>}Your combined post-return damage and late-fee claim ceiling is {formatGbp(booking.savedCardLimit??0)}; it is not held on your card.</p>{booking.savedCardStatus==='needs_setup'&&(token?<button disabled={busy} onClick={async()=>{setBusy(true);setError('');setMessage('');try{await retry({token,bookingId:booking._id});setMessage('Check finished. Review the saved-card status above; ask the team if it still needs attention.');}catch{setError('We couldn’t confirm the result of the card check. Review the status above or contact the team in your rental conversation.');}finally{setBusy(false);}}}>{busy?'Checking…':'Check saved card again'}</button>:<Link href={`/account?rental=${encodeURIComponent(booking._id)}`} className={styles.link}>Sign in to check saved-card setup</Link>)}{booking.savedCardStatus==='needs_setup'&&message&&<p role="status">{message}</p>}{booking.savedCardStatus==='needs_setup'&&error&&<p role="alert">{error}</p>}</section>;
+function SavedCardSetup({ token, booking, paymentConfirmed, chat }: {
+  token?: string | null;
+  paymentConfirmed: boolean;
+  chat: string;
+  booking: { _id: Id<"bookings">; savedCardStatus?: string | null; depositAmount: number; savedCardLimit?: number | null };
+}) {
+  const retry = useAction(api.checkout.retrySavedCard);
+  const inFlight = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [state, setState] = useState<"idle" | "checking" | "delayed" | "checked" | "uncertain">("idle");
+  const [readAttempt, setReadAttempt] = useState(0);
+  const { data: refreshed, failed: readFailed } = useOptionalConvexQuery(
+    api.bookings.verificationProgress,
+    token && readAttempt ? { token, bookingId: booking._id, readAttempt } : "skip",
+  );
+  const readTimedOut = useChatReadTimeout(
+    token && readAttempt && refreshed === undefined && !readFailed
+      ? JSON.stringify([token, booking._id, readAttempt])
+      : null,
+  );
+  const readUnavailable = readFailed || readTimedOut;
+  const reading = readAttempt > 0 && refreshed === undefined && !readUnavailable;
+  const saved = booking.savedCardStatus === "saved" || refreshed?.savedCardStatus === "saved";
+  const needsSetup = paymentConfirmed && !saved;
+  useEffect(() => () => {
+    if (timer.current !== null) clearTimeout(timer.current);
+  }, []);
+  async function check() {
+    if (!token || inFlight.current) return;
+    inFlight.current = true;
+    setReadAttempt(0);
+    setState("checking");
+    timer.current = setTimeout(() => setState("delayed"), 45_000);
+    try {
+      await retry({ token, bookingId: booking._id });
+      setState("checked");
+    } catch {
+      setState("uncertain");
+    } finally {
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
+      inFlight.current = false;
+    }
+  }
+  return (
+    <section id="saved-card-setup" className={`${styles.hold} scroll-mt-24`} aria-label="Rental saved-card setup">
+      <strong>{saved ? "Checkout card saved" : needsSetup ? "Saved-card setup needs attention" : "Card confirmation pending"}</strong>
+      <p>{booking.depositAmount > 0 ? <>Refundable deposit paid: {formatGbp(booking.depositAmount)}. Any retained amount reduces later collections. </> : <>No security money is taken or blocked. </>}The combined limit for post-return damage and late fees is {formatGbp(booking.savedCardLimit ?? 0)}.</p>
+      {needsSetup && (token ? <button type="button" className={styles.refreshButton}
+        aria-disabled={state === "checking" || reading}
+        onClick={() => {
+          if (state !== "delayed") void check();
+          else if (!reading) setReadAttempt(attempt => attempt + 1);
+        }}>
+        {state === "delayed" ? (reading ? "Refreshing…" : "Refresh card status") :
+          state === "checking" ? "Checking…" : "Check saved card again"}
+      </button> : <Link href={`/account?rental=${encodeURIComponent(booking._id)}`} className={styles.link}>Sign in to check saved-card setup</Link>)}
+      {needsSetup && state === "delayed" && <p role="status">
+        {readUnavailable ? "We couldn’t load the latest card status." : "The original card check is still pending."}
+      </p>}
+      {needsSetup && state === "checked" && <p role="status">Check finished. If this still needs attention, <Link href={chat} className="underline underline-offset-2">message the team</Link>.</p>}
+      {needsSetup && state === "uncertain" && <p role="alert">We couldn’t confirm the card check. Try again or <Link href={chat} className="underline underline-offset-2">message the team</Link>.</p>}
+    </section>
+  );
 }
 
-function useVerificationClock(booking?: VerificationBooking | null) {
+function useVerificationClock(booking?: (VerificationBooking & { verificationDeadlineAt?: number | null; verificationRetryLimitUntil?: number | null }) | null) {
   const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+  }, [booking?.checkoutPaidAt, booking?.paidConfirmedAt]);
   useEffect(() => {
     const refresh = () => setNow(Date.now());
     const verificationExpiry = booking ? verificationValidUntil(booking) : null;
     const deadlines = [
       verificationExpiry,
       booking?.depositHoldExpiresAt,
+      booking?.verificationDeadlineAt,
+      booking?.verificationRetryLimitUntil,
     ].filter((at): at is number => typeof at === "number" && at > now);
     const timer = deadlines.length
       ? setTimeout(
@@ -61,6 +131,8 @@ function useVerificationClock(booking?: VerificationBooking | null) {
     booking?.idVerifiedAt,
     booking?.verificationExpiresAt,
     booking?.depositHoldExpiresAt,
+    booking?.verificationDeadlineAt,
+    booking?.verificationRetryLimitUntil,
     now,
   ]);
   return now;
@@ -121,10 +193,10 @@ export function VerificationLink({
     >
       {!compact && <VerificationBar booking={booking} />}
       <Link
-        href={`/account/verification/${booking._id}`}
-        className={`${compact ? "" : "mt-3"} inline-block text-sm font-medium text-accent-300 hover:underline`}
+        href={`/account/verification/${encodeURIComponent(booking._id)}`}
+        className={`${compact ? "" : "mt-3"} inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-sm text-sm font-medium text-accent-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-300`}
       >
-        {label} ↗
+        <span className="min-w-0 break-words">{label}</span><span aria-hidden="true">↗</span>
       </Link>
     </section>
   );
@@ -182,6 +254,47 @@ function dateLabel(date: number) {
   });
 }
 
+function VerificationSignInRecovery({ bookingId, signedIn, signOut }: {
+  bookingId: string;
+  signedIn: boolean;
+  signOut: () => Promise<boolean>;
+}) {
+  const [switchState, setSwitchState] = useState<"idle" | "signing_out" | "superseded" | "failed">("idle");
+  const signInHref = `/account?rental=${encodeURIComponent(bookingId)}&next=verification`;
+  async function switchAccount() {
+    setSwitchState("signing_out");
+    try {
+      if (!await withActionDeadline(signOut(), "Sign-out timed out")) {
+        setSwitchState("superseded");
+        return;
+      }
+      window.location.assign(signInHref);
+    } catch {
+      setSwitchState("failed");
+    }
+  }
+  return (
+    <section aria-label="Rental verification" className={`${styles.panel} ${styles.signInRecovery}`}>
+      <h2>{signedIn ? "This rental is not available in this account" : "Sign in to view this rental"}</h2>
+      <p className={styles.intro}>{signedIn
+        ? "If you checked out as a guest with this email, check My rentals for a confirmation link."
+        : "Use the account linked to this rental to continue verification."}</p>
+      {signedIn ? (
+        <div className={styles.signInActions}>
+          <Link href="/account#rentals" className={styles.signInAction}>Go to My rentals</Link>
+          <button type="button" className={`${styles.signInAction} ${styles.switchAccountAction}`} disabled={switchState === "signing_out"} onClick={switchAccount}>
+            {switchState === "signing_out" ? "Signing out…" : "Switch account"}
+          </button>
+        </div>
+      ) : (
+        <Link href={signInHref} className={styles.signInAction}>Sign in to continue verification</Link>
+      )}
+      {switchState === "failed" && <p role="status" className={styles.intro}>Couldn’t sign out. Try switching accounts again.</p>}
+      {switchState === "superseded" && <p role="status" className={styles.intro}>Your sign-in changed. This tab kept your more recent sign-in.</p>}
+    </section>
+  );
+}
+
 export function VerificationProgress({
   bookingId,
   checkoutSessionId,
@@ -195,31 +308,143 @@ export function VerificationProgress({
 }) {
   const account = useAccount(),
     router = useRouter();
-  const booking = useQuery(
+  const [readAttempt, setReadAttempt] = useState(0);
+  const { data: booking, failed: bookingReadFailed } = useOptionalConvexQuery(
     api.bookings.verificationProgress,
     account.token || checkoutSessionId
       ? {
           bookingId: bookingId as any,
           token: account.token ?? undefined,
           checkoutSessionId: checkoutSessionId ?? undefined,
+          ...(readAttempt ? { readAttempt } : {}),
         }
       : "skip",
   );
-  const laterHandoverAvailable = useQuery(
-    (api as any).laterHandoverAuthority?.renterAvailability,
-    account.token ? {bookingId:bookingId as any,token:account.token} : "skip",
+  const bookingReadTimedOut = useChatReadTimeout(
+    !account.loading && (account.token || checkoutSessionId) && booking === undefined && !bookingReadFailed
+      ? JSON.stringify([bookingId, account.token, checkoutSessionId, readAttempt])
+      : null,
   );
+  const bookingReadUnavailable = bookingReadFailed || bookingReadTimedOut;
+  const [laterHandoverReadAttempt, setLaterHandoverReadAttempt] = useState(0);
+  const canCheckLaterHandover = !!account.token && booking?.status === "active" &&
+    !booking.returnPending && !booking.cancellationPending;
+  const { data: laterHandoverAvailable, failed: laterHandoverReadFailed } = useOptionalConvexQuery(
+    api.laterHandoverAuthority.renterAvailability,
+    canCheckLaterHandover && account.token
+      ? {bookingId:bookingId as any,token:account.token,...(laterHandoverReadAttempt ? {readAttempt:laterHandoverReadAttempt} : {})}
+      : "skip",
+  );
+  const laterHandoverReadTimedOut = useChatReadTimeout(
+    canCheckLaterHandover && laterHandoverAvailable === undefined && !laterHandoverReadFailed
+      ? JSON.stringify([bookingId, account.token, laterHandoverReadAttempt])
+      : null,
+  );
+  const laterHandoverUnavailable = laterHandoverReadFailed || laterHandoverReadTimedOut;
+  const laterHandoverRetrying = canCheckLaterHandover && laterHandoverReadAttempt > 0 &&
+    laterHandoverAvailable === undefined && !laterHandoverUnavailable;
   const now = useVerificationClock(booking);
-  const refreshError = useVerificationRefresh(
+  const checkedDeadline = useRef<string | null>(null);
+  const deadlineAt = booking?.verificationDeadlineAt;
+  const needsDeadlineRead = booking?.status === "pending_verification" &&
+    booking.idVerifyStatus !== "verified" && !booking.verificationWindowClosed &&
+    typeof deadlineAt === "number" && deadlineAt <= now;
+  useEffect(() => {
+    if (!needsDeadlineRead) return;
+    const key = `${bookingId}:${deadlineAt}`;
+    if (checkedDeadline.current === key) return;
+    checkedDeadline.current = key;
+    setReadAttempt(attempt => attempt + 1);
+  }, [bookingId, deadlineAt, needsDeadlineRead]);
+  const providerChecking = booking?.diditProviderPendingRevision != null;
+  const dateCorrectionRequired = booking?.status === "pending_verification" && booking.verificationConfirmationIssue === "rental_window_expired";
+  const verifiedResultNeedsRead = !!booking && !providerChecking && booking.idVerifyStatus === "verified" &&
+    booking.idVerificationSource !== "reused_didit" && !hasBookingDiditApproval(booking, now);
+  const confirmationRecoveryPending = !!booking &&
+    booking.status === "pending_verification" &&
+    !dateCorrectionRequired &&
+    !booking.noHandoverClosurePending &&
+    booking.idVerifyStatus === "verified" &&
+    booking.verificationProvider === "didit" &&
+    hasBookingDiditApproval(booking, now) &&
+    hasValidPaidCheckoutTimestamp(booking, now);
+  const verificationRefresh = useVerificationRefresh(
     bookingId,
     account.token,
     checkoutSessionId,
     false,
-    !!booking &&
-      booking.idVerifyStatus !== "verified" &&
-      (booking.verificationAvailable || booking.verificationSyncAvailable),
-    !!booking?.verificationWindowClosed,
+    confirmationRecoveryPending || (!!booking && !booking.noHandoverClosurePending &&
+      (booking.idVerifyStatus !== "verified" && (booking.verificationAvailable || booking.verificationSyncAvailable) ||
+        verifiedResultNeedsRead && booking.verificationSyncAvailable)),
+    confirmationRecoveryPending ? "booking_confirmation" : booking?.verificationWindowClosed ? "closed_window" : null,
   );
+  const progressHeading = useRef<HTMLHeadingElement>(null);
+  const bookingReadRetryButton = useRef<HTMLButtonElement>(null);
+  const bookingReadFocusScope = useRef<string | null>(null);
+  const bookingReadScope = JSON.stringify([bookingId, account.token, checkoutSessionId]);
+  useEffect(() => {
+    if (bookingReadFocusScope.current !== bookingReadScope) {
+      bookingReadFocusScope.current = null;
+      return;
+    }
+    if (!booking) return;
+    bookingReadFocusScope.current = null;
+    if (document.activeElement === document.body || document.activeElement === bookingReadRetryButton.current) {
+      progressHeading.current?.focus({ preventScroll: true });
+    }
+  }, [booking, bookingReadScope]);
+  const handoverRetryButton = useRef<HTMLButtonElement>(null);
+  const handoverFocusScope = useRef<string | null>(null);
+  useEffect(() => {
+    if (handoverFocusScope.current !== bookingReadScope) {
+      handoverFocusScope.current = null;
+      return;
+    }
+    if (laterHandoverAvailable === undefined) return;
+    handoverFocusScope.current = null;
+    if (document.activeElement === document.body || document.activeElement === handoverRetryButton.current) {
+      progressHeading.current?.focus({ preventScroll: true });
+    }
+  }, [bookingReadScope, laterHandoverAvailable]);
+  const showRefreshNotice = !!(verificationRefresh?.error || verificationRefresh?.offline);
+  const showBookingStatusCheck = confirmationRecoveryPending && !!booking?.verificationSyncAvailable;
+  const showManualReviewStatusCheck = !!booking?.verificationSyncAvailable &&
+    !booking.noHandoverClosurePending && !booking.cancellationPending && !booking.returnPending &&
+    !booking.lateVerificationApprovalBlocked && (booking.idVerifyStatus === "manual_review" || booking.verificationRetryPending);
+  const setRefreshControl = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      if (document.activeElement === button) progressHeading.current?.focus({ preventScroll: true });
+    };
+  }, []);
+  const setVerificationUpload = useCallback((section: HTMLDivElement | null) => {
+    if (!section) return;
+    return () => {
+      const heading = progressHeading.current;
+      if (!heading || !section.contains(document.activeElement)) return;
+      queueMicrotask(() => {
+        if (progressHeading.current === heading && document.activeElement === document.body) heading.focus({ preventScroll: true });
+      });
+    };
+  }, []);
+  const chat = `/account?rental=${encodeURIComponent(bookingId)}#chat`;
+  if (bookingReadUnavailable || (readAttempt > 0 && booking === undefined && (account.token || checkoutSessionId))) {
+    return <section aria-label="Rental verification" className={styles.panel}>
+      <h2>Verification status</h2>
+      <p role="status" className={styles.intro}>{bookingReadUnavailable ? "We couldn’t load your verification status." : "Checking verification status…"}</p>
+      <div className={styles.signInActions}>
+        <button ref={bookingReadRetryButton} type="button" className={styles.refreshButton} aria-disabled={!bookingReadUnavailable} onClick={event => {
+          if (bookingReadUnavailable) {
+            bookingReadFocusScope.current = document.activeElement === event.currentTarget ? bookingReadScope : null;
+            setReadAttempt(attempt => attempt + 1);
+          }
+        }}>{bookingReadUnavailable ? "Retry verification status" : "Checking…"}</button>
+        <Link href={account.token ? chat : "/contact"} className={`${styles.signInAction} ${styles.switchAccountAction}`}>
+          {account.token ? "Message the team" : "Contact support"}
+        </Link>
+      </div>
+    </section>;
+  }
   if (
     account.loading ||
     ((account.token || checkoutSessionId) && booking === undefined)
@@ -231,26 +456,14 @@ export function VerificationProgress({
     );
   if (!booking)
     return (
-      <div className="rounded-2xl border border-white/10 p-6">
-        <h2 className="font-display text-xl text-white">
-          {account.me ? "This rental is not available in this account" : "Sign in to view this rental"}
-        </h2>
-        <p className="mt-2 text-sm text-white/50">
-          {account.me ? "Check that you are using the account linked to this booking, or contact the team for help." : "Use the account linked to your booking to see its verification and upload documents."}
-        </p>
-        <Link
-          href={account.me ? "/account" : `/account?rental=${encodeURIComponent(bookingId)}&next=verification`}
-          className="btn-primary mt-4 px-5 py-2"
-        >
-          Go to my account
-        </Link>
-      </div>
+      <VerificationSignInRecovery key={JSON.stringify([bookingId, account.token])} bookingId={bookingId} signedIn={!!account.me} signOut={account.signOut} />
     );
   const canContinueLaterPickup = !!account.token && !!laterHandoverAvailable &&
     booking.status === "active" && !booking.returnPending && !booking.cancellationPending &&
     booking.laterPickupStatus !== "unknown" && booking.diditProviderPendingRevision == null;
   const journeyBooking = canContinueLaterPickup ? { ...booking, laterPickupStatus: "needs_verification" as const } : booking;
   const journey = verificationJourney(journeyBooking, now);
+  const noHandoverStatus = booking.status === "no_handover_closed" ? "closed" : booking.noHandoverClosurePending ? "closing" : null;
   const wide = presentation === "page";
   const laterHandover = booking.fulfilment === "delivery" ? "delivery" : "pickup";
   const laterPickupHeading = journey.laterPickupStatus === "unknown"
@@ -261,22 +474,50 @@ export function VerificationProgress({
   const ready = booking.verificationAvailable && verificationCanStart(booking);
   const linkedVerificationBookingId = ready && !journey.closed ? booking.verificationWaitingForBookingId : null;
   const linkedVerificationIntro = "Continue with the check you started on your other rental. This rental will update once Didit’s result is applied.";
-  const verificationWindowPassed = !!booking.verificationWindowClosed && booking.idVerifyStatus !== "verified";
+  const verificationWindowPassed = !journey.closed && !!booking.verificationWindowClosed && booking.idVerifyStatus !== "verified";
   const approved = journey.reviewed;
-  const approvalUnknown =
-    booking.idVerifyStatus === "verified" &&
-    verificationValidUntil(booking) == null;
   const expired = bookingVerificationExpired(booking, now);
+  const approvalEvidenceIncomplete = booking.idVerifyStatus === "verified" && !approved && !expired;
   const pickupIssue = ["pending_verification", "confirmed"].includes(booking.status) && booking.idVerifyStatus === "verified" ? verificationPickupIssue(booking) : null;
   const proposedRenewal = booking.verificationRenewalProposalReady;
   const pickupNeedsRenewal = pickupIssue === "expires" || proposedRenewal;
   const pickupRenewalAvailable = proposedRenewal || pickupNeedsRenewal && verificationSessionCanOpen(booking, now);
-  const providerApproved = booking.idVerifyStatus === "verified" && !expired && !approvalUnknown && journey.documents;
+  const showVerificationAction = ready && !journey.closed && !dateCorrectionRequired && !providerChecking && !booking.verificationRetryPending &&
+    (pickupRenewalAvailable || !approvalEvidenceIncomplete && !pickupIssue) && !laterPickupHeading;
+  const retryLimitReached = (booking.verificationRetryLimitUntil ?? 0) > now &&
+    (booking.idVerifyStatus === "rejected" || booking.idVerifyStatus === "requires_input" && booking.verificationNote === DIDIT_DOCUMENT_EXPIRED);
+  const canContinueVerification = showVerificationAction && !retryLimitReached &&
+    (booking.idVerifyStatus !== "manual_review" && booking.idVerifyStatus !== "rejected" ||
+      customerDiditRetryAvailable(booking.idVerifyStatus, booking.verificationNote));
+  const declineNeedsTeam = booking.idVerifyStatus === "rejected" &&
+    (!customerDiditRetryAvailable(booking.idVerifyStatus, booking.verificationNote) || retryLimitReached);
+  const rejectedDocuments = ([
+    ["identity", "photo ID"],
+    ["selfie", "selfie"],
+    ["address", "proof of address"],
+  ] as const).filter(([key]) => booking.verificationChecks?.[key] === "rejected").map(([,label]) => label);
+  const declineHelp = rejectedDocuments.length
+    ? `Didit did not approve your ${rejectedDocuments.join(", ")}. Message the team for help.`
+    : "Verification could not be completed. Message the team for help.";
   const uploadStatus =
     booking.verificationRestartRequested || (expired || pickupRenewalAvailable) && booking.idVerifyStatus === "verified"
       ? "requires_input"
       : booking.idVerifyStatus;
-  const chat = `/account?rental=${encodeURIComponent(bookingId)}#chat`;
+  const documentActions = [
+    ["identity", "Replace photo ID"],
+    ["selfie", "Redo selfie check"],
+    ["address", "Replace proof of address"],
+  ] as const;
+  const freshSessionNeeded = uploadStatus === "requires_input" &&
+    (booking.verificationRestartRequested || needsDiditSessionRestart(booking.verificationNote));
+  const approvalEvidenceMessage = "We couldn’t confirm every verification check. Message the team for help without restarting verification or paying again.";
+  const verificationStatusHeading = freshSessionNeeded
+    ? "Restart your verification"
+    : statusLabels[booking.idVerifyStatus] ?? "Verify your identity";
+  const requestedActions = uploadStatus === "requires_input" && !expired && !pickupRenewalAvailable && !freshSessionNeeded
+    ? documentActions.filter(([key]) => booking.verificationChecks?.[key] === "requires_input" || booking.verificationChecks?.[key] === "rejected")
+    : [];
+  const documentActionLabel = freshSessionNeeded ? "Restart verification" : requestedActions.length > 1 ? "Review requested steps" : requestedActions[0]?.[1];
   const descriptions = {
     identity: "A valid government-issued photo ID.",
     selfie: "A quick selfie to match your photo ID.",
@@ -284,50 +525,41 @@ export function VerificationProgress({
   };
   const managerCapacityConflict = booking.verificationConfirmationIssue === "manager_capacity_conflict";
   const exposureReview = booking.verificationConfirmationIssue === "renter_exposure_review";
-  const localStockReview = booking.checkoutLocalStockStatus === "capacity_conflict" || booking.checkoutLocalStockStatus === "unknown";
-  const stage =
-    booking.status === "pending_verification" && (booking.verificationConfirmationIssue || localStockReview)
-      ? managerCapacityConflict
-        ? "Equipment reservation needs review"
-        : booking.verificationConfirmationIssue === "inventory_unavailable" || localStockReview
-          ? "Booking availability needs review"
-          : booking.verificationConfirmationIssue === "rental_window_expired"
-            ? "Rental dates need updating"
-            : exposureReview ? "Insurance capacity needs review" : "Booking confirmation needs review"
-      : approvalUnknown && !journey.closed
-        ? "Verification needs review"
-        : booking.cancellationPending
-          ? "Cancellation in progress"
-          : booking.returnPending
-            ? "Return being settled"
-            : !journey.closed && !approved && ready
-              ? booking.idVerifyStatus === "manual_review"
-                ? "Verification needs review"
-                : booking.idVerifyStatus === "processing"
-                  ? "Verification in progress"
-                  : expired || booking.idVerifyStatus === "requires_input"
-                    ? "Documents needed"
-                    : booking.idVerifyStatus === "rejected"
-                      ? "Verification needs attention"
-                      : booking.idVerifyStatus === "verified"
-                        ? journey.documents ? "Document storage not confirmed" : "Verification needs attention"
-                        : "Verification needed"
-              : rentalStageLabel(booking);
+  const localCapacityConflict = booking.checkoutLocalStockStatus === "capacity_conflict";
+  const localStockReview = localCapacityConflict || booking.checkoutLocalStockStatus === "unknown";
+  const paymentUnconfirmed = booking.status === "pending_verification" && !hasValidPaidCheckoutTimestamp(booking, now);
   const content = (
     <section aria-label="Rental verification" className={styles.journey}>
-      {account.token && booking.idVerifyStatus === "verified" && <VerificationReuseClaim bookingId={bookingId} />}
       <div className={wide ? styles.layout : undefined}>
         <div className={styles.main}>
           <VerificationBar booking={journeyBooking} now={now} />
-          {refreshError && (
-            <p role="status" className={styles.refresh}>
-              The latest check is delayed. Your saved progress is shown; we'll
-              retry automatically.
-            </p>
+          {(laterHandoverUnavailable || laterHandoverRetrying) && (
+            <div className={styles.refresh}>
+              <p role="status">{laterHandoverRetrying ? "Checking verification for your later handover…" : "We couldn’t check verification for your later handover."}</p>
+              <button ref={handoverRetryButton} type="button" aria-disabled={laterHandoverRetrying} onClick={event => {
+                if (laterHandoverRetrying) return;
+                handoverFocusScope.current = document.activeElement === event.currentTarget ? bookingReadScope : null;
+                setLaterHandoverReadAttempt(attempt => attempt + 1);
+              }} className={styles.refreshButton}>{laterHandoverRetrying ? "Checking…" : "Retry handover check"}</button>
+            </div>
+          )}
+          {(showRefreshNotice || showBookingStatusCheck || showManualReviewStatusCheck) && (
+            <div className={styles.refresh}>
+              {showRefreshNotice && <p role="status">{verificationRefresh?.offline ? "You’re offline. We’ll check again when you reconnect. Your saved progress is shown." : "The latest check is delayed. Your saved progress is shown."}</p>}
+              {!linkedVerificationBookingId && <button type="button" ref={setRefreshControl} aria-disabled={verificationRefresh?.offline || verificationRefresh?.checking} onClick={() => {
+                if (!verificationRefresh?.offline && !verificationRefresh?.checking) verificationRefresh?.retry();
+              }} className={styles.refreshButton}>
+                {verificationRefresh?.offline ? "Waiting for connection" : verificationRefresh?.checking ? "Checking status…" : showBookingStatusCheck ? "Check booking status" : showManualReviewStatusCheck ? "Check verification status" : "Check status again"}
+              </button>}
+            </div>
           )}
           <div className={styles.panel}>
-            <h2>
-              {verificationWindowPassed
+            <h2 ref={progressHeading} tabIndex={-1}>
+              {noHandoverStatus
+                ? noHandoverStatus === "closed" ? "Rental closed without pickup" : "Rental is closing without pickup"
+                : paymentUnconfirmed
+                ? "Payment hasn’t been confirmed"
+                : verificationWindowPassed
                 ? "This rental’s verification window has passed"
                 : journey.closed
                 ? booking.cancellationPending
@@ -335,18 +567,18 @@ export function VerificationProgress({
                   : booking.returnPending
                     ? "Return being settled"
                     : "Rental closed"
+                : dateCorrectionRequired
+                  ? "Rental dates need updating"
                 : booking.diditProviderPendingRevision != null
                   ? "Verification is being checked"
+                : booking.verificationRetryPending
+                  ? "Verification retry is being checked"
                 : pickupIssue === "unknown"
                   ? "Pickup verification needs checking"
                   : pickupNeedsRenewal
                     ? "Verification needed closer to pickup"
                 : booking.status === "pending_verification"
-                  ? pickupIssue === "unknown"
-                    ? "Pickup verification needs checking"
-                    : pickupNeedsRenewal
-                    ? "Verification needed closer to pickup"
-                    : localStockReview
+                  ? localStockReview
                     ? "Payment received — stock review"
                     : managerCapacityConflict
                     ? "Payment received — stock reservation needs review"
@@ -356,33 +588,42 @@ export function VerificationProgress({
                     ? "Payment received — reservation syncing"
                     : booking.verificationConfirmationIssue
                     ? "Payment received — booking not confirmed"
-                    : booking.idVerifyStatus === "verified"
+                    : approvalEvidenceIncomplete
+                    ? "Verification needs a team check"
+                    : approved
                     ? "Didit approved — booking finalizing"
                     : linkedVerificationBookingId
                       ? "Verification already in progress"
-                      : "Payment received — complete verification"
+                      : booking.idVerifyStatus === "required"
+                        ? "Payment received — complete verification"
+                        : verificationStatusHeading
                 : linkedVerificationBookingId
                   ? "Verification already in progress"
                 : laterPickupHeading
                   ? laterPickupHeading
-                : approvalUnknown
+                : approvalEvidenceIncomplete
                   ? "Verification needs a team check"
                   : approved
                     ? "Your documents are approved"
                     : expired
                       ? "Renew your verification"
-                      : (statusLabels[booking.idVerifyStatus] ??
-                        "Verify your identity")}
+                      : verificationStatusHeading}
             </h2>
             <p role="status" aria-live="polite" className={styles.intro}>
-              {verificationWindowPassed
+              {noHandoverStatus
+                ? "You can’t continue verification for this rental. This does not affect verification for future rentals."
+                : paymentUnconfirmed
+                ? "This rental is still unconfirmed. If you already paid, message the team to check before trying another payment."
+                : verificationWindowPassed
                 ? "Verification closed two hours after the scheduled start. Your paid rental remains pending; this does not affect future rentals."
                 : journey.closed
                 ? "This rental no longer accepts document uploads."
+                : dateCorrectionRequired
+                ? "Didit passed, but your pickup time has passed. Message the team to arrange new dates. You don’t need to pay again."
           : booking.diditProviderPendingRevision != null
             ? "We’re checking the latest verification result. We’ll update this rental when it’s confirmed."
-          : verificationWindowPassed
-            ? "This rental’s verification window has passed. Future rentals can still be verified normally."
+          : booking.verificationRetryPending
+            ? DIDIT_RETRY_STATUS_PENDING
           : booking.status === "confirmed" && proposedRenewal
             ? "Verify for the proposed date. Your existing booking and payment are unchanged; the new date is not reserved and still needs a request and team approval."
           : booking.status === "confirmed" && pickupIssue
@@ -403,34 +644,50 @@ export function VerificationProgress({
                       ? "Your previous approval expires before pickup. Verify again now; your rental remains unconfirmed and you do not need to pay again."
                       : "Your previous approval expires before pickup. Please verify again closer to pickup; your rental remains unconfirmed and you do not need to pay again."
                     : localStockReview
-                    ? "Your rental is not confirmed yet. The team is checking equipment availability; please do not pay again. Any verification already started remains available."
+                    ? localCapacityConflict
+                      ? "We couldn’t reserve all the equipment you requested. Your rental is not confirmed yet. Message us about alternatives and please do not pay again."
+                      : "We’re checking your equipment reservation. Your rental is not confirmed yet. We’ll update you here, so please do not pay again."
                     : managerCapacityConflict
                     ? "Rental Manager could not reserve the selected equipment after payment. This rental is not confirmed; our team is checking stock and payment. Please do not pay again."
                     : exposureReview
-                    ? "Your verification passed. We’re checking insurance capacity for the equipment across your rental dates. Your payment is recorded. Please do not pay again."
+                    ? "We’re checking insurance capacity for the equipment across your rental dates. Your payment is recorded. Please do not pay again."
                     : booking.rentalManagerSyncPending
-                    ? booking.idVerifyStatus === "verified"
+                    ? approved
                       ? "Didit approved your verification. We’re still syncing the paid reservation with our equipment system. This rental is not confirmed yet; please do not pay again."
+                      : approvalEvidenceIncomplete
+                        ? "We’re syncing the paid reservation and checking your verification. This rental is not confirmed yet. Please do not pay again."
                       : linkedVerificationBookingId
                         ? "Your payment is recorded. We’re syncing the reservation while verification finishes on your other rental."
-                        : "Your payment is recorded. We’re syncing the paid reservation with our equipment system. This rental is not confirmed yet; continue verification below and please do not pay again."
+                        : canContinueVerification
+                          ? "Your payment is recorded. We’re still confirming your equipment reservation. Continue verification below and please do not pay again."
+                          : booking.idVerifyStatus === "manual_review"
+                            ? "Your payment is recorded. We’re still confirming your reservation and Didit is reviewing your verification. We’ll update you here."
+                            : booking.idVerifyStatus === "rejected"
+                              ? "Your payment is recorded. Didit hasn’t approved verification. Message the team for help before making another booking."
+                              : "Your payment is recorded. We’re still confirming your equipment reservation. Verification will appear here when it’s available. Please do not pay again."
                     : booking.verificationConfirmationIssue === "inventory_unavailable"
-                    ? "Didit approved your verification, but equipment availability needs a team check. This rental is not confirmed yet. We will update you here; please do not pay again."
-                    : booking.verificationConfirmationIssue === "rental_window_expired"
-                      ? "Your scheduled rental dates have passed, so this booking is not confirmed. Contact the rental team about new dates; please do not pay again."
+                    ? "Equipment availability needs a team check. This rental is not confirmed yet. We will update you here; please do not pay again."
                     : booking.verificationConfirmationIssue
-                      ? "Didit approved your verification, but the booking could not be finalized automatically. The team has been alerted. This rental is not confirmed yet; please do not pay again."
-                      : booking.idVerifyStatus === "verified"
+                      ? "The booking could not be finalized automatically. The team has been alerted. This rental is not confirmed yet; please do not pay again."
+                      : approvalEvidenceIncomplete
+                        ? approvalEvidenceMessage
+                      : approved
                     ? "Didit has approved your verification. We are finishing booking confirmation; this rental is not confirmed yet. Please do not pay again."
                     : linkedVerificationBookingId
                       ? linkedVerificationIntro
                     : booking.idVerifyStatus === "manual_review"
                       ? "Your payment is recorded, but Didit has paused verification for review. This rental is not confirmed yet; we will update you here."
                       : booking.idVerifyStatus === "requires_input"
-                        ? "Your payment is recorded, but this rental is not confirmed yet. Follow Didit's instructions below to continue verification. Please do not pay again."
+                        ? canContinueVerification
+                          ? "Your payment is recorded, but this rental is not confirmed yet. Follow Didit’s instructions below to continue verification. Please do not pay again."
+                          : "Your payment is recorded, but this rental is not confirmed yet. The requested verification steps will appear here when they’re available. Please do not pay again."
                         : booking.idVerifyStatus === "rejected"
-                          ? customerDiditRetryAvailable(booking.idVerifyStatus, booking.verificationNote) ? "Didit has not approved verification, so this rental is not confirmed. Try again below or message the team for help." : "Didit has not approved verification, so this rental is not confirmed. Message the team for help."
-                          : "Your payment is recorded, but this rental is not confirmed until Didit approves verification. Continue below; you do not need to pay again."
+                          ? canContinueVerification
+                            ? "Didit has not approved verification, so this rental is not confirmed. See the options below."
+                            : declineHelp
+                        : canContinueVerification
+                          ? "Your payment is recorded, but this rental is not confirmed until Didit approves verification. Continue below; you do not need to pay again."
+                          : "Your payment is recorded, but this rental is not confirmed yet. Verification will appear here when it’s available. You do not need to pay again."
                 : journey.laterPickupStatus === "unknown"
                   ? "The team needs to check which verification applies to your handover."
                 : journey.laterPickupStatus === "needs_verification"
@@ -439,20 +696,20 @@ export function VerificationProgress({
                     : "Message the team to arrange verification for your remaining equipment."
                 : linkedVerificationBookingId
                   ? linkedVerificationIntro
-                : !ready
-                  ? booking.status === "pending_payment"
-                    ? "Complete your rental payment before verification can begin."
-                    : "Verification is unavailable right now. Message the team for help."
-                  : approved
+                : approvalEvidenceIncomplete
+                  ? approvalEvidenceMessage
+                : approved
                     ? booking.verificationReused
                       ? "Your recent verified documents have been reused for this rental."
                       : "Your identity and address checks are complete."
+                  : declineNeedsTeam
+                    ? declineHelp
+                  : !ready
+                    ? booking.status === "pending_payment"
+                      ? "Complete your rental payment before verification can begin."
+                      : "Verification is unavailable right now. Message the team for help."
                     : expired
                       ? "Your previous verification has expired. Complete a new check."
-                    : booking.idVerifyStatus === "verified"
-                      ? providerApproved
-                        ? "Your identity and address verification is approved. Document storage has not yet been confirmed. Message the team for an update."
-                        : "We can't confirm all verification details yet. Message the team for an update."
                     : booking.idVerifyStatus === "manual_review"
                       ? "Your verification needs review. Message the team if you need an update."
                       : booking.idVerifyStatus === "processing"
@@ -460,7 +717,9 @@ export function VerificationProgress({
                         : booking.idVerifyStatus === "requires_input"
                           ? "Follow Didit's instructions to continue verification."
                           : booking.idVerifyStatus === "rejected"
-                            ? customerDiditRetryAvailable(booking.idVerifyStatus, booking.verificationNote) ? "Verification could not be completed. Try again below or message the team for help." : "Verification could not be completed. Message the team for help."
+                            ? canContinueVerification
+                              ? "Verification could not be completed. See the options below."
+                              : declineHelp
                       : "Have your photo ID and proof of address ready."}
             </p>
             {ready && !journey.closed && !linkedVerificationBookingId && (
@@ -472,8 +731,10 @@ export function VerificationProgress({
                     ["address", "Proof of address"],
                   ] as const
                 ).map(([key, label]) => {
-                  const check = expired
-                    ? "requires_input"
+                  const check = providerChecking
+                    ? "processing"
+                    : expired || freshSessionNeeded
+                    ? "waiting"
                     : (booking.verificationChecks?.[key] ??
                       (journey.documents ? "approved" : booking.idVerifyStatus === "required" ? "waiting" : "unknown"));
                   return (
@@ -494,16 +755,18 @@ export function VerificationProgress({
                 })}
               </div>
             )}
-            {canContinueLaterPickup && <div className={styles.action}>
+            {canContinueLaterPickup && <div ref={setVerificationUpload} className={styles.action}>
               <IdVerify bookingId={bookingId} compact status="requires_input" laterHandover />
             </div>}
-            {ready && !journey.closed && !(!pickupRenewalAvailable && pickupIssue) && !laterPickupHeading && (
-              <div id="verification-upload" className={styles.action}>
+            {showVerificationAction && (
+              <div id="verification-upload" ref={setVerificationUpload} className={styles.action}>
                 <IdVerify
                   bookingId={bookingId}
                   compact
                   status={uploadStatus}
-                  uploadAttemptKey={uploadStatus === "requires_input" ? JSON.stringify([booking.verificationChecks?.identity ?? null, booking.verificationChecks?.selfie ?? null, booking.verificationChecks?.address ?? null, booking.verificationNote ?? null]) : undefined}
+                  retryLimitReached={retryLimitReached}
+                  documentActionLabel={documentActionLabel}
+                  uploadAttemptKey={uploadStatus === "requires_input" || uploadStatus === "rejected" ? JSON.stringify([booking.verificationChecks?.identity ?? null, booking.verificationChecks?.selfie ?? null, booking.verificationChecks?.address ?? null, booking.verificationNote ?? null]) : undefined}
                   note={
                     booking.verificationRestartRequested ? "The team requested a fresh verification." : expired || pickupRenewalAvailable
                       ? "Your verification needs renewing for this pickup. Complete a new check."
@@ -512,7 +775,7 @@ export function VerificationProgress({
                   checkoutSessionId={checkoutSessionId}
                   linkedVerificationBookingId={linkedVerificationBookingId}
                   shadowProposal={proposedRenewal}
-                  autoStart={autoStart && !approved && !expired}
+                  autoStart={autoStart && !approved && !expired && !freshSessionNeeded}
                 />
                 <p className={styles.secure}>
                   <IconLock />
@@ -553,7 +816,7 @@ export function VerificationProgress({
             <div className={`${styles.panel} ${styles.booking}`}>
               <div className={styles.bookingHead}>
                 <h2>Your rental</h2>
-                <Link href={chat} className={styles.link}>
+                <Link href={`/account?rental=${encodeURIComponent(bookingId)}&view=rental`} className={styles.link}>
                   View rental
                 </Link>
               </div>
@@ -624,8 +887,15 @@ export function VerificationProgress({
                   <dd>{formatGbp(booking.total)}</dd>
                 </div>
               </dl>
-              {isSavedCardRental(booking)&&<SavedCardSetup key={JSON.stringify([account.token,booking._id])} token={account.token} booking={booking}/>}
-              {booking.depositHoldAmount > 0 && (
+              {!noHandoverStatus && isSavedCardRental(booking) && <SavedCardSetup
+                key={JSON.stringify([account.token, booking._id])}
+                token={account.token}
+                booking={booking}
+                chat={chat}
+                paymentConfirmed={booking.status === "confirmed" || booking.status === "active" ||
+                  (booking.status === "pending_verification" && !paymentUnconfirmed)}
+              />}
+              {booking.depositHoldAmount > 0 && (!noHandoverStatus || booking.depositHoldStatus !== "scheduled") && (
                 <div className={styles.hold}>
                   <div className={styles.holdTop}>
                     <span>
@@ -689,14 +959,26 @@ export function VerificationProgress({
         subtitle={
           journey.closed
             ? "View your rental details and conversation."
+            : paymentUnconfirmed
+              ? "Message the team if you already paid."
+            : dateCorrectionRequired
+              ? "Message the team to arrange new dates and finish confirming your booking."
             : booking.diditProviderPendingRevision != null
               ? "We’re checking the latest verification result and will update your rental."
+            : booking.verificationRetryPending
+              ? "We’ll update your rental once the verification retry is confirmed."
+            : declineNeedsTeam
+              ? "Message the team about the verification decision."
             : booking.status === "pending_verification"
-              ? booking.idVerifyStatus === "verified"
+              ? approved
                 ? "Didit approval is recorded. We will confirm the rental after final checks."
+                : approvalEvidenceIncomplete
+                  ? "We’re checking your verification before confirming this rental."
                 : linkedVerificationBookingId
                   ? "Your payment is recorded. This rental is waiting for verification."
-                  : "Payment is recorded. Complete verification; we will confirm the rental only after Didit approval."
+                  : booking.idVerifyStatus === "manual_review"
+                    ? "Your payment is recorded. We’ll update your rental after Didit’s review."
+                    : "Payment is recorded. Complete verification; we will confirm the rental only after Didit approval."
             : pickupIssue
               ? "Your booking is reserved. Verification must cover the pickup time."
             : journey.laterPickupStatus === "unknown"
@@ -704,10 +986,8 @@ export function VerificationProgress({
             : journey.laterPickupStatus === "needs_verification"
               ? "The new check applies to equipment still to be handed over."
             : approved
-              ? isSavedCardRental(booking) ? `Your documents are approved. Check your ${booking.fulfilment === "delivery" ? "delivery" : "pickup"} and saved-card setup below.` : `Your documents are approved. Check your ${booking.fulfilment === "delivery" ? "delivery" : "pickup"} and card hold below.`
-              : providerApproved
-                ? "Your verification is approved. Document storage is not yet confirmed."
-              : booking.idVerifyStatus === "verified" && !expired
+              ? `Your documents are approved. Check your ${booking.fulfilment === "delivery" ? "delivery" : "pickup"} details below.`
+              : approvalEvidenceIncomplete
                 ? "Your verification needs attention. Message the team for an update."
               : `Complete verification to get ready for ${booking.fulfilment === "delivery" ? "delivery" : "pickup"}.`
         }
