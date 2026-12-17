@@ -11,7 +11,7 @@ import { OrphanPriceRefunds } from "./OrphanPriceRefunds";
 import { PossibleRestrictedIdentityMatch } from "./PossibleRestrictedIdentityMatch";
 import { AccountDocuments } from "./AccountDocuments";
 import { AccountControlSearch } from "./AdminControlFinder";
-import { accountControls, findRentalControlTarget, unavailableRentalControlMessage, type AccountControl } from "./accountControlSearch";
+import { accountControls, findRentalControlTarget, focusOpenedRentalControl, unavailableRentalControlMessage, type AccountControl } from "./accountControlSearch";
 import { AdminGaffer } from "./AdminGaffer";
 import { AdminDroneLicence } from "@/components/rentals/DroneLicence";
 import { Component, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -1438,22 +1438,7 @@ function ScopedRentalInbox({
       for (let group = button.closest("details"); group && root.contains(group); group = group.parentElement?.closest("details") ?? null) group.open = true;
       if (controlIntent.focusOnly) {
         const focusTarget = button instanceof HTMLDetailsElement ? button.querySelector<HTMLElement>("summary") ?? button : button;
-        focusTarget.focus();
-        const drawer = focusTarget.closest<HTMLElement>('[aria-label="Rental management controls"]');
-        if (drawer?.getAttribute("role") === "dialog") {
-          const closeButton = drawer?.querySelector<HTMLElement>('[aria-label="Close booking details and controls"]');
-          let focusPasses = 0;
-          const focusAfterDrawerOpens = () => {
-            if (!focusTarget.isConnected || !root.contains(focusTarget) || focusTarget.closest('[aria-hidden="true"]')) return;
-            if (document.activeElement === closeButton || document.activeElement === document.body || focusPasses >= 30) {
-              focusTarget.focus();
-              return;
-            }
-            focusPasses += 1;
-            window.requestAnimationFrame(focusAfterDrawerOpens);
-          };
-          window.requestAnimationFrame(focusAfterDrawerOpens);
-        }
+        focusOpenedRentalControl(focusTarget, root);
       }
       else if (button.getAttribute("aria-expanded") !== "true") button.click();
       button.scrollIntoView({block:"center", behavior:"auto"});

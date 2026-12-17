@@ -67,6 +67,23 @@ export function findRentalControlTarget(root: HTMLElement, testId: string, exten
   return root.querySelector<HTMLElement>(selector);
 }
 
+export function focusOpenedRentalControl(focusTarget: HTMLElement, root: ParentNode) {
+  const closeButton = focusTarget.closest('[role="dialog"]')?.querySelector<HTMLElement>('[aria-label="Close booking details and controls"]') ?? null;
+  let passes = 0;
+  const focus = () => {
+    if (!focusTarget.isConnected || !root.contains(focusTarget) || focusTarget.closest('[aria-hidden="true"]')) return;
+    const active = document.activeElement;
+    const stolenBySummary = active instanceof HTMLElement && active.tagName === "SUMMARY" && active !== focusTarget;
+    if (active !== focusTarget && (passes === 0 || active === closeButton || active === document.body || stolenBySummary)) focusTarget.focus();
+    if (passes >= 30) return;
+    if (passes < 2 || active === closeButton || active === document.body || stolenBySummary) {
+      passes += 1;
+      window.requestAnimationFrame(focus);
+    }
+  };
+  focus();
+}
+
 export function unavailableRentalControlMessage(root: HTMLElement, control: HTMLButtonElement, label: string) {
   const describedBy = control.getAttribute("aria-describedby")?.trim();
   const reason = describedBy?.split(/\s+/).map(id => {
