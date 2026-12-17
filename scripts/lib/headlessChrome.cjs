@@ -21,7 +21,7 @@ async function stopChrome(chrome) {
   await Promise.race([exited, wait(2000)]);
 }
 
-async function readDevToolsPort(chrome, profile, deadlineMs) {
+async function readDevToolsPort(chrome, profile, deadlineMs, fixedPort) {
   const portFile = path.join(profile, "DevToolsActivePort");
   const started = Date.now();
   let stderr = "";
@@ -32,10 +32,17 @@ async function readDevToolsPort(chrome, profile, deadlineMs) {
   while (Date.now() - started < deadlineMs) {
     if (spawnError) return { port: "", stderr, spawnError, exitCode: chrome.exitCode, signal: chrome.signalCode };
     if (chrome.exitCode !== null || chrome.signalCode) break;
-    try {
-      const port = fs.readFileSync(portFile, "utf8").split(/\r?\n/)[0].trim();
-      if (/^\d+$/.test(port)) return { port, stderr };
-    } catch { /* Chrome has not published the port yet. */ }
+    if (fixedPort) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${fixedPort}/json/version`, { signal: AbortSignal.timeout(500) });
+        if (response.ok) return { port: String(fixedPort), stderr };
+      } catch { /* The fixed debugging port is not accepting connections yet. */ }
+    } else {
+      try {
+        const port = fs.readFileSync(portFile, "utf8").split(/\r?\n/)[0].trim();
+        if (/^\d+$/.test(port)) return { port, stderr };
+      } catch { /* Chrome has not published the port yet. */ }
+    }
     await wait(100);
   }
   return { port: "", stderr, spawnError, exitCode: chrome.exitCode, signal: chrome.signalCode };
@@ -87,7 +94,7 @@ async function launchHeadlessChrome({ directory, userDataDir, binary, deadlineMs
         ...extraFlags,
         "about:blank",
       ], { detached: true, env, stdio: ["ignore", "ignore", "pipe"] });
-      const ready = await readDevToolsPort(chrome, profile, deadlineMs);
+      const ready = await readDevToolsPort(chrome, profile, deadlineMs, debugFlag === "--remote-debugging-port=0" ? 0 : debuggingPort);
       if (ready.spawnError && ready.spawnError.code === "ENOENT") {
         await stopChrome(chrome);
         throw ready.spawnError;
@@ -113,7 +120,8 @@ async function launchHeadlessChrome({ directory, userDataDir, binary, deadlineMs
   const exit = last.exitCode != null ? ` exit ${last.exitCode}` : "";
   const signal = last.signal ? ` signal ${last.signal}` : "";
   const detail = last.stderr ? `: ${last.stderr.trim().slice(-500)}` : launchErrorText(last.spawnError);
-  throw Error(`Headless Chrome did not publish DevToolsActivePort within ${deadlineMs}ms after one fresh-profile retry${exit}${signal}${detail ? ` ${detail}` : ""}`);
+  const readyOn = debugFlag === "--remote-debugging-port=0" ? "DevToolsActivePort" : `http://127.0.0.1:${debuggingPort}/json/version`;
+  throw Error(`Headless Chrome did not publish ${readyOn} within ${deadlineMs}ms after one fresh-profile retry${exit}${signal}${detail ? ` ${detail}` : ""}`);
 }
 
 module.exports = { launchHeadlessChrome, chromeBinary };
