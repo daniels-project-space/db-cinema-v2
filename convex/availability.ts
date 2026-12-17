@@ -238,7 +238,7 @@ export async function listingAvailability(
   cache?: AvailabilityReadCache,
 ) {
   const requested = { start, end, pickupTime, returnTime };
-  stockWindow(requested, false);
+  if (!basketStockWindow(requested, false)) return { available: 0, owned: 0 };
   const stockFresh = cache
     ? await (cache.sharedStockFresh ??= hasFreshSharedStock(ctx))
     : await hasFreshSharedStock(ctx);
@@ -246,7 +246,8 @@ export async function listingAvailability(
   const precision = cache
     ? await (cache.stockTimePrecision ??= stockTimePrecision(ctx))
     : await stockTimePrecision(ctx);
-  const window = stockWindow(requested, precision);
+  const window = basketStockWindow(requested, precision);
+  if (!window) return { available: 0, owned: 0 };
   const l = await getAvailabilityListing(ctx, listingId, cache);
   if (!isPubliclyBookable(l)) return { available: 0, owned: 0 };
   if (!excludeBookingId && (!hasFuturePickup(start, end, Date.now(), pickupTime, returnTime) ||

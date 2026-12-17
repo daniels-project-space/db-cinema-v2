@@ -101,7 +101,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
         if(ref==='settings:get') return {acceptingOrders:true,rentalCheckoutEnabled:true};
         if(ref==='gmailConnection:hasConnectedMailbox') return true;
         if(ref==='catalog:repriceLines') return prices.map((total,i)=>({title:`Real item ${i}`,total,deposit:1000}));
-        if(ref==='availability:forCart') return Object.fromEntries(args.items.map(i=>[i.listingId,{available:10,ok:true}]));
+        if(ref==='availability:forCartLines') return {lines:args.items.map(()=>({available:10,ok:true}))};
         if(ref==='accounts:_byToken') return {_id:'acct-1',email:'owner@example.invalid',stripeCustomerId:'cus_fixture',membershipActive:false};
         if(ref==='accounts:_byEmail') return args.email==='owner@example.invalid'?{_id:'acct-1',email:args.email,stripeCustomerId:'cus_fixture',membershipActive:false}:null;
         if(ref==='bookings:availableCheckoutCredit') return args.kind==='refund'?0:availableCredit;
@@ -186,7 +186,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
       if(ref==='settings:get') return {acceptingOrders:true,rentalCheckoutEnabled:true};
       if(ref==='gmailConnection:hasConnectedMailbox') return true;
       if(ref==='catalog:repriceLines') return [{title:'Real camera',total:200,deposit:1000,dailyRate:40}];
-      if(ref==='availability:forCart') return Object.fromEntries(args.items.map(i=>[i.listingId,{available:1,ok:true}]));
+      if(ref==='availability:forCartLines') return {lines:args.items.map(()=>({available:1,ok:true}))};
       throw Error(`Unexpected query ${ref}`);
     },
     runMutation: async (ref,args) => {
