@@ -25,6 +25,8 @@ import {useEffect,useState} from 'react';
 export const api=new Proxy({}, {get:(_,namespace)=>new Proxy({}, {get:(_,name)=>String(namespace)+'.'+String(name)})});
 export const AccountCreditReceipts=()=>null,ReferralPanel=()=>null,EncoreCrest=()=>null,GearCard=()=>null,AccountFrame=({children})=><span>{children}</span>,AccountProfilePill=({children})=><span>{children}</span>,ChatAvatar=()=>null,RenterChat=()=>null,MembershipPlanCard=()=>null,AccentPicker=()=>null,CollectiveProfile=()=>null,RenterNotificationBell=()=>null,GuestChatHandoff=()=>null,GuestRentalRecovery=()=>null,RenterOverview=()=>null,RentalCalendar=()=>null,ShootLists=()=>null,AvatarUpload=()=>null,ManagementShell=({children})=><div>{children}</div>,InvoiceLibrary=()=>null,PrivatePortraitPreference=()=>null,SiteHeader=()=> <header className="border-b border-white/10 bg-black px-4 py-3 text-sm">DB CINEMA <span className="ml-2 text-white/45">/ Account</span></header>;
 export function useCreditBalance(){return null}
+export const ManagementProfileMenuTrigger=({children})=><button type="button">{children}</button>;
+export const useSearchParams=()=>new URLSearchParams(location.search);
 export function useOptionalConvexQuery(){return {data:undefined,failed:false}}
 export const formatGbp = value => new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'}).format(value);
 export const REVIEW_PRIZE_GBP=100,tierByKey=()=>null,TIERS=[];
@@ -54,7 +56,7 @@ function pluginForAccountPage() {
     build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/shared\/accountAccess$/ }, () => ({ path: path.join(root, "shared/accountAccess.ts") }));
     build.onResolve({ filter: /^\.\/AccountProvider$/ }, () => ({ path: "account-provider", namespace: "fixture" }));
     build.onResolve({ filter: /^convex\/react$|^convex-helpers\/react$|^@cvx\/_generated\/api$/ }, () => ({ path: "shared-stub", namespace: "fixture" }));
-    build.onResolve({ filter: /^next\/link$/ }, () => ({ path: "shared-stub", namespace: "fixture" }));
+    build.onResolve({ filter: /^next\/(?:link|navigation)$/ }, () => ({ path: "shared-stub", namespace: "fixture" }));
     build.onResolve({ filter: /^@\/.*|^\.\.\/\.\.\/\.\.\/shared\/.*|^\.\.\/\.\.\/shared\/.*$/ }, args => args.path === "@/components/account/GoogleSignIn" ? undefined : ({ path: "shared-stub", namespace: "fixture" }));
     build.onLoad({ filter: /^shared-stub$/, namespace: "fixture" }, () => ({ loader: "jsx", resolveDir: root, contents: common }));
     build.onLoad({ filter: /^account-provider$/, namespace: "fixture" }, () => ({ loader: "js", contents: `export function useAccount(){return{loading:false,me:null,token:null,signUp:async()=>{window.__signupCalled=(window.__signupCalled||0)+1;if(window.__signupFailureCode){const e=new Error('synthetic signup failure');e.data={code:window.__signupFailureCode};throw e}if(window.__signupShouldFail)throw new Error('synthetic signup failure')},signIn:async()=>{window.__signinCalled=(window.__signinCalled||0)+1},signInWithGoogle:async credential=>{if(window.__googleFailureCode){const e=new Error('synthetic Google failure');e.data={code:window.__googleFailureCode};throw e}window.__googleCredential=credential},signOut:async()=>{},acceptSession(){},updateProfile:async()=>{},toggleFavorite:async()=>{}}}` }));
@@ -126,7 +128,13 @@ async function build(entry, plugins, define = {}) {
     assert(port, "Synthetic browser starts");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     browser = await connect(); await browser.cmd("Page.enable"); await browser.cmd("Runtime.enable");
-    const until = async (expression, label) => { for (let i = 0; i < 100; i++) { if (await browser.evaluate(expression)) return; await wait(50); } throw new Error(`Timed out: ${label}`); };
+    const errors = [];
+    browser.on(event => {
+      if (event.method !== "Runtime.exceptionThrown") return;
+      const { exceptionDetails } = event.params;
+      errors.push(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    });
+    const until = async (expression, label) => { for (let i = 0; i < 100; i++) { if (await browser.evaluate(expression)) return; await wait(50); } throw new Error(`Timed out: ${label}${errors.length ? ` (${errors.join("; ")})` : ""}`); };
     if (contactOnly) {
       for (const [width, signedIn, outcome] of [[320, false, "retry"], [1440, true, "late"], [320, false, "edited"]]) {
         await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: width === 320 });
