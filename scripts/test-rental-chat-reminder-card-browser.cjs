@@ -1,8 +1,8 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 
@@ -35,11 +35,11 @@ async function main() {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = require("node:fs").mkdtempSync(path.join(os.tmpdir(), "dbc-rental-reminder-chrome-"));
-  const chrome = spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome" })).chrome;
   let browser;
   try {
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = require("node:fs").readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    port = global.__dbcLaunch0.port;
     assert(port, "Headless Chrome starts for the reminder card fixture");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     browser = await connect();

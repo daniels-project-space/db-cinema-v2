@@ -1,4 +1,5 @@
-const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict'),crypto=require('node:crypto'),os=require('node:os'),{spawn}=require('node:child_process');
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict'),crypto=require('node:crypto'),os=require('node:os');
 const h=require('./lib/rentalTestHarness.cjs'),source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient }'))+';return connect;')(require);
 const routes=[];h.setMock('convex/server',{httpRouter:()=>({route:route=>routes.push(route)})});h.load('convex/http.ts');
@@ -13,10 +14,10 @@ const ctx={db:h.db,scheduler:{runAfter:async()=>{}},storage:{get:async id=>id===
 const site=http.createServer((_req,res)=>{res.end('<!doctype html><title>Private document test</title>')});
 const api=http.createServer(async(req,res)=>{try{const chunks=[];for await(const chunk of req)chunks.push(chunk);const route=routes.find(row=>row.path==='/admin-verification-document'&&row.method===req.method);const request=new Request('http://127.0.0.1:'+api.address().port+req.url,{method:req.method,headers:req.headers,...(req.method==='POST'?{body:Buffer.concat(chunks)}:{})});const result=await route.handler(ctx,request);res.writeHead(result.status,Object.fromEntries(result.headers.entries()));res.end(Buffer.from(await result.arrayBuffer()));}catch{res.writeHead(500);res.end()}});
 (async()=>{let client,chrome;const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-private-document-'));try{
- chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+ chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;
  for(let attempt=0;attempt<100&&!fs.existsSync(path.join(profile,'DevToolsActivePort'));attempt++)await new Promise(r=>setTimeout(r,100));
  assert(fs.existsSync(path.join(profile,'DevToolsActivePort')),'Isolated browser did not start');
- process.env.DBC_CDP_URL='http://127.0.0.1:'+fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];
+ process.env.DBC_CDP_URL='http://127.0.0.1:'+global.__dbcLaunch0.port;
  await new Promise(r=>site.listen(0,'127.0.0.1',r));await new Promise(r=>api.listen(0,'127.0.0.1',r));process.env.APP_URL='http://127.0.0.1:'+site.address().port;
  const endpoint='http://127.0.0.1:'+api.address().port+'/admin-verification-document';
  client=await connect('about:blank');await client.cmd('Page.enable');await client.cmd('Runtime.enable');await client.cmd('Page.navigate',{url:process.env.APP_URL});await new Promise(r=>setTimeout(r,250));

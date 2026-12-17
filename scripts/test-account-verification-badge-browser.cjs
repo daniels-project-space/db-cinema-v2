@@ -1,4 +1,5 @@
-const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http'),assert=require('node:assert/strict'),esbuild=require('esbuild'),postcss=require('postcss'),{spawn}=require('node:child_process');
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http'),assert=require('node:assert/strict'),esbuild=require('esbuild'),postcss=require('postcss');
 const root=path.resolve(__dirname,'..'),source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient }'))+';return connect;')(require);
 const wait=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
@@ -18,7 +19,7 @@ const wait=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let client,chrome;
  try{
   if(process.env.DBC_CDP_URL){const response=await fetch(`${process.env.DBC_CDP_URL}/json/version`);assert(response.ok,'Configured browser must be reachable');}
-  else{chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${directory}/chrome`],{stdio:'ignore'});let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${directory}/chrome/DevToolsActivePort`,'utf8').split('\n')[0];break;}catch{await wait(100);}}assert(port,'Local browser must start');process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;}
+  else{chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: `${directory}/chrome`, binary: '/opt/google/chrome/chrome' })).chrome;let port;for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break;}catch{await wait(100);}}assert(port,'Local browser must start');process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;}
   client=await connect('about:blank');await client.cmd('Page.enable');await client.cmd('Runtime.enable');await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/#profile`});
   for(let attempts=0;attempts<100&&!(await client.evaluate(`document.readyState!=='loading'&&document.body?.textContent.includes('Your rental workspace')===true`));attempts++)await wait(100);
   assert.equal(await client.evaluate(`document.body?.textContent.includes('Your rental workspace')===true`),true,'account page is mounted before badge assertions');

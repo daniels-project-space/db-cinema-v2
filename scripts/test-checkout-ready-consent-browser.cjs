@@ -1,9 +1,10 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const esbuild = require('esbuild');
 const source = fs.readFileSync('scripts/test-membership-browser.cjs', 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + '\nreturn connect;')(require);
@@ -88,10 +89,10 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
   if(req.url==='/fixture-analytics'){let body='';req.on('data',chunk=>{body+=chunk});req.on('end',()=>{analyticsNetwork.push(JSON.parse(body));res.writeHead(204);res.end()});return;}if(req.url==='/checkout-profile-photo'&&req.method==='POST'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({capability:'a'.repeat(43)}));}if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(js)}if(req.url==='/bundle.css'){res.setHeader('content-type','text/css');return res.end(css)}res.setHeader('content-type','text/html');res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/bundle.css"><div id="root"></div><script src="/bundle.js"></script>')});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-ready-consent-'));
-  const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${temporary}`],{stdio:'ignore',detached:true});
+  const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: temporary, binary: '/opt/google/chrome/chrome' })).chrome;
   let client;
   try {
-    let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${temporary}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}assert(port);
+    let port;for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}assert(port);
     process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');await client.cmd('Runtime.enable');
     client.on(event=>{if(event.method==='Runtime.exceptionThrown')console.error(event.params.exceptionDetails.exception?.description||event.params.exceptionDetails.text)});
     const until=async expr=>{for(let attempt=0;attempt<120;attempt++){if(await client.evaluate(expr))return;await wait(50)}console.error(await client.evaluate(`document.body.innerText.slice(-1800)`));throw Error('Timed out: '+expr)};

@@ -1,5 +1,6 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict"), fs = require("node:fs"), http = require("node:http"), os = require("node:os"), path = require("node:path");
-const { spawn } = require("node:child_process"), esbuild = require("esbuild"), postcss = require("postcss");
+const esbuild = require("esbuild"), postcss = require("postcss");
 const root = path.resolve(__dirname, ".."), source = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
 const connect = new Function("require", source.slice(0, source.indexOf("const { ConvexHttpClient }")) + ";return connect;")(require);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -10,12 +11,12 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const css = await postcss([require("@tailwindcss/postcss")()]).process(fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"), { from: path.join(root, "src/app/globals.css") });
   const server = http.createServer((req, res) => { if (req.url === "/bundle.js") { res.setHeader("content-type", "text/javascript"); return res.end(bundle.outputFiles[0].text); } if (req.url === "/style.css") { res.setHeader("content-type", "text/css"); return res.end(css.css); } res.setHeader("content-type", "text/html"); res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema admin fulfilment fixture</title><link rel="stylesheet" href="/style.css"><body style="margin:0;padding:8px;background:#101113;color:white;font:14px Arial"><main style="max-width:680px"><div id="root"></div></main><script src="/bundle.js"></script>'); });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-fulfilment-browser-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${directory}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: directory, binary: "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     let port;
-    for (let attempt = 0; attempt < 100 && !port; attempt++) { try { port = fs.readFileSync(path.join(directory, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100 && !port; attempt++) { try { port = global.__dbcLaunch0.port; } catch { await wait(100); } }
     assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; client = await connect(); await client.cmd("Page.enable");
     for (const width of [320, 1280]) {
       await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: width === 320 });

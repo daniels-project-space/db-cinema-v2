@@ -1,5 +1,6 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 /** Real listing booking controls in a local browser fixture; no live catalogue, inventory or payment calls. */
-const fs = require("node:fs"), path = require("node:path"), http = require("node:http"), os = require("node:os"), assert = require("node:assert/strict"), postcss = require("postcss"), { spawn } = require("node:child_process");
+const fs = require("node:fs"), path = require("node:path"), http = require("node:http"), os = require("node:os"), assert = require("node:assert/strict"), postcss = require("postcss");
 const root = path.resolve(__dirname, ".."), entry = root + "/scripts/fixtures/date-only-booking.tsx", work = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-date-only-browser-"));
 let globalCss;
 const membershipSource = fs.readFileSync(root + "/scripts/test-membership-browser.cjs", "utf8"), connect = new Function("require", membershipSource.slice(0, membershipSource.indexOf("const { ConvexHttpClient }")) + ";return connect;")(require);
@@ -34,7 +35,7 @@ let server, chrome, browser;
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = work + "/chrome-profile", executable = process.env.DBC_CHROMIUM_PATH || "/snap/bin/chromium", port = process.env.DBC_DATE_ONLY_CDP_PORT || "9238";
-  chrome = spawn(executable, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-background-networking", "--no-first-run", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=" + port, "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore" });
+  chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: executable, debuggingPort: port, extraFlags: ["--remote-debugging-address=127.0.0.1"] })).chrome;
   process.env.DBC_CDP_URL = "http://127.0.0.1:" + port;
   let endpointReady = false;
   for (let i = 0; i < 100 && !endpointReady; i++) { if (chrome.exitCode !== null) throw Error("Chromium exited before its local debugging endpoint started"); try { endpointReady = (await fetch(process.env.DBC_CDP_URL + "/json/version")).ok; } catch {} if (!endpointReady) await wait(100); }

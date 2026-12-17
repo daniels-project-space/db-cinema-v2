@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 
 const root = path.resolve(__dirname, "..");
@@ -70,12 +70,12 @@ async function main() {
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-form-seven-chrome-"));
   const chromePath = process.env.DBC_CHROME_PATH || process.env.CHROME_BIN || ["/usr/bin/google-chrome", "/opt/google/chrome/chrome", "/snap/bin/chromium"].find(fs.existsSync) || "chromium";
-  const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: chromePath })).chrome;
   let browser;
   try {
     let port;
     for (let attempt = 0; attempt < 100 && !port; attempt++) {
-      try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").match(/^(\d+)/)?.[1]; }
+      try { port = global.__dbcLaunch0.port; }
       catch { await wait(100); }
     }
     assert(port, "Temporary Chromium starts for the short-height overlay test");

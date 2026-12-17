@@ -1,3 +1,4 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -5,7 +6,6 @@ const os = require("node:os");
 const http = require("node:http");
 const esbuild = require("esbuild");
 const sharp = require("sharp");
-const { spawn } = require("node:child_process");
 
 const membershipSource = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
 const connect = new Function("require", membershipSource.slice(0, membershipSource.indexOf("const { ConvexHttpClient")) + ";return connect;")(require);
@@ -78,14 +78,14 @@ const modules = {
   const server = http.createServer((req, res) => { if (req.url === "/images/membership-cinema-iris.webp") { res.setHeader("content-type", "image/webp"); return res.end(fs.readFileSync(path.join(root, "public/images/membership-cinema-iris.webp"))); } if (req.url === "/bundle.js") { res.setHeader("content-type", "text/javascript"); res.end(js.text); return; } if (req.url?.startsWith("/fixtures/listings/")) imageRequests.push(req.url); if (req.url === "/fixtures/listings/missing-camera.webp") { res.statusCode = 404; res.end("missing synthetic primary image"); return; } if (req.url === "/fixtures/listings/sony-fx3.webp") { res.setHeader("content-type", "image/webp"); res.setHeader("cache-control", "public, max-age=3600"); res.end(cameraPhoto); return; } if (req.url === "/fixtures/listings/sony-24-70.webp") { res.setHeader("content-type", "image/webp"); res.setHeader("cache-control", "public, max-age=3600"); res.end(lensPhoto); return; } res.setHeader("content-type", "text/html"); res.end(fixturePage); });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-cart-mobile-"));
-  const chrome = spawn(process.env.DBC_CHROME_PATH || process.env.CHROME_BIN || "/usr/bin/google-chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.DBC_CHROME_PATH || process.env.CHROME_BIN || "/usr/bin/google-chrome" })).chrome;
   let browserLaunchError;
   chrome.on("error", error => { browserLaunchError = error; });
   const browserClosed = new Promise(resolve => chrome.once("close", resolve));
   let browser;
   try {
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { if (browserLaunchError || chrome.exitCode !== null || chrome.signalCode !== null) break; try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100; attempt++) { if (browserLaunchError || chrome.exitCode !== null || chrome.signalCode !== null) break; try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     if (browserLaunchError) throw browserLaunchError;
     assert(port, "Synthetic browser starts");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;

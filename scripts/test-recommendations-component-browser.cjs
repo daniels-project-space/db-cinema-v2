@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const http=require("node:http");
 const os=require("node:os");
 const path=require("node:path");
-const {spawn}=require("node:child_process");
 const esbuild=require("esbuild");
 const postcss=require("postcss");
 const root=path.resolve(__dirname,"..");
@@ -70,11 +70,11 @@ window.__query=(ref,args)=>{if(ref==='recommendations.forContext'){
 window.__quote=async args=>{window.__quotes=(window.__quotes||[]).concat([args]);if(options.has('price-error')&&!window.__priceRestored)throw new Error('[CONVEX A(checkout:priceQuote)] [Request ID: recommendation-fixture] Server Error');return{items:args.items.map(item=>{const days=Math.max(1,Math.round((item.end-item.start)/86400000)+(item.pickupTime&&item.returnTime?0:1)),rate=40;if(days<minimum)throw Object.assign(new Error('Fixture kit requires at least '+minimum+' rental days.'),{name:'MinimumRentalDaysError'});return{dailyRate:rate,total:rate*days*(days>=3?.8:1)}})}};
 </script><script src="/bundle.js"></script>`)});
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"dbc-recommendations-chrome-"));
- const chrome=spawn("/opt/google/chrome/chrome",["--headless=new","--no-sandbox","--disable-gpu","--remote-debugging-port=0",`--user-data-dir=${profile}`],{stdio:"ignore"});
+ const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
  let browser;
  try{
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));let port;
-  for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(path.join(profile,"DevToolsActivePort"),"utf8").split("\n")[0];break}catch{await wait(100)}}assert(port,"Chromium exposes a local inspection port");process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd("Page.enable");await browser.cmd("Runtime.enable");
+  for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}assert(port,"Chromium exposes a local inspection port");process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd("Page.enable");await browser.cmd("Runtime.enable");
   for(const width of [390,1280]){
    await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:width<600});await browser.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/`});
    const until=async(expression,label)=>{for(let attempt=0;attempt<100;attempt++){if(await browser.evaluate(expression))return;await wait(50)}throw Error(label)};

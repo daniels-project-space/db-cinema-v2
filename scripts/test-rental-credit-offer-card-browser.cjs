@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const source = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
@@ -36,12 +36,12 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;padding:8px;background:#141616;color:#eee;font:14px Arial"><div id="root"></div><script>if(location.search.includes("stalled")){const realTimeout=window.setTimeout;window.setTimeout=(fn,delay,...args)=>realTimeout(fn,delay===15000?250:delay,...args)};window.events=[];window.addEventListener('dbc:open-rental-cancellation',event=>window.events.push(event.detail));window.offer={status:'open',eligible:true,enabled:true,bookingId:'fixture-booking',amountPence:2500,serverNow:Date.now(),expiresAt:Date.now()+3600000,securityPolicyVersion:new URLSearchParams(location.search).get('policy')||'2026-11-setup-intent-v1'}</script><script src="/bundle.js"></script>`);
   });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-credit-offer-card-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "Headless Chrome exposes its local inspection port");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect();

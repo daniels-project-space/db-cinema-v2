@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const { createRequire } = require("node:module");
 const esbuild = require("esbuild");
 
@@ -114,11 +114,10 @@ ganttItems[0].blocks.push({ ...ganttItems[0].blocks[0], logical_group_id:"pendin
     });
     await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
     const profile = path.join(temp,"chrome");
-    chrome=spawn(process.env.CHROME_BIN || "/usr/bin/google-chrome",["--headless=new","--no-sandbox","--disable-gpu",
-      "--disable-background-networking","--remote-debugging-port=0",`--user-data-dir=${profile}`,"about:blank"],{stdio:"ignore"});
+    chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/usr/bin/google-chrome" })).chrome;
     let port;
     for (let attempt=0;attempt<100&&!port;attempt++) {
-      try { port=fs.readFileSync(path.join(profile,"DevToolsActivePort"),"utf8").split("\n")[0]; } catch { await wait(100); }
+      try { port=global.__dbcLaunch0.port; } catch { await wait(100); }
     }
     assert(port);
     process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;

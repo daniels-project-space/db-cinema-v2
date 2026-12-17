@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const http=require('node:http');
 const os=require('node:os');
 const path=require('node:path');
-const {spawn}=require('node:child_process');
 const esbuild=require('esbuild');
 const postcss=require('postcss');
 const root=path.resolve(__dirname,'..');
@@ -26,7 +26,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const server=http.createServer((request,response)=>{if(request.url==='/fixture.js'){response.setHeader('content-type','application/javascript');return response.end(fs.readFileSync(path.join(directory,'fixture.js')))}if(request.url==='/fixture.css'){response.setHeader('content-type','text/css');return response.end(css)}response.setHeader('content-type','text/html');response.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><body style="background:#111;color:white"><main id="root" style="max-width:440px;margin:20px auto;padding:12px"></main><script src="/fixture.js"></script>')});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let client,browser;
   try{
-    if(!process.env.DBC_CDP_URL){const profile=path.join(directory,'chrome');browser=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--disable-background-networking','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!fs.existsSync(portFile);i++)await wait(100);if(!fs.existsSync(portFile))throw Error('Temporary Chrome did not start');process.env.DBC_CDP_URL=`http://127.0.0.1:${fs.readFileSync(portFile,'utf8').split('\n')[0]}`;}
+    if(!process.env.DBC_CDP_URL){const profile=path.join(directory,'chrome');browser=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!fs.existsSync(portFile);i++)await wait(100);if(!fs.existsSync(portFile))throw Error('Temporary Chrome did not start');process.env.DBC_CDP_URL=`http://127.0.0.1:${global.__dbcLaunch0.port}`;}
     client=await connect('about:blank');await client.cmd('Page.enable');await client.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}`});
     for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="membership-invoice-recovery"]')`);i++)await wait(50);
     await client.evaluate(`document.querySelector('[data-testid="membership-invoice-recovery"] summary').click()`);await wait(100);

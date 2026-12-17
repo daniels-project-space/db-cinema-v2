@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const source = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
 const connect = new Function("require", source.slice(0, source.indexOf("const { ConvexHttpClient")) + ";return connect;")(require);
@@ -27,7 +27,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const server = http.createServer((req, res) => { if (req.url === "/bundle.js") { res.setHeader("content-type", "text/javascript"); return res.end(bundle.outputFiles[0].text); } if(req.url==='/api/basket-v2'&&req.method==='POST'){let text='';req.on('data',chunk=>text+=chunk);req.on('end',()=>{const body=JSON.parse(text);let result;if(body.type==='issue'){issued++;result={...gatewayRow,capability:'shared-capability'};}else if(body.type==='execute'){if(body.expectedRevision!==gatewayRow.revision){res.statusCode=409;return res.end('{}');}const snapshot=body.command.type==='bootstrap'?body.command.snapshot:{...gatewayRow.snapshot,items:[...gatewayRow.snapshot.items,body.command.line]};if(body.command.type==='bootstrap')bootstrapped++;gatewayRow={revision:gatewayRow.revision+1,fingerprint:`revision-${gatewayRow.revision+1}`,snapshot};result=gatewayRow;}else result=gatewayRow;res.setHeader('content-type','application/json');res.end(JSON.stringify(result));});return;} res.setHeader("content-type", "text/html"); res.end('<div id="root"></div><script src="/bundle.js"></script>'); });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-time-race-"));
   const chromeErrors = [];
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: ["ignore", "ignore", "pipe"] });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
   chrome.stderr.on("data", chunk => chromeErrors.push(String(chunk)));
   let browser, secondBrowser;
   try {

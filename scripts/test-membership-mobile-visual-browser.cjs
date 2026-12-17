@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const root = path.resolve(__dirname, "..");
 const helper = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
@@ -33,9 +33,9 @@ async function main(){
   const css=await require("postcss")([require("@tailwindcss/postcss")({base:root})]).process(fs.readFileSync(path.join(root,"src/app/globals.css"),"utf8"),{from:path.join(root,"src/app/globals.css")});
   const server=http.createServer((req,res)=>{if(req.url==="/bundle.js"){res.setHeader("content-type","text/javascript");return res.end(js)}if(req.url==="/style.css"){res.setHeader("content-type","text/css");return res.end(css.css)}res.setHeader("content-type","text/html");res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/style.css"><style>html,body,#root{margin:0;min-height:100%;background:#08090a;color:#eee}button,input{font:inherit}</style></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>`)});
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
-  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"dbc-membership-chrome-"));const chrome=spawn("/opt/google/chrome/chrome",["--headless=new","--no-sandbox","--disable-gpu","--remote-debugging-port=0",`--user-data-dir=${profile}`],{stdio:"ignore"});let browser;
+  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"dbc-membership-chrome-"));const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;let browser;
   try{
-    let port;for(let attempt=0;attempt<100&&!port;attempt++){try{port=fs.readFileSync(path.join(profile,"DevToolsActivePort"),"utf8").split("\n")[0]}catch{await wait(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect("about:blank");await browser.cmd("Page.enable");await browser.cmd("Runtime.enable");browser.on(event=>{if(event.method==="Runtime.exceptionThrown")console.error("BROWSER",JSON.stringify(event.params).slice(0,800))});const out="/tmp/dbc-membership-mobile-audit";fs.mkdirSync(out,{recursive:true});
+    let port;for(let attempt=0;attempt<100&&!port;attempt++){try{port=global.__dbcLaunch0.port}catch{await wait(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect("about:blank");await browser.cmd("Page.enable");await browser.cmd("Runtime.enable");browser.on(event=>{if(event.method==="Runtime.exceptionThrown")console.error("BROWSER",JSON.stringify(event.params).slice(0,800))});const out="/tmp/dbc-membership-mobile-audit";fs.mkdirSync(out,{recursive:true});
     await browser.cmd("Emulation.setDeviceMetricsOverride",{width:320,height:844,deviceScaleFactor:1,mobile:true});
     await browser.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/membership?fail-status`});
     const retry = `[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry checkout status')`;

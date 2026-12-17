@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const root = path.resolve(__dirname, "..");
@@ -25,10 +25,10 @@ const mocks = { name: "admin-refund-alert-target", setup(build) {
   const server = http.createServer((request, response) => { const files = { "/": ["text/html", html], "/style.css": ["text/css", css.css], "/bundle.js": ["text/javascript", bundle.outputFiles[0].text] }; const file = files[new URL(request.url, "http://localhost").pathname]; response.writeHead(file ? 200 : 404, { "Content-Type": file?.[0] ?? "text/plain" }); response.end(file?.[1] ?? "Not found"); });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-refund-alert-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${directory}`, "about:blank"], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: directory, binary: "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
-    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(directory, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; client = await connect(); await client.cmd("Page.enable"); await client.cmd("Runtime.enable");
     await client.cmd("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
     for (let attempt = 0; attempt < 50 && !await client.evaluate('!!document.querySelector("[data-testid=selected-unmatched-refund]")'); attempt++) await wait(100);

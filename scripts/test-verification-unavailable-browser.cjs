@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const postcss = require('postcss');
 const source = fs.readFileSync('scripts/test-membership-browser.cjs', 'utf8');
@@ -23,10 +23,10 @@ const delay = milliseconds => new Promise(resolve => setTimeout(resolve, millise
   const server=http.createServer((request,response)=>{const files={'/':['text/html',html],'/account?rental=synthetic-booking&next=verification':['text/html','<h1>Fixture sign-in</h1>'],'/account?rental=sign-in-needed&next=verification':['text/html','<h1>Fixture sign-in</h1>'],'/style.css':['text/css',css.css+'\n'+componentCss],'/bundle.js':['text/javascript',js]},file=files[request.url];response.writeHead(file?200:404,{'Content-Type':file?.[0]??'text/plain'});response.end(file?.[1]??'Not found')});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-verification-ui-'));
-  const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${temp}`,'about:blank'],{stdio:'ignore'});
+  const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: temp, binary: '/opt/google/chrome/chrome' })).chrome;
   let client;
   try{
-    let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(path.join(temp,'DevToolsActivePort'),'utf8').split('\n')[0];break}catch{await delay(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
+    let port;for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await delay(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
     client=await connect();
     await client.cmd('Page.enable');
     await client.cmd('Network.enable');

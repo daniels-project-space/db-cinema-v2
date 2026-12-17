@@ -1,11 +1,12 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net'),{spawn}=require('node:child_process');
 const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient }'))+'\nreturn connect;')(require);
 const root=path.resolve(__dirname,'..');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-legacy-cart-'));
-const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-(async()=>{let client,server;try{
+(async()=>{let client,server,chrome;try{
+ chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;
  const port=await new Promise((resolve,reject)=>{const listener=net.createServer();listener.once('error',reject);listener.listen(0,'127.0.0.1',()=>{const port=listener.address().port;listener.close(()=>resolve(port));});});
  const base=new URL(`http://127.0.0.1:${port}`);let output='';
  server=spawn(process.execPath,[path.join(root,'node_modules/next/dist/bin/next'),'dev','--webpack','--hostname','127.0.0.1','--port',String(port)],{cwd:root,env:{...process.env,NEXT_PUBLIC_CONVEX_URL:'http://127.0.0.1:65530',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
@@ -13,7 +14,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  let ready=false;for(let index=0;index<300;index++){if(server.exitCode!==null)throw Error(`Isolated checkout server exited: ${output.slice(-2000)}`);try{const response=await fetch(new URL('/checkout',base),{signal:AbortSignal.timeout(1000)});if(response.ok){ready=true;break}}catch{}await wait(200)}
  assert(ready,`Isolated checkout server did not become ready: ${output.slice(-2000)}`);
  for(let index=0;index<100&&!fs.existsSync(path.join(profile,'DevToolsActivePort'));index++)await wait(100);
- process.env.DBC_CDP_URL='http://127.0.0.1:'+fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];
+ process.env.DBC_CDP_URL='http://127.0.0.1:'+global.__dbcLaunch0.port;
  client=await connect();await client.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});const errors=[];client.on(event=>{if(event.method==='Runtime.exceptionThrown')errors.push(event.params.exceptionDetails.exception?.description||event.params.exceptionDetails.text);if(event.method==='Runtime.consoleAPICalled'&&event.params.type==='error')errors.push(event.params.args.map(arg=>arg.value||arg.description).join(' '));});
  await client.cmd('Runtime.enable');await client.cmd('Page.enable');await client.cmd('Network.enable');await client.cmd('Network.setBlockedURLs',{urls:['https://*','wss://*']});
  const cart=[{key:'test',listingId:'fixture',slug:'sony-fx3',title:'Synthetic FX3',start:'2030-01-01',end:'2030-01-03',pickupTime:'10:00',returnTime:'18:00',days:3,qty:1,perDay:50,total:150}];

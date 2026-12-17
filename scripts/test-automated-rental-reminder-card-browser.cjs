@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const helpers = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
@@ -52,12 +52,12 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-reminder-chrome-"));
   const attached = Boolean(process.env.DBC_CDP_URL);
-  const chrome = attached ? null : spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+  const chrome = attached ? null : (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
     let port = attached ? new URL(process.env.DBC_CDP_URL).port : "";
     for (let attempt = 0; !port && attempt < 100; attempt++) {
-      try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; }
+      try { port = global.__dbcLaunch0.port; }
       catch { await wait(100); }
     }
     assert(port, "temporary Chrome starts for the local visual regression");

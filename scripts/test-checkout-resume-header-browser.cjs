@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const root = path.resolve(__dirname, '..');
 const menuSource = fs.readFileSync(path.join(__dirname, 'test-mobile-site-menu-browser.cjs'), 'utf8');
@@ -31,12 +31,12 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-resume-header-'));
  const browserPath=process.env.DBC_CHROME_PATH||process.env.CHROME_BIN||'/usr/bin/google-chrome';
- const chrome=spawn(browserPath,['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+ const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: browserPath })).chrome;
  let browser, launchError;
  chrome.on('error',error=>{launchError=error});
  const browserClosed=new Promise(resolve=>chrome.once('close',resolve));
  try{
-  let port;for(let attempt=0;attempt<100&&!port;attempt++){if(launchError||chrome.exitCode!==null||chrome.signalCode!==null)break;try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]}catch{await wait(100)}}
+  let port;for(let attempt=0;attempt<100&&!port;attempt++){if(launchError||chrome.exitCode!==null||chrome.signalCode!==null)break;try{port=global.__dbcLaunch0.port}catch{await wait(100)}}
   if(launchError)throw launchError;
   assert(port,`Browser did not start: ${browserPath} (${chrome.exitCode??chrome.signalCode??'timed out'})`);
   process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect('about:blank');await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}`});

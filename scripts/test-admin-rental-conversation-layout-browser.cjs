@@ -1,10 +1,10 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 
 const root = path.resolve(__dirname, "..");
 const sourceCss = fs.readFileSync(path.join(root, "src/components/rentals/RentalConversation.module.css"), "utf8");
@@ -60,7 +60,7 @@ const html = `<!doctype html><html data-management-screen="messages"><head><meta
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" }); response.end(html);
   });
   await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--noerrdialogs", "--no-first-run", "--ozone-platform=headless", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${profile}`], { stdio: "ignore", detached: true });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome", debuggingPort: cdpPort, extraFlags: ["--noerrdialogs", "--ozone-platform=headless"] })).chrome;
   process.env.DBC_CDP_URL = `http://127.0.0.1:${cdpPort}`;
   let browser;
   try {

@@ -3,8 +3,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const { transform: minifyCss } = require("lightningcss");
 const postcss = require("postcss");
 
@@ -121,11 +121,11 @@ async function removeChromeProfileWithRetry(directory) {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const chromeDir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-review-chrome-"));
-  const chrome = spawn(process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${chromeDir}`, "about:blank"], { stdio: "ignore" });
+  let launched;
   let browser;
   try {
-    let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(chromeDir, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await delay(100); } }
+    launched = await launchHeadlessChrome({ directory: chromeDir });
+    const port = launched.port;
     assert(port, "Chrome starts for the local visual fixture");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     browser = await connect();
@@ -390,11 +390,7 @@ async function removeChromeProfileWithRetry(directory) {
       try { await browser.cmd("Browser.close"); } catch {}
     }
     browser?.close();
-    const chromeExited = chrome.exitCode !== null
-      ? Promise.resolve()
-      : new Promise(resolve => chrome.once("exit", resolve));
-    if (chrome.exitCode === null) chrome.kill("SIGTERM");
-    await Promise.race([chromeExited, delay(3000)]);
+    if (launched) await launched.close();
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(directory, { recursive: true, force: true });
     await removeChromeProfileWithRetry(chromeDir);
