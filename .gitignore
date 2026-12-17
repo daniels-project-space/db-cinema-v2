@@ -49,4 +49,5 @@ graphify-out/
 /public/vendor/heic-to/1.6.7/
 
 /.open-next/
+/cloudflare-assets/
 /.wrangler/

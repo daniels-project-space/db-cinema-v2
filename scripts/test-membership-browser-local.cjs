@@ -24,6 +24,7 @@ async function main() {
   for (const name of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'dir');
   fs.rmSync(path.join(workspace, 'convex/crons.ts'), { force: true });
+  fs.writeFileSync(path.join(workspace, 'convex/siteHttp.ts'), 'import { httpAction } from "./_generated/server";\nexport const siteRequest = httpAction(async () => new Response(null, { status: 404 }));\n');
   fixturePostcodeLookup(workspace, ['SW1A1AA', 'W1A1AA']);
   fs.copyFileSync(path.join(root, 'scripts/fixtures/membership-browser-local.ts.fixture'), path.join(workspace, 'convex/membership_browser_fixture.ts'));
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, CONVEX_AGENT_MODE: 'anonymous', XDG_CONFIG_HOME: path.join(workspace, 'config') };
@@ -66,10 +67,10 @@ async function main() {
   const siteRoot=path.join(workspace,'site');
   fs.cpSync(root,siteRoot,{recursive:true,filter:source=>!['node_modules','.next','.git','graphify-out'].includes(path.basename(source))});
   fs.symlinkSync(path.join(root,'node_modules'),path.join(siteRoot,'node_modules'),'dir');
-  const nextConfig=path.join(siteRoot,'next.config.ts'),originalConfig=fs.readFileSync(nextConfig,'utf8');
-  const localConfig=originalConfig.replace("connect-src 'self' https: wss:",`connect-src 'self' https: wss: ${match[0]} ws://127.0.0.1:${match[1]}`);
-  assert.notEqual(localConfig,originalConfig,'Only the disposable site copy permits the local test backend');
-  fs.writeFileSync(nextConfig,localConfig);
+  const headersPath=path.join(siteRoot,'shared/securityHeaders.cjs'),originalHeaders=fs.readFileSync(headersPath,'utf8');
+  const localHeaders=originalHeaders.replace("connect-src 'self' https: wss:",`connect-src 'self' https: wss: ${match[0]} ws://127.0.0.1:${match[1]}`);
+  assert.notEqual(localHeaders,originalHeaders,'Only the disposable site copy permits the local test backend');
+  fs.writeFileSync(headersPath,localHeaders);
   const build = spawn(path.join(root,'node_modules/.bin/next'), ['build','--webpack'], {cwd:siteRoot,env:siteEnv,stdio:'inherit'});
   const buildCode = await new Promise(resolve => build.once('exit',resolve));
   assert.equal(buildCode,0,'The production app builds against the anonymous local backend');

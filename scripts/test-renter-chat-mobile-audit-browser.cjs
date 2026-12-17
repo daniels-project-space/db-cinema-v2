@@ -4751,7 +4751,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       })()`);
       await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?direct-old=1&addon-reopen=1`});
       const composer = `document.querySelector('[data-conversation-scope] textarea[aria-label="Message"]')`;
-      for(let attempt=0;attempt<80&&!await client.evaluate(`location.search.includes('addon-reopen')&& (${composer})?.value.includes('My notes') && !sessionStorage.getItem(${JSON.stringify(requestKey)})`);attempt++)await wait(30);
+      for(let attempt=0;attempt<80&&!await client.evaluate(`location.search.includes('addon-reopen')&& (${composer})?.value.includes('My notes') && !sessionStorage.getItem(${JSON.stringify(requestKey)}) && document.activeElement===(${composer})`);attempt++)await wait(30);
       assert.deepEqual(await client.evaluate(`({text:(${composer})?.value,focused:document.activeElement===(${composer}),sends:window.__mutations.filter(item=>item.ref==='chat.send').length})`),
         {text:existing,focused:true,sends:0},'Reopening the same Gaffer request preserves existing text and focuses one editable copy without sending');
       await client.evaluate(`(() => {

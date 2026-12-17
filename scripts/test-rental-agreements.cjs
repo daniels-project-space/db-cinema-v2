@@ -45,7 +45,8 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  assert.equal(load('shared/currentPrivacyNotice.ts').CURRENT_PRIVACY_NOTICE_VERSION,CURRENT_PRIVACY_NOTICE_VERSION);
  assert(AGREEMENTS.some(d=>d.kind==='privacy'&&d.version===CURRENT_PRIVACY_NOTICE_VERSION),'The current privacy notice is linked and versioned in the new renter agreement');
  assert(!AGREEMENTS.some(d=>d.kind==='data-processing'),'New checkouts no longer show the stale data-processing copy beside the accurate privacy notice');
- assert.match(fs.readFileSync('src/app/legal/[slug]/page.tsx','utf8'),/slug === "data-processing" && !selected\.version\) redirect\("\/legal\/privacy"\)/,'Unversioned legacy privacy links lead to the accurate current notice');
+ assert.match(fs.readFileSync('src/app/legal/[slug]/page.tsx','utf8'),/slug === "data-processing"/,'The legacy data-processing path still has a page');
+ assert.match(fs.readFileSync('src/components/legal/LegalAlternate.tsx','utf8'),/if \(!requested\) window\.location\.replace\("\/legal\/privacy"\)/,'Unversioned legacy privacy links lead to the accurate current notice');
  assert.match(CURRENT_PRIVACY_NOTICE.sections.find(s=>s.h==='1. What we collect').p,/private copies/i);
  assert.match(CURRENT_PRIVACY_NOTICE.sections.find(s=>s.h==='1. What we collect').p,/separately opt in/i);
  assert.match(CURRENT_PRIVACY_NOTICE.sections.find(s=>s.h==='1. What we collect').p,/never published/i);

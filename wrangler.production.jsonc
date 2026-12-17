@@ -6,33 +6,13 @@
     "nodejs_compat"
   ],
   "workers_dev": false,
-  "preview_urls": false,
+  "preview_urls": true,
   "assets": {
-    "directory": ".open-next/assets",
+    "directory": "./cloudflare-assets",
     "binding": "ASSETS",
-    "html_handling": "none",
+    "html_handling": "auto-trailing-slash",
     "not_found_handling": "none",
-    "run_worker_first": true
-  },
-  "services": [
-    {
-      "binding": "WORKER_SELF_REFERENCE",
-      "service": "db-cinema-rentals-production"
-    }
-  ],
-  "r2_buckets": [
-    {
-      "binding": "NEXT_INC_CACHE_R2_BUCKET",
-      "bucket_name": "db-cinema-v2"
-    }
-  ],
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "NEXT_CACHE_DO_QUEUE",
-        "class_name": "DOQueueHandler"
-      }
-    ]
+    "run_worker_first": false
   },
   "migrations": [
     {

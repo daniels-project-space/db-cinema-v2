@@ -2,7 +2,7 @@
 
 import { pickRentalDates, withinRentalDateSpan } from "@/lib/dateSelection";
 import { addDaysIso, isCalendarDate, londonCalendarMonth, londonDateIso } from "@/lib/dates";
-import { formatRate } from "@/lib/pricing";
+import { LivePriceAmount } from "@/components/LivePriceAmount";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent as ReactTouchEvent } from "react";
@@ -82,6 +82,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
   const [readAttempt, setReadAttempt] = useState(0);
   const { data: liveListing, failed: listingReadFailed } = useOptionalConvexQuery(api.catalog.getListingBySlug, { slug, readAttempt });
   const listing = liveListing === undefined ? initialListing : liveListing;
+  const pricesReady = liveListing !== undefined && liveListing !== null;
   const listingReadTimedOut = useChatReadTimeout(liveListing === undefined && !listingReadFailed ? JSON.stringify([slug, readAttempt]) : null);
   const listingNeedsRetry = listingReadFailed || listingReadTimedOut
     || (initialReadFailed && readAttempt === 0 && liveListing === undefined);
@@ -458,6 +459,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                 unavailable={unavailable}
                 demand={(listing as any).demandScore ?? 0}
                 touchFriendlyCalendar
+                pricesReady={pricesReady}
               />
             )}
           </div>
@@ -475,7 +477,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
         <div data-testid="mobile-booking-jump-bar" data-mobile-booking-dock="true" className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-charcoal-950/95 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-10px_36px_rgba(0,0,0,.35)] backdrop-blur-xl lg:hidden">
           <div className="mx-auto flex max-w-7xl items-center gap-3">
             <p className="min-w-0 shrink-0 whitespace-nowrap text-[11px] text-white/55 min-[360px]:text-xs">
-              From <strong className="ml-1 font-display text-sm text-accent-300 min-[360px]:text-base">£{formatRate(listing.pricing.daily)}</strong><span className="ml-0.5">/day</span>
+              From <strong className="ml-1 font-display text-sm text-accent-300 min-[360px]:text-base">{pricesReady && listing?.pricing ? <LivePriceAmount quote={listing.pricing} compact /> : <LivePriceAmount quote={undefined} compact />}</strong>
             </p>
             <button
               type="button"

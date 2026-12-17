@@ -1,5 +1,3 @@
-import "server-only";
-
 type OAuthEnvironment = Record<string, string | undefined>;
 
 function hasHttpUrl(value: string | undefined, options: { callbackPath?: string } = {}) {

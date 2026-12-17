@@ -20,5 +20,5 @@ function configuredPolicyFlags(): LegalPolicyFlags {
 export async function currentLegalVersion(){
  const fallback=legalVersionForPolicy(configuredPolicyFlags());
  const url=process.env.NEXT_PUBLIC_CONVEX_URL;if(!url)return fallback;
- try{return legalVersionForPolicy(await new ConvexHttpClient(url).query(api.settings.get,{}))}catch{return fallback}
+ try{return legalVersionForPolicy(await new ConvexHttpClient(url,{fetch:(input,init)=>fetch(input,{...init,...(process.env.NEXT_PHASE==="phase-production-build"?{cache:"force-cache"}:{})})}).query(api.settings.get,{}))}catch{return fallback}
 }

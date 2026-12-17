@@ -1,4 +1,3 @@
-import { REVIEW_PRIZE_GBP } from "../../shared/reviewPrize";
 import Link from "next/link";
 import { api } from "@cvx/_generated/api";
 import { Marquee } from "@/components/Marquee";
@@ -74,7 +73,7 @@ export async function Footer() {
             ["/guides", "Guides"],
             ["/faq", "FAQ"],
             ["/how-it-works", "How it works"],
-            ["/rental-stories", `£${REVIEW_PRIZE_GBP} set-story prize`],
+            ["/rental-stories", "Set-story prize"],
             ["/about", "About us"],
             ["/contact", "Contact us"],
           ]}
