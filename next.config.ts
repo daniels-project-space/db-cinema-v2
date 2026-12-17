@@ -1,46 +1,29 @@
+import { execSync } from "node:child_process";
+import { createRequire } from "node:module";
 import type { NextConfig } from "next";
 
-// Content-Security-Policy: deliberately ALLOW-by-https (not a strict nonce policy) so Stripe,
-// Convex (ws+https), fonts and images keep working, while still enforcing the high-value,
-// non-breaking protections — no framing (clickjacking), no plugins/objects, locked base-uri,
-// and auto-upgrade of any http subresource to https. frame-ancestors backs up X-Frame-Options.
-const csp = [
-  "default-src 'self' https: data: blob:",
-  "script-src 'self' https: 'unsafe-inline' 'unsafe-eval'",
-  "style-src 'self' https: 'unsafe-inline'",
-  "img-src 'self' https: data: blob:",
-  "font-src 'self' https: data:",
-  "connect-src 'self' https: wss:",
-  // The on-demand photo decoder runs locally in a Blob worker.
-  "worker-src 'self' blob:",
-  // Authenticated document previews use temporary same-browser Blob URLs.
-  "frame-src 'self' blob: https:",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self' https:",
-  "frame-ancestors 'none'",
-  "upgrade-insecure-requests",
-].join("; ");
+const { securityHeaders, privateResponseHeaders, privateHeaderPaths } = createRequire(import.meta.url)("./shared/securityHeaders.cjs") as {
+  securityHeaders: { key: string; value: string }[];
+  privateResponseHeaders: { key: string; value: string }[];
+  privateHeaderPaths: string[];
+};
 
-const securityHeaders = [
-  { key: "X-Frame-Options", value: "DENY" }, // clickjacking
-  { key: "X-Content-Type-Options", value: "nosniff" },
-  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-  // Gaffer uses our microphone; the validated Didit iframe needs its camera
-  // and microphone for selfie verification. Other third-party frames stay denied.
-  { key: "Permissions-Policy", value: 'camera=(self "https://verify.didit.me"), microphone=(self "https://verify.didit.me"), geolocation=(), browsing-topics=()' },
-  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload" },
-  { key: "Content-Security-Policy", value: csp },
-  { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" }, // isolate, but keep Stripe/OAuth popups working
-  { key: "X-DNS-Prefetch-Control", value: "on" },
-  { key: "X-Permitted-Cross-Domain-Policies", value: "none" },
-];
-
-const privateResponseHeaders = [{ key: "Referrer-Policy", value: "no-referrer" }];
+function commitSha() {
+  const fromEnv = process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA;
+  if (fromEnv) return fromEnv;
+  try {
+    return execSync("git rev-parse HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  } catch {
+    return "local";
+  }
+}
 
 const nextConfig: NextConfig = {
   poweredByHeader: false, // hide "X-Powered-By: Next.js"
   productionBrowserSourceMaps: false, // don't ship source maps to the browser
+  generateBuildId: async () => commitSha(),
+  // The Cloudflare static build must not route images through the worker.
+  ...(process.env.DBC_CF_STATIC === "1" ? { images: { unoptimized: true } } : {}),
   // react-pdf (invoice route) ships its own fonts/wasm — keep it external so Next doesn't bundle it
   serverExternalPackages: ["@react-pdf/renderer"],
   outputFileTracingIncludes: {
@@ -49,9 +32,7 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },
-      { source: "/api/checkout-recovery/guest", headers: privateResponseHeaders },
-      { source: "/api/admin/session-attestation", headers: privateResponseHeaders },
-      { source: "/api/credits/statement", headers: privateResponseHeaders },
+      ...privateHeaderPaths.map((source) => ({ source, headers: privateResponseHeaders })),
     ];
   },
   async redirects() {

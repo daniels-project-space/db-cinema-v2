@@ -2,8 +2,16 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 
 export const cloudflareIngressHeader = "x-dbc-cloudflare-ingress";
+export const cloudflarePublicHostHeader = "x-dbc-public-host";
 export const cloudflareIngressMode = "cloudflare-worker-v1";
 const proofLifetimeMs = 30_000;
+
+/** Host bound into the ingress proof. Convex rewrites Host to *.convex.site, so the signed public host travels in x-dbc-public-host. */
+export function cloudflareRequestHost(request: Request): string {
+  const host = (request.headers.get("host") ?? "").trim();
+  if (host.toLowerCase().endsWith(".convex.site")) return (request.headers.get(cloudflarePublicHostHeader) ?? "").trim().toLowerCase();
+  return host.toLowerCase();
+}
 
 function signature(request: Request, ip: string, issuedAt: number, secret: string): string {
   const url = new URL(request.url);
@@ -12,7 +20,7 @@ function signature(request: Request, ip: string, issuedAt: number, secret: strin
   const query = url.searchParams.toString();
   const target = url.pathname + (query ? `?${query}` : "");
   return createHmac("sha256", secret)
-    .update(["dbc-cloudflare-ingress-v1", String(issuedAt), ip, request.method, request.headers.get("host") ?? "", target].join("\n"))
+    .update(["dbc-cloudflare-ingress-v1", String(issuedAt), ip, request.method, cloudflareRequestHost(request), target].join("\n"))
     .digest("hex");
 }
 
@@ -51,7 +59,7 @@ export function publicRequestOrigin(request: Request): string | null {
       alternate.hostname = app.hostname.startsWith("www.") ? app.hostname.slice(4) : `www.${app.hostname}`;
       allowed.add(alternate.host.toLowerCase());
     }
-    const host = request.headers.get("host")?.toLowerCase();
+    const host = cloudflareRequestHost(request);
     return host && allowed.has(host) ? `https://${host}` : null;
   } catch { return null; }
 }

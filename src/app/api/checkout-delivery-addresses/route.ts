@@ -111,7 +111,22 @@ async function openAddresses(postcode: string): Promise<string[]> {
       && deliveryAddressMatchesPostcode(address, postcode),
     ))];
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      const origin = process.env.DBC_STATIC_ASSET_ORIGIN?.replace(/\/$/, "");
+      if (origin) {
+        const response = await fetch(`${origin}/data/checkout-addresses/${outcode}.json`);
+        if (response.status === 404) return [];
+        if (!response.ok) throw new Error("Address asset unavailable");
+        const byPostcode: Record<string, unknown> = await response.json();
+        const choices = byPostcode[compact];
+        if (!Array.isArray(choices)) return [];
+        return [...new Set(choices.slice(0, MAX_RESULTS).filter((address): address is string =>
+          typeof address === "string" && address.length <= 472 && !/\p{Cc}/u.test(address)
+          && deliveryAddressMatchesPostcode(address, postcode),
+        ))];
+      }
+      return [];
+    }
     throw error;
   }
 }

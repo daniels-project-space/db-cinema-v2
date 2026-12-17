@@ -4,7 +4,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
 import type { Id } from "@cvx/_generated/dataModel";
 import { CHECKOUT_RECOVERY_MAX_LINES, checkoutRecoveryIpDigest, signCheckoutRecoveryIngress, type CheckoutRecoveryIngressPayload } from "../../../../../shared/checkoutRecoveryIngress";
-import { cloudflareIngressMode, verifiedCloudflareClientIp } from "@/lib/cloudflareIngressProof";
+import { cloudflareIngressMode, cloudflareRequestHost, verifiedCloudflareClientIp } from "@/lib/cloudflareIngressProof";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -66,7 +66,7 @@ function trustedDeploymentRequest(request: Request, appUrl: string) {
   const directVercel = process.env.DBC_CF_RUNTIME !== "1" && process.env.DBC_CF_TRUSTED_INGRESS !== cloudflareIngressMode && process.env.VERCEL === "1" && process.env.VERCEL_ENV === "production" && process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS === "vercel-direct";
   const vercelProof = directVercel && /^[a-z0-9.-]+\.vercel\.app$/i.test(deploymentUrl) && !!vercelRequestId && vercelRequestId.length <= 256;
   const cloudflareIp = process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS === cloudflareIngressMode ? verifiedCloudflareClientIp(request) : null;
-  if (!(vercelProof || cloudflareIp) || app.protocol !== "https:" || app.username || app.password || app.search || app.hash || app.pathname !== "/" || (!cloudflareIp && requestUrl.origin !== app.origin) || request.headers.get("host")?.toLowerCase() !== app.host.toLowerCase() || request.headers.get("origin") !== app.origin) return null;
+  if (!(vercelProof || cloudflareIp) || app.protocol !== "https:" || app.username || app.password || app.search || app.hash || app.pathname !== "/" || (!cloudflareIp && requestUrl.origin !== app.origin) || cloudflareRequestHost(request) !== app.host.toLowerCase() || request.headers.get("origin") !== app.origin) return null;
   const ip = cloudflareIp ?? request.headers.get("x-vercel-forwarded-for")?.split(",", 1)[0]?.trim() ?? "";
   return isIP(ip) ? ip : null;
 }

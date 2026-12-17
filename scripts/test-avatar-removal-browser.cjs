@@ -12,8 +12,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 (async () => {
   const root = path.resolve(__dirname, '..');
   const avatarSite = 'https://uploads.fixture.convex.site';
-  const nextConfig = fs.readFileSync(path.join(root, 'next.config.ts'), 'utf8');
-  const workerPolicy = nextConfig.match(/"(worker-src [^"]+)"/)?.[1];
+  const policySource = fs.readFileSync(path.join(root, 'shared/securityHeaders.cjs'), 'utf8');
+  const workerPolicy = policySource.match(/"(worker-src [^"]+)"/)?.[1];
   assert(workerPolicy, 'production declares the policy for the phone-photo worker');
   const realHeic = fs.readFileSync(path.join(__dirname, 'fixtures', 'profile-photo.heic')).toString('base64');
   const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {AvatarUpload} from './src/components/account/AvatarUpload';const root=createRoot(document.getElementById('root'));window.renderAvatar=()=>root.render(window.photoToken?<AvatarUpload/>:null);window.renderAvatar();`, resolveDir: root, loader: 'tsx' }, define: { 'process.env.NEXT_PUBLIC_CONVEX_URL': JSON.stringify('https://fixture.convex.cloud'), 'process.env.NEXT_PUBLIC_CONVEX_SITE_URL': JSON.stringify(`${avatarSite}/`) }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [{ name: 'mocks', setup(build) {

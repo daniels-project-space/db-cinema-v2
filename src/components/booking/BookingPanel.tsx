@@ -122,6 +122,7 @@ export function BookingPanel({
   demand = 0,
   onAdded,
   touchFriendlyCalendar = false,
+  pricesReady = true,
 }: {
   listing: Listing;
   start: string | null;
@@ -134,6 +135,7 @@ export function BookingPanel({
   demand?: number;
   onAdded?: () => void;
   touchFriendlyCalendar?: boolean;
+  pricesReady?: boolean;
 }) {
   const cart = useCart();
   const [adding, setAdding] = useState(false);
@@ -349,18 +351,16 @@ export function BookingPanel({
         <div className="flex items-baseline justify-between">
           <span className="hud-label">Day rate from</span>
           <div>
-            <span className="font-display text-2xl font-bold text-accent-400">
-              £{formatRate(listing.pricing.daily)}
-            </span>
+            {pricesReady ? <span className="font-display text-2xl font-bold text-accent-400">£{formatRate(listing.pricing.daily)}</span> : <span data-testid="live-price" data-state="pending" className="inline-block h-8 w-24 animate-pulse rounded bg-white/10" aria-hidden="true" />}
             <span className="text-sm text-white/40"> /day</span>
           </div>
         </div>
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-white/45" aria-label="Multi-day rental rates">
-          {rateLadder.map((tier) => (
+          {pricesReady ? rateLadder.map((tier) => (
             <span key={tier.days}>
               {tier.label} <span className="font-medium text-white/70">£{formatRate(tier.total)} total</span>
             </span>
-          ))}
+          )) : <span data-testid="live-price" data-state="pending">Checking the live rate…</span>}
         </div>
 
         {demand >= 120 && !listing.marketingOnly && (

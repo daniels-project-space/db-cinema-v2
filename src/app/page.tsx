@@ -1,5 +1,5 @@
 export const metadata = { alternates: { canonical: "/" } };
-export const dynamic = "force-dynamic";
+export const dynamic = "force-static";
 import { Suspense } from "react";
 import Image from "next/image";
 import { api } from "@cvx/_generated/api";

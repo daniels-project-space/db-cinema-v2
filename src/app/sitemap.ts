@@ -4,7 +4,7 @@ import {SITE_URL as BASE} from "@/lib/site";
 import {HIRE_CATEGORIES} from "@/lib/hireCategories";
 import {discoveryListings} from "@/lib/discovery";
 import {sitemapXmlUrl} from "@/lib/sitemapXml";
-export const dynamic="force-dynamic";
+export const dynamic = "force-static";
 export default async function sitemap():Promise<MetadataRoute.Sitemap>{
  if(process.env.NEXT_PUBLIC_SITE_LIVE!=="true")return [];
  const statics=["","/gear","/rental-stories","/membership","/guides","/faq","/how-it-works","/about","/contact","/film-fund","/join","/assemble","/hire/sony-fx3-hire-london"].map(path=>({url:`${BASE}${path}`}));

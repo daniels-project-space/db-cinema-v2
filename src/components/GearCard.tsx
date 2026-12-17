@@ -9,7 +9,8 @@ import { useAccount } from "@/components/account/AccountProvider";
 import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { SmartImage } from "@/components/SmartImage";
 import { IconHeart, IconCheck } from "@/components/icons";
-import { formatRate, quote } from "@/lib/pricing";
+import { LivePriceAmount } from "@/components/LivePriceAmount";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { trackGenerateLead } from "@/lib/analytics";
 import { displayListingTitle } from "../../shared/verifiedRentalCopy";
@@ -31,10 +32,13 @@ export type GearListing = {
   bookable?: boolean;
 };
 
-export function GearCard({ listing, mobileCompact = false, priorityImage = false, displayTitle }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean; displayTitle?: string }) {
+export function GearCard({ listing: supplied, mobileCompact = false, priorityImage = false, displayTitle }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean; displayTitle?: string }) {
+  const liveRead = useOptionalConvexQuery(api.catalog.getListingBySlug, supplied.slug ? { slug: supplied.slug } : "skip");
+  const liveReady = !liveRead.failed && liveRead.data !== undefined;
+  const listing = liveReady && liveRead.data ? { ...supplied, ...liveRead.data } : supplied;
   const { slug, title, category, heroImage, pricing } = listing;
   const cardTitle = displayTitle || displayListingTitle(title);
-  const displayOnly = listing.displayOnly === true && !listing.marketingOnly;
+  const displayOnly = liveReady && listing.displayOnly === true && !listing.marketingOnly;
   const account = useAccount();
   const router = useRouter();
   const track = useMutation(api.analytics.track);
@@ -121,7 +125,7 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
         onClick={() => { void trackFirstPartyEvent(track, { type: "listing_open", path: slug, listingId: listing._id, title }).catch(() => {}); }}>
 
       <div className="relative overflow-hidden">
-        {displayOnly ? (
+        {liveReady && displayOnly ? (
           <span className="absolute left-2.5 top-2.5 z-10 rounded-full bg-sky-500/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-lg">
             Display only
           </span>
@@ -146,17 +150,9 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
         {!displayOnly ? (
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5">
-              <span className={mobileCompact ? "font-display text-lg font-bold text-accent-400 sm:text-xl" : "font-display text-xl font-bold text-accent-400 sm:text-2xl"}>
-              £{formatRate(pricing.daily)}
-            </span>
-            <span className={mobileCompact ? "text-xs text-white/40" : "text-sm text-white/40"}>/day</span>
-            {pricing.day7 ? (
-              <span className="ml-auto whitespace-nowrap font-mono text-[10px] text-white/35 sm:text-[11px]">
-                7-day £{formatRate(quote(pricing, 7).total)}
-              </span>
-            ) : null}
+              <LivePriceAmount quote={liveReady ? (liveRead.data?.pricing ?? null) : undefined} compact={mobileCompact} withWeekly />
             </div>
-            <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{!displayOnly && (listing.marketingOnly || listing.bookable !== false) ? "Choose dates" : "View details"} <span aria-hidden="true" className="text-accent-300">→</span></span>
+            <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{liveReady ? (!displayOnly && (listing.marketingOnly || listing.bookable !== false) ? "Choose dates" : "View details") : "Checking availability"} <span aria-hidden="true" className="text-accent-300">→</span></span>
           </div>
         ) : null}
       </div>

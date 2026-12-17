@@ -1,11 +1,16 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { publicListing } from "@/lib/discovery";
+import { discoveryListings, publicListing } from "@/lib/discovery";
 import GearDetailClient from "./GearDetailClient";
 import { SITE_URL as BASE } from "@/lib/site";
 import { rentalProductJsonLd } from "@/../shared/rentalProductJsonLd";
 
-export const dynamic = "force-dynamic";
+export const dynamic = "force-static";
+export const dynamicParams = true;
+export async function generateStaticParams() {
+  const rows = await discoveryListings();
+  return rows.map((row) => ({ slug: row.slug }));
+}
 
 export async function generateMetadata({
   params,

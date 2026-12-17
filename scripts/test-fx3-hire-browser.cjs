@@ -6,8 +6,8 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-fx3-page-'));
  await require('esbuild').build({entryPoints:{fx3:root+'/src/app/hire/sony-fx3-hire-london/page.tsx',category:root+'/src/app/hire/[category]/page.tsx'},outdir:dir,bundle:true,platform:'node',format:'cjs',jsx:'automatic',plugins:[{name:'fixture',setup(build){
-  build.onResolve({filter:/^(next\/link|next\/navigation|@\/components\/SiteHeader|@\/components\/CatalogRevisionGuard|@\/lib\/discovery|@\/lib\/publicContentClient)$/},args=>({path:args.path,namespace:'mock'}));
-  build.onLoad({filter:/.*/,namespace:'mock'},args=>({loader:'tsx',resolveDir:root,contents:args.path==='next/link'?'import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}':args.path==='next/navigation'?'export function notFound(){throw Error("NOT_FOUND")}':args.path==='@/lib/publicContentClient'?'export async function publicContentQuery(){return []}':args.path.endsWith('SiteHeader')?'export function SiteHeader(){return null}':args.path.endsWith('CatalogRevisionGuard')?'import React from "react";export function CatalogRevisionGuard({children}){return <>{children}</>}':`export async function publicCatalogRevision(){return 'v1:0'};export async function discoveryListings(){return [{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras'},{slug:'fx3-kit',title:'Sony FX3 Lens Kit',category:'Cameras'},{slug:'fx3-marketing',title:'Sony FX3 Marketing',category:'Cameras'},{slug:'lens-fixture',title:'Fixture E Lens',category:'Lenses'}]};export async function discoveryOffers(){if(globalThis.fixtureHireReadFails)throw Error("Private fixture catalogue failure");return [{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras',daily:47,image:null,minimumRentalDays:1,included:['FX3 body','Battery'],optionalAvailable:true,lensMount:'E'},{slug:'fx3-kit',title:'Sony FX3 Lens Kit',category:'Cameras',daily:70,image:null,minimumRentalDays:2},{slug:'lens-fixture',title:'Fixture E Lens',category:'Lenses',daily:25,image:null,minimumRentalDays:1,included:['Lens','Cap'],lensMount:'E'}]};export async function discoveryCameraPage(after){return after==='empty-end'?{page:[],nextAfter:null}:after==='empty-middle'?{page:[],nextAfter:'next-camera'}:after?{page:[{slug:'second-camera',title:'Second camera',category:'Cameras'}],nextAfter:null}:{page:[{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras'}],nextAfter:'sony-fx3-body'}}` }));
+  build.onResolve({filter:/^(next\/link|next\/navigation|@\/components\/SiteHeader|@\/components\/CatalogRevisionGuard|@\/components\/LiveHirePrices|@\/lib\/discovery|@\/lib\/publicContentClient)$/},args=>({path:args.path,namespace:'mock'}));
+  build.onLoad({filter:/.*/,namespace:'mock'},args=>({loader:'tsx',resolveDir:root,contents:args.path==='next/link'?'import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}':args.path==='next/navigation'?'export function notFound(){throw Error("NOT_FOUND")}':args.path==='@/lib/publicContentClient'?'export async function publicContentQuery(){return []}':args.path.endsWith('SiteHeader')?'export function SiteHeader(){return null}':args.path.endsWith('CatalogRevisionGuard')?'import React from "react";export function CatalogRevisionGuard({children}){return <>{children}</>}':args.path.endsWith('LiveHirePrices')?fs.readFileSync(root+'/scripts/fixtures/live-hire-prices-test-double.tsx','utf8'):`export async function publicCatalogRevision(){return 'v1:0'};export async function discoveryListings(){return [{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras'},{slug:'fx3-kit',title:'Sony FX3 Lens Kit',category:'Cameras'},{slug:'fx3-marketing',title:'Sony FX3 Marketing',category:'Cameras'},{slug:'lens-fixture',title:'Fixture E Lens',category:'Lenses'}]};export async function discoveryOffers(){if(globalThis.fixtureHireReadFails)throw Error("Private fixture catalogue failure");return [{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras',daily:47,image:null,minimumRentalDays:1,included:['FX3 body','Battery'],optionalAvailable:true,lensMount:'E'},{slug:'fx3-kit',title:'Sony FX3 Lens Kit',category:'Cameras',daily:70,image:null,minimumRentalDays:2},{slug:'lens-fixture',title:'Fixture E Lens',category:'Lenses',daily:25,image:null,minimumRentalDays:1,included:['Lens','Cap'],lensMount:'E'}]};export async function discoveryCameraPage(after){return after==='empty-end'?{page:[],nextAfter:null}:after==='empty-middle'?{page:[],nextAfter:'next-camera'}:after?{page:[{slug:'second-camera',title:'Second camera',category:'Cameras'}],nextAfter:null}:{page:[{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras'}],nextAfter:'sony-fx3-body'}}` }));
  }}]});
  const fx3Page=require(dir+'/fx3.js').default;
  const html=require('react-dom/server').renderToString(await fx3Page());
@@ -22,26 +22,27 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  } finally { delete globalThis.fixtureHireReadFails; }
  const plain=html.replace(/<!--.*?-->/g,'');assert(plain.includes('Sony FX3 Body')&&plain.includes('£47 per day'));assert(plain.includes('2-day minimum'));assert(plain.includes('FX3 body · Battery'));assert(plain.includes('Optional equipment may be available'));assert(plain.includes('Listed lens mount: E'));assert(!plain.includes('FX3 Marketing'));assert(plain.includes('href="/gear/sony-fx3-body"'));assert(!/Waterstones|WC2N 5EJ/.test(plain));
  const category=require(dir+'/category.js'),props=after=>({params:Promise.resolve({category:'camera-hire-london'}),searchParams:Promise.resolve(after===undefined?{}:{after})});
- const first=require('react-dom/server').renderToString(await category.default(props()));assert(first.includes('href="/hire/camera-hire-london?after=sony-fx3-body"'));
- const second=require('react-dom/server').renderToString(await category.default(props('sony-fx3-body')));assert(second.includes('Second camera'));assert(!second.includes('Next camera listings'));
+ const renderCategory=async parameters=>{const search=await parameters.searchParams;globalThis.fixtureHireAfter=search.after??null;return require('react-dom/server').renderToString(await category.default(parameters));};
+ const first=await renderCategory(props());assert(first.includes('href="/hire/camera-hire-london?after=sony-fx3-body"'));
+ const second=await renderCategory(props('sony-fx3-body'));assert(second.includes('Second camera'));assert(!second.includes('Next camera listings'));
  assert(first.includes('Choose the<br/><em>right kit.</em>'));assert(first.includes('href="/guides/camera-hire-london-guide"'));
  assert(first.includes('CameraHirePage_offerGridTwo'), 'Two camera offers use a balanced two-column grid');assert(first.includes('CAMERA KIT'), 'Listings without photos use the custom aperture artwork');
  assert.equal((await category.generateMetadata(props())).title,'Camera Hire & Rental London');
- assert.equal((await category.generateMetadata(props('sony-fx3-body'))).alternates.canonical,'/hire/camera-hire-london?after=sony-fx3-body');
+ assert.equal((await category.generateMetadata(props('sony-fx3-body'))).alternates.canonical,'/hire/camera-hire-london');
 
- const emptyEnd=await category.generateMetadata(props('empty-end'));assert.deepEqual(emptyEnd.robots,{index:false,follow:true});
- const emptyHtml=require('react-dom/server').renderToString(await category.default(props('empty-end')));assert(emptyHtml.includes('There are no more cameras on this page'));assert(emptyHtml.includes('href="/hire/camera-hire-london"'));
- const middleMeta=await category.generateMetadata(props('empty-middle'));assert.equal(middleMeta.robots,undefined);
- const middleHtml=require('react-dom/server').renderToString(await category.default(props('empty-middle')));assert(middleHtml.includes('after=next-camera'));assert(!middleHtml.includes('There are no more cameras on this page'));
+ const emptyEnd=await category.generateMetadata(props('empty-end'));assert.equal(emptyEnd.alternates.canonical,'/hire/camera-hire-london');assert.equal(emptyEnd.robots,undefined);
+ const emptyHtml=await renderCategory(props('empty-end'));assert(emptyHtml.includes('There are no more cameras on this page'));assert(emptyHtml.includes('href="/hire/camera-hire-london"'));
+ const middleMeta=await category.generateMetadata(props('empty-middle'));assert.equal(middleMeta.robots,undefined);assert.equal(middleMeta.alternates.canonical,'/hire/camera-hire-london');
+ const middleHtml=await renderCategory(props('empty-middle'));assert(middleHtml.includes('after=next-camera'));assert(!middleHtml.includes('There are no more cameras on this page'));
 
  const lensProps={params:Promise.resolve({category:'lens-hire-london'}),searchParams:Promise.resolve({})};
- const lensHtml=require('react-dom/server').renderToString(await category.default(lensProps)).replace(/<!--.*?-->/g,'');
+ const lensHtml=(await renderCategory(lensProps)).replace(/<!--.*?-->/g,'');
  assert.equal((await category.generateMetadata(lensProps)).title,'Lens Hire & Rental London');
  assert(lensHtml.includes('Compare lens rental options'));assert(lensHtml.includes('Fixture E Lens'));assert(lensHtml.includes('£25 per day'));assert(lensHtml.includes('Lens · Cap'));assert(lensHtml.includes('Listed lens mount: E'));assert(lensHtml.includes('href="/gear/lens-fixture"'));assert(lensHtml.includes('Choosing a lens for your shoot'));assert(lensHtml.includes('href="/guides/choosing-camera-lenses"'));assert(!lensHtml.includes('Sony FX3 Body'));
  globalThis.fixtureHireReadFails=true;
  try {
   for (const [parameters, retry, listing] of [[props('camera-one'),'/hire/camera-hire-london?after=camera-one','second-camera'],[lensProps,'/hire/lens-hire-london','lens-fixture']]) {
-   const partial=require('react-dom/server').renderToString(await category.default(parameters));
+   const partial=await renderCategory(parameters);
    assert.match(partial,/couldn.t load rental prices/i, 'Hire comparison distinguishes a price outage from an empty catalogue');
    assert(partial.includes(`href="${retry}"`), 'Price retry preserves the current department page');
    assert(partial.includes(`href="/gear/${listing}"`), 'The independent listing directory stays available');
@@ -49,11 +50,12 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  } finally { delete globalThis.fixtureHireReadFails; }
 
 
- await assert.rejects(()=>category.default(props('invalid/token')),/NOT_FOUND/);assert.equal((await category.generateMetadata(props('invalid/token'))).robots.index,false);
+ const invalidHtml=await renderCategory(props('invalid/token'));assert(invalidHtml.includes('That camera page does not exist'));assert.equal((await category.generateMetadata(props('invalid/token'))).alternates.canonical,'/hire/camera-hire-london');
  const cssDirs=[root+'/.next/static/css',root+'/.next/static/chunks'];
  const sharedCss=cssDirs.flatMap(dir=>fs.existsSync(dir)?fs.readdirSync(dir).filter(name=>name.endsWith('.css')).map(name=>fs.readFileSync(dir+'/'+name,'utf8')):[]).join('\n');
  const cameraCss=require('lightningcss').transform({filename:'CameraHirePage.css',code:fs.readFileSync(path.join(root,'src/components/CameraHirePage.module.css')),cssModules:{pattern:'[name]_[local]'}}).code.toString();
- const css=sharedCss+'\n'+cameraCss;
+ const bundledCss=fs.readdirSync(dir).filter(name=>name.endsWith('.css')).map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n');
+ const css=sharedCss+'\n'+cameraCss+'\n'+bundledCss;
  const server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style></head><body style="background:#09090b;color:white">${req.url==='/empty'?emptyHtml:req.url==='/category'?first:req.url==='/lens'?lensHtml:req.url==='/unavailable'?unavailable:html}</body></html>`)});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
  try {
@@ -96,7 +98,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
      headingSize: getComputedStyle(hero.querySelector('h1')).fontSize,
      mainBackground: getComputedStyle(root).backgroundColor,
      offerColumns: getComputedStyle(root.querySelector('[aria-label="Featured camera kits"]')).gridTemplateColumns.split(' ').length,
-     fallbackCount: root.querySelectorAll('.CameraHirePage_cardFallback').length,
+     fallbackCount: root.querySelectorAll('[class*="cardFallback"]').length,
     };
    })()`);
    assert(metrics.scrollWidth <= width, `Camera hire page has no horizontal overflow at ${width}px: ${JSON.stringify(metrics)}`);

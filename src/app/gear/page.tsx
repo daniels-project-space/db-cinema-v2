@@ -5,7 +5,7 @@ import {HIRE_CATEGORIES} from "@/lib/hireCategories";
 import {discoveryListings,publicCatalogRevision} from "@/lib/discovery";
 import {CatalogRevisionGuard} from "@/components/CatalogRevisionGuard";
 import GearCatalogueClient from "./GearCatalogueClient";
-export const dynamic="force-dynamic";
+export const dynamic = "force-static";
 export const metadata: Metadata = {
   title: "Camera & Film Equipment Hire London — Browse the Catalogue",
   description:

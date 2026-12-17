@@ -5,7 +5,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { Accordion } from "@/components/Accordion";
 import { AskGaffer } from "@/components/gaffer/AskGaffer";
 import { getCurrentFaqs } from "@/lib/currentFaqs";
-export const dynamic="force-dynamic";
+export const dynamic = "force-static";
 
 export const metadata: Metadata = {
   title: "FAQ — camera & film gear hire in London",
