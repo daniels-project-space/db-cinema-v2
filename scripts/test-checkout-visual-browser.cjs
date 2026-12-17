@@ -1265,7 +1265,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
       await browser.evaluate(`document.querySelector('[data-testid="checkout-overlap"]').scrollIntoView({block:'center',behavior:'instant'})`);
       await wait(100);
       assert(await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="checkout-overlap"]');return getComputedStyle(card).borderRadius!=='0px'&&card.scrollWidth<=card.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth})()`), `The styled callout fits at ${width}px`);
-      if (width === 320) assert(await browser.evaluate(`(() => {const due=document.querySelector('[data-testid="checkout-due"]');if(due?.textContent!=='Calculating…')return true;const range=document.createRange();range.selectNodeContents(due);return range.getClientRects().length===1})()`), 'The total status does not split a word above the callout on short phones');
+      if (width === 320) assert(await browser.evaluate(`(() => {const due=document.querySelector('[data-testid="checkout-due"]');if(due?.textContent!=='Calculating…')return true;const range=document.createRange();range.selectNodeContents(due);const lines=new Set([...range.getClientRects()].filter(rect=>rect.width>0).map(rect=>Math.round(rect.top)));return lines.size===1})()`), 'The total status does not split a word above the callout on short phones');
       fs.writeFileSync(path.join(output,`checkout-overlapping-rentals-${width}.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
     }
     const pendingEnquiry = `document.querySelectorAll('[data-testid="checkout-enquiry-open"]')[0]`;
