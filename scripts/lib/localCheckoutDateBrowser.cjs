@@ -559,6 +559,7 @@ globalThis.fetch = async (input, init) => {
         let lastPoint;
         for (const [width, height] of [[1280, 480], [1024, 600], [390, 500], [320, 560]]) {
           await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+          await browser.cmd("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
           await browser.evaluate(`(async () => {
             document.activeElement?.blur();
             scrollTo({ top: 0, behavior: "instant" });
@@ -567,12 +568,13 @@ globalThis.fetch = async (input, init) => {
           for (const testId of ["checkout-due", "checkout-pay-button"]) {
             const description = `${testId} with ${shortWindowBasket.length} items at ${width}×${height}`;
             let target;
-            await until(async () => {
-              target = await browser.evaluate(`(async () => {
+            const readTarget = scroll => browser.evaluate(`(async () => {
                 await document.fonts.ready;
                 const element = document.querySelector('[data-testid="${testId}"]');
-                element.scrollIntoView({ block: "center", behavior: "instant" });
-                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                if (${scroll}) {
+                  element.scrollIntoView({ block: "center", behavior: "instant" });
+                  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                }
                 const bounds = element.getBoundingClientRect();
                 const x = bounds.left + bounds.width / 2;
                 const y = bounds.top + bounds.height / 2;
@@ -585,12 +587,22 @@ globalThis.fetch = async (input, init) => {
                   buttonEnabled: document.querySelector('[data-testid="checkout-pay-button"]').disabled === false,
                   fullyVisible: bounds.width > 0 && bounds.height > 0 && bounds.left >= -1 && bounds.right <= innerWidth + 1 && bounds.top >= 0 && bounds.bottom <= innerHeight,
                   unobstructed: element.contains(hit),
+                  hit: hit?.closest('[data-testid]')?.dataset.testid ?? hit?.tagName,
+                  bounds: bounds.toJSON(),
                   itemCount: document.querySelectorAll('[data-testid="checkout-summary-item"]').length,
                   visualViewport: visualViewport && { left: visualViewport.offsetLeft, top: visualViewport.offsetTop, scale: visualViewport.scale },
                 };
-              })()`);
-              return target.fullyVisible && target.unobstructed;
-            }, `${description} could not be reached by scrolling`, 4_000);
+            })()`);
+            try {
+              await until(async () => {
+                target = await readTarget(false);
+                if (target.fullyVisible && target.unobstructed) return true;
+                target = await readTarget(true);
+                return target.fullyVisible && target.unobstructed;
+              }, `${description} could not be reached by scrolling`, 4_000);
+            } catch (error) {
+              throw Error(`${error.message}. Last sample: ${JSON.stringify(target)}`, { cause: error });
+            }
             assert.equal(target.width, width, description);
             assert.equal(target.height, height, description);
             assert.equal(target.itemCount, shortWindowBasket.length, description);
