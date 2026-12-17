@@ -210,7 +210,7 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  assert(carouselUi.includes('api.reviews.listNativePublished'),'The live website-review carousel reads its native-only reactive feed');
  assert(carouselUi.includes('Reviews from our renters'),'Label the website-submitted review carousel clearly');
  assert(carouselUi.includes('reviewIncentiveDisclosure')&&disclosureUi.includes('Encore benefit')&&disclosureUi.includes('incentivised review'),'Disclose only recorded incentives on public review cards');
- assert(stepsStyles.includes('.copy { padding-bottom: 4rem; }'),'Keep mobile step copy clear of the floating contact button');
+ assert.match(stepsStyles, /@media \(max-width: 639px\)[\s\S]*?\.copy p\s*\{[^}]*max-width:\s*27ch/, 'Keep mobile step copy compact and clear of the floating contact button');
  assert(!header.includes('{ href: "/#reviews", label: "Reviews" }'),'Keep the primary header uncluttered without a Reviews item');
  assert(footer.includes('["/#reviews", "Reviews"]'),'Keep a direct Reviews link in the footer');
  assert(header.includes('inert={Boolean(hover)}') && !header.includes('inert={Boolean(hover || intro)}'),'The automatic FORM / SEVEN introduction must not hide or disable navigation');

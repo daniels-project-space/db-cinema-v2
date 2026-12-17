@@ -355,7 +355,31 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await until(`document.querySelector('[data-testid="membership-upsell"]').dataset.membershipSelected==='true'`);
   assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="membership-celebration"] .membership-confetti').length`),36,'Whole headline click starts one real confetti burst');
   assert.equal(await c.evaluate(`document.querySelector('.membership-confetti').getAnimations().some(a=>a.playState==='running')`),true,'Confetti is animated, not a static decoration');
-  assert.equal(await c.evaluate(`(()=>{const card=document.querySelector('[data-testid="membership-upsell"]'),benefits=card.querySelector('[data-testid="membership-pitch-benefits"]'),consent=card.querySelector('input[type="checkbox"]');return card.dataset.membershipCompact==='true'&&card.getBoundingClientRect().height<500&&consent.checked&&parseFloat(getComputedStyle(benefits).fontSize)>=12&&parseFloat(getComputedStyle(consent.closest('label')).fontSize)>=12;})()`),true,'The compact tile keeps recurring consent checked and its benefits and terms readable');
+  const selectedOfferLayout = await c.evaluate(`(() => {
+    const card = document.querySelector('[data-testid="membership-upsell"]');
+    const benefits = card.querySelector('[data-testid="membership-pitch-benefits"]');
+    const consent = card.querySelector('input[type="checkbox"]');
+    const terms = card.querySelector('a[href="/legal/membership"]');
+    const label = consent.closest('label');
+    const bounds = card.getBoundingClientRect();
+    const blocks = [benefits, label, terms, card.querySelector('[data-testid="remove-membership"]')];
+    return {
+      compact: card.dataset.membershipCompact,
+      checked: consent.checked,
+      inside: blocks.every(block => {
+        const box = block?.getBoundingClientRect();
+        return !!box && box.width > 0 && box.height > 0 && box.left >= bounds.left - 1
+          && box.right <= bounds.right + 1 && box.bottom <= bounds.bottom + 1;
+      }),
+      noHorizontalScroll: document.documentElement.scrollWidth <= innerWidth,
+      ordered: benefits.getBoundingClientRect().bottom <= label.getBoundingClientRect().top + 1,
+      fontSizes: [...benefits.querySelectorAll('li'), label, terms].map(block => parseFloat(getComputedStyle(block).fontSize)),
+    };
+  })()`);
+  assert(selectedOfferLayout.compact === 'true' && selectedOfferLayout.checked
+    && selectedOfferLayout.inside && selectedOfferLayout.noHorizontalScroll && selectedOfferLayout.ordered
+    && selectedOfferLayout.fontSizes.every(size => size >= 12),
+  `The selected compact tile keeps recurring consent checked and benefits, terms and remove controls readable: ${JSON.stringify(selectedOfferLayout)}`);
   await wait(350);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"] .membership-savings-amount')?.innerText`),`£${potential.toFixed(2)}`,'The savings amount stays stable throughout the selection burst');
   await shot('selection-confetti-mobile');

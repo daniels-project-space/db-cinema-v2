@@ -111,13 +111,22 @@ assert(homeHeroPosition >= 0 && homeCategoriesPosition > homeHeroPosition && hom
             columns:getComputedStyle(grid).gridTemplateColumns.split(' ').length,atlasWidth:atlas.naturalWidth,
             scores:cards.map(card=>({text:card.querySelector('h3').textContent,height:card.getBoundingClientRect().height,
               art:getComputedStyle(card.querySelector('[style*="--step-image-position"]')).backgroundImage,
-              overflow:card.scrollWidth>card.clientWidth+1})),
+              overflow:card.scrollWidth>card.clientWidth+1,
+              copyRight:Math.max(...[...card.querySelectorAll('h3,p')].map(element=>{
+                const text=document.createRange();
+                text.selectNodeContents(element);
+                return text.getBoundingClientRect().right;
+              }))})),
             cta:section.querySelector('a').getBoundingClientRect().height};
         })()`);
         const screenshot=await browser.cmd('Page.captureScreenshot',{format:'png'});
         fs.writeFileSync(`/tmp/dbc-landing-steps-${process.env.DBC_STEPS_CAPTURE || 'after'}-${width}.png`,Buffer.from(screenshot.data,'base64'));
         assert(details.scores.length===4&&details.atlasWidth>0&&details.scores.every(card=>card.art.includes('rental-flow-atlas')&&!card.overflow)&&details.cta>=44,JSON.stringify(details));
-        if(width<600) assert(details.height<1000&&details.scores.every(card=>card.height<200),JSON.stringify(details));
+        if(width<600) {
+          assert(details.height<1000&&details.scores.every(card=>card.height<200),JSON.stringify(details));
+          // The mobile contact launcher is 48px wide and sits 12px from the right.
+          assert(details.scores.every(card=>card.copyRight<=width-60),JSON.stringify(details));
+        }
         else assert(details.columns===(width>=1024?4:2)&&details.scores.every(card=>card.height>=320),JSON.stringify(details));
       }
       console.log('PASS home rental steps fit at 320, 390, 768 and 1440 px with atlas art and all four steps.');
