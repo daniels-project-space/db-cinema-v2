@@ -39,7 +39,20 @@ function runSinglePageQuery(handler,args) {
   for(const row of [dashboardCheckoutStock,dashboardVerificationStock])await db.patch(row._id,{read:true});
   const priority=await runSinglePageQuery(notifications.priorityUnread.handler,{token:'pagination-admin'});assert(priority.some(row=>row._id===critical._id),'An older verification alert is surfaced independently of the recent message page');
   const requestAccount = put('accounts', {email:'request-notice@example.test'});
-  const requestBooking = put('bookings', {accountId:requestAccount._id,status:'confirmed'});
+  const now = Date.now(), day = 86_400_000, start = (Math.floor(now / day) + 10) * day;
+  const lineItems = ['Camera','Lens'].map(title => {
+    const unit = put('inventory_units',{name:title,active:true,quantityOwned:1,replacementCost:500});
+    const listing = put('listings',{title,active:true,depositAmount:500,components:[{inventoryUnitId:unit._id,qty:1}]});
+    return {listingId:listing._id,inventoryUnitId:unit._id,title,start,end:start+2*day,qty:1,pickupTime:'10:00',returnTime:'18:00',lineTotal:50};
+  });
+  const requestBooking = put('bookings', {
+    accountId:requestAccount._id,guestEmail:requestAccount.email,status:'confirmed',paidConfirmedAt:now-1000,stripePaymentIntentId:'pi_fixture',
+    verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:now-1000,
+    verificationExpiresAt:now+90*day,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},
+    fulfilment:'delivery',deliveryLegs:'one_way',pickupTime:'10:00',returnTime:'18:00',total:100,lineItems,
+  });
+  for(const item of lineItems) put('reservations',{bookingId:requestBooking._id,source:'site',status:'confirmed',...item});
+  put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',lastSyncedAt:now,cursor:JSON.stringify({checkedAt:now})});
   const requestMessage = put('messages', {accountId:requestAccount._id,bookingId:requestBooking._id,sender:'renter',text:'Please review my refund',meta:{type:'rental_change_request',kind:'refund'}});
   const request = put('rental_change_requests', {accountId:requestAccount._id,bookingId:requestBooking._id,messageId:requestMessage._id,kind:'refund',status:'pending'});
   const requestAlert = put('admin_notifications', {kind:'renter_message',eventKey:`renter-message:${requestMessage._id}`,bookingId:requestBooking._id,accountId:requestAccount._id,title:'Rental request · Refund review',body:'Review the request in chat.',createdAt:0,read:false});
@@ -55,18 +68,33 @@ function runSinglePageQuery(handler,args) {
   await db.patch(request._id,{status:'declined'});
   assert(!(await runSinglePageQuery(notifications.priorityUnread.handler,{token:'pagination-admin'})).some(row=>row._id===requestAlert._id),'Decided requests leave the priority queue even when the alert was not opened');
   await db.patch(requestAlert._id,{read:true});
+  const requestedStart=start+day, requestedEnd=requestedStart+2*day;
+  const date=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
+  const datePreview=await load('convex/rentalOperations.ts').previewReschedule.handler(ctx,{
+    token:'pagination-admin',bookingId:requestBooking._id,start:requestedStart,reason:'Can we move the shoot one day?',
+  });
+  assert(datePreview.ok,datePreview.reason);
   const scenarios = [
-    {kind:'dates',label:'Date change',details:{requestedStart:Date.UTC(2030,0,2),requestedEnd:Date.UTC(2030,0,4)},expected:/^Requested dates: 2.*4 Jan 2030\.$/},
+    {kind:'dates',label:'Date change',details:{detail:'Can we move the shoot one day?',requestedStart,requestedEnd,requestedSnapshot:datePreview.controlsSnapshot},expected:`Requested dates: ${date.formatRange(requestedStart,requestedEnd)}.`},
     {kind:'delivery',label:'Delivery quote',details:{requestedDeliveryLegs:'collection_only'},expected:/^Courier collection requested\./},
     {kind:'cancel',label:'Cancellation',details:{cancellationChoice:'credit'},expected:/^The renter selected account credit\.$/},
-    {kind:'items',label:'Kit change',details:{requestedItems:{lineIndexes:[0,1]}},expected:/^Change requested for 2 listings\.$/},
+    {kind:'items',label:'Kit change',details:{requestedItems:{lineIndexes:[0,1],selections:lineItems.map((item,originalIndex)=>({...item,originalIndex}))}},expected:/^Change requested for 2 listings\.$/},
   ];
   for (const {kind,label,details,expected} of scenarios) {
     const message = put('messages',{accountId:requestAccount._id,bookingId:requestBooking._id,sender:'renter',text:'Sensitive details stay in chat.',meta:{type:'rental_change_request',kind}});
     put('rental_change_requests',{accountId:requestAccount._id,bookingId:requestBooking._id,messageId:message._id,kind,status:'pending',...details});
     const alert = put('admin_notifications',{kind:'renter_message',eventKey:`renter-message:${message._id}`,bookingId:requestBooking._id,accountId:requestAccount._id,title:`Rental request · ${label}`,body:'Check in chat.',createdAt:0,read:false});
-    const presented = (await runSinglePageQuery(notifications.priorityUnread.handler,{token:'pagination-admin'})).find(row=>row._id===alert._id);
-    assert.match(presented.body,expected,`The ${kind} alert explains what the renter requested without copying their private message`);
+    const oldCollectionFlag=process.env.RENTAL_COLLECTION_REQUEST_ENABLED;
+    if(kind==='delivery')process.env.RENTAL_COLLECTION_REQUEST_ENABLED='true';
+    try {
+      const presented = (await runSinglePageQuery(notifications.priorityUnread.handler,{token:'pagination-admin'})).find(row=>row._id===alert._id);
+      assert(presented,`The current ${kind} request appears in the review queue`);
+      if(typeof expected==='string')assert.equal(presented.body,expected);
+      else assert.match(presented.body,expected,`The ${kind} alert explains what the renter requested without copying their private message`);
+    } finally {
+      if(oldCollectionFlag===undefined)delete process.env.RENTAL_COLLECTION_REQUEST_ENABLED;
+      else process.env.RENTAL_COLLECTION_REQUEST_ENABLED=oldCollectionFlag;
+    }
     await db.patch(alert._id,{read:true});
   }
   const combinedFirst=[...new Map([...priority,...first.page].map(alert=>[alert._id,alert])).values()];assert.equal(combinedFirst.length,31,'The first view includes the older priority alert alongside recent messages');
@@ -382,7 +410,10 @@ function runSinglePageQuery(handler,args) {
   await db.patch(pendingVerificationMailRental._id,{idVerifyStatus:'processing',noHandoverClosureFence:{}});
   assert.equal(await notifications.currentAdminNotification(ctx,failedVerificationReminderAlert),null,'An ongoing closure also makes the earlier failure obsolete');
   assert.equal((await db.get(failedVerificationReminder._id)).state,'failed','The email retains its original delivery record');
-  const reminderBooking = put('bookings',{status:'confirmed'});
+  const reminderBooking = put('bookings',{
+    status:'confirmed',paidConfirmedAt:now-1000,verificationProvider:'didit',idVerifyStatus:'verified',
+    idVerificationSource:'didit',idVerifiedAt:now-1000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},
+  });
   const closedReminderBooking = put('bookings',{status:'returned'});
   const reminderNotice = (booking, table, state, createdAt) => {
     const row = put(table,{bookingId:booking._id,state});

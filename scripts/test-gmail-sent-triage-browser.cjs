@@ -117,7 +117,7 @@ export const useMutation=ref=>async(args)=>{if(ref==='gmailConnection.disconnect
       assert.equal(await client.evaluate(`window.__emailReplyCalls.length`),3,'No second email is dispatched without a separate click');
       await client.evaluate(`window.__emailRecipientChanged=true;(()=>{const input=document.querySelector('#email-owner-reply');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Keep this saved');input.dispatchEvent(new Event('input',{bubbles:true}))})()`); await wait(50);
       await client.evaluate(`document.querySelector('#email-owner-reply').form.requestSubmit()`); await wait(80);
-      assert.match(await client.evaluate('document.body.innerText'), /The verified email changed\. Refresh the conversation before sending\./);
+      assert.match(await client.evaluate('document.body.innerText'), /The email thread or recipient changed\. Refresh the conversation before sending\./);
       assert.equal(await client.evaluate(`document.querySelector('#email-owner-reply').value`), 'Keep this saved');
       assert.equal(await client.evaluate(`window.__emailReplyCalls.length`), 4, 'Address conflicts do not automatically submit the saved draft again');
       fs.writeFileSync(`/tmp/dbc-gmail-history-${width}.png`, Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
