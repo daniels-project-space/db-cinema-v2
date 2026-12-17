@@ -1112,9 +1112,8 @@ const mocks = {
         await wait(50);
         assert.equal(await client.evaluate("window.__mutationCalls.filter(call=>call.ref==='checkout.registerRentalRefund').length"),0,"Review makes no payment change");
         await client.evaluate(`document.querySelector('[data-testid="confirm-rental-refund"]').click()`);
-        await wait(150);
+        await waitForBrowserState(() => client.evaluate("window.__mutationCalls.filter(call=>call.ref==='checkout.registerRentalRefund').length"), value => value === 1, "Only the card leg is submitted");
         assert.equal(await client.evaluate("window.__mutationCalls.filter(call=>call.ref==='accountCredits.grantAdmin').length"),1,"Recorded credit is not resubmitted");
-        assert.equal(await client.evaluate("window.__mutationCalls.filter(call=>call.ref==='checkout.registerRentalRefund').length"),1,"Only the card leg is submitted");
         console.log("PASS item credit ledger recovery keeps the remaining card refund available. Synthetic data only.");
         return;
       }
