@@ -201,6 +201,7 @@ async function main() {
     fs.symlinkSync(path.join(root, "node_modules"), path.join(workspace, "node_modules"), "dir");
     fs.rmSync(path.join(workspace, "convex", "crons.ts"));
     fs.writeFileSync(path.join(workspace, "convex", "siteHttp.ts"), 'import { httpAction } from "./_generated/server";\nexport const siteRequest = httpAction(async () => new Response(null, { status: 404 }));\n');
+    fs.writeFileSync(path.join(workspace, "convex", "siteHttpNode.ts"), '"use node";\nimport { v } from "convex/values";\nimport { internalAction } from "./_generated/server";\nexport const handleSiteRequest = internalAction({ args: { method: v.string(), url: v.string(), headers: v.array(v.array(v.string())), bodyBase64: v.optional(v.string()) }, handler: async () => ({ status: 404, headers: [], bodyBase64: "" }) });\n');
     fs.writeFileSync(path.join(workspace, "convex", "checkout_runtime_fixture.ts"), fixture);
     fixturePostcodeLookup(workspace, ["SW1A2AA"]);
     if (hosted) installHostedProviderFixtures(workspace);

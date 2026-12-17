@@ -702,7 +702,7 @@ const mocks = {
       const conversation = await readConversation();
       assert(conversation, `A customer conversation is selected at ${width}px`);
       await client.evaluate(`document.querySelector(${JSON.stringify(opener)}).focus()`);
-      assert(await focused(opener), `The toolbar button can receive focus at ${width}px`);
+      await waitForBrowserState(() => focused(opener), Boolean, `The toolbar button can receive focus at ${width}px`);
       for (const dismiss of ["Escape", "Enter"]) {
         await press("Enter");
         await waitForBrowserState(() => focused(closer), Boolean, `focus enters the account drawer at ${width}px`);

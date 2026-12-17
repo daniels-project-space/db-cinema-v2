@@ -3180,6 +3180,13 @@ export convex/settings.ts:get
 export convex/settings.ts:opsPatch
 export convex/settings.ts:pickupAddress
 export convex/siteHttp.ts:siteRequest
+export convex/siteHttpCodec.ts:base64ToBytes
+export convex/siteHttpCodec.ts:bytesToBase64
+export convex/siteHttpCodec.ts:headerPairs
+export convex/siteHttpCodec.ts:headersFromPairs
+export convex/siteHttpCodec.ts:methodCarriesBody
+export convex/siteHttpCodec.ts:responseBody
+export convex/siteHttpNode.ts:handleSiteRequest
 export convex/sharedStockBridge.ts:send
 export convex/stockRecoveryEvidence.ts:inspect
 export convex/stockRecoveryEvidence.ts:inspectRecoveryEvidence

@@ -25,6 +25,7 @@ async function main() {
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'dir');
   fs.rmSync(path.join(workspace, 'convex/crons.ts'), { force: true });
   fs.writeFileSync(path.join(workspace, 'convex/siteHttp.ts'), 'import { httpAction } from "./_generated/server";\nexport const siteRequest = httpAction(async () => new Response(null, { status: 404 }));\n');
+  fs.writeFileSync(path.join(workspace, 'convex/siteHttpNode.ts'), '"use node";\nimport { v } from "convex/values";\nimport { internalAction } from "./_generated/server";\nexport const handleSiteRequest = internalAction({ args: { method: v.string(), url: v.string(), headers: v.array(v.array(v.string())), bodyBase64: v.optional(v.string()) }, handler: async () => ({ status: 404, headers: [], bodyBase64: "" }) });\n');
   fixturePostcodeLookup(workspace, ['SW1A1AA', 'W1A1AA']);
   fs.copyFileSync(path.join(root, 'scripts/fixtures/membership-browser-local.ts.fixture'), path.join(workspace, 'convex/membership_browser_fixture.ts'));
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, CONVEX_AGENT_MODE: 'anonymous', XDG_CONFIG_HOME: path.join(workspace, 'config') };
