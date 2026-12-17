@@ -21,7 +21,7 @@ import { MembershipInvoiceRecovery } from "./MembershipInvoiceRecovery";
 import { PossibleRestrictedIdentityAccountMatches } from "./PossibleRestrictedIdentityMatch";
 import { AdminCaseMatches } from "./AdminCaseMatches";
 import { AdminCheckoutBasket } from "./AdminCheckoutBasket";
-import { accountControls, findRentalControlTarget, unavailableRentalControlMessage, type AccountControl } from "./accountControlSearch";
+import { accountControls, findRentalControlTarget, focusOpenedRentalControl, unavailableRentalControlMessage, type AccountControl } from "./accountControlSearch";
 import { AccountControlSearch } from "./AdminControlFinder";
 import { AdminGaffer } from "./AdminGaffer";
 import { GuestRentalClaimRecovery } from "./GuestRentalClaimRecovery";
@@ -690,7 +690,7 @@ export function AccountAdmin({
       for (let group = button.closest("details"); group && root.contains(group); group = group.parentElement?.closest("details") ?? null) group.open = true;
       if (controlIntent.focusOnly) {
         const focusTarget = button instanceof HTMLDetailsElement ? button.querySelector<HTMLElement>("summary") ?? button : button;
-        focusTarget.focus();
+        focusOpenedRentalControl(focusTarget, root);
       }
       else if (button.getAttribute("aria-expanded") !== "true") button.click();
       button.scrollIntoView({block:"center", behavior:"auto"});

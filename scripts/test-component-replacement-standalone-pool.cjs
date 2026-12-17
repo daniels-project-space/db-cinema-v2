@@ -73,6 +73,7 @@ const basket = listingId => preview.basketPreview.handler({ db }, {
       }) };
     };
     await sync.syncFromRmv2.handler({
+      runQuery: async () => null,
       runMutation: async (_reference, args) => sync.applyCatalog.handler({ db }, args),
     }, {});
   } finally { global.fetch = fetchBefore; }

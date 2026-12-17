@@ -177,6 +177,7 @@ const plugin = {
     fs.writeFileSync("/tmp/dbcinema-mobile-nav-390x844-cookie-menu.png", Buffer.from(menu390Screenshot.data, "base64"));
     await browser.evaluate(`document.querySelector('[data-mobile-menu-close]').click()`);
     await until(`document.querySelector('[aria-label="Open menu"]').getAttribute('aria-expanded')==='false'`, "390px menu closes");
+    await until(`document.activeElement?.getAttribute('aria-label')==='Open menu'`, "390px close restores trigger focus");
     const consentRestored = await browser.evaluate(`(()=>{const panel=document.querySelector('[aria-labelledby="cookie-consent-title"]'),wrapper=panel.parentElement,button=[...panel.querySelectorAll('button')].find(item=>item.textContent.trim()==='Reject'),box=panel.getBoundingClientRect();return{present:!!panel,visible:box.width>0&&box.height>0,hiddenFromAssistiveTech:wrapper.getAttribute('aria-hidden')==='true',inert:wrapper.inert,buttonVisible:!!button&&button.getBoundingClientRect().height>0,buttonLabel:button?.textContent.trim()}})()`);
     assert(consentRestored.present && consentRestored.visible && !consentRestored.hiddenFromAssistiveTech && !consentRestored.inert && consentRestored.buttonVisible && consentRestored.buttonLabel === "Reject", `Cookie choice returns and stays usable after the menu closes: ${JSON.stringify(consentRestored)}`);
     await browser.evaluate(`document.querySelector('[aria-labelledby="cookie-consent-title"] button').focus()`);

@@ -20,11 +20,11 @@ const find = () => db.query("listings").withIndex("by_slug", q => q.eq("slug", l
   let sourceArgs;
   process.env.SHARED_STOCK_RELEASE_WRITE_FENCE_EXPERIMENTAL = "true";
   const fence = put("shared_stock_release_write_fence", { key: "shared-stock", state: "locked", generation: 1, updatedAt: 1 });
-  await assert.rejects(sync.syncFromRmv2.handler({ runMutation: async (_ref, args) => sync.applyCatalog.handler({ db }, args) }, {}), /recovery is in progress/);
+  await assert.rejects(sync.syncFromRmv2.handler({ runQuery: async () => null, runMutation: async (_ref, args) => sync.applyCatalog.handler({ db }, args) }, {}), /recovery is in progress/);
   assert.equal(await db.query("inventory_units").first(), null);
   assert.equal(await db.query("listings").first(), null);
   fence.state = "open";
-  await sync.syncFromRmv2.handler({ runMutation: async (_ref, args) => { sourceArgs = args; return sync.applyCatalog.handler({ db }, args); } }, {});
+  await sync.syncFromRmv2.handler({ runQuery: async () => null, runMutation: async (_ref, args) => { sourceArgs = args; return sync.applyCatalog.handler({ db }, args); } }, {});
   assert.deepEqual(sourceArgs.items[0].componentReplacementEvidence, evidence, "Authenticated manager evidence survives the real catalogue importer");
   assert.deepEqual((await db.query("listings").withIndex("by_slug", q => q.eq("slug", "camera-body-7002")).first()).componentReplacementEvidence, evidence);
   global.fetch = originalFetch;

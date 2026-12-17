@@ -532,14 +532,23 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-renter-chat-audit-"));
   const attached = !!process.env.DBC_CDP_URL;
-  const chrome = attached ? null : (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome", debuggingPort: process.env.CHROME_DEBUG_PORT || "0" })).chrome;
+  let chrome = attached ? null : (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome", debuggingPort: process.env.CHROME_DEBUG_PORT || "0" })).chrome;
   let client;
   try {
     let port = process.env.CHROME_DEBUG_PORT || (attached ? new URL(process.env.DBC_CDP_URL).port : undefined);
     for (let i=0; !port && i<100; i++) { try { port=global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "Headless Chrome starts for the isolated renter fixture");
     if (!attached) process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
-    client=await connect(); await client.cmd("Page.enable");
+    try {
+      client=await connect();
+    } catch (error) {
+      if (!attached) throw error;
+      console.error(`Shared Chrome debugger failed (${error.message}); launching a fresh browser.`);
+      chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome", debuggingPort: "0" })).chrome;
+      process.env.DBC_CDP_URL=`http://127.0.0.1:${global.__dbcLaunch0.port}`;
+      client=await connect();
+    }
+    await client.cmd("Page.enable");
     if (process.env.DBC_REPEAT_NOTIFICATION_ONLY === '1') {
       await client.cmd('Network.enable');
       await client.cmd('Network.setBlockedURLs', { urls:['https://*'] });
@@ -5453,7 +5462,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
     await checkHandoffDisplay();
     console.log("PASS renter chat viewport audit: 320x640, 320x667, 390x844, 430x932, 768x900, 1280x900, 1440x900 plus iPhone Safari instructions; keyboard/touch actions, alert prompt, real listing photos, cancellation and extension flows, safe errors, rejected verification and closed verification window; synthetic data only.");
   } finally {
-    if(client){client.close();try{await fetch(`${process.env.DBC_CDP_URL}/json/close/${client.tabId}`)}catch{}}
+    if(client){client.close();try{await fetch(`${process.env.DBC_CDP_URL}/json/close/${client.tabId}`,{signal:AbortSignal.timeout(5000)})}catch{}}
     if(chrome&&chrome.exitCode===null){const done=new Promise(resolve=>chrome.once("exit",resolve));chrome.kill();await done;}
     server.close(); await wait(80); await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});
   }

@@ -3249,6 +3249,7 @@ export convex/sync.ts:respec
 export convex/sync.ts:setItemTypes
 export convex/sync.ts:setSuppressed
 export convex/sync.ts:sharedStockSyncFreshness
+export convex/sync.ts:storefrontFingerprint
 export convex/sync.ts:suppressByIds
 export convex/sync.ts:syncFromRmv2
 export convex/sync.ts:syncHyggloReservations
