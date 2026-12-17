@@ -29,7 +29,9 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
       const amount = document.querySelector('[data-testid="checkout-due"]');
       const cookies = document.getElementById("cookie-consent-title");
       const checkoutContent = amount?.closest("main");
-      const header = document.querySelector('[data-testid="checkout-site-header"]');
+      const checkoutHeader = document.querySelector('[data-testid="checkout-site-header"]');
+      const brandRow = checkoutHeader?.querySelector('[data-testid="checkout-brand"]')?.parentElement;
+      const header = [checkoutHeader, brandRow].find(element => element && getComputedStyle(element).position === "sticky");
       const selectors = ${JSON.stringify(controls)};
       const bounds = Object.fromEntries(selectors.map(selector => {
         const element = document.querySelector(selector);
@@ -44,8 +46,10 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
         labelFont: label && getComputedStyle(label).fontFamily,
         headingFont: heading && getComputedStyle(heading).fontFamily,
         amountFont: amount && getComputedStyle(amount).fontFamily,
+        amountNumerals: amount && getComputedStyle(amount).fontVariantNumeric,
         cookiePanelFollowsCheckout: cookies && checkoutContent && cookies.getBoundingClientRect().top >= checkoutContent.getBoundingClientRect().bottom,
         headerBackground: header && getComputedStyle(header).backgroundColor,
+        headerTop: header && getComputedStyle(header).top,
         fonts: Array.from(document.fonts).filter(face => face.status === "loaded").map(face => face.family),
       };
     })()`);
@@ -59,10 +63,12 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
     }
     assert.match(layout.labelFont ?? "", /\bInter\b/, description);
     assert.match(layout.headingFont ?? "", /\bInter\b/, description);
-    assert.match(layout.amountFont ?? "", /JetBrains Mono/, description);
-    assert(layout.fonts.includes("Inter") && layout.fonts.includes("JetBrains Mono"), `${description} is missing the actual font faces`);
+    assert.match(layout.amountFont ?? "", /\bInter\b/, description);
+    assert.match(layout.amountNumerals ?? "", /\btabular-nums\b/, `${description} keeps the total aligned with tabular figures`);
+    assert(layout.fonts.includes("Inter"), `${description} is missing the actual Inter font face`);
     assert.equal(layout.cookiePanelFollowsCheckout, true, `${description} puts the cookie choices below the checkout form`);
     assert.equal(layout.headerBackground, "rgb(6, 6, 8)", `${description} keeps the sticky header opaque`);
+    assert.equal(layout.headerTop, "0px", `${description} keeps the sticky header at the top`);
     if (screenshotDirectory && (width === 320 || width === 1440)) {
       await browser.evaluate(`(() => {
         const heading = document.querySelector(${JSON.stringify(anchor)});
