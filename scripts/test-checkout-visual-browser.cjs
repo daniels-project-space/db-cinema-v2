@@ -145,7 +145,21 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     await wait(100);
   }
   assert(port,`Browser did not expose a DevTools port (${chromePath}; exit=${chrome.exitCode}; signal=${chrome.signalCode}; spawnError=${chromeError?.message||'none'}). ${chromeOutput}`);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');browser.on(message=>{if(message.method==='Runtime.exceptionThrown')console.error(message.params.exceptionDetails.exception?.description||message.params.exceptionDetails.text)});if(process.env.DBC_TEST_PHOTO_FLAG==='true'){const {checkoutPaymentFingerprint}=rentalHarness.load('src/lib/checkoutResume.ts');const fingerprint=checkoutPaymentFingerprint([{key:'short-notice-line',listingId:shortNoticeListing._id,start:tomorrowLondon,end:tomorrowLondon,pickupTime:'10:00',returnTime:'12:00'}],null,null,'guest');await browser.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`if(!sessionStorage.getItem('seed-payment-once')){sessionStorage.setItem('seed-payment-once','1');localStorage.setItem('dbc_checkout_payment_v1',JSON.stringify({sessionId:'cs_fixture_previous',basket:${JSON.stringify(fingerprint)},savedAt:Date.now()}))}`})}await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}${process.env.DBC_TEST_PHOTO_FLAG==='true'?'/?scenario=tomorrow':'/?address-lookup'}`});
-  async function until(expression,label){for(let attempt=0;attempt<80;attempt++){if(await browser.evaluate(expression))return;await wait(100)}throw Error(label)}
+  async function until(expression,label){
+    let lastError;
+    for(let attempt=0;attempt<80;attempt++){
+      try {
+        if(await browser.evaluate(expression))return;
+        lastError=undefined;
+      } catch(error) {
+        const message=String(error?.message||error);
+        if(!/Cannot read properties of null|context.*destroyed|cannot find context|target navigated|Execution context/i.test(message)) throw error;
+        lastError=error;
+      }
+      await wait(100);
+    }
+    throw Error(lastError?`${label} (${lastError.message})`:label);
+  }
   if (process.env.DBC_CHECKOUT_PROMO_STATUS_ONLY === '1') {
     for (const [pathname,width] of [['/checkout',320],['/basket-page',1440]]) {
       await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
