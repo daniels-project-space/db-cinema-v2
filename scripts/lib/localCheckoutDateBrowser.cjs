@@ -83,7 +83,7 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
   }
 }
 
-module.exports = async function localCheckoutDateBrowser({ root, workspace, endpoint, site, prepareBrowser, signedIn, listingId, start, expectedTotal }) {
+module.exports = async function localCheckoutDateBrowser({ root, workspace, endpoint, site, prepareBrowser, setPaymentReady, signedIn, listingId, start, expectedTotal }) {
   for (const url of [endpoint, site]) {
     assert.equal(new URL(url).hostname, "127.0.0.1", "Browser integration accepts isolated local backend URLs only");
   }
@@ -363,7 +363,7 @@ globalThis.fetch = async (input, init) => {
       await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]')?.closest('section').hidden===false`), "Fulfilment did not open");
     }
 
-    async function signAndSubmit(signature, label, checkPaymentLayout) {
+    async function checkSignedCheckout(signature, label, checkPaymentLayout) {
       const continueButton = 'document.querySelector(\'[data-testid="checkout-step-continue-02"]\')';
       const terms = 'document.querySelector(\'[data-testid="rental-agreement-checkbox"]\')';
       const pay = 'document.querySelector(\'[data-testid="checkout-pay-button"]\')';
@@ -395,7 +395,12 @@ globalThis.fetch = async (input, init) => {
           window.checkoutInputEvents = [];
           for (const type of ["pointerdown", "pointerup", "touchstart", "touchend", "click"]) {
             document.addEventListener(type, event => {
-              window.checkoutInputEvents.push({ type, isTrusted: event.isTrusted, testId: event.target.closest("[data-testid]")?.dataset.testid });
+              const testId = event.target.closest("[data-testid]")?.dataset.testid;
+              window.checkoutInputEvents.push({ type, isTrusted: event.isTrusted, testId });
+              if (type === "click" && testId === "checkout-pay-button") {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+              }
             }, { capture: true, once: true });
           }
         })()`);
@@ -412,12 +417,16 @@ globalThis.fetch = async (input, init) => {
           await until(() => browser.evaluate(`window.checkoutInputEvents.some(event => event.type === "click" && event.isTrusted && event.testId === "checkout-pay-button")`),
             "The native input fallback did not activate payment", 4_000);
         }
-      } else {
-        await browser.evaluate(`${pay}.click()`);
       }
-      await until(() => browser.evaluate(`Array.from(document.querySelectorAll('[role="alert"]')).some(alert => /automatic identity and address verification is being configured/i.test(alert.textContent))`),
-        `${label} did not reach the local Convex provider gate`);
-      assert.equal(await browser.evaluate("location.pathname"), "/checkout", `${label} must stay on checkout after a provider failure`);
+      // The isolated browser uses synthetic credentials for readiness only.
+      // The transport test exercises checkout:start directly and fails closed before any provider call.
+      await setPaymentReady(false);
+      await until(() => browser.evaluate(`${pay}?.disabled && document.querySelector('#checkout-payment-unavailable')?.getClientRects().length`),
+        `${label} must disable payment and explain an unavailable provider`);
+      assert.equal(await browser.evaluate(`${terms}.checked && document.getElementById('co-sig')?.value === ${JSON.stringify(signature)}`), true,
+        `${label} must preserve the signed quote when the provider is unavailable`);
+      await setPaymentReady(true);
+      await until(() => browser.evaluate(`${pay}?.disabled === false`), `${label} must allow payment when provider readiness returns`);
     }
 
     async function returnOptions(lineIndex) {
@@ -476,7 +485,7 @@ globalThis.fetch = async (input, init) => {
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`), true,
         "The manual address cannot bypass consent");
       await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
-      await signAndSubmit(contact["co-name"], "Guest manual delivery");
+      await checkSignedCheckout(contact["co-name"], "Guest manual delivery");
       console.log(`PASS real browser and local Convex: guest manual delivery with lookup ${addressFallback} reached the payment preflight without a selected suggestion.`);
     } else {
       await until(() => browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), "Typing the full postcode did not automatically show exact address matches");
@@ -536,7 +545,7 @@ globalThis.fetch = async (input, init) => {
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked &&
         document.getElementById('co-delivery-address-choice') === window.checkoutAddressList`), true,
         "Formatting the same delivery postcode preserves the current fare, address and consent");
-      await signAndSubmit(contact["co-name"], "Guest delivery");
+      await checkSignedCheckout(contact["co-name"], "Guest delivery");
     }
     if (signedIn) {
       const shortWindowBasket = Array.from({ length: 8 }, (_, index) => {
@@ -545,7 +554,7 @@ globalThis.fetch = async (input, init) => {
       });
       await openSchedule(shortWindowBasket, signedIn);
       await browser.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);
-      await signAndSubmit(signedIn.name, "Signed-in pickup", async () => {
+      await checkSignedCheckout(signedIn.name, "Signed-in pickup", async () => {
         const screenshotDirectory = process.env.DBC_CHECKOUT_SCREENSHOT_DIR;
         let lastPoint;
         for (const [width, height] of [[1280, 480], [1024, 600], [390, 500], [320, 560]]) {
@@ -602,7 +611,7 @@ globalThis.fetch = async (input, init) => {
       });
     }
     assert.equal(duplicateKeyWarnings, 0, "Signed-in checkout must not reuse React keys across account prompt siblings");
-    console.log(`PASS real browser and local Convex: guest delivery${signedIn ? " and signed-in pickup" : ""} reached the payment action with a staged photo and signed agreement. The missing provider blocked payment.`);
+    console.log(`PASS real browser and local Convex: guest delivery${signedIn ? " and signed-in pickup" : ""} accepted a profile photo and signed agreement, then blocked payment when provider readiness was removed and recovered when it returned.`);
   } catch (error) {
     console.error(serverOutput);
     if (browserErrors.length) console.error("Browser exceptions", browserErrors);
