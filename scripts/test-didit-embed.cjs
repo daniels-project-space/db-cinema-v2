@@ -77,7 +77,7 @@ assert.match(styles, /@media\s*\(max-width:\s*540px\)[\s\S]*?\.frameShell\s*\{[^
 assert.match(styles, /\.backButton,\s*\.mobileStandaloneLink\s*\{[^}]*min-height:\s*44px;/);
 assert.match(component, /allow="camera; microphone; geolocation; clipboard-write; fullscreen; autoplay; encrypted-media; digital-credentials-get"/, 'iframe delegates all capabilities documented by Didit');
 assert.match(component, /onClick=\{closeFrame\}[^>]*>Back to rental<\/button>/);
-assert.match(component, /catch \(error\) \{ if \(isCurrentRequest\(\)\)/, 'safe current-session server causes are shown while stale errors are ignored');
+assert.match(component, /catch \(error\) \{\s*if \(isCurrentRequest\(\)\) \{\s*const failure = diditRenterOpenFailure\(error\)/, 'safe current-session server causes are shown while stale errors are ignored');
 assert.match(component, /!reused && failure\?\.retryable !== false/, 'terminal errors remove the impossible retry button');
 assert.match(component, /waitingForBookingId/, 'a paid booking linked to an in-progress same-account check shows a waiting state');
 assert.match(component, /Open that rental’s verification/, 'the renter can open the exact booking that owns the active Didit session');
