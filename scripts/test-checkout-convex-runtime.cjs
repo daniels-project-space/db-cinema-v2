@@ -17,7 +17,7 @@ const run = promisify(execFile);
 const expectConfigurationRejection = process.argv.includes("--stripe-sandbox-guard");
 const hosted = process.argv.includes("--stripe-hosted") || expectConfigurationRejection;
 const offline = process.env.DBC_CHECKOUT_OFFLINE === "1";
-const browserOnlyFiles = ["next.config.ts", "next-env.d.ts", "postcss.config.mjs", "public", "scripts/lib/localCheckoutDateBrowser.cjs", "scripts/test-membership-browser.cjs"];
+const browserOnlyFiles = ["next.config.ts", "postcss.config.mjs", "public", "scripts/lib/localCheckoutDateBrowser.cjs", "scripts/test-membership-browser.cjs"];
 const fixture = `
 import { action, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";

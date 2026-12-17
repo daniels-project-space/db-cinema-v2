@@ -3370,6 +3370,15 @@ export const reserveOwnerReply = internalMutation({
       thread = await ctx.db.get(args.threadId);
     }
     if (!thread) throw new Error("email thread not found");
+    const bookingId = await verifiedEmailBookingId(ctx, thread, thread.bookingId);
+    const linkedAccount = await verifiedThreadAccount(ctx, thread);
+    if (rental && (bookingId !== rental.bookingId || linkedAccount?._id !== rental.accountId)) return { state: "recipient_changed" as const };
+    if (!rental && linkedAccount && thread.bookingId && !bookingId) {
+      throw new Error("The email rental link needs review before replying.");
+    }
+    if ((thread.bookingId && (!bookingId || thread.quarantineReason)) || (thread.accountId && !linkedAccount)) {
+      return { state: "recipient_changed" as const };
+    }
     const replyKey = thread.replyKey ?? makeReplyKey();
     const replyThread = { ...thread, replyKey };
     if (!thread.replyKey) await ctx.db.patch(thread._id, { replyKey });
@@ -3379,12 +3388,6 @@ export const reserveOwnerReply = internalMutation({
     const references = [...new Set([...(anchor?.references ?? []), inReplyTo].filter((value): value is string => typeof value === "string" && value.length > 0))].slice(-20);
     const subject = rental && !anchor?.messageId ? thread.subject : replySubject(anchor?.providerThreadId ? anchor.subject : thread.subject);
     const providerThreadId = anchor?.providerThreadId && inReplyTo ? anchor.providerThreadId : undefined;
-    const bookingId = await verifiedEmailBookingId(ctx, thread, thread.bookingId);
-    const linkedAccount = await verifiedThreadAccount(ctx, thread);
-    if (rental && (bookingId !== rental.bookingId || linkedAccount?._id !== rental.accountId)) return { state: "recipient_changed" as const };
-    if ((thread.bookingId && (!bookingId || thread.quarantineReason)) || (thread.accountId && !linkedAccount)) {
-      return { state: "recipient_changed" as const };
-    }
     // Outbound-first and older linked threads may have no mirrored inbound.
     // The verified account and booking relationship still determine the reply destination.
     const rentalTarget = linkedAccount && bookingId

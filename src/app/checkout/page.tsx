@@ -2073,7 +2073,7 @@ export default function CheckoutPage() {
                   </svg>
                   {unsignedDeliveryEstimate ? "Estimated total" : "Total due"}
                 </span>
-                <span data-testid="checkout-due">{displayedTotalDue}</span>
+                <span data-testid="checkout-due" data-calculating={displayedTotalDue === "Calculating…" || undefined}>{displayedTotalDue}</span>
               </div>
             </>}
             {componentSelection && (replacementSummary ? <div data-testid="replacement-summary-accepted" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70">
