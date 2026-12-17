@@ -4400,9 +4400,10 @@ export const setDiditResult = fencedInternalMutation({
     if (b.idVerifyStatus === "verified" && status === "processing" && !incomingDiditConcern) {
       if (archiveRefresh) await queueArchiveRefreshOnce();
       const previousRevision = b.verificationEvidenceRevision;
-      await ctx.db.patch(bookingId, { diditEventId: eventId, diditEventAt: eventAt, verificationEvidenceRevision: nextVerificationEvidenceRevision(b) });
+      const progressWrite = bookingPatchForWrite(b, { diditEventId: eventId, diditEventAt: eventAt, verificationEvidenceRevision: nextVerificationEvidenceRevision(b) });
+      if (Object.keys(progressWrite.changed).length) await ctx.db.patch(bookingId, progressWrite.changed);
       await verificationUpdateMessage(ctx, bookingId, "verified", "verified", undefined, previousRevision);
-      await queueRmv2Sync(ctx, bookingId);
+      if (progressWrite.feedsRmv2) await queueRmv2Sync(ctx, bookingId);
       return true;
     }
     if (!repeatApprovedIdentityRecovery && (archiveRefresh || status!=="processing" || providerStatus==="In Progress" || Object.values(checks??{}).some(check=>check!=="waiting"))) {
@@ -4415,10 +4416,11 @@ export const setDiditResult = fencedInternalMutation({
     // its trace; a later non-approved decision still clears it.
     if (preservingVerifiedManualDecision) {
       const previousRevision = b.verificationEvidenceRevision;
-      await ctx.db.patch(bookingId, { verificationChecks, diditEventId: eventId, diditEventAt: eventAt, verificationEvidenceRevision: nextVerificationEvidenceRevision(b),
+      const manualWrite = bookingPatchForWrite(b, { verificationChecks, diditEventId: eventId, diditEventAt: eventAt, verificationEvidenceRevision: nextVerificationEvidenceRevision(b),
         verificationLateBlockedAt: undefined, verificationLateBlockedEventAt: undefined, verificationLateBlockedDecisionAt: undefined, verificationLateBlockedEventId: undefined, verificationLateBlockedProviderStatus: undefined });
+      if (Object.keys(manualWrite.changed).length) await ctx.db.patch(bookingId, manualWrite.changed);
       await verificationUpdateMessage(ctx, bookingId, "verified", "verified", undefined, previousRevision);
-      await queueRmv2Sync(ctx, bookingId);
+      if (manualWrite.feedsRmv2) await queueRmv2Sync(ctx, bookingId);
       return true;
     }
     // Didit may return an Approved status refresh without repeating the ID
@@ -4473,7 +4475,7 @@ export const setDiditResult = fencedInternalMutation({
       ? Math.min(proposedVerifiedAt, b.idVerifiedAt!) : proposedVerifiedAt;
     const providerRequiresAction = ["manual_review", "requires_input", "rejected"].includes(status) || incomingDiditConcern;
     if (providerRequiresAction && b.verificationReusedFrom) await retainVerificationArchiveLink(ctx, b);
-    await ctx.db.patch(bookingId, {
+    const diditWrite = bookingPatchForWrite(b, {
       diditEventId: eventId,
       diditEventAt: eventAt,
       diditProviderStatus: providerStatus,
@@ -4517,6 +4519,7 @@ export const setDiditResult = fencedInternalMutation({
       }),
     });
     let resolvedApprovalDateWarning = false;
+    if (Object.keys(diditWrite.changed).length) await ctx.db.patch(bookingId, diditWrite.changed);
     if (status !== "verified" || verifiedAt != null) {
       const dateAlerts = await ctx.db.query("admin_notifications")
         .withIndex("by_booking_kind_read_created", (q: any) => q.eq("bookingId", bookingId)
@@ -4663,7 +4666,7 @@ export const setDiditResult = fencedInternalMutation({
       else await queueOwnerNotification(ctx, {eventKey:`didit-feature-concern:${bookingId}:${sessionId}:${eventId}`,kind:"verification_failure",...(account?{accountId:account._id}:{}),bookingId,
         title:"Didit check needs attention",body});
     }
-    await queueRmv2Sync(ctx, bookingId);
+    if (diditWrite.feedsRmv2) await queueRmv2Sync(ctx, bookingId);
     return true;
   },
 });
@@ -5242,6 +5245,47 @@ async function applyStoredVerificationReuse(ctx: any, booking: any, source: any,
     await queueRmv2Sync(ctx, booking._id);
     return true;
 }
+
+const rmv2ConsumedBookingFields = new Set([
+  "status", "checkoutPaidAt", "paidConfirmedAt", "stripePaymentIntentId", "stripeCheckoutSessionId",
+  "checkoutPaymentStatus", "checkoutPaymentAmountPence", "idVerifyStatus", "verificationProvider",
+  "verificationChecks", "verificationUpdatedAt", "depositHoldAmount", "depositHoldExpiresAt",
+  "depositHoldStatus", "securityPolicyVersion", "savedCardStatus", "securityHoldPolicyVersion",
+  "droneLicenceStatus", "fulfilment", "deliveryLegs", "address", "pickupTime", "returnTime",
+  "subtotal", "discount", "deliveryFee", "depositAmount", "total", "currency", "lineItems",
+  "guestName", "guestEmail", "customerId", "agreementSnapshot", "idVerifiedAt", "verificationExpiresAt",
+  "idVerificationSource", "diditProviderPendingRevision", "diditConfirmedUndatedApproval", "diditSessionId",
+  "verificationReusedFrom", "verificationReusedSourceSessionId", "verificationLateBlockedProviderStatus",
+  "verificationLateBlockedAt", "verificationLateApprovalBlocked", "noHandoverClosureFence", "checkoutLocalStockStatus",
+]);
+
+function canonicalStoredValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalStoredValue);
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalStoredValue((value as Record<string, unknown>)[key])]));
+  return value;
+}
+
+function sameStoredValue(current: unknown, next: unknown) {
+  if (Object.is(current, next)) return true;
+  if (typeof current !== "object" || typeof next !== "object" || current == null || next == null) return false;
+  return JSON.stringify(canonicalStoredValue(current)) === JSON.stringify(canonicalStoredValue(next));
+}
+
+/** Keep Didit fences, but do not refresh verificationUpdatedAt or queue Rental Manager unless a consumed field changed. */
+function bookingPatchForWrite(booking: any, patch: Record<string, unknown>) {
+  const next = { ...patch };
+  if ("verificationUpdatedAt" in next) {
+    const rest = { ...next };
+    delete rest.verificationUpdatedAt;
+    if (!Object.keys(rest).some(key => rmv2ConsumedBookingFields.has(key) && !sameStoredValue(booking?.[key], rest[key])))
+      delete next.verificationUpdatedAt;
+  }
+  const changed: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(next)) if (!sameStoredValue(booking?.[key], value)) changed[key] = value;
+  return { changed, feedsRmv2: Object.keys(changed).some(key => rmv2ConsumedBookingFields.has(key)) };
+}
+
 async function preserveReusableVerification(ctx: any, booking: any, event: { eventId: string; eventAt: number }) {
     if (!booking?.verificationReusedFrom || !booking.accountId || !verificationCanStart(booking) ||
         (booking.accountAccessRequired !== false && !(booking.accountAccessRequired === true && guestVerificationReuseEnabled() && await verificationReuseTargetAttested(ctx,booking))) ||
@@ -5259,7 +5303,8 @@ async function preserveReusableVerification(ctx: any, booking: any, event: { eve
       const deadline=verificationDeadlineAt(booking);
       if(deadline==null || rotated.record.verifiedAt>=deadline)return false;
       try{await assertVerificationArchive(ctx,booking);}catch{return false;}
-      await ctx.db.patch(booking._id,{diditEventId:event.eventId,diditEventAt:event.eventAt,verificationEvidenceRevision:nextVerificationEvidenceRevision(booking)});
+      const rotatedWrite = bookingPatchForWrite(booking, { diditEventId: event.eventId, diditEventAt: event.eventAt, verificationEvidenceRevision: nextVerificationEvidenceRevision(booking) });
+      if (Object.keys(rotatedWrite.changed).length) await ctx.db.patch(booking._id, rotatedWrite.changed);
       return true;
     }
     if (!account || account._id !== booking.accountId || !source || diditSourceRotationPending(source,account) || source.accountId !== account._id || !verificationRecordMatchesSource(record,source) ||
@@ -5274,7 +5319,7 @@ async function preserveReusableVerification(ctx: any, booking: any, event: { eve
     if (verifiedUntil == null || verifiedUntil <= Date.now() || verifiedAt == null || deadline == null || verifiedAt >= deadline) return false;
     try { await assertVerificationArchive(ctx, source); } catch { return false; }
     const previous = booking.idVerifyStatus ?? "required";
-    await ctx.db.patch(booking._id, {
+    const reuseWrite = bookingPatchForWrite(booking, {
       diditEventId: event.eventId,
       diditEventAt: event.eventAt,
       verificationEvidenceRevision: nextVerificationEvidenceRevision(booking),
@@ -5292,11 +5337,12 @@ async function preserveReusableVerification(ctx: any, booking: any, event: { eve
       verificationNote: "Your recent approved identity and address verification was reused for this rental.",
       verificationUpdatedAt: Date.now(),
     });
+    if (Object.keys(reuseWrite.changed).length) await ctx.db.patch(booking._id, reuseWrite.changed);
     if (previous !== "verified") await verificationUpdateMessage(ctx, booking._id, previous, "verified");
     await resolveDiditReviewAlerts(ctx, booking._id);
     if (booking.status === "pending_verification" && (booking.paidConfirmedAt || booking.checkoutPaidAt > 0))
       await ctx.scheduler.runAfter(0, internal.checkout.confirmAfterVerification, { bookingId: booking._id });
-    await queueRmv2Sync(ctx, booking._id);
+    if (reuseWrite.feedsRmv2) await queueRmv2Sync(ctx, booking._id);
     return true;
 }
 export const reuseVerificationPotential = internalQuery({
@@ -5373,14 +5419,16 @@ export const expireRentalVerifications = fencedInternalMutation({
       const owner = b.accountId ? await ctx.db.get(b.accountId) : null;
       if (owner?.activeDiditVerification?.bookingId === b._id)
         await ctx.db.patch(owner._id, { activeDiditVerification: undefined });
-      await ctx.db.patch(b._id, { status: "pending_verification", idVerifyStatus: "requires_input", diditSessionId: undefined, verificationReusedFrom: undefined, verificationEvidenceRevision: nextVerificationEvidenceRevision(b),
+      const expiryWrite = bookingPatchForWrite(b, { status: "pending_verification", idVerifyStatus: "requires_input", diditSessionId: undefined, verificationReusedFrom: undefined, verificationEvidenceRevision: nextVerificationEvidenceRevision(b),
         ...(previouslyApprovedDiditIdentity && !b.identityMatchSameAccountSourceBookingId ? { identityMatchSameAccountSourceBookingId: b._id } : {}),
         verificationExpiresAt: undefined, verificationUpdatedAt: now, verificationNote: VERIFICATION_APPROVAL_EXPIRED_NOTE });
+      if (!Object.keys(expiryWrite.changed).length) continue;
+      await ctx.db.patch(b._id, expiryWrite.changed);
       await verificationUpdateMessage(ctx, b._id, "verified", "requires_input");
       const currentBooking = await ctx.db.get(b._id);
       if (paidVerificationNoticeOpen(currentBooking, now))
         await queueRentalEmail(ctx, b._id, "verification", { verificationStatus: "requires_input" });
-      await queueRmv2Sync(ctx, b._id);
+      if (expiryWrite.feedsRmv2) await queueRmv2Sync(ctx, b._id);
     }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.bookings.expireRentalVerifications, { cursor: `${statusIndex}|${page.continueCursor}` });
     else if (statusIndex + 1 < statuses.length) await ctx.scheduler.runAfter(0, internal.bookings.expireRentalVerifications, { cursor: `${statusIndex + 1}|` });
