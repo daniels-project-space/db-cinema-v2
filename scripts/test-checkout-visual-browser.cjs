@@ -1859,13 +1859,10 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     const contactLayout=await browser.evaluate(`(()=>{const row=document.querySelector('[data-testid="checkout-contact-row"]'),fields=[...row.children].filter(field=>field.querySelector('input')),boxes=fields.map(field=>{const r=field.getBoundingClientRect(),label=field.querySelector('label').getBoundingClientRect(),input=field.querySelector('input').getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,labelLeft:label.left,labelBottom:label.bottom,inputLeft:input.left,inputTop:input.top}});return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,boxes}})()`);
     assert.equal(contactLayout.boxes.length,3,`All contact fields remain present at ${width}px`);
     const [emailBox, nameBox, phoneBox] = contactLayout.boxes;
-    const desktopContactColumns = width >= 1120;
-    assert(contactLayout.scrollWidth<=width && (desktopContactColumns
-      ? emailBox.right<=nameBox.left && Math.abs(emailBox.top-nameBox.top)<1 && phoneBox.top>=Math.max(emailBox.bottom,nameBox.bottom)-1
-      : nameBox.top>=emailBox.bottom-1 && phoneBox.top>=nameBox.bottom-1),
-    `Email, name and phone stay in their columns without collision at ${width}px: ${JSON.stringify(contactLayout)}`);
+    assert(contactLayout.scrollWidth<=width && nameBox.top>=emailBox.bottom-1 && phoneBox.top>=nameBox.bottom-1,
+      `Email, name and phone stack cleanly at ${width}px: ${JSON.stringify(contactLayout)}`);
     assert(contactLayout.boxes.every(box=>Math.abs(box.labelLeft-box.inputLeft)<1&&box.labelBottom<=box.inputTop+2),`Contact labels sit above values in each glass field at ${width}px: ${JSON.stringify(contactLayout)}`);
-    if(desktopContactColumns) assert(Math.abs(phoneBox.left-emailBox.left)<1 && Math.abs(phoneBox.right-nameBox.right)<1,`Phone spans both desktop contact columns at ${width}px`);
+    assert(contactLayout.boxes.every(box=>Math.abs(box.left-emailBox.left)<1&&Math.abs(box.right-emailBox.right)<1),`Contact fields align to one column at ${width}px`);
     const screenshot=await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
     fs.writeFileSync(path.join(output,`checkout-details-reference-${width}.png`),Buffer.from(screenshot.data,'base64'));
   }

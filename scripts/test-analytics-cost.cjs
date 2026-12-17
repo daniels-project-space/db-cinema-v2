@@ -333,8 +333,11 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  const ledgerBooking=put('bookings',{_creationTime:Date.UTC(2026,3,1),status:'returned',currency:'GBP',total:100,depositAmount:25,stripePaymentIntentId:'pi_ledger_base',checkoutPaymentAmountPence:10000,checkoutPaymentCurrency:'GBP',checkoutPaymentStatus:'paid',checkoutCreditState:'spent',creditApplied:8});
  const addition=put('rental_additions',{bookingId:ledgerBooking._id,status:'applied',paymentIntentId:'pi_ledger_addition',cardPaidPence:3000,cardDuePence:3000,creditAppliedPence:2000,securityCharge:5,lineTotal:45});
  const extension=put('booking_change_requests',{bookingId:ledgerBooking._id,type:'extend',status:'applied',settlementKind:'stripe',paymentIntentId:'pi_ledger_extension',cardPaidPence:2000,cardDuePence:2000,creditAppliedPence:1000,priceDelta:30});
- const delivery=put('rental_delivery_quotes',{bookingId:ledgerBooking._id,status:'paid',cardPaidPence:0,cardDuePence:0,creditAppliedPence:1000,amountPence:1000});
- put('rental_price_adjustments',{bookingId:ledgerBooking._id,status:'applied',paymentIntentId:'pi_ledger_adjustment',delta:40});
+ const deliveryAccount=put('accounts',{email:'delivery-ledger@example.invalid'});
+ const delivery=put('rental_delivery_quotes',{bookingId:ledgerBooking._id,accountId:deliveryAccount._id,deliveryLegs:'one_way',status:'paid',cardPaidPence:0,cardDuePence:0,creditAppliedPence:1000,amountPence:1000});
+ put('rental_delivery_receipts',{quoteId:delivery._id,bookingId:ledgerBooking._id,accountId:deliveryAccount._id,deliveryLegs:'one_way',issuedAt:now,amountPence:1000,cardPaidPence:0,creditAppliedPence:1000,emailState:'sent',lastAttemptAt:now});
+ const priceAdjustment=put('rental_price_adjustments',{bookingId:ledgerBooking._id,status:'applied',paymentIntentId:'pi_ledger_adjustment',delta:40,acceptedAt:now-1000,paidAt:now,acceptanceText:'Agreed price adjustment',sessionId:'cs_ledger_adjustment'});
+ ledgerBooking.priceAdjustmentCharges=[{id:priceAdjustment._id,lineTotal:40}];
  put('rental_price_adjustments',{bookingId:ledgerBooking._id,status:'refunded',paymentIntentId:'pi_closed_price_refund',delta:15,refundReceipt:{paymentIntentId:'pi_closed_price_refund',amountPence:1500,attemptedAt:now,stripeRefundId:'re_closed_price_refund',status:'succeeded'}});
  put('rental_price_adjustments',{bookingId:ledgerBooking._id,status:'refund_review',paymentIntentId:'pi_closed_price_failed',delta:7,refundReceipt:{paymentIntentId:'pi_closed_price_failed',amountPence:700,attemptedAt:now,stripeRefundId:'re_closed_price_failed',status:'failed'}});
  const swap=put('rental_item_swaps',{bookingId:ledgerBooking._id,status:'applied',paymentIntentId:'pi_ledger_swap',quote:{deltaPence:5000,restore:[{amountPence:700}]}});

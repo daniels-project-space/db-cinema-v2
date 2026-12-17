@@ -59,10 +59,18 @@ original(older, "may", may);
 refund(older, "older_refund", 1000, december);
 const olderDelivery = rental("older_delivery", 5000, may);
 original(olderDelivery, "older_delivery", may);
+const deliveryAccount = put("accounts", { email: olderDelivery.guestEmail });
+olderDelivery.accountId = deliveryAccount._id;
 const delivery = put("rental_delivery_quotes", {
-  bookingId: olderDelivery._id, status: "paid", amountPence: 1200, cardDuePence: 1200,
+  bookingId: olderDelivery._id, accountId: deliveryAccount._id, deliveryLegs: "one_way",
+  status: "paid", amountPence: 1200, cardDuePence: 1200,
   cardPaidPence: 1200, creditAppliedPence: 0,
   checkoutSessionId: "cs_new_delivery", paymentIntentId: "pi_new_delivery",
+});
+put("rental_delivery_receipts", {
+  bookingId: olderDelivery._id, accountId: deliveryAccount._id, quoteId: delivery._id,
+  issuedAt: december, deliveryLegs: delivery.deliveryLegs, amountPence: 1200,
+  cardPaidPence: 1200, creditAppliedPence: 0,
 });
 put("rental_operation_payment_receipts", {
   ...receipt("new_delivery", december, 1200), operation: "delivery", operationId: delivery._id,
