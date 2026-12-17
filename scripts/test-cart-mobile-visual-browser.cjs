@@ -281,9 +281,9 @@ const modules = {
       fs.writeFileSync(path.join(out, `cart-${width}x${height}-top.png`), Buffer.from(shot.data, "base64"));
     }
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
-    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('Add one more day · save £30.00 total vs three daily rates')`, "two-day basket automatically shows the exact server-quoted third-day offer");
+    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('Add one more day for £70.00 more')`, "two-day basket automatically shows the exact server-quoted third-day offer");
     const thirdDayPreview = await browser.evaluate(`document.querySelector('[data-testid="cart-duration-preview"]').innerText`);
-    assert.match(thirdDayPreview, /Add one more day · save £30\.00 total vs three daily rates[\s\S]*£270\.00[\s\S]*\+£70\.00[\s\S]*/i, `Two-day camera offer automatically previews the exact server-quoted third-day amount, incremental charge and daily-rate saving: ${thirdDayPreview}`);
+    assert.match(thirdDayPreview, /Add one more day for £70\.00 more[\s\S]*£270\.00[\s\S]*\+£70\.00[\s\S]*Save £30\.00 compared with three daily rates/i, `Two-day camera offer automatically previews the exact server-quoted third-day amount, incremental charge and daily-rate saving: ${thirdDayPreview}`);
     const offerActions = await browser.evaluate(`(()=>{const preview=document.querySelector('[data-testid="cart-duration-preview"]'),box=preview.getBoundingClientRect();return [...preview.querySelectorAll('button')].map(button=>{const r=button.getBoundingClientRect();return{text:button.innerText.trim(),left:r.left,right:r.right,width:r.width,height:r.height,scrollWidth:button.scrollWidth,clientWidth:button.clientWidth,whiteSpace:getComputedStyle(button).whiteSpace,inside:r.left>=box.left-1&&r.right<=box.right+1}})})()`);
     assert.equal(offerActions.length, 2, `The duration offer shows a clear keep-or-apply choice at 320px: ${JSON.stringify(offerActions)}`);
     assert(offerActions.every(action=>action.height>=44&&action.width>0&&action.inside&&action.whiteSpace==='nowrap'&&action.scrollWidth<=action.clientWidth), `Both duration actions stay touch-sized, inside the card and on one line at 320px: ${JSON.stringify(offerActions)}`);
@@ -297,7 +297,7 @@ const modules = {
     await browser.evaluate(`window.__releaseAvailability()`);
     await browser.evaluate(`window.__previousBasketDocument=true`);
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
-    await until(`window.__previousBasketDocument!==true&&window.__cartLines?.length===2&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('Add one more day · save £30.00 total vs three daily rates')`,'A fresh two-item basket restores its offer');
+    await until(`window.__previousBasketDocument!==true&&window.__cartLines?.length===2&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('Add one more day for £70.00 more')`,'A fresh two-item basket restores its offer');
     const extensionCheck = await browser.evaluate(`window.__queries.filter(query=>query.ref==='availability.forCart').map(query=>query.args.items).find(lines=>lines?.length===2&&lines.some(line=>line.end===Date.parse('2030-11-08T00:00:00Z'))&&lines.some(line=>line.end===Date.parse('2030-11-07T00:00:00Z')))`);
     assert.equal(extensionCheck?.length, 2, "Adding a day checks availability for every item in the basket");
     assert.deepEqual(extensionCheck.map(line=>line.end).sort(), [Date.parse('2030-11-07T00:00:00Z'), Date.parse('2030-11-08T00:00:00Z')], "The availability check extends only the selected listing and preserves the other line");
@@ -363,9 +363,9 @@ const modules = {
     await until(`window.__cartLines?.[0]?.minimumRentalDays===2&&!!document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Remove one rental day"]')`, 'The two-day-minimum cart fixture loads');
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Remove one rental day"]').disabled`), true, 'A two-day item cannot be shortened to one day');
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?nanlite=1`});
-    await until(`window.__cartLines?.[0]?.title==='Nanlite Forza 300 lighting kit'&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('Add one more day · save £10.50 total vs three daily rates')`, 'A Nanlite two-day cart receives the same server-quoted three-day offer');
+    await until(`window.__cartLines?.[0]?.title==='Nanlite Forza 300 lighting kit'&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('Add one more day for £24.50 more')`, 'A Nanlite two-day cart receives the same server-quoted three-day offer');
     const nanliteOffer=await browser.evaluate(`document.querySelector('[data-testid="cart-duration-preview"]').innerText`);
-    assert.match(nanliteOffer,/Add one more day · save £10\.50 total vs three daily rates[\s\S]*£94\.50[\s\S]*/i,`The Nanlite offer uses its own quoted 3-day price: ${nanliteOffer}`);
+    assert.match(nanliteOffer,/Add one more day for £24\.50 more[\s\S]*£94\.50[\s\S]*Save £10\.50 compared with three daily rates/i,`The Nanlite offer uses its own quoted 3-day price: ${nanliteOffer}`);
     console.log(`PASS synthetic cart browser: 320/390/430/768px geometry and loaded synthetic camera/lens photos (including SmartImage fallback), scrolling, visible phone checkout action, date-only edits, item removal, and no exact-time controls. No Convex, auth or payment calls. Screenshots: ${out}`);
   } finally {
     if (browser) browser.close();

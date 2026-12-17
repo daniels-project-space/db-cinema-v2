@@ -268,12 +268,16 @@ async function main() {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 });
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
       for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!document.querySelector('input[type="search"]')`); attempt++) await wait(40);
-      await wait(650);
       assert.equal(await browser.evaluate(`document.querySelector('input[type="search"]')?.getAttribute('aria-label')`), "Search rental gear", `The interactive search describes its visible section at ${width}px`);
       const gearFinderText = await browser.evaluate(`document.querySelector('section[aria-label="Find and book rental gear"]')?.innerText ?? ""`);
       assert.doesNotMatch(gearFinderText, /\b(?:cancellation|cancel|refund)\b/i, `The gear finder has no redundant cancellation notice at ${width}px`);
-      const idlePlaceholder = await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const example=document.querySelector('[class*="examplePlaceholder"]');return{text:example?.textContent?.trim(),opacity:example&&getComputedStyle(example).opacity,placeholder:input?.placeholder}})()`);
-      assert(idlePlaceholder.text && idlePlaceholder.opacity !== "0", `The empty search overlays a visible animated catalog example at ${width}px: ${JSON.stringify(idlePlaceholder)}`);
+      let idlePlaceholder;
+      for (let attempt = 0; attempt < 75; attempt++) {
+        idlePlaceholder = await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const example=document.querySelector('[class*="examplePlaceholder"]');return{text:example?.textContent?.trim(),opacity:example&&getComputedStyle(example).opacity,placeholder:input?.placeholder}})()`);
+        if (idlePlaceholder.text && Number(idlePlaceholder.opacity) > 0) break;
+        await wait(40);
+      }
+      assert(idlePlaceholder.text && Number(idlePlaceholder.opacity) > 0, `The empty search overlays a visible animated catalog example at ${width}px: ${JSON.stringify(idlePlaceholder)}`);
       assert.equal(idlePlaceholder.placeholder, "", `The animated example replaces—not duplicates—the input placeholder at ${width}px`);
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'classicstudiofixture cameras');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
       for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('[aria-label="Gear search results carousel"] button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]')`); attempt++) await wait(50);

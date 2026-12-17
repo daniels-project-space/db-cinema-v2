@@ -6,8 +6,8 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-fx3-page-'));
  await require('esbuild').build({entryPoints:{fx3:root+'/src/app/hire/sony-fx3-hire-london/page.tsx',category:root+'/src/app/hire/[category]/page.tsx'},outdir:dir,bundle:true,platform:'node',format:'cjs',jsx:'automatic',plugins:[{name:'fixture',setup(build){
-  build.onResolve({filter:/^(next\/link|next\/navigation|@\/components\/SiteHeader|@\/components\/CatalogRevisionGuard|@\/lib\/discovery)$/},args=>({path:args.path,namespace:'mock'}));
-  build.onLoad({filter:/.*/,namespace:'mock'},args=>({loader:'tsx',resolveDir:root,contents:args.path==='next/link'?'import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}':args.path==='next/navigation'?'export function notFound(){throw Error("NOT_FOUND")}':args.path.endsWith('SiteHeader')?'export function SiteHeader(){return null}':args.path.endsWith('CatalogRevisionGuard')?'import React from "react";export function CatalogRevisionGuard({children}){return <>{children}</>}':`export async function publicCatalogRevision(){return 'v1:0'};export async function discoveryListings(){return [{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras'},{slug:'fx3-kit',title:'Sony FX3 Lens Kit',category:'Cameras'},{slug:'fx3-marketing',title:'Sony FX3 Marketing',category:'Cameras'},{slug:'lens-fixture',title:'Fixture E Lens',category:'Lenses'}]};export async function discoveryOffers(){if(globalThis.fixtureHireReadFails)throw Error("Private fixture catalogue failure");return [{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras',daily:47,image:null,minimumRentalDays:1,included:['FX3 body','Battery'],optionalAvailable:true,lensMount:'E'},{slug:'fx3-kit',title:'Sony FX3 Lens Kit',category:'Cameras',daily:70,image:null,minimumRentalDays:2},{slug:'lens-fixture',title:'Fixture E Lens',category:'Lenses',daily:25,image:null,minimumRentalDays:1,included:['Lens','Cap'],lensMount:'E'}]};export async function discoveryCameraPage(after){return after==='empty-end'?{page:[],nextAfter:null}:after==='empty-middle'?{page:[],nextAfter:'next-camera'}:after?{page:[{slug:'second-camera',title:'Second camera',category:'Cameras'}],nextAfter:null}:{page:[{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras'}],nextAfter:'sony-fx3-body'}}` }));
+  build.onResolve({filter:/^(next\/link|next\/navigation|@\/components\/SiteHeader|@\/components\/CatalogRevisionGuard|@\/lib\/discovery|@\/lib\/publicContentClient)$/},args=>({path:args.path,namespace:'mock'}));
+  build.onLoad({filter:/.*/,namespace:'mock'},args=>({loader:'tsx',resolveDir:root,contents:args.path==='next/link'?'import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}':args.path==='next/navigation'?'export function notFound(){throw Error("NOT_FOUND")}':args.path==='@/lib/publicContentClient'?'export async function publicContentQuery(){return []}':args.path.endsWith('SiteHeader')?'export function SiteHeader(){return null}':args.path.endsWith('CatalogRevisionGuard')?'import React from "react";export function CatalogRevisionGuard({children}){return <>{children}</>}':`export async function publicCatalogRevision(){return 'v1:0'};export async function discoveryListings(){return [{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras'},{slug:'fx3-kit',title:'Sony FX3 Lens Kit',category:'Cameras'},{slug:'fx3-marketing',title:'Sony FX3 Marketing',category:'Cameras'},{slug:'lens-fixture',title:'Fixture E Lens',category:'Lenses'}]};export async function discoveryOffers(){if(globalThis.fixtureHireReadFails)throw Error("Private fixture catalogue failure");return [{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras',daily:47,image:null,minimumRentalDays:1,included:['FX3 body','Battery'],optionalAvailable:true,lensMount:'E'},{slug:'fx3-kit',title:'Sony FX3 Lens Kit',category:'Cameras',daily:70,image:null,minimumRentalDays:2},{slug:'lens-fixture',title:'Fixture E Lens',category:'Lenses',daily:25,image:null,minimumRentalDays:1,included:['Lens','Cap'],lensMount:'E'}]};export async function discoveryCameraPage(after){return after==='empty-end'?{page:[],nextAfter:null}:after==='empty-middle'?{page:[],nextAfter:'next-camera'}:after?{page:[{slug:'second-camera',title:'Second camera',category:'Cameras'}],nextAfter:null}:{page:[{slug:'sony-fx3-body',title:'Sony FX3 Body',category:'Cameras'}],nextAfter:'sony-fx3-body'}}` }));
  }}]});
  const fx3Page=require(dir+'/fx3.js').default;
  const html=require('react-dom/server').renderToString(await fx3Page());
@@ -61,10 +61,16 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   await browser.cmd('Page.enable');
   await browser.cmd('Runtime.enable');
   await browser.cmd('Page.bringToFront');
+  const until = async (expression) => {
+   for (let count = 0; count < 60; count++) {
+    if (await browser.evaluate(expression)) return;
+    await wait(50);
+   }
+   assert.fail(`Missing FX3 hire page state: ${expression}; ${await browser.evaluate('document.body?.innerText.slice(0, 250)')}`);
+  };
   await browser.cmd('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await browser.cmd('Page.navigate', { url: 'http://127.0.0.1:' + server.address().port });
-  await wait(500);
-  assert(await browser.evaluate(`document.body.innerText.includes('Sony FX3 hire in London')`));
+  await until(`document.querySelector('h1')?.textContent.includes('Sony FX3 hire in London')`);
   const desktop = await browser.cmd('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync('/tmp/dbc-fx3-hire-desktop.png', Buffer.from(desktop.data, 'base64'));
 
@@ -75,8 +81,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   fs.writeFileSync('/tmp/dbc-fx3-hire-mobile.png', Buffer.from(fx3Mobile.data, 'base64'));
 
   await browser.cmd('Page.navigate', { url: 'http://127.0.0.1:' + server.address().port + '/category' });
-  await wait(500);
-  assert(await browser.evaluate(`document.getElementById('before-you-book')?.textContent.includes('right kit')`));
+  await until(`document.getElementById('before-you-book')?.textContent.includes('right kit')`);
   for (const width of [320, 390, 768, 1440]) {
    const mobile = width < 768;
    await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile });
@@ -109,8 +114,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   fs.writeFileSync('/tmp/dbc-camera-hire-mobile.png', Buffer.from(categoryShot.data, 'base64'));
 
   await browser.cmd('Page.navigate', { url: 'http://127.0.0.1:' + server.address().port + '/lens' });
-  await wait(300);
-  assert(await browser.evaluate(`document.body.innerText.includes('Compare lens rental options')`));
+  await until(`document.body?.textContent.includes('Compare lens rental options')`);
   for (const width of [390, 1440]) {
    await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 768 });
    await wait(120);
@@ -120,8 +124,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   }
 
   await browser.cmd('Page.navigate', { url: 'http://127.0.0.1:' + server.address().port + '/empty' });
-  await wait(300);
-  assert(await browser.evaluate(`document.body.innerText.includes('There are no more cameras on this page')`));
+  await until(`document.body?.textContent.includes('There are no more cameras on this page')`);
   assert(await browser.evaluate('document.body.scrollWidth <= document.documentElement.clientWidth'));
   await browser.cmd('Page.navigate', { url: 'http://127.0.0.1:' + server.address().port + '/unavailable' });
   const recovery = `document.querySelector('a[href="/hire/sony-fx3-hire-london"]')`;
