@@ -294,7 +294,7 @@ ${process.env.DBC_ADMIN_RENTAL_KEYBOARD_ONLY === "1" ? 'import{useChatVisualView
       window.__emailTargetStalled=true;
       window.__refreshSyntheticFixture();
     })()`);
-    await wait(260);
+    for (let attempt = 0; attempt < 80 && !await browser.evaluate('!!document.querySelector("[data-testid=admin-rental-retry-email-target]")'); attempt++) await wait(40);
     assert.equal(await browser.evaluate('document.querySelector("[data-testid=admin-rental-retry-email-target]")?.textContent?.trim()'),'Retry email address');
     assert.equal(await browser.evaluate('document.querySelector("[data-testid=admin-rental-send-chat]").disabled'),false,'A stalled email-address lookup does not block the ordinary chat action');
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 320, height: 760, deviceScaleFactor: 1, mobile: true });

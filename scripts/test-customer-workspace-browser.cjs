@@ -208,6 +208,7 @@ const mocks = {
             if(window.__stallRentalEmailLookup&&(window.__stallRentalEmailLookup==='all'||!args.readAttempt))return undefined;
             return window.__inboxEmailThread?.bookingId===args.bookingId&&window.__inboxEmailThread?.email===args.email?window.__inboxEmailThread:null;
           }
+          if(ref==='rentalChat.getConversation'&&args.admin&&args.bookingId==='booking-unlinked')return {_id:'booking-unlinked',accountId:null,name:'Unlinked rental fixture',status:'confirmed',items:[],start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,4)};
           if(ref==='rentalChat.getConversation'&&args.admin&&args.bookingId==='booking-camera')return {_id:'booking-camera',accountId:'account-jordan',name:'Jordan Blake',verifiedRenterEmail:'jordan@example.invalid',status:window.__activeCameraReturn?'active':'confirmed',total:180,items:[{title:'Sony FX3 with 16–35mm GM Lens',qty:1,imageSources:[${JSON.stringify(cameraListingPhoto)}]}],start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,4)};
           if(ref==='rentalChat.getConversation'&&!args.admin)return window.__renterConversations?.find(booking=>booking._id===args.bookingId)??null;
           if(ref==='rentalChat.messages'&&location.search.includes('active-replacement=1')&&args.bookingId==='booking-camera'){
@@ -403,7 +404,7 @@ const mocks = {
             const page=messageSearchState.page;
             const loading=messageSearchState.key==='alerts-loading';
             return {
-              results:page===2?[{_id:'older-alert',kind:'renter_message',eventKey:'older-renter-message',title:'New rental message',body:'Older unread message fixture. '.repeat(40),bookingId:'booking-camera',accountId:'account-jordan',renterName:'Jordan',rentalStage:'confirmed'}]:[],
+              results:page===2?[{_id:'older-alert',kind:'renter_message',eventKey:'older-renter-message',title:'Rental request · Time change',body:'Older rental request fixture. '.repeat(40),bookingId:'booking-camera',accountId:'account-jordan',renterName:'Jordan',rentalStage:'confirmed'}]:[],
               status:loading?'LoadingMore':page===2?'Exhausted':'CanLoadMore',
               loadMore:count=>{
                 window.__queryCalls.push({ref,args:{count}});
@@ -2750,7 +2751,7 @@ const mocks = {
             font:getComputedStyle(inbox).fontFamily,fontLoaded:[...document.fonts].some(font=>font.family==='Inter'&&font.status==='loaded'),
             width:innerWidth,scrollWidth:document.documentElement.scrollWidth,headerWidth:header.clientWidth,headerScrollWidth:header.scrollWidth,
             controls:controls.map(node=>({name:node.getAttribute('aria-label')||node.textContent.trim(),left:node.getBoundingClientRect().left,right:node.getBoundingClientRect().right,top:node.getBoundingClientRect().top})),
-            sendBottom:root.querySelector('[aria-label="Send message"]').getBoundingClientRect().bottom,
+            sendBottom:root.querySelector('[data-testid="admin-rental-send-chat"]').getBoundingClientRect().bottom,
             layout:(()=>{const screen=root.querySelector('#messages'),aux=screen.querySelector('[data-testid="admin-inbox-auxiliary"]'),pane=screen.querySelector('[class*="inboxConversationPane"]'),box=node=>{const r=node?.getBoundingClientRect();return r&&{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,display:getComputedStyle(node).display,gridColumn:getComputedStyle(node).gridColumn,gridRow:getComputedStyle(node).gridRow}};return{screen:box(screen),screenRows:getComputedStyle(screen).gridTemplateRows,aux:box(aux),auxCols:getComputedStyle(aux).gridTemplateColumns,pane:box(pane)}})()
           };
         })()`);
@@ -2774,7 +2775,7 @@ const mocks = {
         fs.writeFileSync(`/tmp/dbc-owner-inbox-fit-selected-${width}.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
         if (width<1151) {
           await client.evaluate(`document.querySelector('#operator-root textarea[placeholder="Message…"]').focus()`);
-          assert(await client.evaluate(`(()=>{const box=document.querySelector('#operator-root [aria-label="Send message"]').getBoundingClientRect();return box.top>=0&&box.bottom<=innerHeight+1})()`),"Focusing the mobile composer brings Send into view");
+          assert(await client.evaluate(`(()=>{const box=document.querySelector('#operator-root [data-testid="admin-rental-send-chat"]').getBoundingClientRect();return box.top>=0&&box.bottom<=innerHeight+1})()`),"Focusing the mobile composer brings Send into view");
         }
         await client.evaluate(`[...document.querySelectorAll('#operator-root button')].find(button=>button.textContent.includes('All rental conversations')).click()`);
         await client.evaluate("document.querySelector('#operator-root').scrollTop=0");
@@ -2787,13 +2788,18 @@ const mocks = {
         })()`);
         assert(directory.height>=160&&directory.firstBottom<=900,JSON.stringify(directory));
         assert(directory.noticesHeight>0&&directory.noticeContents<=directory.noticesHeight+1&&directory.noticeOverflow!=='auto'&&directory.noticeOverflow!=='scroll'&&directory.noticeMaxHeight==='none',`Inbox notices stay in the normal page layout instead of a clipped side scroll: ${JSON.stringify(directory)}`);
+        await client.evaluate(`document.querySelector('#operator-root [aria-haspopup="dialog"]').click()`);
+        await waitForBrowserState(() => client.evaluate(`!!document.querySelector('[data-testid="admin-review-queue-dialog"]:modal [aria-label="Identity check delivery failures"]')`),Boolean,"identity check controls in the review queue");
         assert(await client.evaluate(`(()=>{
-          const notices=document.querySelector('[data-testid="admin-inbox-auxiliary"]');
-          const identity=notices.querySelector('[aria-label="Identity check delivery failures"]'),summary=identity?.querySelector('summary');summary?.click();
-          const links=identity.querySelectorAll('button');
-          links[links.length-1].focus();
-          return document.activeElement===links[links.length-1]&&getComputedStyle(notices).overflowY!=='auto'&&getComputedStyle(notices).overflowY!=='scroll';
-        })()`),"Expanding identity failures exposes every retry without trapping focus in a nested scroll area");
+          const dialog=document.querySelector('[data-testid="admin-review-queue-dialog"]');
+          const identity=dialog.querySelector('[aria-label="Identity check delivery failures"]');
+          identity.querySelector('summary').click();
+          const links=[...identity.querySelectorAll('button')];
+          const last=links.at(-1);
+          last?.focus();
+          return links.length===10&&document.activeElement===last;
+        })()`),"Expanding identity failures keeps every retry keyboard-accessible in the review queue");
+        await client.evaluate(`document.querySelector('[aria-label="Close review queue"]').click()`);
         assert.equal(await client.evaluate(`window.__mutationCalls.filter(call=>call.ref.startsWith('restrictedIdentityAlerts.')).length`),0,"Viewing notifications and moving focus never retries an identity check");
         if (width===390) {
           await client.evaluate(`[...document.querySelectorAll('#operator-root [class*="directoryCardButton"]')].find(row=>row.textContent.includes('Unlinked rental fixture')).click()`);
@@ -2818,16 +2824,17 @@ const mocks = {
         await client.evaluate("window.__inboxFitFixture=true;window.__inboxChannelsFixture=true;window.__alertPaginationFixture=true;window.__renderOperatorInbox()");
         await waitForBrowserState(() => client.evaluate(`!!document.querySelector('#operator-root [data-role="admin"] [data-message-id]')`),Boolean,"owner Messages rendered before opening alerts");
         await client.evaluate(`[...document.querySelectorAll('#operator-root button')].find(button=>button.textContent.includes('All rental conversations')).click()`);
-        const toggle = `[...document.querySelectorAll('#operator-root button')].find(button=>button.textContent.includes('Needs your attention'))`;
+        const toggle = `document.querySelector('#operator-root [aria-haspopup="dialog"]')`;
         const loadOlder = `[...document.querySelectorAll('#operator-root button')].find(button=>button.textContent==='Load older alerts')`;
         assert(await client.evaluate(`!!(${toggle})`), `An empty filtered alert page still allows pagination at ${width}px`);
-        assert(!await client.evaluate(`(${toggle}).textContent.includes('0 unread')`),"No unread count is implied while the first visible alert is still ahead");
+        assert(!await client.evaluate(`(${toggle}).textContent.includes('0 to review')`),"No empty count is implied while the first visible alert is still ahead");
         await client.evaluate(`(${toggle}).focus()`);
         const enter = async () => {
           await client.cmd("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r"});
           await client.cmd("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
         };
         await enter();
+        await waitForBrowserState(() => client.evaluate(`!!document.querySelector('[data-testid="admin-review-queue-dialog"]:modal')`),Boolean,"review queue opens");
         for (let page=0;page<2;page++) {
           assert(await client.evaluate(`!!(${loadOlder})`), `Filtered page ${page+1} keeps the forward cursor reachable`);
           await client.evaluate(`(${loadOlder}).focus()`);
@@ -2841,8 +2848,8 @@ const mocks = {
           const summary=region?.querySelector('[data-testid="admin-inbox-attention-summary"]');
           const summaryStyle=summary&&getComputedStyle(summary);
           return {
-            visible:region?.innerText.includes('Older unread message fixture'),
-            countLabel:(${toggle}).textContent.includes('1 unread'),
+            visible:region?.innerText.includes('Older rental request fixture'),
+            countLabel:region?.parentElement.textContent.includes('1 to review'),
             summaryClamp:summaryStyle?.webkitLineClamp,
             summaryOverflow:!!summary&&summary.scrollHeight>summary.clientHeight,
             summaryLines:summary?Math.round(summary.clientHeight/(parseFloat(summaryStyle.lineHeight)||1)):0,
@@ -2851,7 +2858,7 @@ const mocks = {
             exhausted:!(${loadOlder}),
           };
         })()`);
-        assert.deepEqual(history,{visible:true,countLabel:true,summaryClamp:"3",summaryOverflow:true,summaryLines:3,loads:[30,30],acknowledgements:0,exhausted:true},"The unread count is explicit and long alert text is limited to three lines while older alerts remain available without acknowledging them");
+        assert.deepEqual(history,{visible:true,countLabel:true,summaryClamp:"1",summaryOverflow:true,summaryLines:1,loads:[30,30],acknowledgements:0,exhausted:true},"The review count is explicit and the alert summary is compact while older requests remain reachable without acknowledging them");
         const presentation=await client.evaluate(`(async()=>{
           const fonts=document.createElement('link');fonts.rel='stylesheet';fonts.href='/site-fonts.css';
           await new Promise((resolve,reject)=>{fonts.onload=resolve;fonts.onerror=reject;document.head.append(fonts)});

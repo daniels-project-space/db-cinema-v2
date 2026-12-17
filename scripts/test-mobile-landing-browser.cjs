@@ -141,20 +141,33 @@ assert(homeHeroPosition >= 0 && homeCategoriesPosition > homeHeroPosition && hom
           const poster = document.querySelector('[data-testid="hero-static-poster"]');
           return {paused: video?.paused, time: video?.currentTime, posterOnTop: poster?.style.zIndex === '2', posterLoaded: poster?.naturalWidth > 0};
         })()`;
-        for (let count = 0; count < 80 && (await browser.evaluate(playbackState)).time < .35; count++) await wait(50);
-        assert(!(await browser.evaluate(playbackState)).paused, `Intro starts at ${width}px`);
+        for (let count = 0; count < 100; count++) {
+          const current = await browser.evaluate(playbackState);
+          if (current.time >= .35 && current.paused === false && !current.posterOnTop) break;
+          await wait(50);
+        }
+        const started = await browser.evaluate(playbackState);
+        assert(started.time >= .35 && started.paused === false && !started.posterOnTop, `Intro starts at ${width}px: ${JSON.stringify(started)}`);
         await browser.evaluate(`(() => {
           const video = document.querySelector('[data-testid="hero-video-intro"]');
           Object.defineProperty(video, 'readyState', { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA });
+          const suppressNativeResume = event => {
+            if (event.isTrusted) event.stopImmediatePropagation();
+          };
+          video.addEventListener('playing', suppressNativeResume, true);
+          window.restoreHeroPlayback = () => {
+            delete video.readyState;
+            video.removeEventListener('playing', suppressNativeResume, true);
+          };
           video.dispatchEvent(new Event('waiting'));
         })()`);
-        await wait(3000);
+        for (let count = 0; count < 110 && !(await browser.evaluate(playbackState)).posterOnTop; count++) await wait(50);
         const stalled = await browser.evaluate(playbackState);
-        assert(stalled.posterOnTop && stalled.posterLoaded, `A prolonged stall shows the loaded poster at ${width}px`);
+        assert(stalled.posterOnTop && stalled.posterLoaded, `A prolonged stall shows the loaded poster at ${width}px: ${JSON.stringify(stalled)}`);
         assert.equal(stalled.paused, false, `Showing the poster must leave native buffering and autoplay active at ${width}px`);
         await browser.evaluate(`(() => {
           const video = document.querySelector('[data-testid="hero-video-intro"]');
-          delete video.readyState;
+          window.restoreHeroPlayback();
           video.dispatchEvent(new Event('playing'));
         })()`);
         for (let count = 0; count < 40 && (await browser.evaluate(playbackState)).posterOnTop; count++) await wait(50);
