@@ -40,7 +40,7 @@ assert.doesNotMatch(membershipBrowser, /veracious-wombat-196/);
 for (const filename of ["test-checkout-draft-browser.cjs", "test-checkout-boundary-browser.cjs"]) {
   const browserTest = fs.readFileSync(path.join(__dirname, filename), "utf8");
   assert.match(browserTest, /resolveConvexTestTarget\(process\.env\)/, `${filename} requires an explicit Convex test target`);
-  assert.doesNotMatch(browserTest, /https:\/\/deafening-stoat-340\.convex\.cloud/, `${filename} must not contain a baked-in deployment`);
+  assert.doesNotMatch(browserTest, /https:\/\/honorable-pika-911\.convex\.cloud/, `${filename} must not contain a baked-in deployment`);
 }
 
 console.log("PASS Convex test target selection and fail-fast validation.");

@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 # PRs exercise the staged backend; main exercises the published backend.
 env:
-  NEXT_PUBLIC_CONVEX_URL: ${{ github.event_name == 'pull_request' && 'https://deafening-stoat-340.convex.cloud' || 'https://zany-wolf-18.convex.cloud' }}
-  DBC_CONVEX_URL: ${{ github.event_name == 'pull_request' && 'https://deafening-stoat-340.convex.cloud' || 'https://zany-wolf-18.convex.cloud' }}
+  NEXT_PUBLIC_CONVEX_URL: ${{ github.event_name == 'pull_request' && 'https://honorable-pika-911.convex.cloud' || 'https://zany-wolf-18.convex.cloud' }}
+  DBC_CONVEX_URL: ${{ github.event_name == 'pull_request' && 'https://honorable-pika-911.convex.cloud' || 'https://zany-wolf-18.convex.cloud' }}
 jobs:
   typecheck:
     runs-on: ubuntu-latest

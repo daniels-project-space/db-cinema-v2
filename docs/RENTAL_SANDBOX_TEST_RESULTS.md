@@ -1,6 +1,6 @@
 # Rental sandbox acceptance evidence — 30 September 2026
 
-These tests used isolated Convex staging `deafening-stoat-340`, the separate Didit sandbox application, and the existing Stripe test account. No live card was charged. Test mail went to the supplier's own Gmail alias. The Next.js receipt route ran from the worktree through a temporary tunnel; this does not prove that the protected Vercel Preview or production alias serves that route correctly.
+These tests used isolated Convex staging `honorable-pika-911`, the separate Didit sandbox application, and the existing Stripe test account. No live card was charged. Test mail went to the supplier's own Gmail alias. The Next.js receipt route ran from the worktree through a temporary tunnel; this does not prove that the protected Vercel Preview or production alias serves that route correctly.
 
 ## Provider and booking checks
 
