@@ -4,6 +4,8 @@
  * so this worker only runs when no asset matches. It serves a client shell
  * for dynamic HTML paths and proxies everything else to Convex HTTP actions.
  */
+import { isIP } from "node:net";
+import { cloudflareIngressHeader, cloudflareIngressMode, cloudflarePublicHostHeader, makeCloudflareIngressProof } from "./src/lib/cloudflareIngressProof";
 export class DOQueueHandler {
   constructor(_state: unknown, _env: unknown) {}
   fetch() {
@@ -15,6 +17,8 @@ interface ProductionEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
   CONVEX_SITE_URL?: string;
   NEXT_PUBLIC_CONVEX_SITE_URL?: string;
+  DBC_CF_TRUSTED_INGRESS?: string;
+  DBC_CF_INGRESS_SECRET?: string;
 }
 
 const SHELLS: Array<{ pattern: RegExp; shell: string }> = [
@@ -52,7 +56,17 @@ export default {
 
     const target = new URL(url.pathname + url.search, convexSite(env));
     const headers = new Headers(request.headers);
-    headers.delete("x-dbc-cloudflare-ingress");
+    headers.delete(cloudflareIngressHeader);
+    headers.delete(cloudflarePublicHostHeader);
+    const host = headers.get("host")?.toLowerCase();
+    const ip = headers.get("cf-connecting-ip")?.trim() ?? "";
+    if (env.DBC_CF_TRUSTED_INGRESS === cloudflareIngressMode && !headers.has("cf-worker") && url.protocol === "https:" && host === url.host.toLowerCase() && isIP(ip)) {
+      const proof = makeCloudflareIngressProof(request, ip, env.DBC_CF_INGRESS_SECRET ?? "");
+      if (proof && host) {
+        headers.set(cloudflareIngressHeader, proof);
+        headers.set(cloudflarePublicHostHeader, host);
+      }
+    }
     const init: RequestInit & { duplex?: "half" } = { method: request.method, headers, redirect: "manual" };
     if (request.method !== "GET" && request.method !== "HEAD") {
       init.body = request.body;

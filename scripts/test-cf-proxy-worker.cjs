@@ -28,7 +28,7 @@ const env = { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS
   };
   const response = await worker.fetch(new Request("https://preview.workers.dev/api/email/inbound?x=1", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-dbc-cloudflare-ingress": "spoofed", "svix-signature": "v1,abc" },
+    headers: { "content-type": "application/json", "x-dbc-cloudflare-ingress": "spoofed", "x-dbc-public-host": "spoofed.example", "svix-signature": "v1,abc" },
     body,
     duplex: "half",
   }), env);
@@ -38,6 +38,7 @@ const env = { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS
   assert.equal(forwarded.init.method, "POST");
   assert.equal(forwarded.init.redirect, "manual");
   assert.equal(forwarded.init.headers.get("x-dbc-cloudflare-ingress"), null);
+  assert.equal(forwarded.init.headers.get("x-dbc-public-host"), null);
   assert.equal(forwarded.init.headers.get("svix-signature"), "v1,abc");
   assert.equal(Buffer.compare(forwarded.bytes, body), 0);
 

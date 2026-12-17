@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import { cloudflareIngressMode, verifiedCloudflareClientIp } from "@/lib/cloudflareIngressProof";
+import { cloudflareIngressMode, cloudflareRequestHost, verifiedCloudflareClientIp } from "@/lib/cloudflareIngressProof";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,7 +20,7 @@ export async function POST(request: Request) {
   const requestId = request.headers.get("x-vercel-id") ?? "";
   const directVercel = process.env.DBC_CF_RUNTIME !== "1" && process.env.DBC_CF_TRUSTED_INGRESS !== cloudflareIngressMode && process.env.GUEST_BASKET_TRUSTED_INGRESS === "vercel-direct" && process.env.VERCEL === "1" && process.env.VERCEL_ENV === "production" && /^[a-z0-9.-]+\.vercel\.app$/i.test(deployment) && !!requestId && requestId.length <= 256;
   if (process.env.GUEST_BASKET_INGRESS_ENABLED !== "true" || !(directVercel || (isCloudflare && !!ip)) || app.protocol !== "https:" || app.username || app.password || app.pathname !== "/" || app.search || app.hash || !gatewaySecret || gatewaySecret.length < 32 || !identitySecret || identitySecret.length < 32 || !convexUrl || !ip || !isIP(ip)) return Response.json({ error: "Basket unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
-  if (origin !== app.origin || (!isCloudflare && new URL(request.url).origin !== app.origin) || request.headers.get("host")?.toLowerCase() !== app.host.toLowerCase() || request.headers.get("content-type")?.split(";")[0] !== "application/json") return Response.json({ error: "Invalid request" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  if (origin !== app.origin || (!isCloudflare && new URL(request.url).origin !== app.origin) || cloudflareRequestHost(request) !== app.host.toLowerCase() || request.headers.get("content-type")?.split(";")[0] !== "application/json") return Response.json({ error: "Invalid request" }, { status: 403, headers: { "Cache-Control": "no-store" } });
   const length = Number(request.headers.get("content-length"));
   if (!Number.isSafeInteger(length) || length <= 0 || length > 32768) return Response.json({ error: "Invalid request" }, { status: 400, headers: { "Cache-Control": "no-store" } });
   let body: any;
