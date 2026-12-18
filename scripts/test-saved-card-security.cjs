@@ -6,7 +6,7 @@ for (const key of ['REFUNDABLE_DEPOSIT_POLICY_ENABLED','ASSESSMENT_SECURITY_POLI
 const policy = load('shared/rentalSecurity.ts');
 const consent = load('shared/savedCardSecurity.ts');
 const agreement = load('shared/rentalAgreement.ts');
-const {AGREEMENTS} = load('src/lib/legal.ts');
+const {AGREEMENTS, IMMEDIATE_CLAIM_LEGAL_VERSION} = load('src/lib/legal.ts');
 const scheduled = [];
 const owner = 'saved-card-admin-fixture';
 process.env.ADMIN_TOKEN = owner;
@@ -78,7 +78,9 @@ const actionCtx={runQuery:async(ref,args)=>{
    'The allowance follows £50 below £1k, £100 below £4k, then £200 plus £100 per additional £1k continuously');
  const allowanceCopy=consent.immediateClaimConsentText(250);
  assert(allowanceCopy.includes('below £1,000 it is £50; from £1,000 to below £4,000 it is £100; at £4,000 it is £200'));
- assert(allowanceCopy.includes('£4,500 gives £250 and £8,000 gives £600'),'new v36 consent discloses the scaled replacement-value formula and examples');
+ assert(allowanceCopy.includes('£4,500 gives £250 and £8,000 gives £600'),'new-booking consent discloses the scaled replacement-value formula and examples');
+ assert.equal(IMMEDIATE_CLAIM_LEGAL_VERSION,'2026-12-v37');
+ assert.equal(allowanceCopy,consent.immediateClaimConsentText(250,'2026-12-v36'),'v37 does not change the agreed saved-card payment authority');
  const scaledUnit={...line,qty:2},scaledLimit=policy.cardLimitForPolicy(scaledPolicy,8000);
  const scaledBase=rental({securityPolicyVersion:scaledPolicy,lineItems:[scaledUnit],savedCardLimit:scaledLimit,
    replacementValues:[{listingId:line.listingId,unitPence:400000}],

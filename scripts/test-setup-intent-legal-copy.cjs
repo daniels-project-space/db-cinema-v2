@@ -18,7 +18,9 @@ const previousAgreement = LEGAL_ARCHIVE["2026-11-v28"];
 const selectedAgreement = LEGAL_ARCHIVE["2026-11-v29"];
 const currentLegalAgreement = LEGAL_ARCHIVE[legal.IMMEDIATE_CLAIM_LEGAL_VERSION];
 const archivedV34 = LEGAL_ARCHIVE["2026-11-v34"];
-assert(archivedV34 && LEGAL_ARCHIVE["2026-12-v35"] && currentLegalAgreement === LEGAL_ARCHIVE["2026-12-v36"], "v34 and v35 stay archived and v36 is the active excess-invoice agreement copy");
+assert(archivedV34 && LEGAL_ARCHIVE["2026-12-v35"] && LEGAL_ARCHIVE["2026-12-v36"] && currentLegalAgreement === LEGAL_ARCHIVE["2026-12-v37"], "v34 through v36 stay archived and v37 is the active agreement copy");
+assert.deepEqual(currentLegalAgreement["deposit-agreement"], LEGAL_ARCHIVE["2026-12-v36"]["deposit-agreement"], "v37 leaves saved-card authority unchanged");
+assert.deepEqual(currentLegalAgreement.cancellation, LEGAL_ARCHIVE["2026-12-v36"].cancellation, "v37 leaves cancellation terms unchanged");
 assert.deepEqual(Object.keys(currentAgreement).sort(), Object.keys(historicalScaledAgreement).sort(), "v27 retains every v26 agreement document");
 for (const kind of Object.keys(historicalScaledAgreement)) {
   assert.equal(currentAgreement[kind].sections.length, historicalScaledAgreement[kind].sections.length, `v27 retains every ${kind} section`);
