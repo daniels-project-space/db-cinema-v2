@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-const CURRENT_CANCELLATION_VERSIONS = ["2026-11-v21", "2026-11-v22", "2026-11-v23", "2026-11-v24", "2026-11-v25", "2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29", "2026-11-v30", "2026-11-v31", "2026-11-v32", "2026-11-v33", "2026-11-v34", "2026-12-v35", "2026-12-v36"];
+const CURRENT_CANCELLATION_VERSIONS = ["2026-11-v21", "2026-11-v22", "2026-11-v23", "2026-11-v24", "2026-11-v25", "2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29", "2026-11-v30", "2026-11-v31", "2026-11-v32", "2026-11-v33", "2026-11-v34", "2026-12-v35", "2026-12-v36", "2026-12-v37"];
 
 function EditorialStageGlyph({ index }: { index: number }) {
   return (
@@ -37,9 +37,9 @@ export function CancellationPolicyQuickGuide({
 }) {
   const editorial = presentation === "editorial";
   const currentPolicy = CURRENT_CANCELLATION_VERSIONS.includes(version);
-  const inclusiveSevenDayBoundary = version === "2026-11-v23" || version === "2026-11-v24" || version === "2026-11-v25" || version === "2026-11-v26" || version === "2026-11-v27" || version === "2026-11-v28" || version === "2026-11-v29" || version === "2026-11-v30" || version === "2026-11-v31" || version === "2026-11-v32" || version === "2026-11-v33" || version === "2026-11-v34" || version === "2026-12-v35" || version === "2026-12-v36";
+  const inclusiveSevenDayBoundary = version === "2026-11-v23" || version === "2026-11-v24" || version === "2026-11-v25" || version === "2026-11-v26" || version === "2026-11-v27" || version === "2026-11-v28" || version === "2026-11-v29" || version === "2026-11-v30" || version === "2026-11-v31" || version === "2026-11-v32" || version === "2026-11-v33" || version === "2026-11-v34" || version === "2026-12-v35" || version === "2026-12-v36" || version === "2026-12-v37";
   const lessThan48HourBoundary = version === "2026-11-v28" || version === "2026-11-v29" || version === "2026-11-v33";
-  const companyCancellationForAnyReason = version === "2026-11-v24" || version === "2026-11-v25" || version === "2026-11-v26" || version === "2026-11-v27" || version === "2026-11-v28" || version === "2026-11-v29" || version === "2026-11-v30" || version === "2026-11-v31" || version === "2026-11-v32" || version === "2026-11-v33" || version === "2026-11-v34" || version === "2026-12-v35" || version === "2026-12-v36";
+  const companyCancellationForAnyReason = version === "2026-11-v24" || version === "2026-11-v25" || version === "2026-11-v26" || version === "2026-11-v27" || version === "2026-11-v28" || version === "2026-11-v29" || version === "2026-11-v30" || version === "2026-11-v31" || version === "2026-11-v32" || version === "2026-11-v33" || version === "2026-11-v34" || version === "2026-12-v35" || version === "2026-12-v36" || version === "2026-12-v37";
   const companyCancellationLabel = companyCancellationForAnyReason ? "DB Cinema cancels before pickup" : "equipment is unexpectedly unavailable and DB Cinema cancels before pickup";
   const cancellationStages = currentPolicy
     ? [
