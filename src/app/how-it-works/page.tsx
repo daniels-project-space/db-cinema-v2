@@ -18,7 +18,7 @@ export const metadata = publicPageMetadata(
 export const dynamic = "force-static";
 
 const FLOW_IMAGE = "/images/home/rental-flow-atlas-20261103-fixed.webp";
-const VERIFICATION_DEADLINE_VERSIONS = ["2026-11-v30", "2026-11-v31", "2026-11-v32", "2026-11-v33", "2026-11-v34", "2026-12-v35", "2026-12-v36"];
+const VERIFICATION_DEADLINE_VERSIONS = ["2026-11-v30", "2026-11-v31", "2026-11-v32", "2026-11-v33", "2026-11-v34", "2026-12-v35", "2026-12-v36", "2026-12-v37"];
 
 const STEPS = [
   {
