@@ -181,6 +181,7 @@ call src/components/HireProfessionals.tsx:operators.requestQuote
 call src/components/HomeApertureTransition.tsx:catalog.bestSellers
 call src/components/HomeApertureTransition.tsx:catalog.categories
 call src/components/HomeApertureTransition.tsx:catalog.listListings
+call src/components/HomeGearSearch.tsx:catalog.bestSellers
 call src/components/HomeGearSearch.tsx:catalog.getListingBySlug
 call src/components/HomeGearSearch.tsx:catalog.searchHomeGear
 call src/components/IdVerify.tsx:didit
