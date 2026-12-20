@@ -395,6 +395,8 @@ function RentalOrderToolsForScope({
   const paidDiditDateCorrection = b.status === "pending_verification" &&
     b.verificationProvider === "didit" && b.idVerifyStatus === "verified" &&
     b.verificationConfirmationIssue === "rental_window_expired";
+  const paidUnverifiedDateCorrection = b.status === "pending_verification" &&
+    b.verificationProvider === "didit" && ["required", "requires_input"].includes(b.idVerifyStatus ?? "");
   const processing = b.rentalRefunds.find(
     (r) => (!refundMarker || (r.requestId === refundMarker && !(attemptStatus?.state === "found" && ["review", "succeeded", "failed"].includes(attemptStatus.status))))
       && (r.status === "prepared" || r.status === "pending") && !r.refundStatusConflict && !r.refundAmbiguity,
@@ -600,7 +602,9 @@ function RentalOrderToolsForScope({
           setDateTransferReceipt(changed);
         } else if (changed.status === "applied") {
           setDateTransferReceipt(null);
-          setResult(paidDiditDateCorrection
+          setResult(paidUnverifiedDateCorrection
+            ? "Rental dates updated. A fresh verification link is queued."
+            : paidDiditDateCorrection
             ? "Rental dates updated. The paid booking still awaits confirmation."
             : "Rental dates updated. The renter’s update is queued.");
         } else setError("The date change could not be confirmed. Check the saved status before trying again.");
@@ -849,7 +853,7 @@ function RentalOrderToolsForScope({
     [...Object.keys(correctionTotals), ...Object.keys(handoverTotals)].some(id => (correctionTotals[id] ?? 0) !== (handoverTotals[id] ?? 0));
   const changeButtons = <>
     {["pending_payment", "confirmed", "active"].includes(b.status) && <button data-testid="rental-action-add-item" aria-expanded={mode === "add"} disabled={!!activeHandoverForm || busy || !!b.returnDecision || !!processing || hasActiveRentalChange || !!b.cancellationDecision} onClick={() => { if (mode === "add") { setMode(null); setEnquiryMessageId(null); return; } request.current = null; setEnquiryMessageId(null); setMode("add"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Add an item to this rental</button>}
-    {(b.status === "confirmed" || paidDiditDateCorrection) && blockingRequestStateReady && !blockingRequests.any && <button data-testid="rental-action-reschedule" aria-expanded={mode === "reschedule"} disabled={!!activeHandoverForm || busy || !!b.returnDecision || refundBlocksSettlement || !!b.cancellationDecision || hasActiveRentalChange} onClick={() => { if (mode === "reschedule") { setMode(null); return; } setDate(new Date(Math.min(...b.lineItems.map(l => l.start))).toISOString().slice(0, 10)); setEndDate(""); setKeepAgreedPrice(false); setRescheduleSnapshot(b.controlsSnapshot); setMode("reschedule"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>{paidDiditDateCorrection ? "Update rental dates" : "Change dates without extra charge"}</button>}
+    {(b.status === "confirmed" || paidDiditDateCorrection || paidUnverifiedDateCorrection) && blockingRequestStateReady && !blockingRequests.any && <button data-testid="rental-action-reschedule" aria-expanded={mode === "reschedule"} disabled={!!activeHandoverForm || busy || !!b.returnDecision || refundBlocksSettlement || !!b.cancellationDecision || hasActiveRentalChange} onClick={() => { if (mode === "reschedule") { setMode(null); return; } setDate(new Date(Math.min(...b.lineItems.map(l => l.start))).toISOString().slice(0, 10)); setEndDate(""); setKeepAgreedPrice(false); setRescheduleSnapshot(b.controlsSnapshot); setMode("reschedule"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>{paidUnverifiedDateCorrection ? "Move dates and send verification link" : paidDiditDateCorrection ? "Update rental dates" : "Change dates without extra charge"}</button>}
     {blockingRequestStateReady && !blockingRequests.any
       ? (["pickup-time", "return-time"] as const)
         .filter(kind => b.status === "confirmed" || b.status === "active" && kind === "return-time")
@@ -913,7 +917,7 @@ function RentalOrderToolsForScope({
   const refundAttemptLoading = refundMarker === undefined && !refundStorageError;
   const refundButton = ["confirmed", "active"].includes(b.status) && (b.hasRefundablePayment || b.stripePaymentIntentId) && <button ref={refundActionRef} data-testid="rental-action-refund" aria-expanded={mode === "refund"} aria-busy={refundAttemptLoading || undefined} disabled={!!activeHandoverForm || busy || refundMarker !== null || refundStorageError || refundBlocksSettlement || !!b.returnDecision || !!b.cancellationDecision || hasActiveRentalChange} onClick={() => { if (mode === "refund") { setMode(null); setRefundReviewOpen(false); setRefundReviewKey(null); return; } request.current = null; setAmount(""); setRefundItemSelection(null); setRefundSettlement("card"); setItemCreditAmount(""); setRefundReviewOpen(false); setRefundReviewKey(null); setReason(""); setMode("refund"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Refund rental payment only</button>;
   const paymentButtons = <>{cancellationButton}{refundButton}</>;
-  const hasChangeActions = ["pending_payment", "confirmed", "active"].includes(b.status) || paidDiditDateCorrection;
+  const hasChangeActions = ["pending_payment", "confirmed", "active"].includes(b.status) || paidDiditDateCorrection || paidUnverifiedDateCorrection;
   const hasHandoverActions = b.pickupStockNeedsReview || b.status === "confirmed" || b.status === "active" && b.lineItems.every(line => !!line.lineInstanceId) || showReturn && (b.status === "active" || !!b.returnDecision && b.status !== "returned");
   const hasCancellationActions = !!cancellationButton;
   const hasRefundActions = !!refundButton;
