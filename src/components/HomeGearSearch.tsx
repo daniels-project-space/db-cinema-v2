@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useId, type KeyboardEvent } from "react";
 import Link from "next/link";
-import { useQueries } from "convex/react";
+import { useQueries, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { SmartImage } from "@/components/SmartImage";
 import { IconArrowRight, IconSearch } from "@/components/icons";
@@ -81,7 +81,9 @@ function QuickBook({ listing, onClose }: { listing: GearListing; onClose: () => 
 export function HomeGearSearch({ categories, featured, initialRevision }: { categories: Category[]; featured?: GearListing[]; initialRevision?: string | null }) {
   const id = useId();
   const searchInput = useRef<HTMLInputElement>(null);
-  const { stale: catalogStale, refresh: refreshCatalog } = useCatalogRevisionRefresh(initialRevision);
+  const { stale: featuredStale } = useCatalogRevisionRefresh(initialRevision);
+  const liveFeatured = useQuery(api.catalog.bestSellers, featured && featuredStale ? { limit: 8, homeShowcase: true } : "skip");
+  const catalogStale = !!featured && featuredStale && liveFeatured === undefined;
   const [value, setValue] = useState("");
   const [settledValue, setSettledValue] = useState("");
   const [readRetry, setReadRetry] = useState({ query: "", attempt: 0 });
@@ -200,7 +202,7 @@ export function HomeGearSearch({ categories, featured, initialRevision }: { cate
   const displayedResult = result ?? retainedResult;
   const searching = query.length > 0;
   const loading = searching && (query !== settledValue || (query.length >= 2 && result === undefined));
-  const listings = (catalogStale ? [] : featured ? searching ? query.length >= 2 && query === settledValue ? result?.listings ?? [] : [] : featured : searching && (query.length < 2 || loading) ? [] : displayedResult?.listings ?? []) as GearListing[];
+  const listings = (catalogStale ? [] : featured ? searching ? query.length >= 2 && query === settledValue ? result?.listings ?? [] : [] : (liveFeatured ?? featured) : searching && (query.length < 2 || loading) ? [] : displayedResult?.listings ?? []) as GearListing[];
   const showDetails = searching || (!featured && listings.length > 0);
   const browseCategories = displayedResult?.categories.length ? displayedResult.categories : displayedResult?.category ? [displayedResult.category] : [];
   const showExample = !featured && value.length === 0;
@@ -215,10 +217,10 @@ export function HomeGearSearch({ categories, featured, initialRevision }: { cate
   const quickBrowse = !featured && !searching && categories.length > 0 && <nav aria-label="Browse gear categories" className="mt-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">{categories.slice(0, 4).map(category => <button key={category.name} type="button" aria-pressed={query === category.name} onClick={event => selectSearch(category.name, event.detail === 0)} className="inline-flex min-h-10 min-w-0 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.035] px-3 py-2 text-left text-xs text-white/75 transition-colors hover:border-accent-300/45 hover:text-white aria-pressed:border-accent-300/45 aria-pressed:bg-accent-400/10"><CategoryIcon name={category.name} className="h-4 w-4 shrink-0 text-accent-300" /><span className="min-w-0 flex-1 truncate">{category.name}</span><span className="shrink-0 text-[10px] text-white/35">{category.count}</span></button>)}</nav>;
   const status = (showDetails || (featured && catalogStale)) && <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/65">
     <p role="status">{searching && query.length < 2 ? "Type at least two characters to find gear." : loading ? "Finding the best matches…" : catalogStale ? "Refreshing the catalogue…" : result?.failed ? (listings.length ? "Some matches couldn’t load." : "Couldn’t load the matches.") : displayedResult?.mode === "category" ? `Explore ${browseCategories.join(" + ") || "matching gear"} · popular picks below` : listings.length ? `${listings.length} matching ${listings.length === 1 ? "item" : "items"}${browseCategories.length ? ` · ${browseCategories.join(" + ")}` : ""}` : "No exact match. Browse a department below or ask Gaffer."}</p>
-    {!loading && (catalogStale || result?.failed) && <button type="button" className="min-h-11 rounded-lg border border-accent-300/25 px-3 text-xs font-medium text-accent-100 hover:bg-accent-300/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-100" onClick={catalogStale ? refreshCatalog : () => {
+    {!loading && result?.failed && <button type="button" className="min-h-11 rounded-lg border border-accent-300/25 px-3 text-xs font-medium text-accent-100 hover:bg-accent-300/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-100" onClick={() => {
       searchInput.current?.focus({ preventScroll: true });
       setReadRetry(previous => ({ query: settledValue, attempt: previous.query === settledValue ? previous.attempt + 1 : 1 }));
-    }}>{catalogStale ? "Refresh catalogue" : "Retry search"}</button>}
+    }}>Retry search</button>}
   </div>;
   const browse = showDetails && !loading && (!searching || query.length >= 2) && <nav aria-label="Matching gear departments" className="mb-5 flex flex-wrap gap-2">{(browseCategories.length ? browseCategories.map(name => categories.find(item => item.name === name)).filter((item): item is Category => !!item) : categories.slice(0, 6)).map(category => <button key={category.name} type="button" aria-pressed={query === category.name} onClick={event => selectSearch(category.name, event.detail === 0)} className="inline-flex min-h-11 items-center gap-2 rounded-full border border-accent-300/25 bg-accent-500/[0.08] px-4 py-2 text-sm text-white/85 transition-colors hover:border-accent-300/60 hover:bg-accent-500/20 aria-pressed:border-accent-300/60 aria-pressed:bg-accent-500/20"><CategoryIcon name={category.name} className="h-5 w-5 text-accent-300" /><span>{category.name}</span><span className="text-xs text-white/40">{category.count}</span><IconArrowRight className="h-3.5 w-3.5 text-accent-300" /></button>)}</nav>;
   if (featured) return <section className="section-window px-6 py-20"><div className="mx-auto max-w-7xl">
