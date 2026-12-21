@@ -1,8 +1,8 @@
 /**
  * Thin production router for Workers Free.
- * Static assets are served by the assets binding (run_worker_first is off),
- * so this worker only runs when no asset matches. It serves a client shell
- * for dynamic HTML paths and proxies everything else to Convex HTTP actions.
+ * The worker runs first so www can 301 to the apex host, then matching static
+ * assets are served. Unmatched dynamic HTML paths get a client shell; everything
+ * else is proxied to Convex HTTP actions.
  */
 import { isIP } from "node:net";
 import { cloudflareIngressHeader, cloudflareIngressMode, cloudflarePublicHostHeader, makeCloudflareIngressProof } from "./src/lib/cloudflareIngressProof";
@@ -45,6 +45,13 @@ async function serveShell(request: Request, env: ProductionEnv, shell: string) {
 export default {
   async fetch(request: Request, env: ProductionEnv): Promise<Response> {
     const url = new URL(request.url);
+    if (url.hostname === "www.dbcinemarentals.com") {
+      return Response.redirect(`https://dbcinemarentals.com${url.pathname}${url.search}`, 301);
+    }
+    if (env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
+      const asset = await env.ASSETS.fetch(request);
+      if (asset.status !== 404) return tagged(asset, "cloudflare-static");
+    }
     const shell = SHELLS.find((entry) => entry.pattern.test(url.pathname));
     if (shell && env.ASSETS) return serveShell(request, env, shell.shell);
 

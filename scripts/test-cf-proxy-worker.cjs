@@ -17,7 +17,14 @@ esbuild.buildSync({
 const bundled = require(entry);
 const worker = bundled.default;
 let shellRequest;
-const env = { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS: { fetch: async (request) => { shellRequest = request; return new Response("<html>shell</html>", { status: 200 }); } } };
+const env = { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS: { fetch: async (request) => {
+  const pathname = new URL(request.url).pathname;
+  if (pathname.startsWith("/cf-shell/")) {
+    shellRequest = request;
+    return new Response("<html>shell</html>", { status: 200 });
+  }
+  return new Response("missing", { status: 404 });
+} } };
 
 (async () => {
   const body = Buffer.from("signed-webhook-bytes");

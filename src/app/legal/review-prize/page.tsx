@@ -2,10 +2,12 @@ import { REVIEW_PRIZE_GBP } from "../../../../shared/reviewPrize";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { CONTACT_EMAIL } from "@/lib/site";
+import { publicPageMetadata } from "@/lib/pageMetadata";
 import {
   REVIEW_PRIZE_TERMS,
   REVIEW_SOCIAL,
 } from "../../../../shared/reviewPrize";
+export const metadata = publicPageMetadata("/legal/review-prize", "Set-story prize terms", "Read the DB Cinema Rentals set-story prize rules, including eligibility, entry steps, judging and winner payment.");
 export default function PrizeTerms() {
   const sections = [
     [
