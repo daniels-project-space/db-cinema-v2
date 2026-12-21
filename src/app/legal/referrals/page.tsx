@@ -2,9 +2,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { SiteHeader } from "@/components/SiteHeader";
 import { LegalAlternate } from "@/components/legal/LegalAlternate";
+import { publicPageMetadata } from "@/lib/pageMetadata";
 import { LEGAL_ARCHIVE } from "../../../../shared/legalDocuments";
 
 const BAKED_VERSION = "2026-11-referrals-v3";
+export const metadata = publicPageMetadata("/legal/referrals", "Price benefits and referral terms", "Read how DB Cinema Rentals referral offers, Encore savings and other price benefits apply to a booking.");
 export const dynamic = "force-static";
 
 export default function ReferralTerms() {

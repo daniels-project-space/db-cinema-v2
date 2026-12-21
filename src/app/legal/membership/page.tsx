@@ -3,6 +3,8 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import {currentLegalVersion} from "@/lib/currentLegalVersion";
 import {ASSESSMENT_DEPOSIT_LEGAL_VERSION,CANCELLATION_PROTECTION_LEGAL_VERSION,CARD_HOLD_LEGAL_VERSION,IMMEDIATE_CLAIM_LEGAL_VERSION} from "@/lib/legal";
+import { publicPageMetadata } from "@/lib/pageMetadata";
+export const metadata = publicPageMetadata("/legal/membership", "Membership terms", "Read DB Cinema Rentals membership terms, including monthly plans, rental credit, weekend deals, delivery benefits and cancellation.");
 export const dynamic = "force-static";
 export default async function MembershipTerms() {
  const activeLegalVersion=await currentLegalVersion();
