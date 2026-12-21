@@ -83,7 +83,15 @@ export async function isCanonicalRmv2SyncIncidentNotification(ctx: any, notifica
   if (!booking) return false;
   const activeGeneration = booking.rmv2SyncIncidentGeneration;
   if (Number.isSafeInteger(activeGeneration) && activeGeneration !== generation) return false;
-  if (booking.rmv2SyncStatus === "delivered" && booking.rmv2DeliveredRevision === booking.rmv2Revision) return false;
+  // Older bookings used the rental revision as the incident key. Without a
+  // stored generation, an alert for a different revision cannot be proven
+  // current and must not be sent again by a recovering notification worker.
+  if (!Number.isSafeInteger(activeGeneration) &&
+      (!Number.isSafeInteger(booking.rmv2Revision) || booking.rmv2Revision !== generation)) return false;
+  // Only an open sync can justify another notification. An absent status or
+  // a delivered revision is not evidence that an old queued alert is current.
+  if (!["pending", "attention"].includes(booking.rmv2SyncStatus ?? "")) return false;
+  if (stage === "retrying" && (booking.rmv2SyncAttempts ?? 0) < 3) return false;
   if (stage === "attention" && (booking.rmv2SyncStatus !== "attention" || (booking.rmv2SyncAttempts ?? 0) < 12)) return false;
   if (stage !== "attention" && booking.rmv2SyncStatus === "attention" && (booking.rmv2SyncAttempts ?? 0) >= 12) {
     const escalation = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, "attention");
