@@ -89,6 +89,15 @@ function loadPage(file, extraImports = {}) {
     assert.ok(metadata.description, `${file} description`);
   }
 
+  const wrangler = JSON.parse(fs.readFileSync(path.join(root, "wrangler.production.jsonc"), "utf8"));
+  const workerFirst = wrangler.assets.run_worker_first;
+  assert.equal(Array.isArray(workerFirst), true, "run_worker_first must be a scoped array, not true");
+  assert.equal(workerFirst[0], "/*");
+  for (const rule of ["!/_next/static/*", "!/images/*", "!/fonts/*", "!/*.js", "!/*.css", "!/*.woff2", "!/data/*"]) {
+    assert.ok(workerFirst.includes(rule), `static assets must skip the worker: ${rule}`);
+  }
+  assert.ok(!workerFirst.includes("!/legal/*") && !workerFirst.includes("!/gear/*") && !workerFirst.includes("!/"), "HTML routes must still run the worker first");
+
   const legalDir = path.join(root, "src/app/legal");
   const pageFiles = [];
   (function walk(dir) {

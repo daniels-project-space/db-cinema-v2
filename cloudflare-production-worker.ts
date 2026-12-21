@@ -1,8 +1,9 @@
 /**
  * Thin production router for Workers Free.
- * The worker runs first so www can 301 to the apex host, then matching static
- * assets are served. Unmatched dynamic HTML paths get a client shell; everything
- * else is proxied to Convex HTTP actions.
+ * HTML and API routes run the worker first so www can 301 to the apex host.
+ * Static assets skip the worker to stay within the Workers Free request quota.
+ * Unmatched dynamic HTML paths get a client shell; everything else is proxied
+ * to Convex HTTP actions.
  */
 import { isIP } from "node:net";
 import { cloudflareIngressHeader, cloudflareIngressMode, cloudflarePublicHostHeader, makeCloudflareIngressProof } from "./src/lib/cloudflareIngressProof";
