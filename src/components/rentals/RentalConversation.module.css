@@ -454,6 +454,7 @@
 .verifiedCheck { position:absolute; right:-2px; bottom:-2px; display:grid; place-items:center; width:18px; height:18px; border:2px solid #111212; border-radius:50%; background:#f4f4f0; color:#191919; }
 .verifiedCheck svg { width:12px; height:12px; }
 .workspace .header h3 { margin:0 0 5px; font:700 23px/1.1 Georgia,serif; color:#f3ebdc; }
+:global([data-testid=admin-customer-conversation-pane]) .workspace .header h3 { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .identityBadges { display:flex; flex-wrap:wrap; gap:6px; }
 .identityBadges span { padding:3px 10px; border:1px solid #b38a5e; border-radius:99px; background:#251f19; color:#f1e6d5; font-size:13px; line-height:1.15; }
 .identityBadges span+span { border-color:#aaa9a2; background:#242424; box-shadow:0 0 9px #e8e6dc45; }

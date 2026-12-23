@@ -280,7 +280,7 @@ async function removeChromeProfileWithRetry(directory) {
       assert(initial.label.scrollWidth <= initial.label.width && initial.label.left >= initial.tile.left && initial.label.right <= initial.eye.left && initial.eye.right <= initial.tile.right, `The trust label and standalone eye stay fully inside the tile without clipping or overlap at ${width}px: ${JSON.stringify(initial)}`);
       assert(initial.eye.width >= 36 && initial.eye.height >= 36, `The standalone eye stays large at ${width}px: ${JSON.stringify(initial)}`);
       assert.match(initial.blur, /blur\(/, `The review sits on a frosted glass card at ${width}px`);
-      assert.equal(initial.lineClamp, width < 640 ? "2" : "3", `The featured review uses a responsive quote clamp at ${width}px`);
+      assert.equal(initial.lineClamp, width < 360 ? "1" : width < 640 ? "2" : "3", `The featured review uses a responsive quote clamp at ${width}px`);
       assert.equal(initial.rows, 3, `All 100 source reviews render into three marquee rows at ${width}px`);
       assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-review-card"]')).some(card=>/hygglo/i.test(card.textContent))`), false, `Individual review cards do not display the marketplace name at ${width}px`);
       assert.equal(initial.trackState, "running", `The review marquee starts moving at ${width}px`);

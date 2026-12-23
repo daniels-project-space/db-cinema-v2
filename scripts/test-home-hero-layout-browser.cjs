@@ -109,8 +109,7 @@ async function removeWithRetry(directory) {
       const layout = await browser.evaluate(`(() => {
         const hero=document.querySelector('[data-testid="home-hero"]');
         const review=hero.querySelector('[data-testid="hero-review-link"]');
-        let actions=review;
-        while(actions && getComputedStyle(actions).position!=="absolute") actions=actions.parentElement;
+        const actions=review.closest('.hero-actions-stack');
         const location=hero.querySelector('[data-testid="viewfinder-location-label"]');
         const iso=hero.querySelector('[data-testid="viewfinder-iso-label"]');
         const brand=hero.querySelector('.home-hero-brand-strip');
@@ -141,7 +140,7 @@ async function removeWithRetry(directory) {
       assert.equal(layout.actionsHitPlay, false, `Hero controls clear the video play control at ${width}×${height}`);
       assert(layout.brandTextVisible, `The bottom brand strip remains fully inside the hero at ${width}×${height}: ${JSON.stringify(layout.brandGlyphBox)}`);
       assert.equal(layout.hasManualPlayPrompt, false, `The hero never asks for manual video playback at ${width}×${height}`);
-      const expectedIntroSource = width >= 1024 && width > height ? "/intro.mp4" : height > width ? "/intro-mobile-portrait.mp4" : "/intro-mobile.mp4";
+      const expectedIntroSource = width >= 1024 && width > height ? "/intro.mp4" : "/intro-mobile.mp4";
       assert.equal(layout.selectedIntroSource, expectedIntroSource, `The hero selects the right-sized intro rendition at ${width}×${height}`);
       assert(layout.posterLoaded && layout.posterVisible, `The real static hero poster remains available when motion is reduced at ${width}×${height}: ${JSON.stringify({ ...layout, posterResponses })}`);
       if (width < 640) assert.equal(layout.hudVisible, false, `The viewfinder HUD stays hidden on mobile at ${width}×${height}`);

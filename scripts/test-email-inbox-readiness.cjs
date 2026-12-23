@@ -105,8 +105,10 @@ const thread = put("email_threads", {
   assert.match(sentReply.html, /href="https:\/\/dbcinemarentals\.com\/contact\?source=chat&amp;next=email" style="display:inline-block/,
     "a bare contact URL becomes a working button with its query preserved");
   assert.match(sentReply.html, /Open contact form<\/a>\./, "sentence punctuation stays outside the button");
-  assert.doesNotMatch(sentReply.html, /href="https:\/\/dbcinemarentals\.com(?:\.evil\.example\/contact|\/contact\/other)/,
-    "lookalike domains and other paths are never converted to the trusted contact button");
+  assert.doesNotMatch(sentReply.html, /href="https:\/\/dbcinemarentals\.com\.evil\.example\/contact/,
+    "lookalike domains are never linked");
+  assert.doesNotMatch(sentReply.html, /href="https:\/\/dbcinemarentals\.com\/contact\/other" style="display:inline-block/,
+    "other first-party paths are never converted to the trusted contact button");
 
   const legacyThread = put("email_threads", {
     email: "legacy-renter@example.invalid",

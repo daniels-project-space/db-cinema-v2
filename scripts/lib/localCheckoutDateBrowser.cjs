@@ -253,11 +253,16 @@ globalThis.fetch = async (input, init) => {
     await browser.cmd("Page.navigate", {url:base + "/checkout"});
     const formattedTotal = new Intl.NumberFormat("en-GB", {style:"currency",currency:"GBP"}).format(expectedTotal);
     await until(() => browser.evaluate(`document.querySelector('[data-testid=checkout-due]')?.textContent?.trim()===${JSON.stringify(formattedTotal)}`), "Checkout did not price the new three-day basket", 40_000);
-    const formattedEnd = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Europe/London"}).format(new Date(end + "T12:00:00Z"));
-    const checkout = await browser.evaluate(`({title:document.title,path:location.pathname,dates:document.querySelector('[data-testid=checkout-summary-item]')?.textContent,paid:!document.querySelector('[data-testid=checkout-pay-button]')?.disabled})`);
+    const formattedDates = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Europe/London"}).formatRange(new Date(first + "T12:00:00Z"), new Date(end + "T12:00:00Z"));
+    await until(() => browser.evaluate(`(() => {
+      const item = document.querySelector('[data-testid=checkout-summary-item]');
+      const dates = document.querySelector('[data-testid=checkout-summary-dates]');
+      return !!item && (dates?.textContent ?? item.textContent).includes(${JSON.stringify(formattedDates)});
+    })()`), "Checkout did not display the edited rental date range " + formattedDates);
+    const checkout = await browser.evaluate(`({title:document.title,path:location.pathname,dates:document.querySelector('[data-testid=checkout-summary-dates]')?.textContent ?? document.querySelector('[data-testid=checkout-summary-item]')?.textContent,paid:!document.querySelector('[data-testid=checkout-pay-button]')?.disabled})`);
     assert.equal(checkout.path, "/checkout");
     assert.match(checkout.title, /DB Cinema/i);
-    assert(checkout.dates?.includes(formattedEnd), "Checkout shows the edited return date " + formattedEnd);
+    assert(checkout.dates?.includes(formattedDates), "Checkout shows the edited rental date range " + formattedDates);
     assert.equal(checkout.paid, false, "Without payment details or consent the payment button must stay disabled");
     console.log("PASS real browser and local Convex: changed cart dates carried into checkout with the authoritative three-day total of " + formattedTotal + ".");
     const checkoutGaffer = '[data-testid="checkout-gaffer-help"]';

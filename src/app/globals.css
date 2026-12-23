@@ -719,10 +719,12 @@ body:has([data-mobile-booking-dock]) {
 }
 @media (max-width: 359px) {
   .hygglo-trust-review-quote {
-    height: 1.25rem;
-    min-height: 1.25rem;
+    height: 10px;
+    min-height: 10px;
     line-height: 10px;
+    -webkit-line-clamp: 1;
   }
+  .hygglo-trust-review-layer > div:last-child { margin-top: 2px; padding-top: 2px; }
 }
 .review-carousel-quote {
   display: -webkit-box;
