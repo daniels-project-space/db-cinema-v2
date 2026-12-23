@@ -45,6 +45,10 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
         location: location.origin + location.pathname,
         width: innerWidth,
         scrollWidth: document.documentElement.scrollWidth,
+        overflowElements: document.documentElement.scrollWidth > innerWidth ? Array.from(document.querySelectorAll('body *')).map(element => {
+          const rect = element.getBoundingClientRect();
+          return { tag: element.tagName, className: typeof element.className === 'string' ? element.className.slice(0, 130) : '', testId: element.getAttribute('data-testid'), left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) };
+        }).filter(rect => rect.right > innerWidth + 1 && rect.width > 0).sort((a, b) => b.right - a.right).slice(0, 12) : [],
         bounds,
         labelFont: label && getComputedStyle(label).fontFamily,
         headingFont: heading && getComputedStyle(heading).fontFamily,
@@ -59,7 +63,7 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
     const description = `${name} at ${width}px`;
     assert.equal(layout.location, origin + "/checkout", description);
     assert.equal(layout.width, width, description);
-    assert(layout.scrollWidth <= width, `${description} page overflows: ${layout.scrollWidth}px`);
+    assert(layout.scrollWidth <= width, `${description} page overflows: ${layout.scrollWidth}px; elements: ${JSON.stringify(layout.overflowElements)}`);
     for (const [selector, rect] of Object.entries(layout.bounds)) {
       assert(rect && rect.width > 0 && rect.left >= -1 && rect.right <= width + 1,
         `${description} has an offscreen control ${selector}: ${JSON.stringify(rect)}`);
