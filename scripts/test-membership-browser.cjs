@@ -361,7 +361,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const card = document.querySelector('[data-testid="membership-upsell"]');
     const benefits = card.querySelector('[data-testid="membership-pitch-benefits"]');
     const consent = card.querySelector('input[type="checkbox"]');
-    const terms = card.querySelector('a[href="/legal/membership"]');
+    const terms = card.querySelector('a[href^="/legal/membership?version="]');
     const label = consent.closest('label');
     const bounds = card.getBoundingClientRect();
     const blocks = [benefits, label, terms, card.querySelector('[data-testid="remove-membership"]')];

@@ -283,6 +283,7 @@ module.exports=async function(){
   await new Promise(resolve=>setTimeout(resolve,800));
   await c.evaluate(`document.querySelector('[aria-label="Message Gaffer"]').focus()`);await c.cmd('Input.insertText',{text:'Recommend a kit'});await c.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});await c.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
   await until(`document.querySelectorAll('[data-testid="gaffer-recommendation-card"]').length>0`,'Gaffer product cards render in the renter chat');
+  await until(`!!document.querySelector('[data-testid="gaffer-recommendation-primary-action"]')`,'Gaffer product actions are ready after their stock check');
   await until(`(()=>{
     const panel=document.querySelector('.gaffer-chat-panel');
     const cards=[...panel.querySelectorAll('[data-testid="gaffer-recommendation-card"]')];

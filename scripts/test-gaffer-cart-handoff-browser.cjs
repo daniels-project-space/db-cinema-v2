@@ -126,9 +126,9 @@ harness.put('checkout_carts', { shareKey: undated, accountId: account._id, email
     const checkoutText = await client.evaluate(`document.getElementById('root').textContent`);
     assert(checkoutText.includes(displayTitle) && !checkoutText.includes(searchAlias),'Checkout uses the same clean kit name');
     assert(result.cart.every(item=>item.title===listing.title),'The cart handoff retains the canonical title and aliases');
-    const datesPerUnit = await client.evaluate(`[...document.querySelectorAll('[data-testid="checkout-summary-item"]')].map(row=>row.querySelector('p')?.textContent.replace(/\\s+/g,' '))`);
-    assert.equal(datesPerUnit.length, 3);
-    for (const dates of datesPerUnit) assert.match(dates, /^2(?: Jan 2030)?\s*–\s*3 Jan 2030$/, 'checkout summaries show the selected dates for each unit');
+    const dates = await client.evaluate(`document.querySelector('[data-testid="checkout-summary-dates"]')?.textContent.replace(/\\s+/g,' ')`);
+    assert.match(dates, /2(?: Jan 2030)?\s*–\s*3 Jan 2030$/, 'Shared checkout summary shows the selected dates once');
+    assert.equal(await client.evaluate(`document.querySelectorAll('[data-testid="checkout-summary-item"]').length`), 3);
     assert((checkoutText.match(/10:00 → 17:00/g) || []).length >= 3, 'checkout schedule preserves the selected pickup and return times');
     for (const item of result.cart) { assert.equal(item.listingId, listing._id); assert.equal(item.start, '2030-01-02'); assert.equal(item.end, '2030-01-03'); assert.equal(item.pickupTime, '10:00'); assert.equal(item.returnTime, '17:00'); }
     assert.equal(new Set(result.cart.map(item => item.key)).size, 3);

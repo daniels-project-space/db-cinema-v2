@@ -53,6 +53,9 @@ let lastDiscoveryWindows: any[] = [];
 let pauseCartAdd = false, resumeCartAdd: (()=>void) | null = null;
 let pauseKitReceipt = false;
 async function runFixtureQuery(path:any,args:any){
+ // Keep this healthy stock-provider fixture fresh throughout long browser suites.
+ const stockState = tables.get('rmv2_sync_state')?.[0];
+ if (stockState) { const now = Date.now(); stockState.cursor = JSON.stringify({ checkedAt: now }); stockState.lastSyncedAt = now; }
  if (String(path) === 'liveRecommendations.options') lastDiscoveryWindows = args.groups.map((group:any) => ({start:group.start,end:group.end}));
  if (String(path) === 'settings.get') return {rentalCheckoutEnabled:true,checkoutEnabled:true};
  if (String(path) === 'catalog.getListingBySlug') return records.get(String(args.slug)) ?? null;

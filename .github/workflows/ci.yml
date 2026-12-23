@@ -185,6 +185,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends poppler-utils
+      - name: Install media test tools
+        if: matrix.phase == 'pretest'
+        run: sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Run ${{ matrix.phase }}
         env:
           TEST_PHASE: ${{ matrix.phase }}

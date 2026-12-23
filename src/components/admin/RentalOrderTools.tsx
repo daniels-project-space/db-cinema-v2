@@ -1167,7 +1167,7 @@ function RentalOrderToolsForScope({
           <dt>Latest refund · {formatGbp(latestRentalRefund.amountPence / 100)}</dt>
           <dd className="space-y-1">
             <p>{rentalRefundProgress(latestRentalRefund)}</p>
-            {latestRentalRefund.status === "failed" && !latestRentalRefund.refundAmbiguity && !latestRentalRefund.refundStatusConflict && !latestRentalRefund.requestId.startsWith("swap-") &&
+            {latestRentalRefund.status === "failed" && !latestRentalRefund.refundAmbiguity && !latestRentalRefund.refundStatusConflict && typeof latestRentalRefund.requestId === "string" && !!latestRentalRefund.requestId.trim() && !latestRentalRefund.requestId.startsWith("swap-") &&
               <button type="button" disabled={busy} className="min-h-11 rounded-xl border border-amber-200/30 px-3 text-amber-100"
                 onClick={() => void retryFailedRefund(latestRentalRefund._id)}>Check and retry failed refund</button>}
             {latestRentalRefund !== processing && <RefundApprovalLinks urls={refundApprovalUrls(latestRentalRefund)} />}
@@ -1193,7 +1193,7 @@ function RentalOrderToolsForScope({
           {otherUnresolvedRefunds.map(refund => <li key={refund._id} className="space-y-1 py-2 [overflow-wrap:anywhere]">
             <p className="font-medium text-white/85">{formatGbp(refund.amountPence / 100)}</p>
             <p className="text-white/70">{rentalRefundProgress(refund)}</p>
-            {refund.status === "failed" && !refund.refundAmbiguity && !refund.refundStatusConflict && !refund.requestId.startsWith("swap-") &&
+            {refund.status === "failed" && !refund.refundAmbiguity && !refund.refundStatusConflict && typeof refund.requestId === "string" && !!refund.requestId.trim() && !refund.requestId.startsWith("swap-") &&
               <button type="button" disabled={busy} className="min-h-11 rounded-xl border border-amber-200/30 px-3 text-amber-100"
                 onClick={() => void retryFailedRefund(refund._id)}>Check and retry failed refund</button>}
             {refund !== processing && <RefundApprovalLinks urls={refundApprovalUrls(refund)} />}

@@ -875,7 +875,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         const both=document.querySelector('[data-testid="delivery-legs-round_trip"]').getBoundingClientRect();
         return { stacked: both.top>=one.bottom, paired: Math.abs(both.top-one.top)<1 && both.left>=one.right };
       })()`);
-      assert.deepEqual(positions,{stacked:width<1280,paired:width>=1280});
+      assert.deepEqual(positions,{stacked:true,paired:false},`Delivery choices stay readable in the summary column at ${width}px`);
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').disabled`),true);
       assert.match(await browser.evaluate(`document.querySelector('#co-delivery-address-help')?.textContent`),/matches the selected delivery postcode/);
       assert.equal(await browser.evaluate(`(() => {
@@ -2012,15 +2012,18 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     await browser.evaluate(`(() => {
       const previousFetch = window.fetch;
       window.fetch = (url, options) => {
+        if (!String(url).includes('/checkout-profile-photo')) return previousFetch(url, options);
         window.fetch = previousFetch;
-        return String(url).includes('/checkout-profile-photo') ? Promise.resolve(new Response('{}', { status: 400 })) : previousFetch(url, options);
+        return Promise.resolve(new Response('{}', { status: 400 }));
       };
       const input = document.getElementById('co-checkout-photo'), files = new DataTransfer();
       files.items.add(new File(['unreadable'], 'unreadable.png', { type: 'image/png' }));
       input.files = files.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
-      document.querySelector('[data-testid="checkout-pay-button"]').click();
     })()`);
+    await wait(100);
+    await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`, 'Checkout is ready to submit the replacement photo');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`document.getElementById('co-checkout-photo')?.getClientRects().length > 0 && document.getElementById('co-checkout-photo-error')?.textContent.includes('Choose a different')`, 'A rejected upload returns to the required photo field');
     await until(`document.activeElement?.id === 'co-checkout-photo' && document.activeElement.getBoundingClientRect().bottom < innerHeight - 70`, 'Recovery brings the photo field into focus and above the mobile footer without manual scrolling');
     for (const width of [320, 390, 768]) {

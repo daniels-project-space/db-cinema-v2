@@ -21,7 +21,7 @@ let browserProcess;
 
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: "utf8", timeout: 30_000 });
-  assert.equal(result.status, 0, command + " failed:\n" + (result.stderr || result.stdout));
+  assert.equal(result.status, 0, command + " failed" + (result.signal ? ` (${result.signal})` : "") + ":\n" + (result.error?.message || result.stderr || result.stdout || "no output"));
   return result.stdout;
 }
 

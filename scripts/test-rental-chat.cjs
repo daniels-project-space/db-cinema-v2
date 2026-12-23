@@ -579,7 +579,7 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
     ["missing payment", { paidConfirmedAt: undefined }],
     ["verification needs review", { idVerifyStatus: "manual_review" }],
     ["provider update pending", { diditProviderPendingRevision: 1 }],
-    ["approval expires before pickup", { idVerifiedAt: Date.now() - 89 * 86400000 }],
+    ["approval expires before pickup", { idVerifiedAt: Date.now() - 90 * 86400000 + 3600000 }],
     ["reused approval without a source", { idVerificationSource: "reused_didit" }],
     ["cancelled booking", { status: "cancelled" }],
   ]) {
