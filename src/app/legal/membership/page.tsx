@@ -5,6 +5,8 @@ import { notFound } from "next/navigation";
 import { membershipBenefitDisclosure } from "../../../../shared/membershipTermsDisclosure";
 import {currentLegalVersion} from "@/lib/currentLegalVersion";
 import {ASSESSMENT_DEPOSIT_LEGAL_VERSION,CANCELLATION_PROTECTION_LEGAL_VERSION,CARD_HOLD_LEGAL_VERSION,IMMEDIATE_CLAIM_LEGAL_VERSION} from "@/lib/legal";
+import { publicPageMetadata } from "@/lib/pageMetadata";
+export const metadata = publicPageMetadata("/legal/membership", "Membership terms", "Read DB Cinema Rentals membership terms, including monthly plans, rental credit, weekend deals, delivery benefits and cancellation.");
 export default async function MembershipTerms({ searchParams }: { searchParams: Promise<{ version?: string | string[] }> }) {
  const requestedVersion = (await searchParams).version ?? MEMBERSHIP_TERMS_VERSION;
  if (requestedVersion !== MEMBERSHIP_TERMS_VERSION && requestedVersion !== PREVIOUS_MEMBERSHIP_TERMS_VERSION) notFound();

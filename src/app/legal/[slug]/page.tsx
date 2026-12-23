@@ -1,9 +1,11 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { SiteHeader } from "@/components/SiteHeader";
 import {currentLegalVersion} from "@/lib/currentLegalVersion";
 import { CancellationPolicyQuickGuide } from "@/components/CancellationPolicyQuickGuide";
 import { CancellationExplainerPage } from "@/components/legal/CancellationExplainerPage";
 import { CheckoutAgreementClient, DataProcessingRedirect, LegalAlternate } from "@/components/legal/LegalAlternate";
+import { publicPageMetadata } from "@/lib/pageMetadata";
 export const dynamic = "force-static";
 export const dynamicParams = true;
 import { LEGAL_VERSION,CANCELLATION_PROTECTION_LEGAL_VERSION,SETUP_INTENT_LEGAL_VERSION,IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "@/lib/legal";
@@ -13,8 +15,35 @@ import { CURRENT_PRIVACY_NOTICE, CURRENT_PRIVACY_NOTICE_VERSION, PRIVACY_NOTICE_
 import { DELIVERY_ACCEPTANCE_TEXT, DELIVERY_TERMS_VERSION } from "../../../../shared/rentalAgreement";
 import { DELIVERY_SCOPE_NOTE } from "../../../../shared/deliveryScope";
 
+const LEGAL_PAGE_COPY: Record<string, { title: string; description: string }> = {
+  terms: { title: "Terms & Conditions", description: "Read the DB Cinema Rentals terms and conditions for hiring film and photography equipment in London." },
+  "rental-terms": { title: "Rental Terms", description: "Read the DB Cinema Rentals rental terms covering equipment use, handover, return and customer responsibility." },
+  privacy: { title: CURRENT_PRIVACY_NOTICE.title, description: "Read how DB Cinema Rentals collects, uses and protects personal information for accounts, bookings and verification." },
+  cancellation: { title: "Cancellation & Refund Policy", description: "Read the DB Cinema Rentals cancellation and refund policy, including credit options and London timing windows." },
+  "rental-agreement": { title: "Rental Agreement", description: "Read the DB Cinema Rentals rental agreement that applies when you book, collect and return hired equipment." },
+  "deposit-agreement": { title: "Saved Card & Future Security Payments Agreement", description: "Read how DB Cinema Rentals uses a saved card for evidenced damage, loss and late-return claims." },
+  insurance: { title: "Equipment Protection & Liability Policy", description: "Read the DB Cinema Rentals equipment protection and liability policy for hired cameras, lenses and kit." },
+  checkout: { title: "Checkout agreements", description: "Read the versioned DB Cinema Rentals agreements presented for a rental checkout." },
+  "delivery-disclaimer": { title: "Delivery arrangements", description: "Read the DB Cinema Rentals delivery terms for quoted collection, delivery and related charges." },
+  "credit-funding": { title: "Account Credit Terms", description: "Read how DB Cinema Rentals account credit can pay eligible rental or delivery balances after any price benefit." },
+};
+
 export function generateStaticParams() {
   return [...new Set([...Object.keys(DOCS), "checkout", "data-processing"])].map((slug) => ({ slug }));
+}
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await params;
+  if (slug === "data-processing") {
+    return { title: "Privacy notice", robots: { index: false, follow: true } };
+  }
+  const copy = LEGAL_PAGE_COPY[slug] ?? (DOCS[slug] ? { title: DOCS[slug].title, description: `Read the ${DOCS[slug].title} for DB Cinema Rentals equipment hire in London.` } : null);
+  if (!copy) return { title: "Legal page not found", robots: { index: false, follow: true } };
+  return publicPageMetadata(`/legal/${slug}`, copy.title, copy.description);
 }
 
 function legalQueryScript(version: string) {

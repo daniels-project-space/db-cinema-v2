@@ -401,6 +401,19 @@ async function activeReturnTransferAllocation(ctx: MutationCtx, booking: Doc<"bo
     targetAllocation: { local: windows(true, true), manager: windows(true, false) } };
 }
 
+// An admin may move a paid, unverified booking while retaining its stock hold.
+ // Never replace an active provider operation or treat the renter as verified.
+function adminUnverifiedPaidDateSource(b: any) {
+  return !!b && b.status === "pending_verification" && b.verificationProvider === "didit" &&
+    ["required", "requires_input"].includes(b.idVerifyStatus) &&
+    !b.diditSessionId && !b.diditCreationUnknown && !b.diditCreationAttemptId &&
+    !b.diditSessionClaim && !b.diditRecoveredUnusedSessionId && !b.diditReviewClaim &&
+    b.diditProviderPendingRevision == null && !b.verificationRetryPending &&
+    !b.cancellationDecision && !b.returnDecision && !b.noHandoverClosureFence &&
+    !!b.stripeCheckoutSessionId && !!b.stripePaymentIntentId &&
+    hasStockCheckoutPaymentEvidence(b, b.stripePaymentIntentId);
+}
+
 async function qualifyReschedule(
   ctx: QueryCtx,
   b: Doc<"bookings"> | null,
@@ -410,6 +423,7 @@ async function qualifyReschedule(
     keepAgreedPrice?: boolean;
     reason: string;
     expectedSnapshot?: string;
+    allowAdminUnverified?: boolean;
     pickupChange?: {lineIndex:number;time:string};
     handoverChange?: {lineIndexes:number[];time:string;kind:"pickup"|"return"};
   },
@@ -420,13 +434,15 @@ async function qualifyReschedule(
     b.verificationProvider === "didit" && b.idVerifyStatus === "verified" &&
     b.verificationConfirmationIssue === "rental_window_expired" &&
     Number.isSafeInteger(b.checkoutPaidAt) && b.checkoutPaidAt! > 0;
-  if (!b || b.status !== "confirmed" && !activeReturn && !paidDiditDateCorrection)
+  const adminUnverified = args.allowAdminUnverified === true && adminUnverifiedPaidDateSource(b);
+  const paidPendingCorrection = paidDiditDateCorrection || adminUnverified;
+  if (!b || b.status !== "confirmed" && !activeReturn && !paidPendingCorrection)
     throw Error("Only an upcoming rental or an active rental return can change this time");
   if (b.checkoutSubstitutionStockPending)
     throw Error("Wait for Rental Manager to confirm the replacement stock before changing rental dates or times.");
   const changesPickup = !!pickupChange || handoverChange?.kind === "pickup" ||
     (!handoverChange && start !== Math.min(...b.lineItems.map(line => line.start)));
-  if (changesPickup && !await rentalVerificationSourceAllowed(ctx, b))
+  if (changesPickup && !adminUnverified && !await rentalVerificationSourceAllowed(ctx, b))
     throw new RescheduleCheckError("verification_unknown", "Verification needs checking before changing pickup dates or times.");
   const bookingId = b._id;
   await assertSwapStockReconciled(ctx, bookingId);
@@ -458,11 +474,11 @@ async function qualifyReschedule(
     .collect();
   if (reservations.some((r) => r.source !== "site"))
     throw Error("Manage this rental through its original booking platform");
-  assertScheduleInventoryResolved(paidDiditDateCorrection ? reservations.filter((reservation) => reservation.status !== "hold") : reservations);
+  assertScheduleInventoryResolved(paidPendingCorrection ? reservations.filter((reservation) => reservation.status !== "hold") : reservations);
   if(activeReturn&&reservations.some(r=>r.status==="returned"||r.extensionRequestId&&["confirmed","active"].includes(r.status)))
     throw Error("This rental has returned or extended items. Reconcile the physical allocation before changing its return time.");
   let allocationMode: "legacy" | "precise" | "day";
-  if (paidDiditDateCorrection) {
+  if (paidPendingCorrection) {
     const holds = reservations.filter((reservation) => reservation.status === "hold");
     const now = Date.now();
     if (!b.stockHoldFingerprint || !holds.length || reservations.some((reservation) => !["hold", "cancelled"].includes(reservation.status)) ||
@@ -495,7 +511,7 @@ async function qualifyReschedule(
     ...(handoverChange?.lineIndexes.includes(index) ? handoverChange.kind === "pickup" ? {pickupTime:handoverChange.time} : {returnTime:handoverChange.time} : {}),
   }));
   const pickupChanged = shift !== 0 || !!pickupChange || handoverChange?.kind === "pickup";
-  if (pickupChanged && bookingVerificationProvenance(b) === "didit" && !verificationCoversPickups({ ...b, lineItems: lines })) {
+  if (!adminUnverified && pickupChanged && bookingVerificationProvenance(b) === "didit" && !verificationCoversPickups({ ...b, lineItems: lines })) {
     const outcome = verificationPickupIssue({ ...b, lineItems: lines }) === "expires" ? "verification_expired" : "verification_unknown";
     throw new RescheduleCheckError(outcome, "The new pickup is after verification expires, or its time is missing. Complete a new verification before rescheduling.");
   }
@@ -539,7 +555,7 @@ async function qualifyReschedule(
     reservations,
     allocationMode,
     activeUpdates,
-    paidDiditDateCorrection,
+    paidDiditDateCorrection: paidPendingCorrection,
     endShift,
     controlsSnapshot: rentalControlsSnapshot(b, refunds),
   };
@@ -663,7 +679,8 @@ function dateTransferVerificationValid(booking: any, targetLines: any[]) {
 }
 
 function paidDiditDateTransferSource(booking: Doc<"bookings">) {
-  return booking.status === "pending_verification" && booking.verificationConfirmationIssue === "rental_window_expired" &&
+  return adminUnverifiedPaidDateSource(booking) ||
+    booking.status === "pending_verification" && booking.verificationConfirmationIssue === "rental_window_expired" &&
     bookingVerificationProvenance(booking) === "didit" && !!booking.stripeCheckoutSessionId &&
     hasStockCheckoutPaymentEvidence(booking, booking.stripePaymentIntentId);
 }
@@ -799,7 +816,8 @@ export async function stageDateStockTransfer(ctx: MutationCtx, args: {
   if (resolvedMode !== args.allocationMode) throw Error("The physical allocation mode changed. Refresh the rental before moving it.");
   const custodySnapshot = activeReturn ? await activeReturnCustodySnapshot(ctx, current, args.handover!.lineIndexes) : undefined;
   if (!activeReturn) assertFutureReschedulePickups(args.lines);
-  if (!activeReturn && (!await rentalVerificationSourceAllowed(ctx, current) || !dateTransferVerificationValid(current, args.lines)))
+  if (!activeReturn && !(paidPending && adminUnverifiedPaidDateSource(current)) &&
+      (!await rentalVerificationSourceAllowed(ctx, current) || !dateTransferVerificationValid(current, args.lines)))
     throw Error("Verification must be valid for the new pickup date. The existing dates and stock are unchanged.");
   await assertRenterExposure(ctx, current, args.lines);
   await assertRentalInventory(ctx, args.lines, current._id);
@@ -951,9 +969,10 @@ async function dateTransferSourceFailure(ctx: any, operation: any): Promise<{ fa
   // its clock passes, including when a committed Manager response was lost.
   if (operation.activeReturn) return { failure: null, booking };
   try { assertFutureReschedulePickups(targetLines); } catch { return { failure: "stale_snapshot", booking }; }
+  const unverifiedAdminCorrection = operation.paidDiditDateCorrection && adminUnverifiedPaidDateSource(booking);
   if ((operation.paidDiditDateCorrection && (!paidDiditDateTransferSource(booking) ||
       dateTransferPaidEvidence(booking) !== operation.sourcePaidEvidence)) ||
-      !await rentalVerificationSourceAllowed(ctx, booking) || !dateTransferVerificationValid(booking, targetLines))
+      !unverifiedAdminCorrection && (!await rentalVerificationSourceAllowed(ctx, booking) || !dateTransferVerificationValid(booking, targetLines)))
     return { failure: "verification_expired", booking };
   return { failure: null, booking };
 }
@@ -1180,7 +1199,9 @@ export const finishDateStockTransferCommit = fencedInternalMutation({ args: { tr
   await schedulePickupHold(ctx, updatedBooking);
   await refreshQueuedVerificationEmail(ctx, updatedBooking._id);
   await enqueueRentalReminderPlan(ctx, updatedBooking._id);
-  if (operation.paidDiditDateCorrection) await ctx.scheduler.runAfter(0, internal.checkout.confirmAfterVerification, { bookingId: updatedBooking._id, attempt: 0 });
+  if (operation.paidDiditDateCorrection && adminUnverifiedPaidDateSource(updatedBooking))
+    await queueRentalEmail(ctx, updatedBooking._id, "verification_reminder", { freshVerification: true });
+  else if (operation.paidDiditDateCorrection) await ctx.scheduler.runAfter(0, internal.checkout.confirmAfterVerification, { bookingId: updatedBooking._id, attempt: 0 });
   else if (account && rescheduleMessageId) await ctx.scheduler.runAfter(0, internal.notify.changeEmail, {
     bookingId: updatedBooking._id, kind: "rescheduled", detail, expectedAccountId: account._id,
     rescheduleDates: rentalItemDateFingerprint(updatedBooking), rescheduleMessageId,
@@ -1430,7 +1451,7 @@ export const previewReschedule = query({
     if (rentalScheduleSessionMigrationEnabled()) await assertAdminScopeSession(ctx, token, "payments:read");
     const booking = await ctx.db.get(bookingId);
     try {
-      const proposal = await qualifyReschedule(ctx, booking, args);
+      const proposal = await qualifyReschedule(ctx, booking, { ...args, allowAdminUnverified: true });
       return {
         ok: true,
         controlsSnapshot: proposal.controlsSnapshot,
@@ -1782,6 +1803,7 @@ export const reschedule = fencedMutation({
         keepAgreedPrice,
         reason,
         expectedSnapshot,
+        allowAdminUnverified: expectedAccountId === undefined && changeRequestId === undefined,
       });
     if (request?.requestedStart !== undefined && Math.max(...lines.map((line) => line.end)) !== request.requestedEnd)
       throw Error("The rental dates changed after the request. Ask the renter to send a fresh date request.");
@@ -1850,7 +1872,9 @@ export const reschedule = fencedMutation({
           ...(changeRequestId ? { type: "rental_change_applied", changeRequestId } : {}),
         },
       }) : undefined;
-    if (paidDiditDateCorrection) {
+    if (paidDiditDateCorrection && adminUnverifiedPaidDateSource({ ...b, lineItems: lines })) {
+      await queueRentalEmail(ctx, bookingId, "verification_reminder", { freshVerification: true });
+    } else if (paidDiditDateCorrection) {
       await ctx.scheduler.runAfter(0, internal.checkout.confirmAfterVerification, { bookingId, attempt: 0 });
     } else if (a && rescheduleMessageId) {
       await ctx.scheduler.runAfter(0, internal.notify.changeEmail, {

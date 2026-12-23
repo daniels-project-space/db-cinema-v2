@@ -179,6 +179,27 @@ async function runWorker(fixture) {
     assert(jobs.slice(paidJobOffset).some(([,ref]) => ref === "checkout.confirmAfterVerification"));
     assert(!jobs.slice(paidJobOffset).some(([,ref]) => ref === "notify.changeEmail"));
 
+    // An explicitly authorized admin move of an unverified paid booking keeps
+    // the Manager hold and queues a fresh link only after the stock commit.
+    const unverified = bookingFixture();
+    Object.assign(unverified.booking, { status: "pending_verification", verificationProvider: "didit", idVerifyStatus: "required",
+      currency: "GBP", checkoutPaidAt: paidAt, checkoutPaymentAmountPence: 5000, checkoutPaymentCurrency: "GBP",
+      checkoutPaymentStatus: "paid", stripeCheckoutSessionId: "cs_unverified", stripePaymentIntentId: "pi_unverified" });
+    unverified.original.status = "hold";
+    unverified.booking.stockHoldFingerprint = stockAllocationFingerprint(unverified.booking, [unverified.original]);
+    const unverifiedTransfer = await stage(unverified);
+    installManager(unverifiedTransfer);
+    const unverifiedJobOffset = jobs.length;
+    for (let attempt = 0; attempt < 5 && unverifiedTransfer.operation.status !== "committed"; attempt++) await runWorker(unverifiedTransfer);
+    assert.equal(unverifiedTransfer.operation.status, "committed", unverifiedTransfer.operation.safeError);
+    assert.equal(unverified.booking.idVerifyStatus, "required");
+    assert.equal(unverified.booking.status, "pending_verification");
+    assert.equal(unverified.booking.lineItems[0].start, start + day);
+    assert(!jobs.slice(unverifiedJobOffset).some(([,ref]) => ref === "checkout.confirmAfterVerification"));
+    assert(h.tables.get("rental_email_deliveries").some(row => row.bookingId === unverified.booking._id && row.kind === "verification_reminder"));
+    await runWorker(unverifiedTransfer);
+    assert.equal(h.tables.get("rental_email_deliveries").filter(row => row.bookingId === unverified.booking._id && row.kind === "verification_reminder").length, 1);
+
     const success = await stage();
     const phases = installManager(success, { loseFirstCommit: true });
     const jobOffset = jobs.length;

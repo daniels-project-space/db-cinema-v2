@@ -124,7 +124,8 @@ async function current(ctx: QueryCtx | MutationCtx, row: Doc<"rental_email_deliv
     return rentalReminderEmailScheduleCurrent(ctx, b, row);
   }
   if(row.kind === "paid_verification" || row.kind === "verification_reminder")
-    return b.diditProviderPendingRevision == null && !diditRenterRetryPending(b) && paidVerificationNoticeOpen(b) && b.idVerifyStatus !== "verified" && b.idVerifyStatus !== "rejected" && account?.blockedAt == null;
+    return (!row.verificationSchedule || row.verificationSchedule === verificationConfirmationSchedule(b)) &&
+      b.diditProviderPendingRevision == null && !diditRenterRetryPending(b) && paidVerificationNoticeOpen(b) && b.idVerifyStatus !== "verified" && b.idVerifyStatus !== "rejected" && account?.blockedAt == null;
   // Legacy payment/receipt jobs could say verification was still pending and
   // send a second invoice after approval. Only allow a legacy job when its
   // booking is already fully ready and no canonical approval email exists.

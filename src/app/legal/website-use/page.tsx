@@ -1,5 +1,8 @@
 import { SiteHeader } from "@/components/SiteHeader";
 import { EmailLink } from "@/components/EmailLink";
+import { publicPageMetadata } from "@/lib/pageMetadata";
+
+export const metadata = publicPageMetadata("/legal/website-use", "Website use and AI", "Read DB Cinema Rentals website use terms, copyright restrictions and rules for AI or automated reuse of site content.");
 
 export default function WebsiteUsePage() {
   return (

@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
+import { publicPageMetadata } from "@/lib/pageMetadata";
 import { FILM_FUND_TERMS_VERSION } from "../../../../shared/filmFund";
+export const metadata = publicPageMetadata("/legal/film-fund", "Film Fund rules", "Read the DB Cinema Film Fund competition rules, including eligibility, judging, equipment awards and entry payments.");
 export default function FilmFundTerms(){const sections=[
  ["Coming soon", "The DB Cinema Film Fund is operated by DB Cinema Rentals. Two judged rounds per year are planned. While a round is Coming soon, only email notification signups and private draft preparation are available; submissions and entry payments are closed. Applications and payments open only during an announced application window. Proposed dates are shown on the fund page; confirmed rules, deadlines, judging panel and available gear will be announced before each round opens."],
  ["One project, one entry", "The responsible applicant must be at least 18, hold a DB Cinema account and have authority from the project’s team and rights holders. Each project may have only one entry, with no purchases of multiple tickets to improve its chances. Pro and Studio include the application entry fee while eligible at submission; Starter entries cost £15 and nonmembers pay £30 once per project. Payment or membership does not guarantee shortlisting or a prize. This is a judged creative competition, not a random draw or lottery."],
