@@ -4983,7 +4983,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           const finance=['cancel-no-credit','cancel-credit-choice','refund-request'].map(id=>{
             const quote=document.querySelector('[data-message-id="'+id+'"] [data-testid="rental-schedule-request-card"]');
             const progress=quote?.querySelector('[aria-label="Cancellation request progress"]');
-            return {title:quote?.querySelector('h4')?.innerText,value:quote?.querySelector('dd')?.innerText,copy:quote?.innerText,fit:quote&&quote.scrollWidth<=quote.clientWidth+1,
+            return {title:quote?.querySelector('h4')?.innerText,value:quote?.querySelector('dl > dd:last-child')?.innerText,copy:quote?.innerText,fit:quote&&quote.scrollWidth<=quote.clientWidth+1,
               steps:[...progress?.querySelectorAll('li')??[]].map(step=>step.lastChild?.textContent), current:progress?.querySelector('[aria-current="step"]')?.lastChild?.textContent??null};
           });
           return {closed,expanded:card.innerText,legacy:legacy.innerText,legacyCard:!!legacy.querySelector('[data-testid="rental-schedule-request-card"]'),delivery,finance,fits:card.scrollWidth<=card.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth};

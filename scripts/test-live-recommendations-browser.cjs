@@ -24,7 +24,7 @@ module.exports=async function(){
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
  let c;const errors=[],wait=ms=>new Promise(r=>setTimeout(r,ms));
  try{
-  c=await connect('about:blank');await c.cmd('Page.enable');await c.cmd('Runtime.enable');await c.cmd('Page.bringToFront');c.on(m=>{if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);});
+  c=await connect('about:blank');await c.cmd('Page.enable');await c.cmd('Runtime.enable');await c.cmd('Page.bringToFront');c.on(m=>{if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Runtime.consoleAPICalled'&&m.params.type==='error')errors.push(m.params.args.map(a=>a.description||a.value).join(' '));});
   await c.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});await c.cmd('Page.navigate',{url:origin});
   async function until(expr,label){for(let i=0;i<150;i++){if(await c.evaluate(expr))return;await wait(100);}throw Error(label+': '+await c.evaluate('JSON.stringify({body:document.body?.innerText?.slice(-1500),fixtureError:window.fixture?.error,fixtureReady:!!window.fixture})')+' ERRORS '+JSON.stringify(errors));}
   const has=text=>`document.body?.innerText?.includes(${JSON.stringify(text)})??false`;

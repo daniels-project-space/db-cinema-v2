@@ -17,9 +17,9 @@ const ctx={runMutation:async(ref,input)=>{if(ref.endsWith('.begin'))return attem
   assert.deepEqual(await checkout.create.handler(ctx,args),{url:'https://checkout.stripe.com/c/pay/cs_test_exchange'});
   assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1],'lost provider response retries the exact idempotent request');assert.equal(calls[0].options.idempotencyKey,'dbc-active-exchange-attempt');assert.equal(calls[0].params.line_items[0].price_data.unit_amount,1200);assert.equal(calls[0].params.metadata.activeExchangeProposalId,'proposal');assert.equal(bound[0].sessionId,'cs_test_exchange');
   const metadata=calls[0].params.metadata;paidSession={id:'cs_test_exchange',mode:'payment',status:'complete',payment_status:'paid',currency:'gbp',amount_total:1200,payment_intent:'pi_fixture',metadata};paidIntent={id:'pi_fixture',status:'succeeded',currency:'gbp',amount:1200,amount_received:1200,metadata};
-  const records=[],actions=[];const verifyCtx={runQuery:async ref=>ref.endsWith('.receiptStatus')?'exchange_pending':({...attempt,proposalId:'proposal',bookingId:'booking',sessionId:'cs_test_exchange'}),runMutation:async(ref,input)=>{records.push(input);return {recorded:true}},runAction:async(ref,input)=>{actions.push({ref,input});return {paid:true}}};
+  const records=[],actions=[];const verifyCtx={runQuery:async ref=>ref.endsWith('.receiptStatus')?'exchange_pending':({...attempt,proposalId:'proposal',bookingId:'booking',sessionId:'cs_test_exchange'}),runMutation:async(ref,input)=>{records.push({ref,input});return {recorded:true}},runAction:async(ref,input)=>{actions.push({ref,input});return {paid:true}}};
   paidIntent.amount_received=1199;await assert.rejects(checkout.verifyPaid.handler(verifyCtx,{sessionId:'cs_test_exchange'}),/review/);assert.equal(records.length,0);paidIntent.amount_received=1200;
-  assert.deepEqual(await checkout.verifyPaid.handler(verifyCtx,{sessionId:'cs_test_exchange'}),{bookingId:'booking',paid:true,swapStatus:'exchange_pending'});assert.equal(records[0].paymentIntentId,'pi_fixture');
+  assert.deepEqual(await checkout.verifyPaid.handler(verifyCtx,{sessionId:'cs_test_exchange'}),{bookingId:'booking',paid:true,swapStatus:'exchange_pending'});assert.equal(records[0].input.paymentIntentId,'pi_fixture');
   let status='applied';
   const settlementView={...verifyCtx,runQuery:(ref,args)=>ref.endsWith('.receiptStatus')?Promise.resolve(status):verifyCtx.runQuery(ref,args),runMutation:async()=>({recorded:true,replayed:true})};
   for(const ending of ['applied','refund_pending','refunded']){
@@ -27,17 +27,17 @@ const ctx={runMutation:async(ref,input)=>{if(ref.endsWith('.begin'))return attem
     assert.equal((await checkout.verifyPaid.handler(settlementView,{sessionId:'cs_test_exchange'})).swapStatus,ending);
   }
 
-  paidSession.payment_status='unpaid';assert.deepEqual(await checkout.verifyPaid.handler(verifyCtx,{sessionId:'cs_test_exchange'}),{bookingId:'booking',paid:false});assert.equal(records.length,1);
+  paidSession.payment_status='unpaid';assert.deepEqual(await checkout.verifyPaid.handler(verifyCtx,{sessionId:'cs_test_exchange'}),{bookingId:'booking',paid:false});assert.equal(records.length,2,'a paid receipt records payment and queues revenue evidence once; unpaid does neither');
   paidSession.status='expired';paidSession.payment_intent=null;
-  assert.deepEqual(await checkout.verifyTerminal.handler(verifyCtx,{sessionId:'cs_test_exchange',reason:'expired'}),{recorded:true,paid:false});assert.equal(records[1].reason,'expired');
+  assert.deepEqual(await checkout.verifyTerminal.handler(verifyCtx,{sessionId:'cs_test_exchange',reason:'expired'}),{recorded:true,paid:false});assert.equal(records[2].input.reason,'expired');
   const rentalCheckout=load('convex/checkout.ts');
   const returning={...verifyCtx,runAction:async(ref,input)=>{
     if(ref==='activeExchangeCheckout.verifyTerminal')return checkout.verifyTerminal.handler(returning,input);
     throw Error('Unexpected return action '+ref);
   }};
   assert.deepEqual(await rentalCheckout.finalize.handler(returning,{sessionId:'cs_test_exchange'}),{bookingId:'booking',paid:false,expired:true,originalRentalCheckout:false});
-  assert.equal(records.length,3,'An expired exchange return runs the same terminal reconciliation as its webhook');
-  assert.equal(records.pop().reason,'expired');
+  assert.equal(records.length,4,'An expired exchange return runs the same terminal reconciliation as its webhook');
+  assert.equal(records.pop().input.reason,'expired');
   const paymentAlreadyRecorded={...verifyCtx,runMutation:async()=>({recorded:false,paid:true})};
   await assert.rejects(checkout.verifyTerminal.handler(paymentAlreadyRecorded,{sessionId:'cs_test_exchange',reason:'expired'}),/needs review/,'An existing paid receipt cannot be reported as expired');
   const providerRace={...verifyCtx,runAction:async(ref,input)=>{
@@ -60,9 +60,9 @@ const ctx={runMutation:async(ref,input)=>{if(ref.endsWith('.begin'))return attem
   }
   paidSession.payment_status='unpaid';
   paidSession.status='complete';paidSession.payment_intent='pi_fixture';paidIntent.status='processing';paidIntent.amount_received=0;
-  await assert.rejects(checkout.verifyTerminal.handler(verifyCtx,{sessionId:'cs_test_exchange',reason:'failed'}),/not final/);assert.equal(records.length,2);
-  paidIntent.status='requires_payment_method';assert.deepEqual(await checkout.verifyTerminal.handler(verifyCtx,{sessionId:'cs_test_exchange',reason:'failed'}),{recorded:true,paid:false});assert.equal(records[2].reason,'failed');
-  paidSession.payment_status='paid';assert.deepEqual(await checkout.verifyTerminal.handler(verifyCtx,{sessionId:'cs_test_exchange',reason:'failed'}),{recorded:false,paid:true});assert.equal(actions[0].ref,'activeExchangeCheckout.verifyPaid');assert.equal(records.length,3,'late paid status cannot be recorded as a failure');
+  await assert.rejects(checkout.verifyTerminal.handler(verifyCtx,{sessionId:'cs_test_exchange',reason:'failed'}),/not final/);assert.equal(records.length,3);
+  paidIntent.status='requires_payment_method';assert.deepEqual(await checkout.verifyTerminal.handler(verifyCtx,{sessionId:'cs_test_exchange',reason:'failed'}),{recorded:true,paid:false});assert.equal(records[3].input.reason,'failed');
+  paidSession.payment_status='paid';assert.deepEqual(await checkout.verifyTerminal.handler(verifyCtx,{sessionId:'cs_test_exchange',reason:'failed'}),{recorded:false,paid:true});assert.equal(actions[0].ref,'activeExchangeCheckout.verifyPaid');assert.equal(records.length,4,'late paid status cannot be recorded as a failure');
   let receipt={paymentIntentId:'pi_fixture',amountPence:1200,attemptedAt:Date.now(),status:'unknown'};let fenceAllowed=true;
   let reviewFlagged=false;const refundCtx={runQuery:async()=>({...attempt,bookingId:'booking',sessionId:'cs_test_exchange',settlementDecision:'compensate'}),runAction:async(ref)=>{if(ref.endsWith('.verifyPaid'))return {paid:true,bookingId:'booking'};if(ref.endsWith('.fenceCompensation')){if(!fenceAllowed)throw Error('handover conflict');return {fenced:true};}throw Error('unexpected action '+ref)},runMutation:async(ref,input)=>{if(ref.endsWith('.prepareCompensationRefund'))return receipt;if(ref.endsWith('.recordCompensationRefund')){receipt=input.refund;return;}if(ref.endsWith('.flagCompensationHandoverReview')){reviewFlagged=true;return;}throw Error('unexpected mutation '+ref)}};
   delete process.env.ACTIVE_EXCHANGE_COMPENSATION_EXECUTION_QUALIFIED;await assert.rejects(checkout.reconcileCompensationRefund.handler(refundCtx,{id:'attempt'}),/unavailable/);

@@ -43,6 +43,7 @@ let basket=[cartItem(ef),cartItem(bag)];
 class Rows{
  rows:any[];constructor(table:string){this.rows=[...(tables.get(table)??[])];}
  withIndex(_:string,build:any){const conditions:any[]=[];const q:any={eq:(k:string,v:any)=>{conditions.push([k,v]);return q;}};build?.(q);this.rows=this.rows.filter(r=>conditions.every(([k,v])=>r[k]===v));return this;}
+ async *[Symbol.asyncIterator](){yield* this.rows;}
  async collect(){return this.rows;}async first(){return this.rows[0]??null;}async take(n:number){return this.rows.slice(0,n);}order(){return this;}
 }
 const ctx={db:{get:async(id:any)=>records.get(String(id))??null,query:(table:string)=>new Rows(table)}};

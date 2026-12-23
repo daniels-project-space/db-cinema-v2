@@ -1188,7 +1188,10 @@ const mocks = {
         await waitForBrowserState(() => client.evaluate(`typeof window.__finishStalledCreditGrant==='function'`),Boolean,"the item credit reached the server");
         assert.equal(await client.evaluate(`window.__mutationCalls.filter(call=>call.ref==='checkout.registerRentalRefund').length`),0);
         await waitForBrowserState(() => client.evaluate(`document.body.innerText.includes('The account credit may have started')&&!!document.querySelector('[data-testid="confirm-rental-refund"]:enabled')`),Boolean,"the timeout leaves the original credit retryable");
-      }else await wait(140);
+      }else {
+        await waitForBrowserState(() => client.evaluate("window.__mutationCalls.filter(call=>call.ref==='accountCredits.grantAdmin').length"), value => value === 1, "the item credit reached the server");
+        await wait(100);
+      }
       const state=await client.evaluate(`({credit:window.__mutationCalls.filter(call=>call.ref==='accountCredits.grantAdmin'),refund:window.__mutationCalls.filter(call=>call.ref==='checkout.registerRentalRefund'||call.ref==='checkout.refundRental'),copy:document.querySelector('[data-testid="owner-rental-tools"]').innerText})`);
       assert.equal(state.credit.length,1,"Rapid confirmation submits the item credit once");
       assert.equal(state.refund.length,0,"The card leg waits for a verified item credit receipt");

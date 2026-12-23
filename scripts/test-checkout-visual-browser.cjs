@@ -2021,7 +2021,12 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
       input.files = files.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
-    await wait(100);
+    await until(`!document.querySelector('[data-testid="checkout-step-continue-01"]').disabled`, 'Replacement photo is ready');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    await until(`!document.querySelector('[data-testid="checkout-step-continue-02"]').disabled`, 'Fulfilment is ready again');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
+    await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`, 'Review the updated agreement');
+    await browser.evaluate(`(()=>{const agree=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!agree.checked)agree.click();const input=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Test Renter');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
     await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`, 'Checkout is ready to submit the replacement photo');
     await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`document.getElementById('co-checkout-photo')?.getClientRects().length > 0 && document.getElementById('co-checkout-photo-error')?.textContent.includes('Choose a different')`, 'A rejected upload returns to the required photo field');
@@ -2063,9 +2068,10 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     })()`);
     await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`,'Replacement photo re-enables checkout after the existing requirements are met');
     await browser.evaluate(`(()=>{window.__deferPhoto=true;const input=document.getElementById('co-checkout-photo'),files=new DataTransfer();files.items.add(new File(['next'], 'new.png', {type:'image/png'}));input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-    await until(`document.getElementById('co-sig').value===''&&!document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`, 'Replacing the photo invalidates the signed photo-use consent');
+    await until(`document.getElementById('co-sig').value===''`, 'Replacing the photo invalidates the signed checkout context');
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Unchanged legal terms retain consent across photo selection');
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'A different photo cannot use the previous signature');
-    await browser.evaluate(`(()=>{document.querySelector('[data-testid="rental-agreement-checkbox"]').click();const field=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Test Renter');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await browser.evaluate(`(()=>{const agree=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!agree.checked)agree.click();const field=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Test Renter');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
     await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`, 'Fresh photo consent and signature enable payment');
     await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`typeof window.__resolvePhoto==='function'`,'Replacement photo upload begins');

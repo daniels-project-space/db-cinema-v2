@@ -147,6 +147,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   // Watch transient states too: the requested hook must stay exact through
   // selection, restored baskets and quote loading. No invented alternatives.
   await c.cmd("Page.addScriptToEvaluateOnNewDocument", {source: `
+    // This basket regression runs with analytics declined so the independent
+    // consent banner cannot intercept its native pointer interactions.
+    localStorage.setItem('dbc_ga_consent', 'denied');
     new MutationObserver(() => {
       const heading = document.querySelector('[data-testid="membership-upsell"] .membership-savings-amount, [data-testid="membership-upsell"] [data-testid="potential-membership-savings"]');
       if (heading && !/^£\\d+\\.\\d{2}$/.test(heading.textContent.trim())) {
