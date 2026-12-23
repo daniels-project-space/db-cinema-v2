@@ -25,6 +25,14 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
     const layout = await browser.evaluate(`(async () => {
       await document.fonts.ready;
+      // Responsive measurements must follow finite UI transitions. The
+      // storefront also contains infinite animations, such as the marquee.
+      const transitions = document.getAnimations().filter(animation =>
+        animation.playState === "running" && Number.isFinite(animation.effect?.getTiming().iterations));
+      await Promise.race([
+        Promise.all(transitions.map(animation => animation.finished.catch(() => {}))),
+        new Promise(resolve => setTimeout(resolve, 1500)),
+      ]);
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const label = document.querySelector(${JSON.stringify(label)});
       const heading = document.querySelector(${JSON.stringify(anchor)});
