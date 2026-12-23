@@ -8,7 +8,7 @@ const writers = {
     checkoutCreationRejected: "fencedInternalMutation", createPending: "fencedInternalMutation", placeHolds: "fencedInternalMutation",
     releaseExpiredHolds: "fencedInternalMutation", expireUnpaidPending: "fencedInternalMutation", recordPaidCheckoutReceipt: "fencedInternalMutation",
     restoreReleasedVerificationHold: "fencedInternalMutation", confirm: "fencedInternalMutation", attachAddon: "fencedInternalMutation",
-    adminSetStatus: "fencedMutation", markReturnedStatus: "fencedInternalMutation", setDiditResult: "fencedInternalMutation", _finalizeCancellation: "fencedInternalMutation",
+    adminSetStatus: "fencedMutation", managerRecordHandover: "fencedInternalMutation", markReturnedStatus: "fencedInternalMutation", setDiditResult: "fencedInternalMutation", _finalizeCancellation: "fencedInternalMutation",
   },
   "convex/bookingStockClaims.ts": {
     prepare: "fencedInternalMutation", lease: "fencedInternalMutation", record: "fencedInternalMutation", releaseLease: "fencedInternalMutation",

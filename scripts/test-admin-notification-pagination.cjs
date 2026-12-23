@@ -242,8 +242,9 @@ function runSinglePageQuery(handler,args) {
   const casePersonKey='c'.repeat(64);
   const caseBookingAccount=put('accounts',{email:'case-renter@example.invalid'});
   const activeCaseBooking=put('bookings',{accountId:caseBookingAccount._id,status:'confirmed',checkoutPaidAt:1,verificationProvider:'didit',diditSessionId:'case-session',idVerifyStatus:'verified',idVerificationSource:'didit',renterPersonKey:casePersonKey,idVerifiedAt:Date.now(),verificationExpiresAt:Date.now()+86400000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
-  const caseRecord=put('rental_damage_cases',{bookingId:'case-origin-booking',openedAt:1,status:'open'});
-  const caseLink=put('rental_case_identity_links',{caseId:caseRecord._id,bookingId:'case-origin-booking',personKey:casePersonKey,verifiedAt:1,source:'didit',createdAt:1});
+  const caseOrigin=put('bookings',{accountId:put('accounts',{email:'case-origin@example.invalid'})._id});
+  const caseRecord=put('rental_damage_cases',{bookingId:caseOrigin._id,openedAt:1,status:'open'});
+  const caseLink=put('rental_case_identity_links',{caseId:caseRecord._id,bookingId:caseOrigin._id,personKey:casePersonKey,verifiedAt:1,source:'didit',createdAt:1});
   const caseMatchKey=`case-identity-match:v3:${activeCaseBooking._id}:${caseLink._id}:3`;
   put('rental_case_identity_match_states',{bookingId:activeCaseBooking._id,linkId:caseLink._id,active:true,generation:3,eventKey:caseMatchKey,updatedAt:1});
   const activeCaseMatch=put('admin_notifications',{eventKey:caseMatchKey,kind:'identity_match',bookingId:activeCaseBooking._id,title:'Possible match to a rental case',body:'Current case match',createdAt:100021,read:false});

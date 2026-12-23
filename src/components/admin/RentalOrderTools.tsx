@@ -1,4 +1,8 @@
 "use client";
+import { validAdminGafferAdditionDraft } from "../../../shared/adminGafferAdditionDraft";
+import { validAdminGafferCancellationDraft } from "../../../shared/adminGafferCancellationDraft";
+import { validAdminGafferReturnDraft, type AdminGafferReturnDraft } from "../../../shared/adminGafferReturnDraft";
+import { adminGafferRefundLineIdentity, validAdminGafferRefundDraft } from "../../../shared/adminGafferRefundDraft";
 import chatStyles from "@/components/rentals/RentalConversation.module.css";
 import { useCallback, useId, useRef, useState, useEffect } from "react";
 import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
@@ -16,6 +20,7 @@ import { formatGbp } from "@/lib/pricing";
 import { rentalHandoverLabel } from "../../../shared/rentalHandover";
 import { handoverTimeChangeMessage } from "../../../shared/handoverReceipts";
 import { rentalDate } from "@/lib/rentalPresentation";
+import { londonDateIso } from "@/lib/dates";
 import { rentalAdditionResultMessage } from "@/lib/rentalAdditionStatus";
 import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
@@ -37,14 +42,15 @@ import { CompactRentalImages } from "./CompactRentalImages";
 import { RentalFulfilmentDetails } from "./RentalFulfilmentDetails";
 import { RENTAL_TIME_SLOTS } from "../../../shared/rentalWindow";
 import { hasCashDepositPolicy } from "../../../shared/rentalSecurity";
-import { adminSecurityDisplay } from "@/lib/adminSecurityDisplay";
+import { adminSavedCardAllowanceBasis, adminSecurityDisplay } from "@/lib/adminSecurityDisplay";
 import { confirmedRentalRefundPence, rentalRefundSummary } from "../../../shared/rentalRefundSummary";
 import { cancellationActionMessage } from "@/lib/cancellationActionMessage";
 import { rentalRefundProgress } from "@/lib/rentalRefundProgress";
 import { rentalRefundBlocksNewOperation } from "@cvx/lib/rentalRefundFence";
 import { clearRefundAttemptMarker, readRefundAttemptMarker, withRefundAttemptLock, writeRefundAttemptMarker } from "@/lib/refundAttemptMarker";
+import { clearItemCreditMarker, readItemCreditMarker, writeItemCreditMarker, type ItemCreditMarker } from "@/lib/itemCreditAttemptMarker";
 import { AdminRentalRefundReview } from "./AdminRentalRefundReview";
-import { adminRentalRefundReviewKey, buildAdminRentalRefundReview, type AdminRentalRefundReview as RefundReview } from "@/lib/adminRentalRefundReview";
+import { adminRentalRefundReviewKey, buildAdminRentalRefundReview, rentalItemRefundHistoryBlocked, type AdminRentalRefundReview as RefundReview } from "@/lib/adminRentalRefundReview";
 
 const stripeApprovalUrlPattern = /^https:\/\/dashboard\.stripe\.com\/(?:acct_[A-Za-z0-9]+\/)?settings\/approvals\/requests\/apreq_[A-Za-z0-9]+$/;
 function safeStripeApprovalUrl(value: unknown): string | undefined {
@@ -119,6 +125,7 @@ function RentalOrderToolsForScope({
   showHandoverDetails = showBookingContext,
   showManagerDelivery = true,
   focusStockReview = false,
+  focusPickupRecord = false,
   initialMode,
   equipmentEnquiry,
 }: {
@@ -140,6 +147,7 @@ function RentalOrderToolsForScope({
   showHandoverDetails?: boolean;
   showManagerDelivery?: boolean;
   focusStockReview?: boolean;
+  focusPickupRecord?: boolean;
   /** The exact extension request already shown by the adjacent live extension panel. */
   initialMode?:"reschedule"|"refund"|"add";
   equipmentEnquiry?: { messageId: string; sequence: number; replacement?: boolean };
@@ -150,6 +158,7 @@ function RentalOrderToolsForScope({
   const cancellationActionRef = useRef<HTMLButtonElement>(null);
   const refundActionRef = useRef<HTMLButtonElement>(null);
   const paidStockReviewRef = useRef<HTMLDivElement>(null);
+  const pickupRecordRef = useRef<HTMLButtonElement>(null);
   const [itemQuoteRequest, setItemQuoteRequest] = useState<{ requestId: string; lineIndexes: number[]; requestedAlternative?: { id: string; title: string } } | null>(null);
   const prepareItemChangeQuote = useCallback((request: { requestId: string; lineIndexes: number[]; requestedAlternative?: { id: string; title: string } }) => setItemQuoteRequest(request), []);
   const clearItemChangeQuote = useCallback(() => setItemQuoteRequest(null), []);
@@ -214,6 +223,7 @@ function RentalOrderToolsForScope({
   const recheckInsuranceCapacity = useMutation(api.bookings.adminRecheckInsuranceCapacity);
   const retryPaidDiditConfirmation = useMutation(retryPaidDiditConfirmationRef);
   const [returnOpen, setReturnOpen] = useState(false);
+  const [returnDraft, setReturnDraft] = useState<AdminGafferReturnDraft | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [receiptSnapshot, setReceiptSnapshot] = useState("");
   const [receiptQuantities, setReceiptQuantities] = useState<Record<string, number>>({});
@@ -243,13 +253,16 @@ function RentalOrderToolsForScope({
     setRefundReviewOpen(false);
     setRefundReviewKey(null);
   }, [requestScope]);
+  const recoverPaidDateStock = useAction(api.rentalOperations.recoverPaidDateStock);
   const reschedule = useMutation(api.rentalOperations.reschedule),
     resumeDateStockTransfer = useMutation(api.rentalOperations.resumeDateStockTransfer),
     changeHandoverTimes = useMutation(api.rentalOperations.changeHandoverTimes),
     grantAccountCredit = useMutation(api.accountCredits.grantAdmin),
+    resolveItemCreditAttempt = useMutation(api.accountCredits.resolveItemCreditAttempt),
     cancel = useAction(api.checkout.cancelByAdmin),
     retryAdminCancellation = useAction(api.checkout.retryAdminCancellation),
     refund = useAction(api.checkout.refundRental),
+    retryFailedRentalRefund = useAction(api.checkout.retryRentalRefund),
     registerRefund = useAction(api.checkout.registerRentalRefund),
     abandonRefundAttempt = useMutation(api.rentalOperations.abandonUnregisteredRefundAttempt);
   const [mode, setMode] = useState<
@@ -265,6 +278,17 @@ function RentalOrderToolsForScope({
   const [refundReviewOpen, setRefundReviewOpen] = useState(false);
   const [refundReviewKey, setRefundReviewKey] = useState<string | null>(null);
   const itemCreditRequest=useRef<{requestId:string;lineIndex:number;amountPence:number;reason:string;expectedRevision:number;expectedSnapshot:string;accountId:string}|null>(null);
+  const [itemCreditMarker, setItemCreditMarker] = useState<ItemCreditMarker | null | undefined>(undefined);
+  const [itemCreditStorageError, setItemCreditStorageError] = useState(false);
+  useEffect(() => {
+    const read = () => {
+      try { setItemCreditMarker(readItemCreditMarker(bookingId)); setItemCreditStorageError(false); }
+      catch { setItemCreditMarker(undefined); setItemCreditStorageError(true); }
+    };
+    read();
+    window.addEventListener("storage", read);
+    return () => window.removeEventListener("storage", read);
+  }, [bookingId]);
   const submitInFlight = useRef(false);
   const [keepAgreedPrice, setKeepAgreedPrice] = useState(false);
   const [cancelDraftSnapshot,setCancelDraftSnapshot]=useState<string | null>(null);
@@ -288,7 +312,9 @@ function RentalOrderToolsForScope({
   }, [dateTransferReceipt, storedDateTransfer]);
   useEffect(() => {
     if (mode !== "reschedule" || rescheduleSnapshot || !b?.controlsSnapshot || !b.lineItems.length) return;
-    setDate(new Date(Math.min(...b.lineItems.map(line => line.start))).toISOString().slice(0, 10));
+    const starts = b.lineItems.map(line => line.start);
+    if (starts.some(start => !Number.isFinite(new Date(start).getTime()))) return;
+    setDate(londonDateIso(new Date(Math.min(...starts))));
     setRescheduleSnapshot(b.controlsSnapshot);
   }, [b, mode, rescheduleSnapshot]);
   const [handoverLines, setHandoverLines] = useState<number[]>([]), [handoverTime, setHandoverTime] = useState(""), [handoverSnapshot, setHandoverSnapshot] = useState("");
@@ -329,6 +355,7 @@ function RentalOrderToolsForScope({
     ? JSON.stringify([token, bookingId, refundMarker, refundReadAttempt]) : null);
   const refundReadUnavailable = refundReadFailed || refundReadTimedOut;
   const refundRecoveryRef = useRef<HTMLDivElement>(null);
+  const failedRefundRetryIds = useRef(new Map<string, string>());
   const [enquiryMessageId, setEnquiryMessageId] = useState<Id<"messages"> | null>(null);
   const [enquirySelection, setEnquirySelection] = useState<string | null>(null);
   const lastEnquiry = useRef<typeof equipmentEnquiry>(undefined);
@@ -391,6 +418,17 @@ function RentalOrderToolsForScope({
     const frame = requestAnimationFrame(() => target.scrollIntoView({ block: "center", behavior: "instant" }));
     return () => cancelAnimationFrame(frame);
   }, [focusStockReview, pendingStockReview]);
+  useEffect(() => {
+    const target = pickupRecordRef.current;
+    if (!focusPickupRecord || !target) return;
+    const container = target.closest("details");
+    if (container) container.open = true;
+    const frame = requestAnimationFrame(() => {
+      target.scrollIntoView({ block: "center", behavior: "instant" });
+      if (!target.disabled) target.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusPickupRecord, b?._id, b?.status, blockingRequestStateReady]);
   if (!b) return null;
   const paidDiditDateCorrection = b.status === "pending_verification" &&
     b.verificationProvider === "didit" && b.idVerifyStatus === "verified" &&
@@ -427,6 +465,7 @@ function RentalOrderToolsForScope({
   const otherUnresolvedRefunds = b.rentalRefunds.filter(refund => refund !== latestRentalRefund &&
     (refund.status !== "succeeded" || refund.refundStatusConflict || refund.refundAmbiguity));
   const hasUnitemizedConfirmedRefund = b.rentalRefunds.some((refund: any) => !refund.lineAllocation && confirmedRentalRefundPence(refund) > 0 && !(b.itemPaymentLedgerVersion===1 && b.itemPaymentLedger && b.itemPaymentLedgerRefundIds?.some(id=>String(id)===String(refund._id))));
+  const itemRefundHistoryBlocked = rentalItemRefundHistoryBlocked(b.rentalItemCreditHistoryReady);
   const refundItemOptions = b.lineItems.map((line: any, index: number) => {
     const funding = b.checkoutLineFunding?.[index];
     const additionCardPence = b.addedItemCardPence?.[index];
@@ -448,7 +487,7 @@ function RentalOrderToolsForScope({
     const creditEligible=!!b.itemCreditEligible?.[index]&&!!b.rentalItemCreditHistoryReady&&!hasUnitemizedConfirmedRefund&&!sourceUncertain;
     // Older line items lack a stable ID, so any snapshot change requires reselection.
     const identity = JSON.stringify([line.lineInstanceId ?? b.controlsSnapshot, line.listingId, line.qty, line.start, line.end]);
-    return { line, index, identity, maxPence, sourceUncertain, creditEligible, selectable: !!fundingMatches && maxPence > 0 && !hasUnitemizedConfirmedRefund && !sourceUncertain };
+    return { line, index, identity, maxPence, sourceUncertain, creditEligible, selectable: !!fundingMatches && maxPence > 0 && !hasUnitemizedConfirmedRefund && !sourceUncertain && !itemRefundHistoryBlocked };
   });
   const currentRefundLine = refundItemSelection ? refundItemOptions[Number(refundItemSelection.index)] : undefined;
   const selectedRefundLine = currentRefundLine?.identity === refundItemSelection?.identity ? currentRefundLine : undefined;
@@ -461,6 +500,31 @@ function RentalOrderToolsForScope({
     mode==="refund"&&creditAccountId&&(selectedRefundLine?.creditEligible||pendingItemCredit?.accountId===String(creditAccountId))
       ? {token,accountId:creditAccountId as any, ...(pendingItemCredit ? {requestId:pendingItemCredit.requestId} : {})}
       : "skip");
+  const { data: recoveredItemCredit, failed: itemCreditReadFailed } = useOptionalConvexQuery(
+    api.accountCredits.grantStatus,
+    itemCreditMarker ? { token, accountId: itemCreditMarker.accountId as Id<"accounts">, requestId: itemCreditMarker.requestId } : "skip",
+  );
+  async function resolveItemCreditMarker() {
+    if (!itemCreditMarker || !recoveredItemCredit || busy) return;
+    const marker = itemCreditMarker;
+    if (!window.confirm(recoveredItemCredit.receipt
+      ? "Confirm the recorded credit and close this recovery notice? No new credit will be issued."
+      : "Close this unregistered credit attempt? A delayed request will be blocked.")) return;
+    setBusy(true); setError("");
+    try {
+      await withRefundAttemptLock(bookingId, async () => {
+        const outcome = await resolveItemCreditAttempt({ token, accountId: marker.accountId as Id<"accounts">,
+          requestId: marker.requestId, expectedRevision: marker.revision });
+        clearItemCreditMarker(bookingId, marker.requestId);
+        setItemCreditMarker(null);
+        itemCreditRequest.current = null;
+        setRefundReviewOpen(false); setRefundReviewKey(null);
+        setMode(null);
+        setResult(outcome.state === "issued" ? `${formatGbp(outcome.amount)} account credit is recorded. Check any separate card refund before continuing.` : "Unregistered credit attempt closed. No credit was issued.");
+      });
+    } catch { setError("Credit recovery could not be confirmed. Check the credit history before continuing."); }
+    finally { setBusy(false); }
+  }
   const matchingItemCredit = !busy && pendingItemCredit && itemCreditGrantState?.receipt?.requestId === pendingItemCredit.requestId
     && itemCreditGrantState.receipt.creditId && itemCreditGrantState.receipt.amount === pendingItemCredit.amountPence / 100
     ? itemCreditGrantState.receipt : null;
@@ -516,6 +580,11 @@ function RentalOrderToolsForScope({
   const cancellationDraftCheckRequired = unconfirmedCancelDraft && (!cancelDraftStatusCheck || cancellation === undefined || cancellationStatusUnavailable);
   async function submit() {
     if (!b || busy || submitInFlight.current || (mode === "refund" && matchingItemCredit)) return;
+    if (mode === "refund" && (itemCreditStorageError || itemCreditMarker === undefined ||
+        itemCreditMarker && itemCreditRequest.current?.requestId !== itemCreditMarker.requestId)) {
+      setError("Resolve the saved item credit attempt before starting another adjustment.");
+      return;
+    }
     if (staleCancellationDraft || mode === "cancel" && cancellationDraftCheckRequired) return;
     if (refundBlocksSettlement && (mode === "refund" || mode === "cancel" || mode === "reschedule" || mode === "pickup-time" || mode === "return-time")) {
       setError("Resolve the existing rental refund before continuing.");
@@ -643,10 +712,17 @@ function RentalOrderToolsForScope({
           if(saved&&(saved.lineIndex!==selectedRefundLine.index||saved.amountPence!==creditPence||saved.reason!==creditReason||saved.accountId!==String(creditAccountId)))throw Error("The account credit may have started. Retry the same item, amount and reason before changing this request.");
           const request=saved??{requestId:crypto.randomUUID(),lineIndex:selectedRefundLine.index,amountPence:creditPence,reason:creditReason,expectedRevision:itemCreditGrantState.revision,expectedSnapshot:b.controlsSnapshot,accountId:String(creditAccountId)};
           itemCreditRequest.current=request;
-          const issued=await withActionDeadline(
-            grantAccountCredit({token,accountId:creditAccountId as any,bookingId:bookingId as any,lineIndex:selectedRefundLine.index,amount:creditPence/100,requestId:request.requestId,expectedRevision:request.expectedRevision,expectedSnapshot:request.expectedSnapshot,reason:creditReason}),
-            "The item credit response timed out.",
-          );
+          const issued=await withRefundAttemptLock(bookingId, async () => {
+            const marker = { requestId: request.requestId, accountId: request.accountId, revision: request.expectedRevision };
+            const existing = readItemCreditMarker(bookingId);
+            if (!existing) writeItemCreditMarker(bookingId, marker);
+            else if (existing.requestId !== marker.requestId) throw Error("Another item credit needs checking.");
+            setItemCreditMarker(marker);
+            return withActionDeadline(
+              grantAccountCredit({token,accountId:creditAccountId as any,bookingId:bookingId as any,lineIndex:selectedRefundLine.index,amount:creditPence/100,requestId:request.requestId,expectedRevision:request.expectedRevision,expectedSnapshot:request.expectedSnapshot,reason:creditReason}),
+              "The item credit response timed out.",
+            );
+          });
           if(!issued?.creditId||issued.amount!==request.amountPence/100)throw Error("The item credit receipt is not confirmed.");
           issuedItemCreditPence=request.amountPence;
           creditedItemTitle=rentalTitle(selectedRefundLine.line.title);
@@ -677,6 +753,10 @@ function RentalOrderToolsForScope({
         }else{
           setResult(`${formatGbp(issuedItemCreditPence/100)} account credit issued for ${creditedItemTitle}. This is account credit, not a cash refund.`);
         }
+        if (issuedItemCreditPence > 0) {
+          const marker = readItemCreditMarker(bookingId);
+          if (marker) { clearItemCreditMarker(bookingId, marker.requestId); setItemCreditMarker(null); }
+        }
       }
       setMode(null);
       setReason("");
@@ -688,6 +768,15 @@ function RentalOrderToolsForScope({
         setCancelDraftStatusCheck(false);
       }
       if (mode === "refund" && e?.data?.code === "ITEM_CREDIT_REVIEW_CHANGED") {
+        const rejectedRequest = itemCreditRequest.current;
+        if (rejectedRequest) {
+          try {
+            clearItemCreditMarker(bookingId, rejectedRequest.requestId);
+            setItemCreditMarker(null);
+          } catch {
+            setItemCreditStorageError(true);
+          }
+        }
         itemCreditRequest.current = null;
         setRefundReviewOpen(false);
         setRefundReviewKey(null);
@@ -718,6 +807,27 @@ function RentalOrderToolsForScope({
       setError("The saved date change could not be checked. Refresh its status before trying again.");
     } finally {
       stockCheckInFlight.current = false;
+      setBusy(false);
+    }
+  }
+  async function retryFailedRefund(refundId: Id<"rental_refunds">) {
+    if (busy || submitInFlight.current || !window.confirm("Check Stripe and retry only the confirmed failed refund parts?")) return;
+    submitInFlight.current = true;
+    setBusy(true);
+    setError("");
+    const requestId = failedRefundRetryIds.current.get(refundId) ?? crypto.randomUUID();
+    failedRefundRetryIds.current.set(refundId, requestId);
+    try {
+      const result = await withRefundAttemptLock(bookingId, () => withActionDeadline(
+        retryFailedRentalRefund({token, refundId, requestId, confirmed:true}), "The refund retry response timed out."));
+      if (result.status === "failed") failedRefundRetryIds.current.delete(refundId);
+      setResult(refundOutcome(result.status, result.amount));
+      const url = safeStripeApprovalUrl(result.approvalUrl);
+      setRefundApproval(result.status === "awaiting_approval" && url ? {requestId:requestId,url} : null);
+    } catch {
+      setError("The failed refund could not be safely retried. Check its current Stripe status before continuing.");
+    } finally {
+      submitInFlight.current = false;
       setBusy(false);
     }
   }
@@ -848,8 +958,11 @@ function RentalOrderToolsForScope({
   const staleCorrectionDraft = correctionOpen && !correctionUncertain &&
     [...Object.keys(correctionTotals), ...Object.keys(handoverTotals)].some(id => (correctionTotals[id] ?? 0) !== (handoverTotals[id] ?? 0));
   const changeButtons = <>
-    {["pending_payment", "confirmed", "active"].includes(b.status) && <button data-testid="rental-action-add-item" aria-expanded={mode === "add"} disabled={!!activeHandoverForm || busy || !!b.returnDecision || !!processing || hasActiveRentalChange || !!b.cancellationDecision} onClick={() => { if (mode === "add") { setMode(null); setEnquiryMessageId(null); return; } request.current = null; setEnquiryMessageId(null); setMode("add"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Add an item to this rental</button>}
-    {(b.status === "confirmed" || paidDiditDateCorrection) && blockingRequestStateReady && !blockingRequests.any && <button data-testid="rental-action-reschedule" aria-expanded={mode === "reschedule"} disabled={!!activeHandoverForm || busy || !!b.returnDecision || refundBlocksSettlement || !!b.cancellationDecision || hasActiveRentalChange} onClick={() => { if (mode === "reschedule") { setMode(null); return; } setDate(new Date(Math.min(...b.lineItems.map(l => l.start))).toISOString().slice(0, 10)); setEndDate(""); setKeepAgreedPrice(false); setRescheduleSnapshot(b.controlsSnapshot); setMode("reschedule"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>{paidDiditDateCorrection ? "Update rental dates" : "Change dates without extra charge"}</button>}
+    {["pending_payment", "confirmed", "active"].includes(b.status) && <button data-testid="rental-action-add-item" aria-expanded={mode === "add"} disabled={!!activeHandoverForm || busy || !!b.returnDecision || !!processing || hasActiveRentalChange || !!b.cancellationDecision} onClick={(event) => { if (mode === "add") { setMode(null); setEnquiryMessageId(null); return; } let draft: unknown;
+      try { draft = JSON.parse(event.currentTarget.dataset.additionDraft ?? "null"); } catch { draft = null; }
+      if (validAdminGafferAdditionDraft(draft)) { setLookup(draft.search); setQuantity(draft.quantity); setListingId(""); setComplimentary(false); }
+      request.current = null; setEnquiryMessageId(null); setMode("add"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Add an item to this rental</button>}
+    {(b.status === "confirmed" || paidDiditDateCorrection) && blockingRequestStateReady && !blockingRequests.any && <button data-testid="rental-action-reschedule" aria-expanded={mode === "reschedule"} disabled={!!activeHandoverForm || busy || !!b.returnDecision || refundBlocksSettlement || !!b.cancellationDecision || hasActiveRentalChange} onClick={() => { if (mode === "reschedule") { setMode(null); return; } const starts = b.lineItems.map(l => l.start); if (!starts.length || starts.some(start => !Number.isFinite(new Date(start).getTime()))) { setError("Rental dates are unavailable. Check the rental details before changing dates."); return; } setDate(londonDateIso(new Date(Math.min(...starts)))); setEndDate(""); setKeepAgreedPrice(false); setRescheduleSnapshot(b.controlsSnapshot); setMode("reschedule"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>{paidDiditDateCorrection ? "Update rental dates" : "Change dates without extra charge"}</button>}
     {blockingRequestStateReady && !blockingRequests.any
       ? (["pickup-time", "return-time"] as const)
         .filter(kind => b.status === "confirmed" || b.status === "active" && kind === "return-time")
@@ -867,7 +980,7 @@ function RentalOrderToolsForScope({
       Check this rental in Rental Manager before recording pickup.
     </div>}
     {(["confirmed", "active"].includes(b.status) && b.lineItems.every(line => !!line.lineInstanceId)) && <div className="w-full rounded-xl border border-white/10 bg-white/[.025] p-3">
-      <button type="button" data-testid="rental-action-pickup" aria-expanded={receiptOpen} aria-describedby={b.pickupStockNeedsReview ? pickupStockReviewId : undefined} disabled={busy || receiptUncertain || (!receiptOpen && (!!mode || !!activeHandoverForm || pickupBlocked))} onClick={() => {
+      <button ref={pickupRecordRef} type="button" data-testid="rental-action-pickup" aria-expanded={receiptOpen} aria-describedby={b.pickupStockNeedsReview ? pickupStockReviewId : undefined} disabled={busy || receiptUncertain || (!receiptOpen && (!!mode || !!activeHandoverForm || pickupBlocked))} onClick={() => {
         if (!receiptOpen) {
           setReceiptSnapshot(b.controlsSnapshot);
           setReceiptQuantities({});
@@ -898,20 +1011,51 @@ function RentalOrderToolsForScope({
         </div>}
       </div>}
     </div>}
-    {b.status === "confirmed" && !b.lineItems.every(line => !!line.lineInstanceId) && <button data-testid="rental-action-pickup" aria-describedby={b.pickupStockNeedsReview ? pickupStockReviewId : undefined} disabled={!!mode || !!activeHandoverForm || busy || pickupBlocked} onClick={async () => { setBusy(true); setError(""); setResult(""); try { await setStatus({ token, bookingId: bookingId as any, status: "active" }); setResult("Pickup recorded. Rental is now out."); } catch (e: any) { setError(/failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(String(e?.message ?? "")) ? "We couldn’t confirm pickup. Check the rental status before trying again." : e.message ?? "Check the rental status before trying again."); } finally { setBusy(false); } }} className={compactButton("border border-accent-300/30 bg-accent-300/10 px-3 py-2 text-accent-200 disabled:opacity-35")}>Mark picked up</button>}
-    {showReturn && (b.status === "active" || !!b.returnDecision && b.status !== "returned" || finishReturnStatement) && <button data-testid="rental-action-return" aria-expanded={returnOpen} aria-label={finishReturnStatement ? "Finish this rental’s return statement" : b.returnDecision ? "Continue recording this rental return" : "Review this rental return"} disabled={(!returnOpen && (!!mode || !!activeHandoverForm)) || busy || refundBlocksSettlement || hasActiveRentalChange || !!b.cancellationDecision} onClick={() => setReturnOpen(v => !v)} className={compactButton("border border-accent-300/30 bg-accent-300/10 px-3 py-2 text-accent-200 disabled:opacity-35")}>{finishReturnStatement ? "Finish return statement" : b.returnDecision ? "Continue recording return" : "Review equipment return"}</button>}
+    {b.status === "confirmed" && !b.lineItems.every(line => !!line.lineInstanceId) && <button ref={pickupRecordRef} data-testid="rental-action-pickup" aria-describedby={b.pickupStockNeedsReview ? pickupStockReviewId : undefined} disabled={!!mode || !!activeHandoverForm || busy || pickupBlocked} onClick={async () => { setBusy(true); setError(""); setResult(""); try { await setStatus({ token, bookingId: bookingId as any, status: "active" }); setResult("Pickup recorded. Rental is now out."); } catch (e: any) { setError(/failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(String(e?.message ?? "")) ? "We couldn’t confirm pickup. Check the rental status before trying again." : e.message ?? "Check the rental status before trying again."); } finally { setBusy(false); } }} className={compactButton("border border-accent-300/30 bg-accent-300/10 px-3 py-2 text-accent-200 disabled:opacity-35")}>Mark picked up</button>}
+    {showReturn && (b.status === "active" || !!b.returnDecision && b.status !== "returned" || finishReturnStatement) && <button data-testid="rental-action-return" aria-expanded={returnOpen} aria-label={finishReturnStatement ? "Finish this rental’s return statement" : b.returnDecision ? "Continue recording this rental return" : "Review this rental return"} disabled={(!returnOpen && (!!mode || !!activeHandoverForm)) || busy || refundBlocksSettlement || hasActiveRentalChange || !!b.cancellationDecision} onClick={event => {
+      let draft: unknown;
+      try { draft = JSON.parse(event.currentTarget.dataset.returnDraft ?? "null"); } catch { draft = null; }
+      setReturnDraft(!returnOpen && validAdminGafferReturnDraft(draft) ? draft : null);
+      setReturnOpen(v => !v);
+    }} className={compactButton("border border-accent-300/30 bg-accent-300/10 px-3 py-2 text-accent-200 disabled:opacity-35")}>{finishReturnStatement ? "Finish return statement" : b.returnDecision ? "Continue recording return" : "Review equipment return"}</button>}
   </>;
   const savedAdminCancellation = cancellation?.adminSettlement?.id === b.cancellationDecision?.adminSettlementId ? cancellation?.adminSettlement : null;
-  const cancellationButton = !b.cancellationDecision?.adminSettlementId && (["confirmed", "pending_payment"].includes(b.status) || diditDeclinedPending) && blockingRequestStateReady && !blockingRequests.cancel && <button ref={cancellationActionRef} data-testid="rental-action-cancel" aria-expanded={mode === "cancel"} disabled={!!activeHandoverForm || busy || unconfirmedCancelDraft || blockingRequests.any || !!b.returnDecision || refundBlocksSettlement || hasActiveRentalChange} title={blockingRequests.any ? "Resolve the renter’s open request first" : undefined} onClick={() => {
+  const cancellationButton = !b.cancellationDecision?.adminSettlementId && (["confirmed", "pending_payment"].includes(b.status) || diditDeclinedPending) && blockingRequestStateReady && !blockingRequests.cancel && <button ref={cancellationActionRef} data-testid="rental-action-cancel" aria-expanded={mode === "cancel"} disabled={!!activeHandoverForm || busy || unconfirmedCancelDraft || blockingRequests.any || !!b.returnDecision || refundBlocksSettlement || hasActiveRentalChange} title={blockingRequests.any ? "Resolve the renter’s open request first" : undefined} onClick={event => {
       if (mode === "cancel") setMode(null);
       else {
-        setCancelDraftSnapshot(b.controlsSnapshot); setMode("cancel"); setReason(""); setAdminCancelChoice("refund");
+        let draft: unknown;
+        try { draft = JSON.parse(event.currentTarget.dataset.cancellationDraft ?? "null"); } catch { draft = null; }
+        setCancelDraftSnapshot(b.controlsSnapshot); setMode("cancel"); setReason(validAdminGafferCancellationDraft(draft) ? draft.reason.trim() : ""); setAdminCancelChoice(validAdminGafferCancellationDraft(draft) ? draft.choice : "refund");
         setAdminCancelRefund(""); setAdminCancelCredit(""); adminCancelRequest.current = null;
       }
       setError("");
     }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>{b.cancellationDecision ? "Resume cancellation" : diditDeclinedPending ? "Review cancellation and settlement" : "Review cancellation"}</button>;
   const refundAttemptLoading = refundMarker === undefined && !refundStorageError;
-  const refundButton = ["confirmed", "active"].includes(b.status) && (b.hasRefundablePayment || b.stripePaymentIntentId) && <button ref={refundActionRef} data-testid="rental-action-refund" aria-expanded={mode === "refund"} aria-busy={refundAttemptLoading || undefined} disabled={!!activeHandoverForm || busy || refundMarker !== null || refundStorageError || refundBlocksSettlement || !!b.returnDecision || !!b.cancellationDecision || hasActiveRentalChange} onClick={() => { if (mode === "refund") { setMode(null); setRefundReviewOpen(false); setRefundReviewKey(null); return; } request.current = null; setAmount(""); setRefundItemSelection(null); setRefundSettlement("card"); setItemCreditAmount(""); setRefundReviewOpen(false); setRefundReviewKey(null); setReason(""); setMode("refund"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Refund rental payment only</button>;
+  const refundButton = ["confirmed", "active"].includes(b.status) && (b.hasRefundablePayment || b.stripePaymentIntentId) && <button ref={refundActionRef} data-testid="rental-action-refund" aria-expanded={mode === "refund"} aria-busy={refundAttemptLoading || undefined} disabled={!!activeHandoverForm || busy || refundMarker !== null || refundStorageError || refundBlocksSettlement || !!b.returnDecision || !!b.cancellationDecision || hasActiveRentalChange} onClick={event => {
+    if (mode === "refund") { setMode(null); setRefundReviewOpen(false); setRefundReviewKey(null); return; }
+    let draft: unknown;
+    try { draft = JSON.parse(event.currentTarget.dataset.refundDraft ?? "null"); } catch { draft = null; }
+    if (validAdminGafferRefundDraft(draft) && draft.item) {
+      const option = refundItemOptions[draft.item.index];
+      if (!option?.selectable || adminGafferRefundLineIdentity(option.line, option.index) !== draft.item.identity ||
+        option.line.title.trim().slice(0, 120) !== draft.item.title || draft.amountPence > option.maxPence) {
+        setRefundItemSelection(null); setAmount(""); setReason(""); setRefundReviewOpen(false); setRefundReviewKey(null);
+        setRefundSettlement("card"); setItemCreditAmount(""); setMode("refund");
+        setError("The item or its refundable balance changed. Open Refund and select the item again.");
+        return;
+      }
+      setRefundItemSelection({ index: String(option.index), identity: option.identity });
+      if (draft.settlement === "credit" && !option.creditEligible) {
+        setAmount(""); setReason(""); setMode("refund");
+        setError("This item cannot receive account credit. Review its payment history.");
+        return;
+      }
+    } else setRefundItemSelection(null);
+    request.current = null; setAmount(validAdminGafferRefundDraft(draft) ? (draft.amountPence / 100).toFixed(2) : "");
+    setRefundSettlement(validAdminGafferRefundDraft(draft) && draft.settlement === "credit" ? "credit" : "card");
+    setItemCreditAmount(validAdminGafferRefundDraft(draft) && draft.settlement === "credit" ? (draft.amountPence / 100).toFixed(2) : ""); setRefundReviewOpen(false);
+    setRefundReviewKey(null); setReason(validAdminGafferRefundDraft(draft) ? draft.reason.trim() : ""); setMode("refund"); setError("");
+  }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Refund rental payment only</button>;
   const paymentButtons = <>{cancellationButton}{refundButton}</>;
   const hasChangeActions = ["pending_payment", "confirmed", "active"].includes(b.status) || paidDiditDateCorrection;
   const hasHandoverActions = b.pickupStockNeedsReview || b.status === "confirmed" || b.status === "active" && b.lineItems.every(line => !!line.lineInstanceId) || showReturn && (b.status === "active" || !!b.returnDecision && b.status !== "returned");
@@ -919,6 +1063,7 @@ function RentalOrderToolsForScope({
   const hasRefundActions = !!refundButton;
   const hasPaymentActions = hasCancellationActions || hasRefundActions;
   const securityDisplay = adminSecurityDisplay(b);
+  const allowanceBasis = adminSavedCardAllowanceBasis(b);
   return (
     <div data-testid="owner-rental-tools" data-active-control={mode ? `rental-action-${mode === "add" ? "add-item" : mode}` : activeHandoverForm ? `rental-action-${activeHandoverForm}` : undefined}>
       {b.status === "no_handover_closed" && <div role="status" data-testid="rental-no-handover-closed" className="mb-3 rounded-xl border border-white/15 bg-white/[.045] p-3 text-xs leading-5 text-white/75">
@@ -969,6 +1114,17 @@ function RentalOrderToolsForScope({
             finally { setBusy(false); }
           }}>Recheck insurance capacity</button>
       </div>}
+      {b.paidDateRecoveryAvailable && !activeDateTransfer && <button type="button" data-testid="paid-rental-stock-reconcile" disabled={busy}
+        className="mb-3 rounded-xl border border-amber-200/30 px-3 py-2 text-xs text-amber-100 disabled:opacity-50"
+        onClick={async () => {
+          if (!window.confirm("Check both stock records and reconcile the existing paid booking? No payment will be changed.")) return;
+          setBusy(true); setError(""); setResult("");
+          try {
+            await recoverPaidDateStock({ token, bookingId: bookingId as Id<"bookings"> });
+            setResult("Stock reconciliation started. The booking stays pending until the checks finish.");
+          } catch { setError("Stock could not be reconciled automatically. Review the booking and Manager records."); }
+          finally { setBusy(false); }
+        }}>Check and reconcile paid stock</button>}
       {pendingStockReview && <div ref={paidStockReviewRef} tabIndex={-1} data-testid="paid-rental-stock-review" role="alert" className="mb-3 scroll-mt-24 rounded-xl border border-amber-400/25 bg-amber-400/5 p-3 text-xs text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300">
         <p className="font-semibold">{pendingStockReview}</p>
         <p className="mt-1 text-amber-100/70">Payment was received. Check the stock reservation before confirming or handing over equipment.</p>
@@ -980,7 +1136,7 @@ function RentalOrderToolsForScope({
       {showBookingContext && <>
       <section className={chatStyles.bookingFacts} aria-label="Booked equipment and handover">
         <div className={chatStyles.factsIdentity}><div className="min-w-0"><h5>{rentalTitle(b.lineItems[0]?.title ?? "Rental kit")}</h5><p>DBC-{bookingId.slice(-8).toUpperCase()} · {b.lineItems.length} listings</p></div></div>
-        <dl><div><dt>Rental dates</dt><dd>{b.lineItems.length ? rentalDate(Math.min(...b.lineItems.map(l => l.start)), Math.max(...b.lineItems.map(l => l.end))) : "Dates need review"}</dd></div><div><dt>Customer</dt><dd>{b.guestName || b.guestEmail}</dd></div><div><dt>Verification</dt><dd data-verified={b.idVerifyStatus === "verified" && b.diditProviderPendingRevision == null}>{b.diditProviderPendingRevision != null ? "Checking latest result" : b.idVerifyStatus === "verified" ? "✓ Verified" : (b.idVerifyStatus ?? "Required").replaceAll("_", " ")}</dd></div></dl>
+        <dl><div><dt>Rental dates</dt><dd>{b.lineItems.length && b.lineItems.every(l => Number.isFinite(new Date(l.start).getTime()) && Number.isFinite(new Date(l.end).getTime()) && l.start <= l.end) ? rentalDate(Math.min(...b.lineItems.map(l => l.start)), Math.max(...b.lineItems.map(l => l.end))) : "Dates need review"}</dd></div><div><dt>Customer</dt><dd>{b.guestName || b.guestEmail}</dd></div><div><dt>Verification</dt><dd data-verified={b.idVerifyStatus === "verified" && b.diditProviderPendingRevision == null}>{b.diditProviderPendingRevision != null ? "Checking latest result" : b.idVerifyStatus === "verified" ? "✓ Verified" : (b.idVerifyStatus ?? "Required").replaceAll("_", " ")}</dd></div></dl>
       </section>
       </>}
       {showHandoverDetails && b.status !== "no_handover_closed" && <>
@@ -1009,6 +1165,9 @@ function RentalOrderToolsForScope({
           <dt>Latest refund · {formatGbp(latestRentalRefund.amountPence / 100)}</dt>
           <dd className="space-y-1">
             <p>{rentalRefundProgress(latestRentalRefund)}</p>
+            {latestRentalRefund.status === "failed" && !latestRentalRefund.refundAmbiguity && !latestRentalRefund.refundStatusConflict && !latestRentalRefund.requestId.startsWith("swap-") &&
+              <button type="button" disabled={busy} className="min-h-11 rounded-xl border border-amber-200/30 px-3 text-amber-100"
+                onClick={() => void retryFailedRefund(latestRentalRefund._id)}>Check and retry failed refund</button>}
             {latestRentalRefund !== processing && <RefundApprovalLinks urls={refundApprovalUrls(latestRentalRefund)} />}
           </dd>
         </div>}
@@ -1016,6 +1175,11 @@ function RentalOrderToolsForScope({
         {(b.depositAmount ?? 0) > 0 && <div><dt>Original deposit amount</dt><dd>{formatGbp(b.depositAmount ?? 0)}</dd></div>}
         {securityDisplay && <div><dt>{securityDisplay.label}</dt><dd>{typeof securityDisplay.amount === "number" && Number.isFinite(securityDisplay.amount) ? formatGbp(securityDisplay.amount) : "Unavailable"}</dd></div>}
       </dl>
+      {allowanceBasis && <details className="mb-3 rounded-xl border border-white/10 bg-white/[.025] px-3 py-2 text-xs text-white/70" data-testid="saved-card-allowance-basis">
+        <summary className="min-h-8 cursor-pointer font-medium text-white/85">How the saved-card limit is calculated</summary>
+        <p>Signed equipment replacement value: {formatGbp(allowanceBasis.replacementValue)}. The limit is £50 below £1,000, £100 from £1,000 to below £4,000, then £200 plus £100 per additional £1,000, scaled continuously.</p>
+        <p className="mt-1">No funds are held. Only an evidenced, permitted claim can be collected under the signed terms. Insurance is separate.</p>
+      </details>}
       {refundBlocksSettlement && !processing && <p role="status" className="mb-3 rounded-xl border border-amber-200/20 bg-amber-100/[.04] p-3 text-xs text-amber-100" data-testid="admin-rental-refund-fence">
         Review the existing refund before recording a return, changing dates, cancelling or issuing another refund.
       </p>}
@@ -1027,6 +1191,9 @@ function RentalOrderToolsForScope({
           {otherUnresolvedRefunds.map(refund => <li key={refund._id} className="space-y-1 py-2 [overflow-wrap:anywhere]">
             <p className="font-medium text-white/85">{formatGbp(refund.amountPence / 100)}</p>
             <p className="text-white/70">{rentalRefundProgress(refund)}</p>
+            {refund.status === "failed" && !refund.refundAmbiguity && !refund.refundStatusConflict && !refund.requestId.startsWith("swap-") &&
+              <button type="button" disabled={busy} className="min-h-11 rounded-xl border border-amber-200/30 px-3 text-amber-100"
+                onClick={() => void retryFailedRefund(refund._id)}>Check and retry failed refund</button>}
             {refund !== processing && <RefundApprovalLinks urls={refundApprovalUrls(refund)} />}
           </li>)}
         </ul>
@@ -1106,7 +1273,7 @@ function RentalOrderToolsForScope({
         {hasCancellationActions && <details data-testid="rental-action-group-cancel" className="group rounded-xl border border-white/10 bg-white/[.025]"><summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs font-medium text-white/80 [&::-webkit-details-marker]:hidden"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[.04] text-rose-200" aria-hidden="true">×</span><span className="min-w-0 flex-1">Cancel rental</span><span className="text-white/35 transition-transform group-open:rotate-45" aria-hidden="true">＋</span></summary><div className="grid gap-2 border-t border-white/[.07] p-2.5">{cancellationButton}</div></details>}
         {(hasRefundActions || showPriceTools) && <details data-testid="rental-action-group-payment" className="group rounded-xl border border-white/10 bg-white/[.025]"><summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs font-medium text-white/80 [&::-webkit-details-marker]:hidden"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[.04] text-amber-200" aria-hidden="true">£</span><span className="min-w-0 flex-1">Adjust rental payment</span><span className="text-white/35 transition-transform group-open:rotate-45" aria-hidden="true">＋</span></summary><div className="grid gap-2 border-t border-white/[.07] p-2.5">{refundButton}{showPriceTools && <details data-testid="rental-price-adjustment-tools" className="rounded-xl border border-white/10 bg-white/[.025] px-3"><summary className="min-h-11 cursor-pointer py-3 text-xs font-medium text-white/75">Change rental total</summary><RentalPricePanel token={token} bookingId={bookingId} admin /></details>}</div></details>}
       </div> : <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="Owner rental controls">{handoverButtons}{changeButtons}{paymentButtons}</div>}
-      {showReturn && returnOpen && <ReturnRentalForm booking={b} token={token} onClose={() => setReturnOpen(false)} />}
+      {showReturn && returnOpen && <ReturnRentalForm booking={b} token={token} initialDraft={returnDraft} onClose={() => { setReturnOpen(false); setReturnDraft(null); }} />}
       {showReturn && !returnOpen && b.status === "returned" && (b.returnDecision || b.returnStatementStored || b.returnStatement) && <ReturnStatementDelivery
         bookingId={bookingId} token={token} expectedAccountId={b.documentAccountId ?? undefined}
         statementReady={!!b.returnStatement} statementStored={b.returnStatementStored} status={b.returnStatementEmailStatus} ambiguous={b.returnStatementEmailAmbiguous}
@@ -1183,6 +1350,16 @@ function RentalOrderToolsForScope({
           </div>
         ))}
       {refundStorageError && <p role="alert" className="mt-3 text-xs text-amber-200">Refund recovery storage is unavailable. Do not start a refund here; check payment history with the team.</p>}
+      {itemCreditStorageError && <p role="alert" className="mt-3 text-xs text-amber-200">Credit recovery storage is unavailable. Check the credit history before issuing another credit.</p>}
+      {itemCreditMarker && !busy && <div role="status" data-testid="item-credit-recovery" className="mt-3 rounded-xl border border-amber-200/20 bg-amber-100/[.04] p-3 text-xs text-amber-100">
+        <p>{itemCreditReadFailed ? "Credit status could not be loaded. Reopen this rental to check again." : recoveredItemCredit
+          ? recoveredItemCredit.receipt ? `${formatGbp(recoveredItemCredit.receipt.amount)} account credit is recorded. Check any separate card refund.`
+            : "This credit has not been recorded. Close the attempt before starting another."
+          : "Checking the saved credit attempt…"}</p>
+        {recoveredItemCredit && <button type="button" className="mt-2 min-h-11 rounded-lg border border-amber-200/30 px-3" onClick={() => void resolveItemCreditMarker()}>
+          {recoveredItemCredit.receipt ? "Confirm recorded credit" : "Close unregistered credit attempt"}
+        </button>}
+      </div>}
       {refundMarker && <div ref={refundRecoveryRef} tabIndex={-1} data-testid="refund-attempt-recovery" className="mt-3 rounded-xl border border-amber-200/20 bg-amber-100/[.04] p-3 text-xs text-amber-100">
         <p role="status">{savedRefundLabel}</p>
         {refundReadUnavailable && <button type="button" className="mt-2 min-h-11 rounded-lg border border-amber-200/30 px-3" onClick={()=>{
@@ -1373,6 +1550,7 @@ function RentalOrderToolsForScope({
             {selectedRefundLine&&!creditAccountId&&<p role="status" className="mt-2 text-[11px] leading-4 text-amber-100/80">Account credit needs a renter account. This item’s card refund remains available.</p>}
             {selectedRefundLine&&!selectedRefundLine.creditEligible&&creditAccountId&&<p role="status" className="mt-2 text-[11px] leading-4 text-amber-100/80">This item does not have one verified card payment source for account credit. Review the payment history before offering credit.</p>}
             {hasUnitemizedConfirmedRefund && <p role="status" className="mt-2 rounded-lg border border-amber-200/15 bg-amber-100/[.04] p-2 text-[11px] leading-4 text-amber-100/80">An earlier refund has no item record. Review the refund history before targeting an individual item; the overall refund option remains available.</p>}
+            {itemRefundHistoryBlocked && <p role="status" className="mt-2 rounded-lg border border-amber-200/15 bg-amber-100/[.04] p-2 text-[11px] leading-4 text-amber-100/80">Earlier credit has no complete item record. Use the rental payment option or review the credit history first.</p>}
             {refundItemOptions.some(item=>item.sourceUncertain) && <p role="status" className="mt-2 rounded-lg border border-amber-200/15 bg-amber-100/[.04] p-2 text-[11px] leading-4 text-amber-100/80">Some item payment sources need review. You can use a rental-total refund.</p>}
             {selectedRefundLine && <p data-testid="refund-selected-item" className="mt-2 break-words text-[11px] leading-4 text-sky-100/70">Selected: {selectedRefundLine.line.qty}× {rentalTitle(selectedRefundLine.line.title)}</p>}
             {(!selectedRefundLine||refundSettlement!=="credit")&&<label className="mt-3 block text-xs text-white/55">

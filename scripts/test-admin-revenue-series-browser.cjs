@@ -94,7 +94,13 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
         build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|@\/components\/SmartImage|\.\/OperationsCalendar|@\/components\/rentals\/RentalKit|@\/lib\/rentalPresentation|@\/lib\/pricing)$/ }, args => ({ path: args.path, namespace: "fixture-mock" }));
         build.onLoad({ filter: /.*/, namespace: "fixture-mock" }, args => {
           const common = { loader: "jsx", resolveDir: root };
-          if (args.path === "convex/react") return { ...common, contents: `export const useQuery=ref=>window.fixtureData[ref];` };
+          if (args.path === "convex/react") return { ...common, contents: `export const useQuery=ref=>window.fixtureData[ref];
+            export const usePaginatedQuery=()=>{const data=window.fixtureData['analytics.verifiedCashByMonth'];
+              if (!data) return {status:'LoadingFirstPage',results:[],loadMore:()=>{}};
+              const attributionDate=new Date(data.months[4].at).toISOString().slice(0,7)+'-01';
+              const timing={dated:data.months.map(m=>({date:new Date(m.at).toISOString().slice(0,7)+'-01',receivedPence:m.receivedPence,refundedPence:m.refundedPence,count:m.count})),undated:data.undated};
+              return {status:data.truncated?'CanLoadMore':'Exhausted',results:[{timing,creditAttribution:{date:attributionDate,pence:data.checkedBookings?13000:0},bookingAttribution:{date:attributionDate,cashPence:data.checkedBookings?12000:0,creditPence:data.checkedBookings?13000:0}},...Array.from({length:Math.max(0,data.incompleteBookings)},()=>({timing:null}))],loadMore:()=>{}};
+            }` };
           if (args.path === "@cvx/_generated/api") return { loader: "js", contents: `export const api=new Proxy({},{get:(_,group)=>new Proxy({},{get:(_,method)=>String(group)+'.'+String(method)})});` };
           if (args.path === "@/components/SmartImage") return { ...common, contents: `import React from 'react';export function SmartImage({src,alt,className}){return <img src={src} alt={alt} className={className}/>;}` };
           if (args.path === "./OperationsCalendar") return { ...common, contents: `import React from 'react';export function OperationsCalendar(){return <div>Rental calendar fixture</div>;}` };
@@ -184,6 +190,20 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     assert.equal(desktop.monthCount, 6);
     fs.writeFileSync("/tmp/dbc-admin-revenue-series-desktop.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
 
+    for (const width of [320, 390, 641, 768, 1250, 1251, 1280, 1440]) {
+      await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 768 });
+      await client.evaluate(`document.querySelector(".fixture-root").style.marginLeft=${width >= 1024 ? "\"200px\"" : "\"0\""}`);
+      const metrics = await client.evaluate(`(()=>{const grid=document.querySelector('[aria-label="Rental operations"] .metrics');const cards=[...grid.children].map(card=>{const r=card.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,width:r.width,scrollWidth:card.scrollWidth,clientWidth:card.clientWidth,scrollHeight:card.scrollHeight,clientHeight:card.clientHeight}});const bounds=grid.getBoundingClientRect();return {cards,right:bounds.right}})()`);
+      assert.equal(metrics.cards.length, 6);
+      assert(Math.abs(metrics.cards[4].top-metrics.cards[5].top)<1, `${width}px final dashboard metrics share a row: ${JSON.stringify(metrics)}`);
+      assert(Math.abs(metrics.cards[5].right-metrics.right)<1, `${width}px dashboard metrics use the full row: ${JSON.stringify(metrics)}`);
+      assert(Math.abs(metrics.cards[4].width-metrics.cards[5].width)<1, `${width}px final dashboard metrics have equal width: ${JSON.stringify(metrics)}`);
+      assert(metrics.cards.every(card=>card.scrollWidth<=card.clientWidth+1), `${width}px metric text fits: ${JSON.stringify(metrics)}`);
+      assert(metrics.cards.every(card=>card.scrollHeight<=card.clientHeight+1), `${width}px metric text fits vertically: ${JSON.stringify(metrics)}`);
+      if (width === 320 || width === 768 || width === 1440) fs.writeFileSync(`/tmp/dbc-admin-dashboard-metrics-${width}.png`, Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    }
+
+    await client.evaluate(`document.querySelector(".fixture-root").style.marginLeft="0"`);
     await client.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     const mobileRentalCard = await client.evaluate(`(()=>{
       const card=document.querySelector('[aria-label="Paid · not confirmed"] .rental');

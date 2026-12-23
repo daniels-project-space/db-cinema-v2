@@ -23,6 +23,9 @@ export function isCheckoutStockRequest(request: StockRequest): boolean {
       return request.args.id.startsWith("booking_") && request.args.id.length > "booking_".length &&
         request.args.executionKey === `booking_execution_${request.args.id.slice("booking_".length)}`;
     case "acquirePaidBooking":
+    case "reserveBooking":
+    case "bindBookingReservation":
+    case "releaseBookingReservation":
     case "releaseBooking":
     case "inspectNoHandoverAllocation":
     case "releaseNoHandoverAllocation":

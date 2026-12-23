@@ -14,7 +14,9 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
 const aliases = new Map([
   ["next/image", `import React from "react"; export default function Image({priority,sizes,fill,placeholder,...props}){return <img {...props} data-priority={priority?"true":undefined}/>}`],
   ["next/link", `import React from "react"; export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`],
-  ["next/navigation", `export function useRouter(){return {push(){}}}`],
+  ["next/navigation", `export function useRouter(){return {push(){}}} export function usePathname(){return location.pathname}`],
+  ["@/lib/analytics", `export const readConsent=()=>null;export const isAdminPath=p=>p.startsWith('/admin');export const applyConsent=choice=>window.applied=choice;export const trackGenerateLead=()=>{};`],
+  ["@/lib/firstPartyAnalytics", `export const onAnalyticsConsentChange=()=>()=>{};export const trackFirstPartyEvent=()=>{};`],
   ["@/components/gaffer/GafferFocus", `export function useGafferFocus(){return {focusedId:window.location.pathname==="/card"?"synthetic-arri-alexa-mini-lf":null,suggestedIds:[]}}`],
   ["@/components/account/AccountProvider", `export function useAccount(){return {me:null,toggleFavorite(){}}}`],
   ["@/components/SiteHeader", `export function SiteHeader(){return <header className="flex h-14 items-center border-b border-white/10 bg-black px-4 text-sm text-white">DB CINEMA</header>}`],
@@ -269,6 +271,16 @@ async function main() {
         }
         console.log(`${pathname} ${width}px ${JSON.stringify({ scrollWidth: metrics.scrollWidth, cardImageLoaded: metrics.cardImageLoaded, card: metrics.card, booking: metrics.booking, steps: metrics.steps.length })}`);
       }
+    }
+    for (const width of [320, 390, 768]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 740, deviceScaleFactor: 1, mobile: width < 600 });
+      await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/detail?cookie-audit` });
+      for (let attempt=0; attempt<100 && !await browser.evaluate(`!!document.querySelector('[data-testid="cookie-consent-container"]') && !!document.querySelector('[data-testid="mobile-booking-jump-bar"]')`); attempt++) await wait(50);
+      const state=await browser.evaluate(`(()=>{const notice=document.querySelector('[data-testid="cookie-consent-container"]').getBoundingClientRect(),dock=document.querySelector('[data-testid="mobile-booking-jump-bar"]').getBoundingClientRect(),button=document.querySelector('[data-testid="mobile-booking-jump"]').getBoundingClientRect();return {noticeTop:notice.top,noticeBottom:notice.bottom,dockTop:dock.top,buttonHit:document.elementFromPoint(button.left+button.width/2,button.top+button.height/2)?.closest('[data-testid="mobile-booking-jump"]')!==null}})()`);
+      assert(state.noticeTop >= 0 && state.noticeBottom <= state.dockTop && state.buttonHit, `Real listing dock and consent remain accessible at ${width}px: ${JSON.stringify(state)}`);
+      fs.writeFileSync(path.join(out, `detail-cookie-dock-${width}.png`), Buffer.from((await browser.cmd("Page.captureScreenshot", {format:"png"})).data, "base64"));
+      await browser.evaluate(`document.querySelector('[data-testid="cookie-consent-container"] button').click()`);
+      assert.equal(await browser.evaluate(`window.applied`), "denied");
     }
     for (const width of [320, 390]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 3, mobile: true });

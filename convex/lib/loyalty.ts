@@ -46,13 +46,14 @@ function validEncoreReview(review:any,booking:any,account:any){
 }
 /** Only clean, settled rentals count. Checkout and account reads share
  * a strict index-read ceiling; overflow is unknown rather than a guessed tier.
- * The email compatibility feed is capped before filtering linked rows. */
+ * The legacy email feed only reads unlinked bookings, so unrelated linked
+ * bookings cannot displace the renter's history at the ceiling. */
 async function calculateLoyaltyProgress(ctx:any,account:any,maxBookings=MAX_ENCORE_BOOKING_SCAN,requireCheckoutReceipt=false){
  if(!Number.isInteger(maxBookings)||maxBookings<1||maxBookings>MAX_ENCORE_BOOKING_SCAN)throw Error("Invalid loyalty history limit.");
  const uniqueLegacyOwner=await hasUniqueVerifiedRentalEmail(ctx,account);
  const [linked,byEmail]=await Promise.all([
   ctx.db.query("bookings").withIndex("by_account_status",(q:any)=>q.eq("accountId",account._id).eq("status","returned")).order("desc").take(maxBookings+1),
-  uniqueLegacyOwner ? ctx.db.query("bookings").withIndex("by_guestEmail_status",(q:any)=>q.eq("guestEmail",account.email.trim().toLowerCase()).eq("status","returned")).order("desc").take(maxBookings+1) : Promise.resolve([]),
+  uniqueLegacyOwner ? ctx.db.query("bookings").withIndex("by_guestEmail_account_status",(q:any)=>q.eq("guestEmail",account.email.trim().toLowerCase()).eq("accountId",undefined).eq("status","returned")).order("desc").take(maxBookings+1) : Promise.resolve([]),
  ]);
  const legacy=byEmail.filter((booking:any)=>booking.accountId==null);
  const bookings=[...new Map([...linked,...legacy].map((booking:any)=>[String(booking._id),booking])).values()]

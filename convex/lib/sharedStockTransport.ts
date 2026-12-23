@@ -16,6 +16,9 @@ export type StockRequest =
   | { operation: "prepareRecoveryRelease"; args: RecoveryArgs & { siteGeneration: number; receiptVersion?: 2; priorBookingRevision?: number; priorEvidenceFingerprint?: string } }
   | { operation: "acquire"; args: { requestId: string; bookingId?: string; items: Item[] } }
   | { operation: "acquireZero"; args: { requestId:string; bookingId:string; oldItems:Item[]; newItems:Item[] } }
+  | { operation: "reserveBooking"; args: { requestId:string; bookingId:string; bookingRevision:number; items:Item[] } }
+  | { operation: "bindBookingReservation"; args: { requestId:string; fingerprint:string; sessionId:string } }
+  | { operation: "releaseBookingReservation"; args: { requestId:string; fingerprint:string; sessionId:string; sessionStatus:"expired"; paymentStatus:"unpaid" } }
   | { operation: "reserveExtension"; args: { requestId: string; bookingId: string; sourceRevision: number; fundingSnapshot: string; cardDuePence: number; creditAppliedPence: number; oldItems: Item[]; newItems: Item[] } }
   | { operation: "bindExtensionPayment"; args: AmendmentClaim & { sessionId: string } }
   | { operation: "releaseExtension"; args: AmendmentClaim & { evidence: AmendmentTerminalEvidence } }
@@ -29,7 +32,7 @@ export type StockRequest =
   | { operation: "checkActiveSplit"; args: { requestId:string; fingerprint:string } }
   | { operation: "convertActiveSplit"; args: { requestId:string; fingerprint:string; bookingRevision:number } }
   | { operation: "fenceActiveSplitCompensation"; args: { requestId:string; fingerprint:string; paymentAttemptId:string } }
-  | { operation: "acquirePaidBooking"; args: { requestId:string; bookingId:string; bookingRevision:number; verificationState:"pending"; paymentEvidence:{status:"succeeded";paymentIntentId:string;paidAt:number}|{status:"no_payment_required";checkoutSessionId:string;paidAt:number}; items:Item[] } }
+  | { operation: "acquirePaidBooking"; args: { requestId:string; bookingId:string; bookingRevision:number; checkoutSessionId?:string; verificationState:"pending"; paymentEvidence:{status:"succeeded";paymentIntentId:string;paidAt:number}|{status:"no_payment_required";checkoutSessionId:string;paidAt:number}; items:Item[] } }
   | { operation: "releaseBooking"; args: { bookingId:string; bookingRevision:number; eventId:string; receiptVersion?:2; reason:"booking_cancelled"|"booking_returned" } }
   | { operation: "inspectNoHandoverAllocation"; args: { bookingId: string; bookingRevision: number; items: Item[] } }
   | { operation: "releaseNoHandoverAllocation"; args: { bookingId: string; bookingRevision: number; closureId: string; mirrorId: string; items: Item[] } }
@@ -104,6 +107,16 @@ async function boundedText(response: Response): Promise<string> {
 }
 
 function validReceipt(request: StockRequest, receipt: any): boolean {
+  if (request.operation === "reserveBooking" || request.operation === "bindBookingReservation" || request.operation === "releaseBookingReservation") {
+    const canonical = (value: any): any => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+    const result = receipt?.result;
+    if (receipt?.version !== 1 || receipt.operation !== request.operation || Object.keys(receipt).sort().join(",") !== "operation,request,result,version" ||
+        JSON.stringify(canonical(receipt.request)) !== JSON.stringify(canonical({source:"website", ...request.args})) ||
+        result?.requestId !== request.args.requestId || typeof result.replayed !== "boolean") return false;
+    if (request.operation === "reserveBooking") return result.fingerprint === paidPendingStockFingerprint(request.args.items) && result.holdsStock === true;
+    if (result.fingerprint !== request.args.fingerprint || result.sessionId !== request.args.sessionId) return false;
+    return request.operation !== "releaseBookingReservation" || result.released === true;
+  }
   if (request.operation === "reserveExtension" || request.operation === "bindExtensionPayment" || request.operation === "releaseExtension" ||
       request.operation === "reserveAddition" || request.operation === "bindAdditionPayment" || request.operation === "releaseAddition") {
     const canonical = (value: any): any => Array.isArray(value) ? value.map(canonical) :
@@ -304,7 +317,9 @@ export async function sendSharedStockRequest(request: StockRequest, config: { en
   }
   if (request.operation === "findActiveSplitEvidence" && (!validRecoveryItems(request.args.oldItems) || !validRecoveryItems(request.args.newItems) || !Number.isSafeInteger(request.args.bookingRevision) || request.args.bookingRevision < 1 || !Number.isSafeInteger(request.args.exchangeAt) || request.args.exchangeAt < 1)) return { status: "offline" };
   if (request.operation === "acquireActiveSplit" && (!validRecoveryItems(request.args.oldItems) || !validRecoveryItems(request.args.newItems) || !Number.isSafeInteger(request.args.bookingRevision) || request.args.bookingRevision < 1 || !Number.isSafeInteger(request.args.exchangeAt) || request.args.exchangeAt < 1 || !Array.isArray(request.args.attestationIds) || request.args.attestationIds.length < 1 || request.args.attestationIds.length > 256 || new Set(request.args.attestationIds).size !== request.args.attestationIds.length || request.args.attestationIds.some(id => typeof id !== "string" || !id || id.length > 255))) return { status: "offline" };
-  if ((request.operation === "acquire" || request.operation === "acquirePaidBooking" || request.operation === "inspectNoHandoverAllocation" || request.operation === "releaseNoHandoverAllocation") && !validRecoveryItems(request.args.items)) return { status: "offline" };
+  if ((request.operation === "acquire" || request.operation === "acquirePaidBooking" || request.operation === "reserveBooking" || request.operation === "inspectNoHandoverAllocation" || request.operation === "releaseNoHandoverAllocation") && !validRecoveryItems(request.args.items)) return { status: "offline" };
+  if (request.operation === "reserveBooking" && (request.args.requestId !== `booking_${request.args.bookingId}` || !Number.isSafeInteger(request.args.bookingRevision) || request.args.bookingRevision < 0)) return { status:"offline" };
+  if ((request.operation === "bindBookingReservation" || request.operation === "releaseBookingReservation") && (!request.args.requestId.startsWith("booking_") || !request.args.fingerprint || !request.args.sessionId || request.operation === "releaseBookingReservation" && (request.args.sessionStatus !== "expired" || request.args.paymentStatus !== "unpaid"))) return { status:"offline" };
   if (request.operation === "acquireZero" && (!validRecoveryItems(request.args.oldItems) || !validRecoveryItems(request.args.newItems))) return { status: "offline" };
   if (request.operation === "releaseBooking" && request.args.reason !== "booking_cancelled" && request.args.reason !== "booking_returned") return { status: "offline" };
   if (request.operation === "checkRecoveryFenceSet" && !validRecoveryFenceSet(request.args)) return { status: "offline" };
@@ -326,7 +341,7 @@ export async function sendSharedStockRequest(request: StockRequest, config: { en
         if (request.operation === "acquirePaidBooking" && rejection && Object.keys(rejection).sort().join(",") === "error,ok" && rejection.ok === false && rejection.error === "capacity_conflict") return { status: "capacity_conflict" };
         if (rejection && Object.keys(rejection).sort().join(",") === "error,operation,version" &&
           rejection.version === 1 && rejection.operation === request.operation && rejection.error === "capacity_conflict" &&
-          ["acquire", "acquirePaidBooking", "acquireActiveSplit", "reserveExtension", "bindExtensionPayment", "reserveAddition", "bindAdditionPayment", "beginExecution", "checkExecution"].includes(request.operation)) {
+          ["acquire", "acquirePaidBooking", "reserveBooking", "acquireActiveSplit", "reserveExtension", "bindExtensionPayment", "reserveAddition", "bindAdditionPayment", "beginExecution", "checkExecution"].includes(request.operation)) {
           return { status: "capacity_conflict" };
         }
       } catch {}

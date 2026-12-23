@@ -267,9 +267,20 @@ export const advance=internalAction({args:{id:v.id("booking_stock_claims")},hand
     }
     if(lease.status!=="leased")return {status:lease.status};
     try{
-      const result=await ctx.runAction(internal.sharedStockBridge.send,{request:lease.request});
+      let request=lease.request;
+      if(request.operation==="acquire"){
+        const promotion:any=await ctx.runQuery(refs.replacementStockReservation.paidPromotionForClaim,{id:args.id});
+        if(promotion) request={operation:"acquirePaidBooking",args:{
+          requestId:request.args.requestId,bookingId:request.args.bookingId,
+          bookingRevision:promotion.bookingRevision,checkoutSessionId:promotion.sessionId,
+          verificationState:"pending",paymentEvidence:promotion.evidence,items:promotion.items,
+        }};
+      }
+      const result=await ctx.runAction(internal.sharedStockBridge.send,{request});
       if(result.status!=="confirmed")return {status:result.status};
-      const receipt=lease.request.operation==="beginExecution"?{...result.result,requestId:lease.request.args.id,fingerprint:lease.request.args.fingerprint,executionKey:lease.request.args.executionKey}:result.result;
+      const receipt=request.operation==="acquirePaidBooking"?{
+        requestId:result.result.requestId,fingerprint:result.result.fingerprint,state:result.result.outcome,executionKey:result.result.executionKey,
+      }:request.operation==="beginExecution"?{...result.result,requestId:request.args.id,fingerprint:request.args.fingerprint,executionKey:request.args.executionKey}:result.result;
       const recorded=await ctx.runMutation(refs.bookingStockClaims.record,{id:args.id,token,receipt});
       if(recorded.status!=="prepared"&&recorded.status!=="executed")return recorded;
     }finally{await ctx.runMutation(refs.bookingStockClaims.releaseLease,{id:args.id,token});}

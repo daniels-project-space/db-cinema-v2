@@ -254,6 +254,22 @@ module.exports=async function(){
    console.log('PASS related-item flow: selection, live multi-day quote/savings, extended-date availability fence, explicit revised-price confirmation, and server-priced basket insertion.');
    return;
   }
+  if(process.env.DBC_RECOMMENDATION_WINDOW_ONLY==='1'){
+   await until(has('Nanlite key light'),'Related lighting item');
+   await click(card('Nanlite key light'));
+   await until(`!!(${exact('Add 1 to kit')})`,'Selected add-on is ready');
+   await click(`document.querySelector('[data-testid="recommendation-day-minus"]')`);
+   await until(`document.querySelector('[data-testid="recommendation-rental-days"]')?.innerText==='1 day'`,'Shorter add-on is selected');
+   await until(`fixture.discoveryWindows().length>0&&fixture.discoveryWindows().every(window=>window.end===Date.parse(fixture.period.start+'T00:00:00Z'))`,'Discovery uses the shortened end date');
+   await click(`document.querySelector('[data-testid="recommendation-day-plus"]')`);
+   await click(`document.querySelector('[data-testid="recommendation-day-plus"]')`);
+   await until(`document.querySelector('[data-testid="recommendation-rental-days"]')?.innerText==='3 days'`,'Longer add-on is selected');
+   await until(`fixture.discoveryWindows().length>0&&fixture.discoveryWindows().every(window=>window.end===Date.parse(fixture.period.end+'T00:00:00Z')+86400000)`,'Discovery uses the lengthened end date');
+   await c.evaluate('fixture.setExtensionUnavailable(true)');
+   await until(`document.querySelector('[data-testid="recommendation-duration-quote"]')?.innerText.includes('not available')`,'The authoritative selected-item stock check rejects a conflict');
+   assert.equal(await c.evaluate('fixture.getBasket().length'),2,'A stock conflict cannot add the option');
+   console.log('PASS recommendation discovery tracks adjusted dates and retains the stock gate.');return;
+  }
   await c.evaluate(`fixture.patch('key-light',{pricing:{daily:55}})`);await until(`(${card('Nanlite key light')})?.textContent.includes('55/day')`,'Current price replaces original');
   await c.evaluate(`fixture.hold('key-light',20000)`);await until(`!(${card('Nanlite key light')})`,'Hold removes unavailable recommendation');
   for (let attempt = 0; attempt < 250 && !await c.evaluate(`!!(${card('Nanlite key light')})`); attempt++) await wait(100);
@@ -375,4 +391,14 @@ module.exports=async function(){
   assert.deepEqual(errors,[]);console.log('PASS native actual React/query integration: new inventory, price changes, expiring holds, EF/E basket edits, stale Gaffer actions and explicit alternatives, and whole-assembly stock fencing; no model reruns or provider writes.');
  }finally{if(c){c.close();await fetch(process.env.DBC_CDP_URL+'/json/close/'+c.tabId).catch(()=>{});}await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});}
 };
-if(require.main===module)module.exports().catch(e=>{console.error(e);process.exitCode=1});
+if(require.main===module)(async()=>{
+ let chrome;
+ try {
+  if(!process.env.DBC_CDP_URL){
+   const {launchHeadlessChrome}=require('./lib/headlessChrome.cjs');
+   chrome=(await launchHeadlessChrome());
+   process.env.DBC_CDP_URL=`http://127.0.0.1:${chrome.port}`;
+  }
+  await module.exports();
+ } finally { if(chrome) chrome.chrome.kill(); }
+})().catch(e=>{console.error(e);process.exitCode=1});

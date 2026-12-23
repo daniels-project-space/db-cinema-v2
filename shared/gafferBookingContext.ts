@@ -1,7 +1,7 @@
 import { isKeepRentalExtensionIntent } from "./rentalExtensionConversation";
 import { gafferDeliveryLegExplanation } from "./gafferDeliveryLeg";
 import { verificationPickupIssue, verificationValidUntil } from "./verificationProgress";
-import { membershipRentalBenefitsActiveNow, tierByKey } from "./membership";
+import { membershipRentalBenefitsActiveNow, paidSubscriptionRentalBenefitsActiveNow, tierByKey } from "./membership";
 import { loyaltyPercent } from "./rentalBenefits";
 import { gafferVerificationCheckFacts, requestedPersonalDocumentCheck } from "./gafferVerificationFacts";
 import { bookingVerificationProvenance, renterHandoverDetailsReady, renterRentalActionReady } from "./renterRentalActionGate";
@@ -33,6 +33,12 @@ type RentalRecord = {
   paidConfirmedAt?: unknown;
   verificationExpiresAt?: unknown;
   verificationChecks?: unknown;
+  verificationApprovalProven?: unknown;
+  verificationPickupIssue?: unknown;
+  verificationExpiredForRental?: unknown;
+  verificationWindowClosed?: unknown;
+  verificationFailureReason?: unknown;
+  verificationRetryAvailable?: unknown;
   diditProviderPendingRevision?: unknown;
   verificationLateApprovalBlocked?: unknown;
   total?: unknown;
@@ -113,6 +119,8 @@ const bookingAboutDetailPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:w
 const handoverContactFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:what|how)\s+about\s+|(?:what(?:'s| is)|where(?:'s| is))\s+)?(?:(?:the|my|our|its|their)\s+)?(?:(?:pickup|collection|return|handover)\s+)?(?:address|location|phone(?:\s+number)?|(?:contact|leo's)\s+number|contact details)\s*[?.!]*$/i;
 const handoverContactQuestionPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:where\s+(?:do|should)\s+(?:i|we)\s+(?:meet|go)|where\s+(?:do|should)\s+we\s+meet|who\s+(?:do|should|can)\s+(?:i|we)\s+(?:call|contact))\s*[?.!]*$/i;
 const bookingChangeFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:i(?:'d| would) like to|i (?:want|need) to|please|(?:can|could|would)\s+(?:i|we|you)(?:\s+please)?)\s+(?:reschedule|change|move|adjust)\b.{0,100}\b(?:pickup|pick up|collection|return|drop off|delivery|date|time)\b/i;
+// This preference is a follow-up, not a confirmed change or a delivery quote.
+const deliveryPreferenceFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:i|we)\s+(?:would\s+(?:like|prefer)|want|prefer)|(?:i|we)['’]d\s+(?:like|prefer))\s+delivery\s+instead\s*[?.!]*$/i;
 const handoverTimeChangeFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:can|could|would)\s+(?:i|we)|(?:i|we)\s+(?:want|need)\s+to|(?:i'd|we'd)\s+like\s+to)\s+(?:collect|pick\s+up|drop\s+off|return)\s+(?:(?:an?\s+)?(?:hour|day)|(?:a\s+)?(?:little|bit)|\d+\s+(?:minutes?|hours?|days?))?\s*(?:earlier|later)\s*[?.!]*$/i;
 const handoverClockChangeFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:can|could|would)\s+(?:i|we)\s+(?:collect|pick\s+up|drop\s+off|return)\s+at\s+(?:(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:am|pm)?|(?:1[0-2]|0?[1-9])\s*(?:am|pm))(?:\s+instead)?\s*[?.!]*$/i;
 const handoverDateChangeFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:can|could|would)\s+(?:i|we)\s+(?:collect|pick\s+up|drop\s+off|return)\s+(?:on|by)\s+(?:the\s+)?\d/i;
@@ -255,8 +263,11 @@ function isBookingIntentText(content: string): boolean {
 const bookingPriceFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:the|my)\s+(?:price|cost|total)|what\s+about\s+(?:the|my)\s+(?:price|cost|total)|(?:what|how much)\s+(?:(?:was|is)\s+(?:the|my)\s+(?:price|cost|total)|(?:did\s+(?:i|we)\s+(?:pay|spend)|have\s+(?:i|we)\s+(?:paid|spent)))|what(?:'s| is)\s+(?:the|my)\s+status)\s*[?.!]*$/i;
 const bookingPaymentFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:what\s+(?:do|did)\s+(?:i|we)\s+owe|how\s+much\s+(?:is\s+left\s+to\s+pay|(?:was|were)\s+(?:i|we)\s+charged)|(?:have|had)\s+(?:i|we)\s+been\s+charged|(?:has|had|was)\s+(?:my|our|the)\s+card\s+(?:been\s+)?charged)\s*[?.!]*$/i;
 const bookingFinancialFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:what\s+(?:will|would)\s+(?:i|we)\s+get\s+back(?:\s+if\s+(?:i|we)\s+cancel)?|(?:would|will|could)\s+(?:i|we)\s+get\s+(?:any\s+)?credit|when\s+will\s+(?:i|we)\s+be\s+refunded|how\s+long\s+until\s+(?:the\s+)?money\s+is\s+back|when\s+can\s+(?:i|we)\s+expect\s+(?:my|our|the)\s+money\s+back|how\s+much\s+(?:do|did)\s+(?:i|we)\s+still\s+owe)\s*[?.!]*$/i;
-const bookingCancellationFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:what if|what happens if)\s+(?:i|we)\s+cancel(?:\s+(?:now|today|tomorrow))?|how much\s+(?:would|will)\s+(?:i|we)\s+get\s+back)\s*[?.!]*$/i;
+const bookingCancellationFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:what if|what happens if)\s+(?:i|we)\s+cancel(?:\s+(?:now|today|tomorrow))?|what\s+(?:are|would\s+be)\s+(?:my|our)\s+options\s+if\s+(?:i|we)\s+cancel(?:\s+(?:it|that))?|how much\s+(?:would|will)\s+(?:i|we)\s+get\s+back)\s*[?.!]*$/i;
 const bookingVerificationFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:am\s+i\s+(?:verified|approved)|did\s+i\s+pass|is\s+everything\s+approved|when\s+will\s+i\s+be\s+verified|why\s+am\s+i\s+being\s+asked\s+to\s+verify\s+again|why\s+is\s+(?:this|that|it)\s+not\s+confirmed(?:\s+yet)?|(?:can|could)\s+(?:i|we)\s+(?:collect|pick\s+up)\s+(?:before|without)\s+(?:(?:completing|finishing)\s+)?(?:verifying|verification))\s*[?.!]*$/i;
+// Only inherit a rental for these otherwise general document questions when
+// an earlier turn established an owned booking context.
+const verificationReplacementFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:can|could|may)\s+(?:i|we)\s+(?:use|upload|submit)\s+(?:(?:a|an|my|our)\s+)?(?:different|another|new)\s+(?:id|identity\s+document|document|passport|driving\s+licen[cs]e|proof\s+of\s+address)\s*[?.!]*$/i;
 const bookingActionFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:can|could|would)\s+(?:i|we)\s+(?:still\s+)?|(?:i|we)\s+(?:need|want)\s+to\s+|(?:i'd|we'd)\s+like\s+to\s+|please\s+)(?:cancel|reschedule|extend(?:\s+(?:for|by)\s+(?:an?\s+)?(?:\d+|one|two|three|four|five|six|seven|another)\s+(?:days?|weeks?))?)\s*[?.!]*$/i;
 const bookingDurationFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:(?:can|could|would)\s+(?:i|we)\s+|please\s+|(?:i|we)\s+(?:want|need)\s+to\s+)add\s+(?:(?:an?|another|one|two|three|four|five|six|seven|\d+)\s+)?(?:days?|weeks?)|how many\s+(?:days?|weeks?)\s+(?:have|did)\s+(?:i|we)\s+(?:book|booked|rent|rented))\s*[?.!]*$/i;
 const lateFeeFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:what|how much|is there|are there|will i (?:be )?(?:charged|pay)|do i (?:have to )?pay)\b.{0,80}\b(?:late (?:fee|charge|penalty)|overdue (?:fee|charge|penalty))|(?:the|a|any)\s+(?:late|overdue)\s+(?:fee|charge|penalty))\s*[?.!]*$/i;
@@ -319,6 +330,7 @@ function isBookingContextFollowUp(content: string): boolean {
     || bookingFinancialFollowUpPattern.test(content)
     || bookingCancellationFollowUpPattern.test(content)
     || bookingVerificationFollowUpPattern.test(content)
+    || verificationReplacementFollowUpPattern.test(content)
     || bookingActionFollowUpPattern.test(content)
     || bookingDurationFollowUpPattern.test(content)
     || lateFeeFollowUpPattern.test(content)
@@ -327,6 +339,7 @@ function isBookingContextFollowUp(content: string): boolean {
     || handoverTimeChangeFollowUpPattern.test(content)
     || handoverClockChangeFollowUpPattern.test(content)
     || handoverDateChangeFollowUpPattern.test(content)
+    || deliveryPreferenceFollowUpPattern.test(content)
     || bookingChangeFollowUpPattern.test(content);
 }
 
@@ -415,6 +428,7 @@ function formatMoney(value: number): string {
 
 function rentalStatus(value: unknown, approvedForCurrentRental: boolean, verificationLateApprovalBlocked: boolean): string {
   const status = safeText(value, 48).toLowerCase();
+  if (status === "pending_payment") return "awaiting payment and not confirmed";
   if (verificationLateApprovalBlocked && status === "active") {
     return "recorded as active, but late verification needs team review; do not assume it is cleared for handover";
   }
@@ -497,6 +511,7 @@ export function buildGafferMembershipContext(account: unknown): Record<string, u
     active: record.membershipActive,
     status,
     rentalBenefitsActive: membershipRentalBenefitsActiveNow(record),
+    weekendDealsActive: !!activeTier?.weekend && paidSubscriptionRentalBenefitsActiveNow(record),
     encore,
     tier: activeTier ? {
       key: activeTier.key,
@@ -544,10 +559,12 @@ export function buildGafferRenterBookingFacts(bookings: unknown): string[] {
       const lineTotal = safeMoney(line.lineTotal);
       const start = safeDate(line.start);
       const end = safeDate(line.end);
-      const pickupTime = safeTime(line.pickupTime === undefined ? booking.pickupTime : line.pickupTime);
-      const returnTime = safeTime(line.returnTime === undefined ? booking.returnTime : line.returnTime);
       const datePeriod = start && end ? (end < start ? "rental dates inconsistent; do not guess" : `${start}${end !== start ? ` to ${end}` : ""}`) : start ? `pickup date ${start}; return date not recorded` : end ? `pickup date not recorded; return date ${end}` : null;
-      const dates = [datePeriod, pickupTime ? `pickup ${pickupTime}` : "pickup time not recorded", returnTime ? `due back ${returnTime}` : "return time not recorded"].filter(Boolean).join("; ");
+      // An omitted line clock inherits the booking clock; an explicit null means
+      // the line has no recorded time and must not silently inherit another.
+      const pickup = safeTime(line.pickupTime === undefined ? booking.pickupTime : line.pickupTime);
+      const due = safeTime(line.returnTime === undefined ? booking.returnTime : line.returnTime);
+      const dates = [datePeriod, pickup ? `pickup ${pickup}` : "pickup time not recorded", due ? `due back ${due}` : "return time not recorded"].filter(Boolean).join("; ");
       return `${quantity}${title}${quantity ? "" : " (quantity not recorded; do not guess)"}${lineTotal === null ? "" : ` (listed rental line amount ${formatMoney(lineTotal)})`}${dates ? ` (${dates})` : ""}`;
     }).filter((item): item is string => !!item);
     const incompleteItems = booking.lineItemsComplete === false
@@ -611,7 +628,10 @@ export function buildGafferRenterBookingFacts(bookings: unknown): string[] {
     const lateVerification = booking.verificationLateApprovalBlocked === true
       ? " Verification passed only after this rental's cutoff and is not cleared for handover."
       : "";
-    return `Signed-in renter's rental record ${index + 1}: status ${status}.${items.length ? ` Items: ${items.join("; ")}.` : " Items are not listed in this record."}${incompleteItems}${deliveryFacts}${priceFacts}${identity}${lateVerification}${cancellationFacts}${handover} Do not infer payment settlement, later refunds, or deposit outcomes from this record.`;
+    const scheduleNote = !approvedForCurrentRental && !["active", "returned", "cancelled", "no_handover_closed"].includes(String(booking.status))
+      ? " These are selected times, not confirmation or permission to collect; payment and verification must be completed and the booking confirmed."
+      : "";
+    return `Signed-in renter's rental record ${index + 1}: status ${status}.${scheduleNote}${items.length ? ` Items: ${items.join("; ")}.` : " Items are not listed in this record."}${incompleteItems}${deliveryFacts}${priceFacts}${identity}${lateVerification}${cancellationFacts}${handover} Do not infer payment settlement, later refunds, or deposit outcomes from this record.`;
   });
 }
 

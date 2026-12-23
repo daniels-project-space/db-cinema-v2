@@ -20,7 +20,7 @@ function scheduledReminderDetails(text: string) {
   return { time, date, dateTime, items, instruction };
 }
 
-export function RentalChatReminderCard({ kind, text, handover: recordedHandover, dueAt, sentAt, historical: changedSinceSent = false, serverNow, onReply, children }: {
+export function RentalChatReminderCard({ kind, text, handover: recordedHandover, dueAt, sentAt, historical: changedSinceSent = false, serverNow, onReply, checklistStorageId, children }: {
   kind: unknown;
   text: string;
   handover?: unknown;
@@ -29,6 +29,7 @@ export function RentalChatReminderCard({ kind, text, handover: recordedHandover,
   historical?: boolean;
   serverNow?: number | null;
   onReply?: () => void;
+  checklistStorageId?: string;
   children?: ReactNode;
 }) {
   if (kind !== "pickup" && kind !== "return" && kind !== "halfway") return null;
@@ -72,6 +73,7 @@ export function RentalChatReminderCard({ kind, text, handover: recordedHandover,
     checklist={checklist}
     checklistLabel={isCollection ? "Courier collection checklist" : undefined}
     checklistInteractive={Boolean(onReply)}
+    checklistStorageId={checklistStorageId}
     onReply={onReply}
   >
     {historical ? <>

@@ -6,6 +6,7 @@ import { api } from "@cvx/_generated/api";
 import { formatGbp } from "@/lib/pricing";
 import { PICKUP_SLOTS } from "@/lib/site";
 import { SmartImage } from "@/components/SmartImage";
+import { validAdminGafferLateOfferDraft } from "../../../shared/adminGafferLateOfferDraft";
 import { createClientRequestId } from "@/lib/clientRequestId";
 
 type Item = { index: number; title: string; qty: number; imageSources?: string[] };
@@ -71,7 +72,14 @@ function LateOfferForm({ token, bookingId, items, bookingSnapshot }: LateOfferPr
   return <div className="@container mt-3 w-full max-w-[52rem]">
   <section data-testid="admin-late-offer" aria-label="Late return offer" className="relative isolate w-full overflow-hidden rounded-[24px] border border-white/[.16] bg-[radial-gradient(ellipse_at_100%_0%,rgba(225,183,124,.13),transparent_42%),radial-gradient(ellipse_at_0%_100%,rgba(124,135,150,.08),transparent_42%),linear-gradient(145deg,rgba(42,43,46,.96),rgba(17,18,21,.98)_60%,rgba(35,30,25,.96))] p-2 text-white shadow-[inset_0_1px_0_rgba(255,255,255,.13),0_18px_42px_rgba(0,0,0,.32)] backdrop-blur-2xl @md:p-4">
     <div aria-hidden="true" className="pointer-events-none absolute -right-10 -top-14 h-36 w-36 rounded-full bg-amber-100/[.035] blur-3xl" />
-    <button type="button" data-testid="admin-late-extension-open" onClick={() => setOpen(value => !value)} aria-expanded={open} className="relative flex min-h-12 w-full items-center gap-1.5 rounded-[16px] border border-white/[.08] bg-white/[.035] px-2 py-2 text-left transition-colors hover:border-amber-100/20 hover:bg-white/[.055] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200 @md:min-h-14 @md:gap-3 @md:rounded-[18px] @md:px-4 @md:py-2.5">
+    <button type="button" data-testid="admin-late-extension-open" onClick={event => {
+      let draft: unknown;
+      try { draft = JSON.parse(event.currentTarget.dataset.lateOfferDraft ?? "null"); } catch { draft = null; }
+      if (!open && validAdminGafferLateOfferDraft(draft)) {
+        setLateDays(draft.days); setReturnDate(draft.returnDate); setReturnTime(draft.returnTime);
+      }
+      setOpen(value => !value);
+    }} aria-expanded={open} className="relative flex min-h-12 w-full items-center gap-1.5 rounded-[16px] border border-white/[.08] bg-white/[.035] px-2 py-2 text-left transition-colors hover:border-amber-100/20 hover:bg-white/[.055] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200 @md:min-h-14 @md:gap-3 @md:rounded-[18px] @md:px-4 @md:py-2.5">
       <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-lg border border-amber-100/20 bg-amber-100/[.07] text-amber-100 shadow-[inset_0_1px_rgba(255,255,255,.12)] @md:size-10 @md:rounded-[14px]">
         <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4 @md:h-5 @md:w-5" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.4"/><path d="M12 7v5l3 2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><path d="M5.2 4.8 3.8 6.2M18.8 4.8l1.4 1.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"/></svg>
       </span>

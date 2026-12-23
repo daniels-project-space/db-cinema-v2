@@ -1,5 +1,10 @@
 export type AdminRefundSettlement = "card" | "credit" | "split";
 
+/** Item refunds require complete, itemised credit history, as enforced by prepareRefund. */
+export function rentalItemRefundHistoryBlocked(historyReady: boolean | undefined): boolean {
+  return historyReady === false;
+}
+
 export type AdminRentalRefundReview = {
   itemTitle: string | null;
   quantity: number | null;

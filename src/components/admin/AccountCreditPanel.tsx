@@ -196,7 +196,7 @@ function CreditPanel({ token, accountId }: { token: string; accountId: string })
       </button>
       {message && <p role="status" className={`rounded-xl border px-3 py-2 text-xs leading-relaxed ${messageTone === "success" ? "border-emerald-200/15 bg-emerald-200/[.06] text-emerald-50" : "border-amber-200/15 bg-amber-200/[.06] text-amber-50"}`}>{message}</p>}
 
-      <details className="group rounded-xl border border-white/10 bg-black/15">
+      <details data-testid="account-credit-history" className="group rounded-xl border border-white/10 bg-black/15">
         <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-3 text-xs font-medium text-white/75 transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200">
           <span>Credit history</span>
           <span aria-hidden="true" className="text-base text-amber-100/70 transition-transform group-open:rotate-45">+</span>

@@ -106,8 +106,13 @@ export const finalize=internalAction({
   return {bookingId:String(request.bookingId),paid:false,expired:true};
  }
 });
-export const withdraw=action({args:{token:v.string(),id:v.id("rental_price_adjustments")},handler:async(ctx,a):Promise<any>=>{
+export const withdraw=action({args:{token:v.string(),id:v.id("rental_price_adjustments"),expectedAccountId:v.optional(v.id("accounts")),bookingId:v.optional(v.id("bookings"))},handler:async(ctx,a):Promise<any>=>{
  await ctx.runMutation(internal.rentalPriceState.authorizeAdminWrite,{token:a.token,operation:"rentalPricePayments.withdraw"});const c:any=await ctx.runQuery(internal.rentalPriceState.context,{id:a.id});if(!c)throw Error("Price proposal missing.");const r=c.request;
+ if (a.expectedAccountId || a.bookingId) {
+  if (!a.expectedAccountId || !a.bookingId || r.accountId !== a.expectedAccountId || r.bookingId !== a.bookingId ||
+      c.booking?.activePriceAdjustmentId !== r._id) throw Error("The selected price proposal changed.");
+  await ctx.runQuery(internal.adminGafferScope.recheck, {token:a.token, accountId:a.expectedAccountId, bookingId:a.bookingId, includeArchive:false});
+ }
  if (r.sessionId) {
   const client = stripe();
   let session = await client.checkout.sessions.retrieve(r.sessionId);

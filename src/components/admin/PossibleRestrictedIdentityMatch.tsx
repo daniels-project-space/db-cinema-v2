@@ -101,7 +101,6 @@ export function PossibleRestrictedIdentityAccountMatches({
     <section
       data-testid="possible-restricted-identity-match"
       aria-label="Restricted identity match"
-      role="status"
       className="overflow-hidden rounded-2xl border border-amber-200/20 bg-[linear-gradient(135deg,rgba(103,74,37,0.24),rgba(22,20,18,0.92))] px-3 py-2 text-sm shadow-[0_14px_36px_rgba(0,0,0,0.2)]"
     >
       <div className="flex items-start gap-2.5">
@@ -134,13 +133,20 @@ export function PossibleRestrictedIdentityAccountMatches({
             </button>
             <div className="col-span-2 min-w-0 border-t border-white/[0.08] pt-1 [overflow-wrap:anywhere]">
               {match.blockedReason && <p className="mb-1 text-[10px] leading-4 text-white/55">Reason: {match.blockedReason}</p>}
-              {match.bookings.slice(0, 2).map(booking => (
-                <p key={booking.id} className="flex flex-wrap justify-between gap-x-2 text-[10px] leading-4" title={booking.status.replaceAll("_", " ")}>
-                  <span className="min-w-0 text-amber-50/85">{booking.title}</span>
-                  <span className="shrink-0 text-white/55">{booking.start == null ? "Date unavailable" : matchRentalDate.format(booking.start)}</span>
-                </p>
-              ))}
-              {match.bookings.length > 2 && <p className="text-[10px] leading-4 text-white/45">+{match.bookings.length - 2} more rentals</p>}
+              {match.bookings.length > 0 && <details className="group">
+                <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 rounded-md text-[11px] font-medium text-amber-100/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">
+                  <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m6 3 5 5-5 5"/></svg>
+                  {match.bookings.length} linked rental{match.bookings.length === 1 ? "" : "s"}
+                </summary>
+                <div className="grid gap-1 pb-1">
+                  {match.bookings.map(booking => (
+                    <p key={booking.id} className="flex flex-wrap justify-between gap-x-2 text-[11px] leading-4" title={booking.status.replaceAll("_", " ")}>
+                      <span className="min-w-0 text-amber-50/85">{booking.title}</span>
+                      <span className="shrink-0 text-white/55">{booking.start == null ? "Date unavailable" : matchRentalDate.format(booking.start)}</span>
+                    </p>
+                  ))}
+                </div>
+              </details>}
             </div>
           </article>
         ))}

@@ -4,7 +4,16 @@ Object.assign(process.env,{DIDIT_API_KEY:'fixture',DIDIT_WORKFLOW_ID:'workflow-1
 const {retryRejected,adminResubmissionOptions}=load('convex/didit.ts');
 const claims=load('convex/diditReviewClaims.ts');
 const {DIDIT_DOCUMENT_EXPIRED,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDIT_UNREADABLE_ID,customerDiditRetryAvailable,diditFailureReason}=load('shared/diditFailureReason.ts');
+const {DIDIT_ADDRESS_DOCUMENT_EXPIRED,DIDIT_BOTH_DOCUMENTS_EXPIRED,diditExpiredDocumentNote,isDiditDocumentExpiredNote}=load('shared/diditFailureReason.ts');
 (function testRenterRetryVisibility(){
+ assert.equal(diditExpiredDocumentNote({poa_verifications:[{status:'Expired'}],id_verifications:[{status:'Approved'}]}),DIDIT_ADDRESS_DOCUMENT_EXPIRED);
+ assert.equal(diditExpiredDocumentNote({poa_verifications:[{status:'Kyc Expired'}],id_verifications:[{status:'Expired'}]}),DIDIT_BOTH_DOCUMENTS_EXPIRED);
+ assert.equal(diditExpiredDocumentNote({}),DIDIT_DOCUMENT_EXPIRED,'legacy or incomplete reports retain the existing fallback');
+ assert(isDiditDocumentExpiredNote(DIDIT_DOCUMENT_EXPIRED) && isDiditDocumentExpiredNote(DIDIT_ADDRESS_DOCUMENT_EXPIRED) && isDiditDocumentExpiredNote(DIDIT_BOTH_DOCUMENTS_EXPIRED));
+ assert(!isDiditDocumentExpiredNote(DIDIT_FAILURE_SUPPORT),'unrelated failure reasons cannot open the expiry retry');
+ const {renterVerificationNote}=load('shared/verificationProgress.ts');
+ assert.equal(renterVerificationNote(DIDIT_ADDRESS_DOCUMENT_EXPIRED,'requires_input'),DIDIT_ADDRESS_DOCUMENT_EXPIRED,'address expiry remains visible');
+ assert.equal(renterVerificationNote(DIDIT_ADDRESS_DOCUMENT_EXPIRED,'verified'),null,'stale expiry is hidden after approval');
  assert.equal(diditFailureReason({decision_trace:{decided_by:'manual'}}),DIDIT_RETRY_UNAVAILABLE,'manual decisions explain that another attempt is unavailable');
  assert.equal(diditFailureReason({decision_trace:{decided_by:'unknown'}}),DIDIT_RETRY_UNAVAILABLE,'missing/unknown decision authority fails closed');
  assert.equal(customerDiditRetryAvailable('rejected',DIDIT_RETRY_UNAVAILABLE),false,'a non-automatic decline does not expose a retry button');
@@ -31,6 +40,20 @@ const {DIDIT_DOCUMENT_EXPIRED,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDI
   assert.equal(previewBody,undefined);assert.equal(patches.length,0,'a renter cannot dispatch an oversized resubmission');
   assert(!calls.some(item=>item.ref==='diditReviewClaims.markRenterRetryUnknown'),'no provider write fence is acquired when no update was sent');
   reset();let result=await call();assert.equal(result.url,report.session_url);assert.equal(patches.length,1);assert.equal(previewBody.new_status,undefined,'preview uses Didit’s documented request shape');assert.deepEqual(previewBody.nodes_to_resubmit,[{node_id:'ocr',feature:'OCR'},{node_id:'face_match',feature:'FACE_MATCH'}]);assert.deepEqual(patches[0].nodes_to_resubmit,preview.nodes_to_resubmit);assert.equal(patches[0].send_email,false,'Didit must not send a second resubmission email');assert.equal(patches[0].email_address,undefined);assert.equal(patches[0].email_preview_token,undefined);assert(!patches[0].nodes_to_resubmit.some(x=>x.node_id==='poa'),'approved address remains intact');assert(calls.some(x=>x.ref==='bookings.setDiditResult'),'the website reconciles the status and owns the renter email');assert(calls.some(x=>x.ref==='diditReviewClaims.release'));const marked=calls.find(x=>x.ref==='diditReviewClaims.markRenterRetryUnknown');assert(marked,'the provider update is durably fenced');assert(patches[0].comment.endsWith(`[DBC review ${marked.args.auditMarker}]`),'the provider audit binds the retry to its durable claim');assert.equal(calls.find(x=>x.ref==='diditReviewClaims.reconcileConfirmed').args.expectedMarker,marked.args.auditMarker,'only this acknowledged operation releases the claim');
+  assert.deepEqual(calls.find(x=>x.ref==='bookings.setDiditResult').args.resubmissionFeatures,['identity','selfie'],'only the selected features become required');
+  assert.deepEqual(calls.find(x=>x.ref==='bookings.setDiditResult').args.resubmissionApprovedFeatures,['address'],'an unrequested, provider-approved address stays approved');
+  const normalProviderFetch=global.fetch;
+  for(const providerNodes of [[{node_id:'poa',feature:'POA'}],[],[{node_id:'unknown',feature:'UNKNOWN'}]]) {
+   reset();global.fetch=async (...args)=>{const response=await normalProviderFetch(...args);if(report.status==='Resubmitted'&&String(args[0]).endsWith('/decision/')){
+    return new Response(JSON.stringify({...report,resubmit_info:{nodes_to_resubmit:providerNodes}}));}return response;};
+   try {await assert.rejects(call(),error=>error.data?.code==='DIDIT_RETRY_RESULT_PENDING','a conflicting provider step list cannot be presented as the requested retry');
+    assert(!calls.some(x=>x.ref==='bookings.setDiditResult'),'conflicting provider steps are not written as selected');
+    assert.equal(patches.length,1,'an uncertain update is never repeated');
+   } finally {global.fetch=normalProviderFetch;}
+  }
+  reset();global.fetch=async (...args)=>{const response=await normalProviderFetch(...args);if(report.status==='Resubmitted'&&String(args[0]).endsWith('/decision/')){
+   return new Response(JSON.stringify({...report,resubmit_info:{nodes_to_resubmit:[{node_id:'ocr',feature:'OCR'},{node_id:'face_match',feature:'FACE_MATCH'}]}}));}return response;};
+  try {assert.equal((await call()).url,report.session_url,'matching provider steps can be resumed');}finally{global.fetch=normalProviderFetch;}
   assert.deepEqual(calls.find(item=>item.ref==='bookings.setDiditResult').args.renterOwnerCheck,{accountId:account._id,email:account.email},'the actual status mutation rechecks the original rental owner after provider I/O');
   for(const change of ['manual_review','rejected','returned','closing']){
    reset();let ownerChecks=0;
@@ -65,7 +88,13 @@ const {DIDIT_DOCUMENT_EXPIRED,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDI
   assert.equal(previewBody,undefined,'The restricted result cannot reach a resubmission preview');
   assert.equal(patches.length,0,'The restricted result cannot trigger an update');
   reset();booking.idVerifyStatus='requires_input';booking.verificationNote=DIDIT_DOCUMENT_EXPIRED;report.status='Kyc Expired';report.id_verifications=[{node_id:'expired-ocr',status:'Kyc Expired'}];preview.nodes_to_resubmit=[{node_id:'expired-ocr',feature:'OCR'}];const expiredIdResult=await call();assert.equal(expiredIdResult.url,report.session_url,'an expired identity document can enter Didit’s explicit resubmission flow');assert.deepEqual(patches.at(-1).nodes_to_resubmit,preview.nodes_to_resubmit);assert(calls.some(x=>x.ref==='bookings.setDiditResult'),'the website reconciles the expired-document replacement request');
+  reset();booking.idVerifyStatus='requires_input';booking.verificationNote=DIDIT_DOCUMENT_EXPIRED;report.status='Kyc Expired';report.id_verifications=[{node_id:'expired-ocr',status:'Expired'}];report.poa_verifications=[{node_id:'expired-poa',status:'Expired'}];preview.nodes_to_resubmit=[{node_id:'expired-ocr',feature:'OCR'},{node_id:'expired-poa',feature:'PROOF_OF_ADDRESS'}];const mixedExpiry=await call();assert.equal(mixedExpiry.url,report.session_url,'expired feature rows can be replaced when the session is Kyc Expired');assert.deepEqual(patches.at(-1).nodes_to_resubmit,[{node_id:'expired-ocr',feature:'OCR'},{node_id:'expired-poa',feature:'POA'}],'only the explicitly expired documents are reopened');
+  reset();booking.idVerifyStatus='requires_input';booking.verificationNote=DIDIT_ADDRESS_DOCUMENT_EXPIRED;report.status='Kyc Expired';report.id_verifications=[{node_id:'ocr',status:'Approved'}];report.poa_verifications=[{node_id:'expired-poa',status:'Expired'}];preview.nodes_to_resubmit=[{node_id:'expired-poa',feature:'PROOF_OF_ADDRESS'}];const addressExpiry=await call();assert.equal(addressExpiry.url,report.session_url,'address-only expiry can continue without repeating ID');assert.deepEqual(patches.at(-1).nodes_to_resubmit,[{node_id:'expired-poa',feature:'POA'}]);
+  reset();updateStatus=400;await assert.rejects(call(),/could not be reopened/);
+  assert.equal(calls.find(x=>x.ref==='diditReviewClaims.release')?.args.rejectedWrite.providerStatus,'Declined','a definitive rejection releases only after an unchanged provider read');
+  assert.equal(calls.find(x=>x.ref==='diditReviewClaims.release')?.args.rejectedWrite.marker,lastMarker);
   reset();updateStatus=409;await assert.rejects(call(),/changed/);assert(!calls.some(x=>x.ref==='bookings.setDiditResult'),'a provider compare-and-set conflict cannot sync a new result');
+  assert(!calls.some(x=>x.ref==='diditReviewClaims.release'&&x.args.rejectedWrite),'a conflict cannot release the uncertain write fence');
   reset();staleSetResult=true;await assert.rejects(call(),/changed/,'a stale resubmission response cannot succeed merely because another event already left the booking in requires-input');assert.equal(calls.find(x=>x.ref==='bookings.setDiditResult').args.requireApplied,true,'retry reconciliation uses the shared event fence as a compare-and-set');assert.equal(booking.diditEventId,'newer-resubmission-event');assert(calls.some(x=>x.ref==='diditReviewClaims.release'),'a stale retry releases its lease');
   for(const change of ['account','email','blocked','session-revoked','newer-event']) {
    reset();let owns=true;
@@ -98,7 +127,28 @@ const {DIDIT_DOCUMENT_EXPIRED,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDI
    assert.equal(patches.length,1,'a lost provider acknowledgement never repeats the PATCH');
   }
   reset();let noOwner={...context,runQuery:async ref=>ref==='accounts._ownsRental'?false:booking};await assert.rejects(retryRejected.handler(noOwner,{bookingId:'booking-1',accountToken:'bad'}),/Sign in/);assert.equal(calls.length,0,'foreign account cannot claim or contact the provider');
-  put('accounts',account);const b=put('bookings',{...base,_id:'claim-test',diditRetryWindowAt:undefined,diditRetryAttempts:undefined});let args={bookingId:b._id,sessionId:b.diditSessionId,requestId:'request-1',expectedEventId:b.diditEventId,expectedEventAt:b.diditEventAt,expectedAccountId:b.accountId,expectedEmail:b.guestEmail,expectedIdVerifyStatus:'rejected'};await claims.claimRenterRetry.handler({db},args);await assert.rejects(claims.claimRenterRetry.handler({db},{...args,requestId:'request-2'}),/already in progress/);await claims.release.handler({db},{bookingId:b._id,sessionId:b.diditSessionId,requestId:'request-1'});await claims.claimRenterRetry.handler({db},{...args,requestId:'request-2'});await claims.release.handler({db},{bookingId:b._id,sessionId:b.diditSessionId,requestId:'request-2'});await claims.claimRenterRetry.handler({db},{...args,requestId:'request-3'});await claims.release.handler({db},{bookingId:b._id,sessionId:b.diditSessionId,requestId:'request-3'});await assert.rejects(claims.claimRenterRetry.handler({db},{...args,requestId:'request-4'}),error=>error.data?.code==='DIDIT_RETRY_LIMIT'&&/contact the team/i.test(error.data.message),'The retry limit is surfaced for a renter-specific recovery action');
+  put('accounts',account);
+  const b=put('bookings',{...base,_id:'claim-test',diditRetryWindowAt:undefined,diditRetryAttempts:undefined});
+  let args={bookingId:b._id,sessionId:b.diditSessionId,requestId:'request-1',expectedEventId:b.diditEventId,expectedEventAt:b.diditEventAt,expectedAccountId:b.accountId,expectedEmail:b.guestEmail,expectedIdVerifyStatus:'rejected'};
+  for(let i=0;i<5;i++){
+    const requestId='preparation-'+i;
+    await claims.claimRenterRetry.handler({db},{...args,requestId});
+    await claims.release.handler({db},{bookingId:b._id,sessionId:b.diditSessionId,requestId});
+  }
+  assert.equal(b.diditRetryAttempts,undefined,'Failed preparation does not consume retries');
+  for(let i=0;i<3;i++){
+    const requestId='request-'+i;
+    await claims.claimRenterRetry.handler({db},{...args,requestId});
+    await assert.rejects(claims.claimRenterRetry.handler({db},{...args,requestId:'competing'}),/already in progress/);
+    await claims.markRenterRetryUnknown.handler({db},{...args,requestId,auditMarker:'a'.repeat(32)});
+    assert.equal(b.diditRetryAttempts,i+1,'Only a dispatch fence consumes a retry');
+    await claims.release.handler({db},{bookingId:b._id,sessionId:b.diditSessionId,requestId});
+    assert(b.diditReviewClaim.outcomeUnknown,'An uncertain dispatch remains fenced');
+    await db.patch(b._id,{diditReviewClaim:undefined});
+  }
+  await assert.rejects(claims.claimRenterRetry.handler({db},{...args,requestId:'request-4'}),error=>error.data?.code==='DIDIT_RETRY_LIMIT'&&/contact the team/i.test(error.data.message),'The retry limit is surfaced for a renter-specific recovery action');
+  // Isolate the subsequent fixtures from the completed test rental.
+  await db.patch(b._id,{status:'returned'}); await db.patch(account._id,{activeDiditVerification:undefined});
   const expiredClaim=put('bookings',{...base,_id:'expired-id-claim',idVerifyStatus:'requires_input',verificationNote:DIDIT_DOCUMENT_EXPIRED,diditRetryWindowAt:undefined,diditRetryAttempts:undefined});
   await claims.claimRenterRetry.handler({db},{...args,bookingId:expiredClaim._id,sessionId:expiredClaim.diditSessionId,expectedIdVerifyStatus:'requires_input'});
   await claims.release.handler({db},{bookingId:expiredClaim._id,sessionId:expiredClaim.diditSessionId,requestId:args.requestId});

@@ -148,6 +148,12 @@ export function useGafferTools() {
     return () => turn === callerTurn.current && (sessionIsCurrent?.() ?? true);
   }, []);
   const latestCallerMessage = useRef("");
+  // Keep the same request key for repeated tool calls for the same draft.
+  // Stripe/email delivery can outlive a voice turn, so a fresh key could resend it.
+  const voiceFollowUps = useRef(new Map<string, { requestKey: string; result: Promise<string> }>());
+  const pendingCartEmail = useRef<null | {
+    email: string; signature: string; titles: string[]; turn: number; presented: boolean; confirmedTurn: number | null; createdAt: number;
+  }>(null);
   const pendingVoiceReplacement = useRef<null | {
     sourceKey: string;
     sourceTitle: string;
@@ -163,6 +169,15 @@ export function useGafferTools() {
   const noteCustomerMessage = useCallback((message: string) => {
     callerTurn.current += 1;
     latestCallerMessage.current = String(message ?? "").trim().slice(0, 500);
+    const emailProposal = pendingCartEmail.current;
+    if (emailProposal) {
+      if (emailProposal.presented && isReplacementConsent(latestCallerMessage.current) &&
+          Date.now() - emailProposal.createdAt < 120_000) {
+        emailProposal.confirmedTurn = callerTurn.current;
+      } else {
+        pendingCartEmail.current = null;
+      }
+    }
     if (pendingVoiceReplacement.current) {
       if (pendingVoiceReplacement.current.presented && isReplacementConsent(latestCallerMessage.current)) {
         pendingVoiceReplacement.current.confirmedTurn = callerTurn.current;
@@ -181,6 +196,8 @@ export function useGafferTools() {
     callerTurn.current += 1;
     latestCallerMessage.current = "";
     pendingVoiceReplacement.current = null;
+    voiceFollowUps.current.clear();
+    pendingCartEmail.current = null;
   }, []);
   const cart = useCart();
   const account = useAccount();
@@ -237,6 +254,14 @@ export function useGafferTools() {
     spokenTracker.current?.alignment(alignment,rows,state.preferred);
   },[]);
   const noteAgentMessage = useCallback((message:string)=>{
+    const emailProposal = pendingCartEmail.current;
+    if (emailProposal && callerTurn.current === emailProposal.turn) {
+      const normalized = message.toLowerCase().replace(/\s+at\s+/g, "@").replace(/\s+dot\s+/g, ".").replace(/\s+/g, "");
+      if (normalized.includes(emailProposal.email) &&
+          emailProposal.titles.every(title => message.toLowerCase().includes(title.toLowerCase())) &&
+          /\b(?:would you like|shall i|should i|do you want|may i|can i)\b/i.test(message) &&
+          /\b(?:email|send)\b/i.test(message)) emailProposal.presented = true;
+    }
     const pending = pendingVoiceReplacement.current;
     if (pending && callerTurn.current === pending.proposalTurn && wasReplacementProposalPresented(message, pending)) {
       pending.presented = true;
@@ -244,7 +269,7 @@ export function useGafferTools() {
     // Transcript fallback is deterministic; audio timings replace it once received.
     const state=spokenState.current;const rows=Array.isArray(state.catalog)?state.catalog:(state.catalog?.items??state.catalog?.listings??[]);
     const first=listingMentions(message,rows,state.preferred)[0];
-    if(first){const onScreen=document.querySelector(`[data-listing-id="${CSS.escape(first.id)}"]`);if(onScreen)void state.focus(first.id,0);}
+    if(first && typeof document !== "undefined"){const onScreen=document.querySelector(`[data-listing-id="${CSS.escape(first.id)}"]`);if(onScreen)void state.focus(first.id,0);}
   },[]);
   useEffect(()=>()=>spokenTracker.current?.reset(),[]);
   /**
@@ -1007,27 +1032,41 @@ export function useGafferTools() {
        * owner's inbox. If they have an account it lands in their chat and Gaffer
        * answers it there.
        */
-      send_follow_up: async ({ email, name, summary, subject }: { email?: string; name?: string; summary: string; subject?: string }) => {
+      send_follow_up: async ({ email, name, summary, subject }: { email?: string; name?: string; summary: string; subject?: string }, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return "The caller moved on. No new follow-up was requested.";
         if (!account.token || !account.me?.email) return "For a follow-up email, please sign in with a verified email address or use the contact form.";
         const to = String(email ?? "").trim() || ((account as any)?.me?.email ?? "");
         if (to.toLowerCase() !== account.me.email.trim().toLowerCase()) return "I can only send the follow-up to your verified account email. For a different address, please use the contact form.";
         if (!to) return "I need an email address before I can send that — what's the best one?";
         if (!summary?.trim()) return "Tell me what to put in it first.";
-        const requestKey = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, "0")).join("");
-        const request = {
-          token: account.token,
-          requestKey,
-          email: to,
-          name: name ?? account.me.name ?? undefined,
-          summary: String(summary),
-          subject: subject ? String(subject) : undefined,
-        };
-        try {
-          return await convex.action(api.followUp.send, request);
-        } catch {
-          try { return await convex.action(api.followUp.send, request); }
-          catch { return "I couldn't confirm that email was sent. Please use the contact form to reach the team."; }
+        const draft = JSON.stringify([to.toLowerCase(), name ?? account.me.name ?? "", String(summary), subject ? String(subject) : ""]);
+        let attempt = voiceFollowUps.current.get(draft);
+        if (!attempt) {
+          if (voiceFollowUps.current.size >= 32) return "Please check the email history before requesting another follow-up.";
+          const requestKey = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, "0")).join("");
+          const request = {
+            token: account.token,
+            requestKey,
+            email: to,
+            name: name ?? account.me.name ?? undefined,
+            summary: String(summary),
+            subject: subject ? String(subject) : undefined,
+          };
+          const result = (async (): Promise<string> => {
+            try { return await convex.action(api.followUp.send, request); }
+            catch {
+              if (!isCurrent()) return "The email may have been sent. Check email history before retrying.";
+              try { return await convex.action(api.followUp.send, request); }
+              catch { return "I couldn't confirm that email was sent. Check email history before retrying or using the contact form."; }
+            }
+          })();
+          attempt = { requestKey, result };
+          voiceFollowUps.current.set(draft, attempt);
         }
+        const result = await attempt.result;
+        if (!isCurrent()) return "The email request completed after the caller moved on. Check email history before retrying.";
+        return result;
       },
 
       /**
@@ -1036,12 +1075,28 @@ export function useGafferTools() {
        * The pitch is the point: a registered customer gets a thread Gaffer
        * replies in directly, instead of waiting on email round-trips.
        */
-      email_checkout_cart: async ({email}:{email?:string}) => {
+      email_checkout_cart: async ({email}:{email?:string}, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return "The caller moved on. No new email was requested.";
         const to=(email??account.me?.email??"").trim().toLowerCase();
         if(!to)return "Ask for their email address and permission to email the discussed cart.";
         const snapshot=cartShareSnapshot(cart.items);
         if(!snapshot.items.length)return "The basket is empty. Add the selected catalogue items first.";
+        const proposal = pendingCartEmail.current;
+        const confirmed = proposal && proposal.email === to && proposal.signature === snapshot.signature &&
+          proposal.confirmedTurn === callerTurn.current && Date.now() - proposal.createdAt < 120_000;
+        if (!confirmed) {
+          const titles = [...new Set(snapshot.items.map(item =>
+            cart.items.find(line => line.listingId === item.listingId)?.title ??
+            catalogOnlyLines.current.find(line => line.listingId === item.listingId)?.title ?? item.listingId
+          ))];
+          pendingCartEmail.current = { email: to, signature: snapshot.signature, titles, turn: callerTurn.current,
+            presented: false, confirmedTurn: null, createdAt: Date.now() };
+          return `Before emailing, read back the selected kit (${titles.join(", ")}) and ask: “Shall I email this kit to ${to}?” Wait for their yes before calling email_checkout_cart again.`;
+        }
+        pendingCartEmail.current = null;
         try{const result=await emailCartLink(to,snapshot.signature,snapshot.lines,account.me?.email===to?account.token??undefined:undefined);
+          if(!isCurrent())return "The email request completed after the caller moved on. Check the email record before sending again.";
           if(currentCartShareSignature()!==snapshot.signature)return "The earlier kit was emailed, but its selection changed while sending. Review the current kit before sending another link.";
           if(result.alreadySent)return `That kit was already emailed to ${to}; I’ve avoided sending a duplicate. I can send an updated kit if you change the basket.`;
           const hasUndated = snapshot.items.some(line => !line.start || !line.end);
@@ -1159,21 +1214,27 @@ export function useGafferTools() {
         recordReplacement(track, freshSource, [choice]);
         return `Switched ${freshSource.title} to ${choice.title} at ${formatGbp(choice.total)} for ${choice.days} days, keeping ${freshSource.start} to ${freshSource.end} and the selected return times. The basket is updated; availability is checked again at checkout.`;
       },
-      setup_account: async ({email,name,phone}:{email:string;name:string;phone:string}) => {
+      setup_account: async ({email,name,phone}:{email:string;name:string;phone:string}, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return "The caller moved on. Account setup was not started.";
         if(!email?.trim()||!name?.trim()||!phone?.trim())return "Ask for their name, phone number and email address, and confirm they want an account.";
         try{const to=email.trim().toLowerCase(),snapshot=cartShareSnapshot(cart.items),signature=snapshot.signature;
           if(snapshot.items.length)await emailCartLink(to,signature,snapshot.lines);
+          if(!isCurrent())return "The caller moved on. Check the kit email before starting account setup.";
           if(currentCartShareSignature()!==signature)return "Your kit changed while preparing the account. Please review it and ask me to continue again.";
           const cartKey=snapshot.items.length&&emailedCart.current?.email===to?emailedCart.current.shareKey:undefined;
           const result=await convex.action(api.accountCodes.request,{email:to,name,phone,purpose:"setup",cartKey});
+          if(!isCurrent())return "The account code was requested after the caller moved on. Ask them to use the code privately if they still want to continue.";
           router.push(`/account/setup?challenge=${result.challenge}`);
           if(currentCartShareSignature()!==signature)return "The email code entry page is open. The kit changed while the code was requested; review it after signing in. Never share the code or password.";
           return `The email code entry page is open. Ask them to enter the one-time code themselves, then choose a new password. Never ask them to say or send you the code or password.${cartKey ? " Their saved kit will reopen after setup." : ""} An existing profile is preserved.`;
         }catch(e){return e instanceof Error?e.message:"Account setup could not start.";}
       },
-      reset_password: async ({email}:{email:string}) => {
+      reset_password: async ({email}:{email:string}, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return "The caller moved on. Password reset was not started.";
         if(!email?.trim())return "Ask for the account email address.";
-        try{const result=await convex.action(api.accountCodes.request,{email,purpose:"reset"});router.push(`/account/setup?purpose=reset&challenge=${result.challenge}`);return "Forgot password is open. If an eligible account uses this address, check the inbox for a code. If it does not arrive, contact the team. Enter the code privately and choose a new password; never share either.";}catch(e){return e instanceof Error?e.message:"Password reset could not start.";}
+        try{const result=await convex.action(api.accountCodes.request,{email,purpose:"reset"});if(!isCurrent())return "The reset code was requested after the caller moved on. Ask them to use it privately if they still want to continue.";router.push(`/account/setup?purpose=reset&challenge=${result.challenge}`);return "Forgot password is open. If an eligible account uses this address, check the inbox for a code. If it does not arrive, contact the team. Enter the code privately and choose a new password; never share either.";}catch(e){return e instanceof Error?e.message:"Password reset could not start.";}
       },
       offer_account: async () => {
         if ((account as any)?.me) {

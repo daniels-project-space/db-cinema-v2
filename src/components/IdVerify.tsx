@@ -11,7 +11,7 @@ import { getDiditEmbeddedUrl, getDiditLayoutHeight, getDiditStandaloneUrl } from
 import { diditRenterOpenFailure, DIDIT_RECOVERY_PENDING_MESSAGE } from "@/lib/diditRenterError";
 import { withActionDeadline } from "@/lib/withActionDeadline";
 import { withVerificationDeadline } from "@/lib/withVerificationDeadline";
-import { customerDiditFailureNote, customerDiditRetryAvailable, DIDIT_DOCUMENT_EXPIRED, needsDiditSessionRestart } from "../../shared/diditFailureReason";
+import { customerDiditFailureNote, customerDiditRetryAvailable, DIDIT_FAILURE_SUPPORT, DIDIT_RETRY_UNAVAILABLE, isDiditDocumentExpiredNote, needsDiditSessionRestart } from "../../shared/diditFailureReason";
 import { DIDIT_RETRY_LIMIT_MESSAGE } from "../../shared/diditRenterRetryLimit";
 
 const LABEL: Record<string, string> = {
@@ -109,7 +109,7 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
     const openingAdvanced = (flight.current !== null || sessionUrl) && (
       status === "processing" && (previous.status === "required" || previous.status === "requires_input") ||
       status === "requires_input" && !needsDiditSessionRestart(note) &&
-        (previous.status === "rejected" || previous.note === DIDIT_DOCUMENT_EXPIRED && note !== DIDIT_DOCUMENT_EXPIRED)
+        (previous.status === "rejected" || isDiditDocumentExpiredNote(previous.note) && !isDiditDocumentExpiredNote(note))
     );
     if (openingAdvanced) return;
     statusEpoch.current += 1;
@@ -224,7 +224,7 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
         else setUpdated(true);
         return;
       }
-      const shouldResubmit = status === "rejected" || (status === "requires_input" && note === DIDIT_DOCUMENT_EXPIRED);
+      const shouldResubmit = status === "rejected" || (status === "requires_input" && isDiditDocumentExpiredNote(note));
       if ((shadowProposal || laterHandover) && !accountToken) throw Error("Please sign in to verify this booking.");
       const result = laterHandover ? await getLaterSession({bookingId:bookingId as any,accountToken}) : shadowProposal ? await getShadowSession({bookingId:bookingId as any,accountToken}) : await (shouldResubmit ? retryRejected : getSession)({
         bookingId: bookingId as any,
@@ -274,6 +274,12 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
   const supportLink = accountToken
     ? { href: `/account?rental=${encodeURIComponent(bookingId)}#chat`, label: "Open this rental’s chat" }
     : { href: "/contact", label: "Contact the team" };
+  // Keep the stored provider note unchanged: it is also used to decide whether
+  // retry is safe. Only adapt the presentation for checkout-session guests.
+  const supportNote = (value: string | null | undefined) => accountToken ? value
+    : value === DIDIT_FAILURE_SUPPORT ? "We could not complete the verification. You can retry the unsuccessful steps or contact the team for help."
+    : value === DIDIT_RETRY_UNAVAILABLE ? "Didit cannot offer another attempt for this decision. Contact the team for help."
+    : value;
   async function checkStatus() {
     if (!canCheckStatus || flight.current !== null || !navigator.onLine) return;
     const requestId = ++flightSequence.current;
@@ -312,8 +318,8 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
   return (
     <div className={compact ? "" : "rounded-xl border border-accent-400/20 bg-accent-400/[0.06] p-4"}>
       {!compact && <div className="text-sm text-white/70">{restart ? "Verification needs restarting" : LABEL[status] ?? LABEL.required}</div>}
-      {note && (status === "requires_input" || status === "manual_review") && <p className="mt-1 text-xs text-amber-200">{note}</p>}
-      {status === "rejected" && customerDiditFailureNote(note) && <p className="mt-1 text-xs text-amber-200">{customerDiditFailureNote(note)}</p>}
+      {note && (status === "requires_input" || status === "manual_review") && <p className="mt-1 text-xs text-amber-200">{supportNote(note)}</p>}
+      {status === "rejected" && customerDiditFailureNote(note) && <p className="mt-1 text-xs text-amber-200">{supportNote(customerDiditFailureNote(note))}</p>}
       {status === "processing" && <p className="mt-1 text-xs text-white/45">Continue verification if any steps remain. This page updates when a result is available.</p>}
       {status === "manual_review" && <p className="mt-1 text-xs text-white/45">Need help with this review?</p>}
       {status === "rejected" && canRetry && failure?.retryable !== false && <p className="mt-1 text-xs text-white/60">Try the unsuccessful steps again. Approved steps stay saved; some results may need a team review. If a retry is available, we’ll also email you a secure link.</p>}
@@ -333,7 +339,7 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
         </button>
       )}
       {!err && (status === "manual_review" || (status === "rejected" && !canRetry)) && (
-        <Link href={`/account?rental=${encodeURIComponent(bookingId)}#chat`} className="btn-primary mt-2 inline-flex text-sm">Open this rental’s chat</Link>
+        <Link href={supportLink.href} className="btn-primary mt-2 inline-flex text-sm">{supportLink.label}</Link>
       )}
       {sessionUrl && status !== "manual_review" && (
         <div className={styles.frameShell}>

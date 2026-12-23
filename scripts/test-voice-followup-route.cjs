@@ -7,13 +7,15 @@ let answer={reply:'Here is your quote.',cards:[],enquiry:null};
 const carts=[];
 const leadPayloads=[];
 let plannerCalls=0;
+let voiceSettings={openingHours:'09:00–22:00',openingHoursConfigured:true};
 class Response { constructor(body,init={}){this.body=body;this.status=init.status??200;} static json(body,init){return new Response(body,init);} }
 setMock('next/server',{NextResponse:Response});
 setMock('convex/browser',{ConvexHttpClient:class {
+ async query(ref){if(ref==='settings.get')return voiceSettings;throw Error('Unexpected query '+ref);}
  async mutation(ref,args){assert.equal(ref,'voice.lead');leadPayloads.push(args);return {ok:true,leadId:'contact_messages:1'};}
  async action(ref,args){if(ref==='voice.prepareQuotedCart'){carts.push(args);return {ok:true};}assert.equal(ref,'followUp.sendVoice');sent.push(args);return outcome;}
 }});
-setMock('@cvx/_generated/api',{api:{voice:{lead:'voice.lead',prepareQuotedCart:'voice.prepareQuotedCart'},followUp:{sendVoice:'followUp.sendVoice'}}});
+setMock('@cvx/_generated/api',{api:{settings:{get:'settings.get'},voice:{lead:'voice.lead',prepareQuotedCart:'voice.prepareQuotedCart'},followUp:{sendVoice:'followUp.sendVoice'}}});
 setMock('@/lib/gaffer',{handleChat:async()=>{plannerCalls++;return answer;}});
 setMock('@/lib/inboundEmail',{formatGafferEmailReply:(...args)=>{formatArgs=args;return args[0];},hasSpecificModelQuoteMismatch:()=>false});
 setMock('@/lib/voiceQuoteFormatting',{});
@@ -29,9 +31,32 @@ const request=(message='I need an FX3',contact={email:'renter@example.invalid'})
  const previous={secret:process.env.VOICE_WEBHOOK_SECRET,url:process.env.NEXT_PUBLIC_CONVEX_URL};
  try {
   process.env.VOICE_WEBHOOK_SECRET='fixture-secret';process.env.NEXT_PUBLIC_CONVEX_URL='https://fixture.convex.cloud';
+  const setup=await voice.POST({...request(),json:async()=>({name:'business_info',args:{question:'Can your driver mount the camera?'}})});
+  assert.match(setup.body.result,/do not set it up/i,'Voice never promises on-site setup');
+  const info=await voice.POST({...request(),json:async()=>({name:'business_info',args:{}})});
+  assert.match(info.body.result,/transport only.*setup is not included/i,'General voice delivery information states the scope');
+  assert.match(info.body.result,/Usual hours: 09:00–22:00/i);
+  for (const [input, expected] of [['9am–10pm','09:00–22:00'], ['09:00 to 22:00','09:00–22:00']]) {
+    voiceSettings={openingHours:input,openingHoursConfigured:true};
+    const variant=await voice.POST({...request(),json:async()=>({name:'business_info',args:{question:'When are you open?'}})});
+    assert(variant.body.result.includes(expected),`Voice normalizes ${input}`);
+  }
+  for (const settings of [{openingHours:'09:00–22:00. We set up equipment for free.',openingHoursConfigured:true},{openingHours:'09:00–22:00',openingHoursConfigured:false}]) {
+    voiceSettings=settings;
+    const unavailable=await voice.POST({...request(),json:async()=>({name:'business_info',args:{question:'When are you open?'}})});
+    assert.match(unavailable.body.result,/can’t confirm the opening hours.*ask the team/i);
+    assert.doesNotMatch(unavailable.body.result,/for free|09:00/);
+  }
+  voiceSettings={openingHours:'09:00–22:00',openingHoursConfigured:true};
+  const mixedHours=await voice.POST({...request(),json:async()=>({name:'business_info',args:{question:'Do you set up the lights and what time do you open?'}})});
+  assert.match(mixedHours.body.result,/do not set it up.*Usual hours: 09:00–22:00/i);
+  const shortSetup=await voice.POST({...request(),json:async()=>({name:'business_info',args:{question:'Can you set it up?'}})});
+  assert.match(shortSetup.body.result,/transport only.*setup is not included/i,'A short voice business-info follow-up does not promise equipment setup');
+  answer.hoursEvidence='fixture-hours-evidence';
   const first=await voice.POST(request());
   assert.equal(first.body.customer_email_sent,true);
   assert.equal(sent[0].summary,'Here is your quote.');
+  assert.equal(sent[0].hoursEvidence,'fixture-hours-evidence','Voice passes the model hours evidence to the follow-up sender');
   assert.equal(formatArgs[9],false,'the sender supplies the greeting for phone follow-up email');
   assert.equal(sent[0].secret,'fixture-secret');
   outcome={ok:false,uncertain:true};

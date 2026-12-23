@@ -604,6 +604,6 @@ const basketBooking=put("bookings",{...verified,accountId:basketAccount._id,gues
   const activeRefundDraft=put("active_exchange_proposals",{bookingId:activeStatusBooking._id,accountId:account._id,status:"accepted",oldLine:{title:"Lens"},newLine:{title:"Prime"},quote:{deltaPence:-500,restore:[]},createdAt:Date.now()+1});
   const activeStatuses=await state.listActiveExchangeDrafts.handler(ctx,{token:"swap-fixture-owner",bookingId:activeStatusBooking._id});
   assert.equal(activeStatuses.find(row=>row.id===activePaidDraft._id).settlementStatus,"Payment link open · awaiting renter","admins see the live payment stage");
-  assert.equal(activeStatuses.find(row=>row.id===activeRefundDraft._id).settlementStatus,"This adjustment cannot be settled automatically · rental unchanged","admins see that active refunds are not currently executable");
+  assert.equal(activeStatuses.find(row=>row.id===activeRefundDraft._id).settlementStatus,"Adjustment not staged · rental unchanged","admins see that no refund operation has been staged");
   console.log("PASS swap state: owner authorization, quote snapshot, idempotent proposal, renter acceptance, atomic stock conversion and replay.");
 })().catch(error=>{console.error(error);process.exitCode=1;});

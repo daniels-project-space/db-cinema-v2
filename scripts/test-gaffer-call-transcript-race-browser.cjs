@@ -25,9 +25,27 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let client;
   try {
     let port; for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}} assert(port);
-    process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Runtime.enable');await client.cmd('Page.enable');await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+    process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Runtime.enable');await client.cmd('Page.enable');await client.cmd('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.body && document.body.textContent.includes('Call A')`);attempt++)await wait(30);
+    assert(await client.evaluate(`document.body.textContent.includes('1 Jan, 01:00')`), 'Call times use London time even when the viewer is abroad');
     await client.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+    const setSearch = value => client.evaluate(`(() => {
+      const input=document.querySelector('input[type="search"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await setSearch('FX3');
+    for(let i=0;i<50&&!await client.evaluate(`document.body.textContent.includes('Showing 1 of 2 loaded calls')`);i++)await wait(30);
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid=gaffer-call-summary-A]')`),false);
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid=gaffer-call-summary-B]')`),true);
+    await client.evaluate(`document.querySelector('input[type=search]').scrollIntoView({block:'start'})`);
+    fs.writeFileSync('/tmp/dbc-gaffer-call-filters-320.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await client.evaluate(`(() => {const select=document.querySelector('select');select.value='phone';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    for(let i=0;i<50&&!await client.evaluate(`document.body.textContent.includes('No loaded calls match')`);i++)await wait(30);
+    assert.equal(await client.evaluate(`document.body.textContent.includes('No loaded calls match')`),true);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Clear filters').click()`);
+    for(let i=0;i<50&&!await client.evaluate(`!!document.querySelector('[data-testid=gaffer-call-summary-A]')`);i++)await wait(30);
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid=gaffer-call-summary-A]')`),true);
     const summarySelection = await client.evaluate(`(() => {
       const card = document.querySelector('[data-testid="gaffer-call-summary-B"]');
       const point = card?.querySelector('ul > li');
@@ -74,14 +92,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await click('A');await click('B');await resolve(0,'A','Private A');
     assert.equal(await client.evaluate(`document.body.textContent.includes('Private A')`),false);
     assert.equal(await client.evaluate(`document.body.textContent.includes('Fetching transcript')`),true);
-    await resolve(1,'B','Private B. The verification failed. Gaffer sent a verification link. The £200.00 payment for DBC-AAAA1234 is still pending. The £25 payment for DBC-AAAA1234 cleared.');assert.equal(await client.evaluate(`document.body.textContent.includes('Private B')`),true);
+    await resolve(1,'B','Private B. The verification failed. Gaffer sent a verification link. The 200 GBP payment for DBC-AAAA1234 is still pending. The 25 pounds payment for DBC-AAAA1234 cleared.');assert.equal(await client.evaluate(`document.body.textContent.includes('Private B')`),true);
     assert.equal(await client.evaluate(`document.body.textContent.includes('Caller transcript: Private B')`),true,'opening the summary keeps the full source transcript available below it');
     assert.equal(await client.evaluate(`document.querySelector('[data-testid=gaffer-call-summary-B]').textContent.includes('Private B')`),true,'the selected call shows its detailed provider summary instead of an earlier list summary');
     assert.equal(await client.evaluate(`document.querySelector('[data-testid=gaffer-call-summary-B]').textContent.includes('Earlier summary')`),false,'the selected call does not retain an older list summary over newer detail');
     assert.equal(await client.evaluate(`document.querySelector('[data-testid=gaffer-call-summary-B]').textContent.includes('greeted')`),false,'greeting-only filler is omitted from the displayed detail summary');
     assert.equal(await client.evaluate(`Array.from(document.querySelectorAll('[data-testid=gaffer-call-summary-B] h4')).find(heading=>heading.textContent==='Still open')?.parentElement.querySelector('li')?.textContent.trim()`),'The verification failed.',
       'Sending a new verification link leaves the underlying failure visible under Still open');
-    assert.match(await client.evaluate(`Array.from(document.querySelectorAll('[data-testid=gaffer-call-summary-B] h4')).find(heading=>heading.textContent==='Still open')?.parentElement.textContent`), /£200\.00 payment.*still pending/,
+    assert.match(await client.evaluate(`Array.from(document.querySelectorAll('[data-testid=gaffer-call-summary-B] h4')).find(heading=>heading.textContent==='Still open')?.parentElement.textContent`), /200 GBP payment.*still pending/,
       'A smaller cleared payment leaves the outstanding payment visible');
     await click('B');await click('B');await resolve(2,'B',teamActor);
     const detailedSummary = await callSummaryText('B');

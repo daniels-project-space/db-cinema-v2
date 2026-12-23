@@ -167,7 +167,10 @@ export function CancellationPolicyQuickGuide({
                   <span data-testid="cancellation-stage-choice" className={`mt-1 shrink-0 rounded-full border px-3 py-1.5 text-[10px] font-semibold leading-none ${tone.badge} ${tone.soft}`}>{stage.choice}</span>
                 </div>}
                 {editorial && <>
-                  <EditorialStageGlyph index={index} />
+                  <div className="cancellation-stage-heading">
+                    <EditorialStageGlyph index={index} />
+                    {currentPolicy && <span className="cancellation-stage-choice">{stage.choice}</span>}
+                  </div>
                   <span data-testid="cancellation-stage-window-label" className="cancellation-stage-window-label">{currentPolicy ? stage.editorialWindow : `Window ${String(index + 1).padStart(2, "0")}`}</span>
                 </>}
                 <h3 data-testid="cancellation-stage-range" className={`${editorial ? "mt-2 font-display sm:text-xl lg:text-[1.45rem]" : "mt-1 font-sans text-lg"} min-w-0 text-lg font-semibold leading-snug text-white`}>{stage.range}</h3>
@@ -182,8 +185,8 @@ export function CancellationPolicyQuickGuide({
                   </div>
                   {!(editorial && currentPolicy) && <p data-testid="cancellation-stage-choice-note" className={`${editorial ? "mt-1.5 text-sm leading-5 text-white/85" : "mt-2 text-base leading-6 text-white"}`}>{stage.choice === "Choose one" ? "Choose one option; refund and credit do not stack." : stage.choice}</p>}
                 </div>
-                <div data-testid="cancellation-stage-outcome" className={`${editorial ? "mt-3 lg:min-h-[3.55rem]" : "-mt-0.5"} min-w-0 ${editorial && currentPolicy ? "cancellation-stage-summary-outcome" : ""} ${editorial ? "" : "text-white"}`}>
-                  {editorial && currentPolicy ? <p className="font-display text-base font-semibold leading-snug text-white sm:text-lg">{stage.editorialOutcome}</p> : <>
+                <div data-testid="cancellation-stage-outcome" className={`${editorial ? "mt-3 lg:min-h-[3.55rem]" : "mt-2"} min-w-0 ${editorial && currentPolicy ? "cancellation-stage-summary-outcome" : ""} ${editorial ? "" : "text-white"}`}>
+                  {editorial && currentPolicy ? <><p className="font-display text-base font-semibold leading-snug text-white sm:text-lg">{stage.outcome}</p><p className="cancellation-stage-alternative">{stage.alternative}</p></> : <>
                     <p className={`${editorial ? "font-display text-lg leading-snug sm:text-xl lg:text-[1.2rem]" : "font-sans text-base leading-5"} font-semibold ${editorial ? tone.text : "text-white"}`}>{stage.outcome}</p>
                     <p className={`${editorial ? "mt-1 text-xs leading-5 sm:text-sm text-white/60" : "mt-0 text-base leading-6 text-white"}`}>{stage.alternative}</p>
                   </>}
@@ -202,9 +205,11 @@ export function CancellationPolicyQuickGuide({
           </span>}
           <div className={`min-w-0 ${editorial ? "company-policy-copy" : "flex items-center"}`}>
             <div className="min-w-0">
+              {editorial && currentPolicy && <p className="company-policy-kicker">Separate protection</p>}
               {!editorial && <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-accent-300 sm:text-xs">Separate protection</p>}
               {editorial && !currentPolicy && <p className="company-policy-kicker">{"If " + companyCancellationLabel}</p>}
               <h3 className="mt-1 text-base font-semibold text-white sm:text-base">{editorial && currentPolicy ? companyCancellationForAnyReason ? "If DB Cinema cancels before pickup" : "If equipment is unexpectedly unavailable and DB Cinema cancels before pickup" : editorial ? "Choose a full refund or eligible 130% account credit" : companyCancellationForAnyReason ? "If DB Cinema cancels" : "If equipment is unexpectedly unavailable"}</h3>
+              {editorial && currentPolicy && <p className="company-policy-description">Confirmed rental cancelled before pickup: full refund or eligible 130% account credit.</p>}
               {!editorial && <p className="mt-1 text-base leading-6 text-white">{companyCancellationForAnyReason ? "Confirmed rental cancelled before pickup: full refund or eligible 130% account credit." : "If equipment is unexpectedly unavailable and DB cancels before pickup: full refund or eligible 130% account credit."}</p>}
             </div>
           </div>

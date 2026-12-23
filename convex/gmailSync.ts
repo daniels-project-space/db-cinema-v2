@@ -1,5 +1,6 @@
 "use node";
 
+import { createHash } from "node:crypto";
 import { v } from "convex/values";
 import { redactAccountBearerLinks } from "../shared/redactAccountBearerLinks";
 import { internalAction } from "./_generated/server";
@@ -7,6 +8,7 @@ import { internal } from "./_generated/api";
 import { decryptGmailRefreshToken } from "../shared/gmailOAuth";
 import { emailHtmlToText } from "../shared/emailHtmlToText";
 import { gmailReplyContentDigest } from "../shared/gmailReplyContent";
+import { BUSINESS_GMAIL_ADDRESS, isBusinessGmailAccountEmail } from "../shared/businessGmailAddress";
 
 const parseMailAddresses: (value: string, options?: { flatten?: boolean }) => Array<{ address?: string }> = require("nodemailer/lib/addressparser");
 
@@ -47,6 +49,19 @@ async function gmailApi(token: string, path: string, options?: { missingMessageI
     signal: AbortSignal.timeout(25_000),
   });
   if (!response.ok) {
+    // Gmail also returns 403 for quota exhaustion. Only classify documented
+    // quota reasons, and never persist the provider's raw error body.
+    if (response.status === 403) {
+      const body = await response.json().catch(() => null) as {
+        error?: { errors?: Array<{ reason?: string }>; status?: string };
+      } | null;
+      const reasons = body?.error?.errors;
+      if (body?.error?.status === "RESOURCE_EXHAUSTED" ||
+          Array.isArray(reasons) && reasons.some(entry =>
+            ["rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded"].includes(entry?.reason ?? ""))) {
+        throw new Error("Gmail API quota exceeded (403). The inbox will retry automatically.");
+      }
+    }
     if (response.status === 404 && path.startsWith("history?")) throw new Error("History checkpoint expired; historical recovery is required.");
     if (response.status === 404 && options?.missingMessageIsGone && /^messages\/[^/?]+\?format=full$/.test(path)) return null;
     if (response.status === 404 && options?.missingBodyAttachmentIsUnavailable && /^messages\/[^/?]+\/attachments\/[^/?]+$/.test(path)) return null;
@@ -101,14 +116,19 @@ function displayName(value?: string) {
   return before ? decodeHeader(before) : undefined;
 }
 
-async function bodyParts(token: string, messageId: string, payload: any, output: { plain: string[]; html: string[]; incomplete: boolean; counts?: { plain: number; html: number; parts: number } }) {
+async function bodyParts(token: string, messageId: string, payload: any, output: { plain: string[]; html: string[]; incomplete: boolean; skipSentAttachments?: boolean; skippedAttachments?: boolean; counts?: { plain: number; html: number; parts: number } }) {
   const counts = output.counts ??= { plain: 0, html: 0, parts: 0 };
   if (++counts.parts > 256) { output.incomplete = true; return; }
   const disposition = header(payload?.headers, "content-disposition").toLowerCase();
   const mimeType = (payload?.mimeType ?? "").toLowerCase();
   const inlineImage = /^inline(?:\s*;|\s*$)/.test(disposition) && /^image\//.test(mimeType) && !!header(payload?.headers, "content-id");
   if (payload?.filename || /^attachment(?:\s*;|\s*$)/.test(disposition) || mimeType === "message/rfc822" || (mimeType && !mimeType.startsWith("multipart/") && mimeType !== "text/plain" && mimeType !== "text/html")) {
-    if (!inlineImage) output.incomplete = true;
+    if (!inlineImage) {
+      // SENT replay may discard an already-confirmed provider receipt without
+      // importing the attachment. Unknown messages still go to manual review.
+      if (output.skipSentAttachments) output.skippedAttachments = true;
+      else output.incomplete = true;
+    }
     return;
   }
   const charset = header(payload?.headers, "content-type").match(/(?:^|;)\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
@@ -143,6 +163,34 @@ async function bodyParts(token: string, messageId: string, payload: any, output:
   }
 }
 
+/** Hash only the single expected bounded PDF; never import its private contents. */
+async function returnStatementPdfDigest(token: string, messageId: string, payload: any, expected: {filename:string;size:number}): Promise<string | null> {
+  if (!Number.isSafeInteger(expected.size) || expected.size < 5 || expected.size > 10_000_000) return null;
+  const pending = [payload], attachments: any[] = [];
+  let visited = 0;
+  while (pending.length) {
+    const part = pending.pop();
+    if (!part || ++visited > 256) return null;
+    const mime = String(part.mimeType ?? "").toLowerCase();
+    const disposition = header(part.headers, "content-disposition").toLowerCase();
+    const inlineImage = /^inline(?:\s*;|\s*$)/.test(disposition) && /^image\//.test(mime) && !!header(part.headers, "content-id");
+    if (!inlineImage && (part.filename || /^attachment(?:\s*;|\s*$)/.test(disposition) || mime === "message/rfc822" || (mime && !mime.startsWith("multipart/") && mime !== "text/plain" && mime !== "text/html"))) attachments.push(part);
+    if (Array.isArray(part.parts)) pending.push(...part.parts);
+  }
+  if (attachments.length !== 1) return null;
+  const part = attachments[0];
+  if (part.filename !== expected.filename || String(part.mimeType ?? "").toLowerCase() !== "application/pdf" || part.body?.size !== expected.size) return null;
+  let data = part.body?.data;
+  if (!data && typeof part.body?.attachmentId === "string" && /^[A-Za-z0-9_-]{1,512}$/.test(part.body.attachmentId)) {
+    const attachment = await gmailApi(token, `messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part.body.attachmentId)}`, { missingBodyAttachmentIsUnavailable: true });
+    data = attachment?.data;
+  }
+  if (typeof data !== "string" || data.length > Math.ceil(expected.size / 3) * 4 + 4 || !/^[A-Za-z0-9_-]+={0,2}$/.test(data)) return null;
+  const pdf = Buffer.from(data, "base64url");
+  if (pdf.length !== expected.size || pdf.subarray(0,5).toString() !== "%PDF-") return null;
+  return createHash("sha256").update(pdf).digest("hex");
+}
+
 async function loadNextHistoryPage(token: string, startHistoryId: string, pageToken?: string) {
   const params = new URLSearchParams({ startHistoryId, historyTypes: "messageAdded", maxResults: "100" });
   if (pageToken) params.set("pageToken", pageToken);
@@ -164,8 +212,18 @@ async function processMessage(token: string, messageId: string, generation: numb
     return;
   }
   if (message.labelIds.some((label: unknown) => label === "DRAFT" || label === "SPAM" || label === "TRASH")) return;
-  if (!message.labelIds.includes("INBOX")) return;
   const headers = message.payload?.headers as Array<{ name?: string; value?: string }> | undefined;
+  if (!message.labelIds.includes("INBOX")) {
+    // Gmail filters can archive a new customer message before the history
+    // worker fetches it. Only import archived messages addressed to this
+    // business mailbox or a valid Gaffer reply address on its configured domain.
+    const destinations = (headers ?? []).filter(entry => /^(delivered-to|to|cc|x-original-to|envelope-to)$/i.test(entry.name ?? ""))
+      .flatMap(entry => addresses(entry.value ?? ""));
+    const replyDomain = process.env.INBOUND_REPLY_ADDRESS?.trim().toLowerCase().split("@")[1];
+    if (!destinations.some(destination => isBusinessGmailAccountEmail(destination) ||
+      (!!replyDomain && /^[^@\s]+@[^@\s]+$/.test(process.env.INBOUND_REPLY_ADDRESS?.trim() ?? "") &&
+        new RegExp(`^gaffer\\+[a-f0-9]{24}@`).test(destination) && destination.split("@")[1] === replyDomain))) return;
+  }
   const autoSubmitted = header(headers, "auto-submitted").toLowerCase();
   const precedence = header(headers, "precedence").toLowerCase();
   const contentType = header(headers, "content-type");
@@ -265,18 +323,25 @@ export const sync = internalAction({
             await ctx.runMutation((internal as any).gmailConnection.quarantineStagedSent, { generation: claim.generation, messageId: staged.messageId });
           } else {
             const headers = message?.payload?.headers as Array<{ name?: string; value?: string }> | undefined;
-            const content = { plain: [] as string[], html: [] as string[], incomplete: false };
+            const content = { plain: [] as string[], html: [] as string[], incomplete: false, skipSentAttachments: true, skippedAttachments: false };
             await bodyParts(token, staged.messageId, message?.payload, content);
             const recipientHeaders = (headers ?? []).filter(entry => /^(to|cc|bcc)$/i.test(entry.name ?? ""));
             const recipients = recipientHeaders.flatMap(entry => addresses(entry.value ?? ""));
             const references = [...(header(headers, "references").match(/<[^>]+>/g) ?? []), ...(header(headers, "in-reply-to").match(/<[^>]+>/g) ?? [])].slice(-20);
             const rfcId = header(headers, "message-id");
             const text = content.incomplete ? "" : content.plain.join("\n\n").trim() || emailHtmlToText(content.html.join("\n"));
+            const attemptKey = rfcId.match(/^<rental-([a-f0-9]{64})@dbcinemarentals\.com>$/i)?.[1]?.toLowerCase();
+            const candidate = content.skippedAttachments && attemptKey ? await ctx.runQuery((internal as any).gmailSendAttempts.returnStatementEvidenceCandidate, {keyDigest:attemptKey,mailbox:connection.email,generation:claim.generation,gmailId:staged.messageId}) : null;
+            const pdfDigest = candidate && recipients.length === 1 && recipients[0].trim().toLowerCase() === candidate.recipient &&
+              messageSender(headers).trim().toLowerCase() === BUSINESS_GMAIL_ADDRESS
+              ? await returnStatementPdfDigest(token,staged.messageId,message?.payload,candidate) : null;
             await ctx.runMutation((internal as any).emailInbox.reconcileGmailSent, {
               generation: claim.generation, mailbox: connection.email, gmailId: staged.messageId,
               rfcId, sender: messageSender(headers), recipients,
               subject: redactAccountBearerLinks(decodeHeader(header(headers, "subject")).slice(0, 500)), text: redactAccountBearerLinks(text),
               at: Number(message?.internalDate) || staged.stagedAt, references,
+              ...(content.skippedAttachments ? { skippedAttachments: true } : {}),
+              ...(pdfDigest ? {returnStatementPdfDigest:pdfDigest} : {}),
               ...(text && /^<rental-[a-f0-9]{64}@dbcinemarentals\.com>$/i.test(rfcId) ? { contentDigest: await gmailReplyContentDigest(text) } : {}),
               ...(typeof message?.threadId === "string" ? { providerThreadId: message.threadId } : {}),
             });
@@ -321,6 +386,8 @@ export const sync = internalAction({
           await mutate((internal as any).gmailConnection.parkSentReplay, { start, reason });
         }
       }
+      if (claim.backfillRequired && process.env.GMAIL_HISTORY_RECOVERY_ENABLED !== "true")
+        throw new Error("Gmail history recovery is not configured. Enable the inbox history recovery worker before syncing.");
       if (claim.backfillRequired && process.env.GMAIL_HISTORY_RECOVERY_ENABLED === "true") {
         let historyId = claim.backfillHistoryId;
         let pageToken = claim.backfillPageToken;

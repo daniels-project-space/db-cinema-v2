@@ -4,6 +4,9 @@ export default class SyntheticStripe {
   checkout: any;
   paymentIntents: any;
   paymentMethodConfigurations: any;
+  paymentMethods: any;
+  customers: any;
+  webhooks: any;
   refunds: any;
   constructor(key: string) {
     if (key !== "sk_test_synthetic_fixture") return new RealStripe(key) as any;
@@ -16,6 +19,10 @@ export default class SyntheticStripe {
     };
     this.checkout = { sessions: { create: (body: any, options: any) => request("/session", { body, options }), retrieve: (id: string) => request(`/session/${id}`), expire: (id: string) => request(`/expire/${id}`, {}), list: (filters: any) => request("/sessions", filters) } };
     this.paymentIntents = { retrieve: (id: string) => request(`/payment/${id}`) };
+    this.paymentMethods = { retrieve: async (id: string) => ({ id, type: "card", customer: "cus_synthetic" }) };
+    this.customers = { create: async () => ({ id: "cus_synthetic" }), retrieve: async (id: string) => ({ id }), update: async (id: string) => ({ id }) };
+    this.webhooks = new RealStripe("sk_test_synthetic_fixture").webhooks;
+    (this as any).errors = RealStripe.errors;
     this.paymentMethodConfigurations = { retrieve: (id: string) => request(`/payment-method-configuration/${id}`) };
     this.refunds = {
       list: (args: any) => ({ async *[Symbol.asyncIterator]() { for (const refund of await request(`/refunds/${args.payment_intent}`)) yield refund; } }),

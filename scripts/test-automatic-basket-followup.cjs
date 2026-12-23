@@ -418,6 +418,20 @@ const runDue = () => mail.processDue.handler(worker, {});
   assert.equal(deliveries.length,sentBeforeDispatchWon+1);
   assert.equal((await h.db.get(dispatchWonId)).followupStage,"complete","An unsubscribe during the in-flight provider call prevents the week-one follow-up");
 
+  const offerOwner=makeAccount("offer-dispatch@example.invalid","offer-dispatch");
+  const offerId=await recovery.sync.handler(ctx,{token:"offer-dispatch",lines,emailFollowupConsent:true});
+  const offerRow=await h.db.get(offerId);
+  await h.db.patch(offerId,{followupStage:"week_one",dueAt:now});
+  beforeTrackedMail=async()=>{
+    assert(Number.isSafeInteger(offerRow.dispatchStartedAt));
+    await recovery.disableFollowups.handler(ctx,{token:"offer-dispatch",id:offerId});
+  };
+  const offerWorker={...worker,runQuery:(ref,args)=>ref.endsWith("._due")?Promise.resolve([offerRow]):worker.runQuery(ref,args)};
+  assert.equal((await mail.processDue.handler(offerWorker,{})).sent,1);
+  assert(deliveries.at(-1).html.includes("DBC10OFF"));
+  assert.equal((await promo.validate.handler(ctx,{code:"DBC10OFF",eligibleSubtotal:100,email:offerOwner.email})).valid,true,"An accepted offer survives a concurrent account opt-out");
+  assert.equal(offerRow.followupStage,"complete","Opt-out still stops the account reminder cycle");
+
   const beforeEditScenario = now;
   makeAccount("dispatch-edited@example.invalid", "dispatch-edited");
   const editedId = await recovery.sync.handler(ctx, { token: "dispatch-edited", lines, emailFollowupConsent: true });

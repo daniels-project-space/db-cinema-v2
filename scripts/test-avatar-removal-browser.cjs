@@ -97,6 +97,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await client.evaluate(choosePhonePhoto);await wait(120);
     assert.equal(await client.evaluate("window.uploads.length"),5,"The current renter can upload normally after the prior work completes");
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="profile-photo-saved"]')?.textContent`),"Photo saved to your account.");
+    await client.evaluate(`(()=>{const timer=window.setTimeout.bind(window);window.setTimeout=(fn,ms,...args)=>timer(fn,ms===45000?100:ms,...args);window.blockUpload=true;${choosePhonePhoto}})()`);
+    for (let attempt=0;attempt<50&&!await client.evaluate(`!!document.querySelector('[role="alert"]')`);attempt++) await wait(50);
+    assert.match(await client.evaluate(`document.querySelector('[role="alert"]')?.textContent`),/Photo upload timed out. Check your profile/);
+    assert.equal(await client.evaluate(`window.lastUploadSignal.aborted`),true,'A timed-out upload is aborted');
+    assert.equal(await client.evaluate(`document.querySelector('[aria-label="Change profile photo"]').disabled`),false,'The controls recover after a stalled upload');
+    await client.evaluate(`window.blockUpload=false;${choosePhonePhoto}`);
+    for (let attempt=0;attempt<50&&!await client.evaluate(`!!document.querySelector('[data-testid="profile-photo-saved"]')`);attempt++) await wait(50);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="profile-photo-saved"]')?.textContent`),'Photo saved to your account.','A subsequent upload can succeed');
     console.log('PASS avatar removal, retry, phone-photo conversion and session-scoped cancellation in a synthetic browser.');
   } finally {
     if (client) client.close(); if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once('exit', resolve)); chrome.kill(); await done; } server.close(); await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

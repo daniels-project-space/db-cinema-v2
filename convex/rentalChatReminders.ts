@@ -56,6 +56,49 @@ export function reminderScheduleEligible(booking: any) {
     !booking.noHandoverClosureFence;
 }
 
+/** A missing record is a question for the team, never evidence of custody. */
+export async function missingPickupRecordCurrent(ctx: any, booking: any, pickupAt: number, now = Date.now()) {
+  if (!reminderScheduleEligible(booking) || (booking.status === "confirmed" && booking.pickedUpAt != null) ||
+      !Number.isSafeInteger(pickupAt) || now < pickupAt + 60_000) return false;
+  const event = rentalChatReminderPlan(booking).find(item => item.kind === "pickup" && item.eventAt === pickupAt);
+  const scoped = pickupReminderBooking(booking, event);
+  if (!event || !scoped || !event.lines.some(line => {
+    try { const returned = JSON.parse(line)[4]; return Number.isSafeInteger(returned) && now < returned; }
+    catch { return false; }
+  })) return false;
+  const receipts = await ctx.db.query("rental_handover_receipts").withIndex("by_booking", (q: any) => q.eq("bookingId", booking._id)).take(501);
+  if (receipts.length > 500) return false;
+  if (booking.status === "confirmed" && receipts.length) return false;
+  if (booking.status === "active") {
+    if (!booking.pickedUpAt || !receipts.length || event.lineInstances.some(item => !item.lineInstanceId)) return false;
+    try {
+      const totals = handoverReceiptTotals(booking.lineItems, receipts, booking);
+      if (!event.lineInstances.some(item => {
+        const [, , quantity, , returned] = JSON.parse(item.line);
+        return Number.isSafeInteger(returned) && now < returned && (totals[item.lineInstanceId!] ?? 0) < quantity;
+      })) return false;
+    } catch { return false; }
+  }
+  return (verificationValidUntil(scoped) ?? 0) > now && verificationCoversPickups(scoped) &&
+    await renterRentalActionReadyWithSource(ctx, scoped);
+}
+
+export const checkMissingPickupRecord = internalMutation({args:{bookingId:v.id("bookings"),pickupAt:v.number(),reminderId:v.id("rental_chat_reminders")},handler:async(ctx,{bookingId,pickupAt,reminderId})=>{
+  const booking = await ctx.db.get(bookingId);
+  const row=await ctx.db.get(reminderId);
+  if(!row||row.bookingId!==bookingId||row.kind!=="pickup"||row.dueAt!==pickupAt-3600000||row.pickupAlertRecoverAt==null)return;
+  if (!await missingPickupRecordCurrent(ctx, booking, pickupAt)) {
+    const now=Date.now();
+    const event=booking&&rentalChatReminderPlan(booking).find(item=>item.kind==="pickup"&&item.eventAt===pickupAt);
+    const open=reminderScheduleEligible(booking)&&event?.lines.some(line=>{try {const end=JSON.parse(line)[4];return Number.isSafeInteger(end)&&now<end;}catch{return false;}});
+    await ctx.db.patch(row._id,{pickupAlertRecoverAt:open?now+15*60_000:undefined});
+    return;
+  }
+  await queueOwnerNotification(ctx,{eventKey:`missing-pickup-record:${bookingId}:${pickupAt}`,kind:"reminder_failure",bookingId,
+    title:"Pickup not recorded",body:"Check whether the equipment was handed over, then record the items in the rental controls."});
+  await ctx.db.patch(row._id,{pickupAlertRecoverAt:undefined});
+}});
+
 export async function incompleteReminderScheduleKey(booking: any, now = Date.now()) {
   if (!reminderScheduleEligible(booking)) return null;
   const currentLines = Array.isArray(booking.lineItems) ? bookingStockLines<any>(booking).filter(line => !Number.isSafeInteger(line.end) || line.end + 2 * STOCK_DAY >= now) : [];
@@ -79,10 +122,22 @@ export async function scheduleRentalChatReminders(ctx: any, booking: any, now = 
     const latePickup=event.kind==="pickup"&&event.dueAt<now-GRACE_MS&&now<event.eventAt&&Number.isSafeInteger(approvalAt)&&approvalAt>event.dueAt+GRACE_MS&&approvalAt<=now;
     const lateReturn=event.kind==="return"&&booking.status==="active"&&Number.isSafeInteger(booking.pickedUpAt)&&booking.pickedUpAt>0&&booking.pickedUpAt<=now&&event.dueAt<now-GRACE_MS&&now<event.eventAt;
     const recoverVerification=event.kind==="pickup"&&now<event.eventAt;
-    if (event.dueAt < now - GRACE_MS&&!latePickup&&!lateReturn&&!recoverVerification) continue;
     const key = await digest(event.key);
     const existing = await ctx.db.query("rental_chat_reminders").withIndex("by_booking_key",(query:any)=>query.eq("bookingId",booking._id).eq("key",key)).first();
+    const needsPickupAlert=event.kind === "pickup" && (booking.status === "confirmed" || booking.status === "active") &&
+      event.lines.some(line=>{try {const end=JSON.parse(line)[4];return Number.isSafeInteger(end)&&now<end;}catch{return false;}});
     if (existing) {
+      if (needsPickupAlert && !existing.pickupAlertScheduledAt) {
+        await ctx.db.patch(existing._id,{pickupAlertScheduledAt:now,pickupAlertRecoverAt:Math.max(now,event.eventAt+60_000)});
+        await ctx.scheduler.runAfter(Math.max(0,event.eventAt+60_000-now),(internal as any).rentalChatReminders.checkMissingPickupRecord,{bookingId:booking._id,pickupAt:event.eventAt,reminderId:existing._id});
+      }
+      // Replanning after a later approval or booking update can make the
+      // check actionable after the original retry window has ended.
+      if(needsPickupAlert && existing.pickupAlertScheduledAt && now>=event.eventAt+60_000 &&
+         await missingPickupRecordCurrent(ctx,booking,event.eventAt,now))
+        await queueOwnerNotification(ctx,{eventKey:`missing-pickup-record:${booking._id}:${event.eventAt}`,kind:"reminder_failure",bookingId:booking._id,
+          title:"Pickup not recorded",body:"Check whether the equipment was handed over, then record the items in the rental controls."});
+      if (event.dueAt < now - GRACE_MS&&!latePickup&&!lateReturn&&!recoverVerification) continue;
       if (existing.state === "sent" && existing.messageId) {
         const message = await ctx.db.get(existing.messageId);
         if (message?.sender === "system" && message.bookingId === booking._id && message.meta?.kind === "rental_chat_reminder" &&
@@ -116,10 +171,17 @@ export async function scheduleRentalChatReminders(ctx: any, booking: any, now = 
       await rearmReminder(ctx,existing,now);
       continue;
     }
-    if(event.dueAt<now-GRACE_MS&&!latePickup&&!lateReturn)continue;
-    const reminderId = await ctx.db.insert("rental_chat_reminders",{bookingId:booking._id,key,kind:event.kind,dueAt:event.dueAt,recoverAt:Math.max(event.dueAt,now),attempts:0,createdAt:now,state:"scheduled",...(latePickup||lateReturn?{lateReadyAt:now}:{})});
+    if(event.dueAt<now-GRACE_MS&&!latePickup&&!lateReturn){
+      if(needsPickupAlert){
+        const reminderId=await ctx.db.insert("rental_chat_reminders",{bookingId:booking._id,key,kind:event.kind,dueAt:event.dueAt,createdAt:now,state:"suppressed",finishedAt:now,pickupAlertScheduledAt:now,pickupAlertRecoverAt:Math.max(now,event.eventAt+60_000)});
+        await ctx.scheduler.runAfter(Math.max(0,event.eventAt+60_000-now),(internal as any).rentalChatReminders.checkMissingPickupRecord,{bookingId:booking._id,pickupAt:event.eventAt,reminderId});
+      }
+      continue;
+    }
+    const reminderId = await ctx.db.insert("rental_chat_reminders",{bookingId:booking._id,key,kind:event.kind,dueAt:event.dueAt,recoverAt:Math.max(event.dueAt,now),attempts:0,createdAt:now,state:"scheduled",...(latePickup||lateReturn?{lateReadyAt:now}:{}),...(needsPickupAlert?{pickupAlertScheduledAt:now,pickupAlertRecoverAt:Math.max(now,event.eventAt+60_000)}:{})});
     await ctx.scheduler.runAfter(Math.max(0,event.dueAt-now),(internal as any).rentalChatReminders.deliver,{reminderId});
     await ctx.scheduler.runAfter(Math.max(0,event.dueAt-now+1000),(internal as any).rentalChatReminders.recover,{});
+    if(needsPickupAlert)await ctx.scheduler.runAfter(Math.max(0,event.eventAt+60_000-now),(internal as any).rentalChatReminders.checkMissingPickupRecord,{bookingId:booking._id,pickupAt:event.eventAt,reminderId});
   }
 }
 
@@ -244,8 +306,8 @@ export const expireOverdue = internalMutation({args:{reminderId:v.id("rental_cha
 }});
 
 export const backfill = internalMutation({args:{},handler:async(ctx)=>{
-  let migration=await ctx.db.query("rental_chat_reminder_migrations").withIndex("by_key",query=>query.eq("key","initial-v1")).first();
-  if(!migration){const id=await ctx.db.insert("rental_chat_reminder_migrations",{key:"initial-v1",status:"confirmed",cursor:null});migration=await ctx.db.get(id);}
+  let migration=await ctx.db.query("rental_chat_reminder_migrations").withIndex("by_key",query=>query.eq("key","pickup-alert-v1")).first();
+  if(!migration){const id=await ctx.db.insert("rental_chat_reminder_migrations",{key:"pickup-alert-v1",status:"confirmed",cursor:null});migration=await ctx.db.get(id);}
   if(!migration||migration.status==="complete")return;
   const {status,cursor}=migration;
   const page=await ctx.db.query("bookings").withIndex("by_status",query=>query.eq("status",status)).paginate({numItems:50,cursor});
@@ -258,6 +320,11 @@ export const backfill = internalMutation({args:{},handler:async(ctx)=>{
 
 export const recover = internalMutation({args:{},handler:async(ctx)=>{
   const now=Date.now(),rows=await ctx.db.query("rental_chat_reminders").withIndex("by_state_recover",query=>query.eq("state","scheduled").lte("recoverAt",now)).take(50);
+  const pickups=await ctx.db.query("rental_chat_reminders").withIndex("by_pickup_alert_recover",query=>query.gt("pickupAlertRecoverAt",0).lte("pickupAlertRecoverAt",now)).take(50);
+  for(const row of pickups){
+    await ctx.db.patch(row._id,{pickupAlertRecoverAt:now+120_000});
+    await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.checkMissingPickupRecord,{bookingId:row.bookingId,pickupAt:row.dueAt+3600000,reminderId:row._id});
+  }
   for(const row of rows){
     const attempts=(row.attempts??0)+1;
     const delay=now>reminderDeadline(row)?Math.min(3600000,30000*2**Math.min(7,Math.max(0,attempts-1))):30000;
@@ -269,7 +336,7 @@ export const recover = internalMutation({args:{},handler:async(ctx)=>{
     if(plan.attempts>=3){await ctx.db.patch(plan._id,{state:"failed",finishedAt:now});await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.reportFailure,{planId:plan._id});}
     else{await ctx.db.patch(plan._id,{attempts:plan.attempts+1,recoverAt:now+30000});await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.executePlan,{planId:plan._id});}
   }
-  if(rows.length===50||plans.length===50)await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.recover,{});
+  if(rows.length===50||plans.length===50||pickups.length===50)await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.recover,{});
   if(rows.length||plans.length)await ctx.scheduler.runAfter(30000,(internal as any).rentalChatReminders.recover,{});
 }});
 
@@ -278,6 +345,7 @@ export const purgeMetadata = internalMutation({args:{},handler:async(ctx)=>{
   for(const state of ["sent","suppressed","failed"] as const){
     const rows=await ctx.db.query("rental_chat_reminders").withIndex("by_state_finished",query=>query.eq("state",state).lte("finishedAt",cutoff)).take(100);
     for(const row of rows){
+      if(row.pickupAlertRecoverAt!=null){await ctx.db.patch(row._id,{finishedAt:now});continue;}
       if(row.kind==="halfway"&&state==="sent"){
         const booking=await ctx.db.get(row.bookingId);
         if(booking&&!booking.returnedAt&&booking.status!=="cancelled"){await ctx.db.patch(row._id,{finishedAt:now});continue;}

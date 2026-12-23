@@ -2,6 +2,7 @@ import { checkoutDemand } from "../shared/checkoutDemand";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
 import { listingImages } from "./lib/catalogImages";
 import { checkAdminToken } from "./adminAuth";
 import { isMarketingOnly } from "./lib/marketingInventory";
@@ -14,7 +15,7 @@ import { londonRentalInstant } from "../shared/rentalWindow";
 import { expectedCheckoutPaymentPence, hasCheckoutPaymentProof } from "./lib/cleanCompletedRental";
 import { readAgreementSnapshot } from "../shared/rentalAgreement";
 import { requiresDroneLicence } from "./lib/droneVerification";
-import { CHECKOUT_ATTEMPT_PREFIX, COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS, isAnalyticsTextSearch, isCheckoutAttemptId, isCheckoutStage, isExcludedAnalyticsEvent, isSensitiveAnalyticsSearchTerm } from "../shared/analyticsTraffic";
+import { CHECKOUT_ATTEMPT_PREFIX, COMPLETE_SEARCH_FILTERED, COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS, isAnalyticsTextSearch, isCheckoutAttemptId, isCheckoutStage, isExcludedAnalyticsEvent, isSensitiveAnalyticsSearchTerm } from "../shared/analyticsTraffic";
 import { isPaidPendingVerificationBooking, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { bump } from "./rateLimit";
 
@@ -344,8 +345,10 @@ export const adminSummary = query({
       return { authorized: false as const };
 
     const DAY = 86400000;
-    const events = (await ctx.db.query("events")
-      .withIndex("by_at", q => q.gte("at", now - 7 * DAY).lte("at", now)).collect())
+    const sampledEvents = await ctx.db.query("events")
+      .withIndex("by_at", q => q.gte("at", now - 7 * DAY).lte("at", now)).order("desc").take(20001);
+    const trafficPartial = sampledEvents.length > 20000;
+    const events = sampledEvents.slice(0, 20000)
       // Preserve original creation ordering for equally ranked pages/searches.
       .sort((a, b) => a._creationTime - b._creationTime)
       .filter(e => !isExcludedAnalyticsEvent(e));
@@ -379,11 +382,14 @@ export const adminSummary = query({
     const confirmed = await ctx.db
       .query("bookings")
       .withIndex("by_status", (q) => q.eq("status", "confirmed"))
-      .collect();
-    const active = await ctx.db
+      .order("desc").take(101);
+    const activeCandidates = await ctx.db
       .query("bookings")
       .withIndex("by_status", (q) => q.eq("status", "active"))
-      .collect();
+      .order("asc").take(101);
+    const confirmedTruncated = confirmed.length > 100;
+    const activeTruncated = activeCandidates.length > 100;
+    const active = activeCandidates.slice(0, 100);
     const [paidVerificationCandidates, ...paidStockReviewCandidates] = await Promise.all([
       ctx.db.query("bookings")
         .withIndex("by_status_checkout_paid_at", q => q.eq("status", "pending_verification").gte("checkoutPaidAt", 1).lte("checkoutPaidAt", now))
@@ -453,12 +459,13 @@ export const adminSummary = query({
         overdue, deadlineNeedsReview, unrecordedPickupUnits };
     };
     const ongoing = await Promise.all(byDate(active, "end").map(project));
-    const awaitingCollection = await Promise.all(byDate(confirmed, "start").map(project));
+    const awaitingCollection = await Promise.all(byDate(confirmed.slice(0, 100), "start").map(project));
     const paidPendingVerification = await Promise.all(byDate(paidPendingVerificationRows, "start").map(project));
 
     return {
       authorized: true as const,
       live,
+      trafficPartial,
       views24,
       views7: count(in7, "view"),
       carts24,
@@ -471,6 +478,8 @@ export const adminSummary = query({
       awaitingCollection,
       paidPendingVerification,
       paidPendingVerificationTruncated: paidPendingVerificationCandidates.length > 100,
+      activeTruncated,
+      confirmedTruncated,
       overdueCount: ongoing.filter(rental => rental.overdue).length,
       itemsOut: ongoing.reduce((total,booking)=>total+booking.calendarLines.reduce((count,line)=>count+(line.handedOver ?? (Number.isSafeInteger(line.qty) && line.qty > 0 ? line.qty : 0)),0),0),
     };
@@ -501,17 +510,20 @@ export const verifiedCashByMonth = query({
     }));
     const first = londonRentalInstant(months[0].at, "00:00");
     const limit = 100;
-    const [payments, additions, operations, refunds, recentBookings] = await Promise.all([
+    const [payments, additions, operations, refunds, balances, recentBookings] = await Promise.all([
       ctx.db.query("rental_checkout_payment_receipts").withIndex("by_succeeded_at", q => q.gte("succeededAt", first).lte("succeededAt", now)).order("desc").take(limit + 1),
       ctx.db.query("rental_addition_payment_receipts").withIndex("by_succeeded_at", q => q.gte("succeededAt", first).lte("succeededAt", now)).order("desc").take(limit + 1),
       ctx.db.query("rental_operation_payment_receipts").withIndex("by_succeeded_at", q => q.gte("succeededAt", first).lte("succeededAt", now)).order("desc").take(limit + 1),
       ctx.db.query("rental_refund_success_receipts").withIndex("by_succeeded_at", q => q.gte("succeededAt", first).lte("succeededAt", now)).order("desc").take(limit + 1),
+      ctx.db.query("rental_provider_balance_receipts").withIndex("by_occurred_at", q => q.gte("occurredAt", first).lte("occurredAt", now)).order("desc").take(limit + 1),
       ctx.db.query("bookings").withIndex("by_checkout_paid_at", q => q.gte("checkoutPaidAt", first).lte("checkoutPaidAt", now)).order("desc").take(limit + 1),
     ]);
-    const receiptBookings = [...payments, ...additions, ...operations, ...refunds]
-      .sort((left, right) => right.succeededAt - left.succeededAt).map(receipt => receipt.bookingId);
+    const receiptBookings = [
+      ...[...payments, ...additions, ...operations, ...refunds].map(row => ({ bookingId: row.bookingId, at: row.succeededAt })),
+      ...balances.map(row => ({ bookingId: row.bookingId, at: row.occurredAt })),
+    ].sort((left, right) => right.at - left.at).map(receipt => receipt.bookingId);
     const ids = [...new Set([...receiptBookings, ...recentBookings.map(booking => booking._id)])];
-    const truncated = [payments, additions, operations, refunds, recentBookings, ids].some(rows => rows.length > limit);
+    const truncated = [payments, additions, operations, refunds, balances, recentBookings, ids].some(rows => rows.length > limit);
     const checked = await Promise.all(ids.slice(0, limit).map(async id => {
       try {
         const booking = await ctx.db.get(id);
@@ -561,6 +573,61 @@ export const verifiedCashByMonth = query({
       }
     }
     return { authorized: true as const, months, undated, checkedBookings: checked.length, incompleteBookings, truncated };
+  },
+});
+
+/** Bounded pages of independently reconciled bookings. Scanning bookings also
+ * includes historical rentals with recent refunds or missing provider dates. */
+export const verifiedCashPage = query({
+  args: { token: v.string(), now: v.number(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { token, now, paginationOpts }) => {
+    if (!checkAdminToken(token)) return { page: [], isDone: true, continueCursor: "" };
+    if (!Number.isSafeInteger(now) || now <= 0 || now > Date.now() + 60_000) throw Error("Invalid reporting date.");
+    if (!Number.isSafeInteger(paginationOpts.numItems) || paginationOpts.numItems < 1 || paginationOpts.numItems > 10)
+      throw Error("Invalid reporting page size.");
+    const throughDate = londonDateIso(new Date(now));
+    const [year, month] = throughDate.split("-").map(Number);
+    const first = `${new Date(Date.UTC(year, month - 6, 1)).toISOString().slice(0, 7)}-01`;
+    const result = await ctx.db.query("bookings").order("asc").paginate(paginationOpts);
+    const page = await Promise.all(result.page.map(async booking => {
+      try {
+        const ledger = await bookingRentalCashLedger(ctx, booking);
+        if (!ledger.complete) {
+          // Unpaid drafts have no cash to reconcile. Check for linked receipts
+          // before excluding legacy bookings without a checkout reference.
+          if (!booking.checkoutPaidAt && !booking.stripePaymentIntentId && booking.checkoutPaymentStatus !== "paid") {
+            const linked = await Promise.all([
+              ctx.db.query("rental_checkout_payment_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).first(),
+              ctx.db.query("rental_addition_payment_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).first(),
+              ctx.db.query("rental_operation_payment_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).first(),
+              ctx.db.query("rental_refund_success_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).first(),
+              ctx.db.query("rental_provider_balance_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).first(),
+            ]);
+            if (!linked.some(Boolean)) return { timing: null, irrelevant: true };
+          }
+          return { timing: null };
+        }
+        const events = ledger.events.filter(event => event.occurredAt === null || event.occurredAt <= now);
+        const cashPence = events.reduce((sum, event) => sum + event.amountPence, 0);
+        const timing = rentalCashTiming({ ...ledger, cashPence, events });
+        if (!timing) return { timing: null };
+        // Credit is non-cash and follows the original booking payment month.
+        // Include it on every page, even when the booking predates the window:
+        // later operations may consume or restore credit on an older rental.
+        const paidAt = booking.checkoutPaidAt;
+        const creditDate = Number.isSafeInteger(paidAt) && paidAt! > 0 &&
+          paidAt! >= Math.floor(booking._creationTime) && paidAt! <= now
+          ? londonDateIso(new Date(paidAt!)) : null;
+        return {
+          timing: { ...timing, dated: timing.dated.filter(day => day.date >= first && day.date <= throughDate) },
+          creditAttribution: { date: creditDate, pence: ledger.creditPence },
+          bookingAttribution: { date: creditDate, cashPence, creditPence: ledger.creditPence },
+        };
+      } catch {
+        return { timing: null };
+      }
+    }));
+    return { ...result, page };
   },
 });
 
@@ -688,9 +755,9 @@ export const insights = query({
     const listingJourneys = new Map<string, Map<string, ListingBrowserActivity>>();
     const increment=(map:Map<string,number>,key:string)=>{if(key)map.set(key,(map.get(key)??0)+1)};
     const paidBookings = await recordedPaidBookings(ctx, since, now);
-    let cartAdds=0,listingOpens=0,gaffer=0,checkouts=0,interest=0,pageViews=0,searchCount=0;
+    let cartAdds=0,listingOpens=0,gaffer=0,checkouts=0,interest=0,pageViews=0,searchCount=0,filteredNoResults=0;
     const searchOutcomes = { completed: 0, noResults: 0 };
-    const tags=new Map<string,number>(), terms=new Map<string,number>();
+    const tags=new Map<string,number>(), terms=new Map<string,number>(), filteredSearches=new Map<string,number>();
     for(const event of events){
       const index=Math.floor((event.at-since)/DAYMS);
       if (!partial && event.listingId && event.sessionId && (event.type === "listing_open" || event.type === "add_to_cart")) {
@@ -713,9 +780,11 @@ export const insights = query({
       }
       if(event.type==="add_to_cart"){cartAdds++;if(series[index])series[index].adds++;const key=event.listingId??event.path??event.title??"unknown";const item=items.get(key)??{listingId:event.listingId??null,title:event.title??event.path??"Unknown equipment",adds:0,units:0};item.adds++;item.units+=Number.isSafeInteger(event.qty)&&event.qty!>0?event.qty!:1;items.set(key,item)}
       if(event.type==="search_tag"){increment(tags,(event.path??"").trim());increment(searches,`Tag: ${(event.path??"").trim()}`);}
-      const isCompleteSearch = event.type === COMPLETE_SEARCH_HIT || event.type === COMPLETE_SEARCH_MISS;
+      const isCompleteSearch = event.type === COMPLETE_SEARCH_HIT || event.type === COMPLETE_SEARCH_MISS || event.type === COMPLETE_SEARCH_FILTERED;
       if (isCompleteSearch) searchOutcomes.completed++;
-      if (event.type === COMPLETE_SEARCH_MISS) searchOutcomes.noResults++;
+      if (event.type === COMPLETE_SEARCH_MISS || event.type === COMPLETE_SEARCH_FILTERED) searchOutcomes.noResults++;
+      if (event.type === COMPLETE_SEARCH_FILTERED) filteredNoResults++;
+      if (event.type === COMPLETE_SEARCH_FILTERED) increment(filteredSearches,(event.path??"").trim().toLowerCase());
       if(event.type==="search"||isCompleteSearch){searchCount++;increment(terms,(event.path??"").trim().toLowerCase());increment(searches,(event.path??"").trim().toLowerCase());}
       if(event.type==="search_no_results"||event.type===COMPLETE_SEARCH_MISS)increment(misses,(event.path??"").trim().toLowerCase());
       if(event.type==="gaffer_connected")gaffer++;
@@ -740,6 +809,6 @@ export const insights = query({
     const accounts=await ctx.db.query("accounts").collect(), members=accounts.filter(account=>membershipActiveNow(account,now)), tiers=new Map<string,number>();
     for(const member of members)increment(tiers,membershipTierFor(member)??"Member");
     const sorted=(map:Map<string,number>)=>[...map].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
-    return {authorized:true as const,journey:{...demandJourney,replacements:replacementRows},partial:partial || paidBookings.partial,eventsPartial:partial,purchasesPartial:paidBookings.partial,pageViews,searchCount,searchOutcomes,purchases:paidBookings.count,tags:sorted(tags),terms:sorted(terms).slice(0,50),days:duration,since,now,uniqueVisitors:unique.size,listingOpens,cartAdds,gaffer,noResults:[...misses.values()].reduce((n,v)=>n+v,0),checkouts,interest,series,top,topOpened,searches:sorted(searches).slice(0,20),misses:sorted(misses).slice(0,20),pages:sorted(new Map([...pages].map(([key,value])=>[key,value.size]))).slice(0,8),membership:{active:members.length,new:members.filter(a=>(a.membershipSubscriptionCreatedAt??a.createdAt)>=since&&(a.membershipSubscriptionCreatedAt??a.createdAt)<=now).length,scheduledCancellations:members.filter(a=>a.membershipCancelAtPeriodEnd).length,tiers:sorted(tiers)}};
+    return {authorized:true as const,journey:{...demandJourney,replacements:replacementRows},partial:partial || paidBookings.partial,eventsPartial:partial,purchasesPartial:paidBookings.partial,pageViews,searchCount,searchOutcomes,filteredNoResults,filteredSearches:sorted(filteredSearches).slice(0,20),purchases:paidBookings.count,tags:sorted(tags),terms:sorted(terms).slice(0,50),days:duration,since,now,uniqueVisitors:unique.size,listingOpens,cartAdds,gaffer,noResults:[...misses.values()].reduce((n,v)=>n+v,0),checkouts,interest,series,top,topOpened,searches:sorted(searches).slice(0,20),misses:sorted(misses).slice(0,20),pages:sorted(new Map([...pages].map(([key,value])=>[key,value.size]))).slice(0,8),membership:{active:members.length,new:members.filter(a=>(a.membershipSubscriptionCreatedAt??a.createdAt)>=since&&(a.membershipSubscriptionCreatedAt??a.createdAt)<=now).length,scheduledCancellations:members.filter(a=>a.membershipCancelAtPeriodEnd).length,tiers:sorted(tiers)}};
   }
 });

@@ -1,4 +1,5 @@
 "use client";
+import type { AdminGafferReturnDraft } from "../../../shared/adminGafferReturnDraft";
 import { hasCashDepositPolicy, ASSESSMENT_SECURITY_POLICY_VERSION, cardLimitForPolicy, depositForBookingPolicy, isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy, isImmediateClaimSecurityPolicy } from "../../../shared/rentalSecurity";
 
 import { REFUNDABLE_DEPOSIT_POLICY_VERSION } from "../../../shared/rentalSecurity";
@@ -52,11 +53,11 @@ const localSavedReturn = (timestamp: unknown): string | null => {
   return Number.isFinite(local.getTime()) ? local.toISOString().slice(0, 16) : null;
 };
 
-export function ReturnRentalForm({ booking, token, onClose }: { booking: any; token: string; onClose: () => void }) {
-  return <ScopedReturnRentalForm key={JSON.stringify([booking._id, token])} booking={booking} token={token} onClose={onClose} />;
+export function ReturnRentalForm({ booking, token, onClose, initialDraft }: { booking: any; token: string; onClose: () => void; initialDraft?: AdminGafferReturnDraft | null }) {
+  return <ScopedReturnRentalForm key={JSON.stringify([booking._id, token])} booking={booking} token={token} onClose={onClose} initialDraft={initialDraft} />;
 }
 
-function ScopedReturnRentalForm({ booking, token, onClose }: { booking: any; token: string; onClose: () => void }) {
+function ScopedReturnRentalForm({ booking, token, onClose, initialDraft }: { booking: any; token: string; onClose: () => void; initialDraft?: AdminGafferReturnDraft | null }) {
   const alive = useRef(true);
   const returnInFlight = useRef<"preview" | "submit" | null>(null);
   const settlementAttempt = useRef(0);
@@ -102,7 +103,7 @@ function ScopedReturnRentalForm({ booking, token, onClose }: { booking: any; tok
   const [damage, setDamage] = useState(() => String(saved?.damageKept ?? 0));
   const [damageNote, setDamageNote] = useState(() => saved?.damageNote ?? "");
   const [chargeLate, setChargeLate] = useState(() => saved?.chargeLate ?? false);
-  const [sendReviewRequest, setSendReviewRequest] = useState(() => saved?.sendReviewRequest ?? true);
+  const [sendReviewRequest, setSendReviewRequest] = useState(() => saved?.sendReviewRequest ?? initialDraft?.sendReviewRequest ?? true);
   const waiverReason = saved?.lateWaiverReason ?? "";
   const [lateClaimReason, setLateClaimReason] = useState(() => saved?.lateClaimReason ?? "");
   const [ownerClaimToken, setOwnerClaimToken] = useState("");

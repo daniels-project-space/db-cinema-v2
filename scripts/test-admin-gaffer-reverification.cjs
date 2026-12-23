@@ -1,0 +1,34 @@
+const assert = require("node:assert/strict");
+const h = require("./lib/rentalTestHarness.cjs");
+process.env.ADMIN_TOKEN = "qa-reverification-admin";
+for (const key of ["ADMIN_SESSION_CUSTOMER_READ_V2","ADMIN_SESSION_RENTAL_CASES_V2","ADMIN_SESSION_BILLING_PORTAL_V2","ADMIN_SESSION_VERIFICATION_V2"]) delete process.env[key];
+const { selectedReverification } = h.load("convex/adminGafferScope.ts");
+const { adminRequireReverification } = h.load("convex/bookings.ts");
+const owner = h.put("accounts", { email:"owner@example.invalid" });
+const other = h.put("accounts", { email:"other@example.invalid" });
+const booking = h.put("bookings", { accountId:owner._id, guestEmail:owner.email, status:"confirmed",
+  idVerifyStatus:"verified", verificationEvidenceRevision:4 });
+const ctx = { db:h.db, scheduler:{runAfter:async()=>{throw Error("Unexpected scheduling before authorization");}} };
+(async () => {
+  const scope = {token:process.env.ADMIN_TOKEN,accountId:owner._id,bookingId:booking._id};
+  await assert.rejects(() => selectedReverification.handler(ctx,{...scope,token:"bad"}), /unauthorized/);
+  await assert.rejects(() => selectedReverification.handler(ctx,{...scope,accountId:other._id}), /Conversation unavailable/);
+  assert.deepEqual(await selectedReverification.handler(ctx,scope),{revision:4});
+  const args={token:scope.token,bookingId:booking._id,expectedAccountId:owner._id,expectedRevision:4,note:"The submitted document requires another check."};
+  await assert.rejects(() => adminRequireReverification.handler(ctx,{...args,token:"bad"}), /unauthorized/);
+  await assert.rejects(() => adminRequireReverification.handler(ctx,{...args,expectedAccountId:other._id}), /verification changed/);
+  await assert.rejects(() => adminRequireReverification.handler(ctx,{...args,expectedRevision:3}), /verification changed/);
+  await assert.rejects(() => adminRequireReverification.handler(ctx,{...args,expectedRevision:undefined}), /verification changed/);
+  booking.idVerifyStatus="processing";
+  assert.equal(await selectedReverification.handler(ctx,scope),null);
+  assert.equal(booking.verificationEvidenceRevision,4);
+  booking.idVerifyStatus="verified";
+  const jobs=[];
+  await adminRequireReverification.handler({...ctx,scheduler:{runAfter:async(...job)=>jobs.push(job)}},args);
+  assert.equal(booking.idVerifyStatus,"requires_input");
+  assert.equal(booking.verificationEvidenceRevision,5);
+  assert.match(booking.verificationNote,/submitted document/);
+  assert(jobs.length > 0, "normal notification/sync jobs are queued");
+  await assert.rejects(() => adminRequireReverification.handler(ctx,args), /verification changed/);
+  console.log("Admin Gaffer re-verification scope and revision tests passed");
+})().catch(error=>{console.error(error);process.exitCode=1;});

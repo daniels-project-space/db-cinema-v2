@@ -311,6 +311,21 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual(await client.evaluate('window.bargeReplacementAudio'), [94,95,96], 'A fresh caller turn can speak after the queued answer is canceled');
     await client.evaluate('window.lookupFactory=null;window.providerToolResults=[]');
 
+    // A provider lookup can stall forever. The turn must recover, and a
+    // late action must lose its permission to mutate the basket.
+    await client.evaluate(`(()=>{const c=window.voiceConfig,s=window.voiceSession;
+      window.savedSetTimeout=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>window.savedSetTimeout(fn,ms===30000?20:ms,...args);
+      window.providerToolResults=[];window.lookupFactory=guard=>{window.stalledGuard=guard;return new Promise(resolve=>window.finishStalled=resolve)};
+      c.onMessage({source:'user',event_id:500,message:'Check the pickup.'});
+      window.stalledTool=s.connection.handleMessage({type:'client_tool_call',client_tool_call:{tool_name:'lookup',parameters:{},tool_call_id:'stalled-lookup'}});
+    })()`);
+    await wait(100);
+    assert.equal(await client.evaluate('window.stalledGuard()'), false, 'Timed-out tools cannot mutate later');
+    assert.equal(await client.evaluate('window.providerToolResults.length'), 1, 'A stalled tool returns a bounded outcome');
+    assert.match(await client.evaluate('window.providerToolResults[0].result'), /could not be confirmed.*Do not repeat/i);
+    await client.evaluate(`(()=>{window.finishStalled('late result');window.setTimeout=window.savedSetTimeout;window.lookupFactory=null;window.providerToolResults=[]})()`);
+
     // A provider reconnect creates a clean response gate. Events from the
     // abandoned socket must stay inert, while the replacement socket accepts
     // a fresh answer even though its event IDs restart from the beginning.

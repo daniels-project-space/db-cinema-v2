@@ -111,6 +111,11 @@ const inbound = put("email_messages", {
   assert.ok(boundRecovery.reply.includes(`https://dbcinemarentals.com/account/verification/${booking._id}`), "An already capability-bound rental can point to its own authenticated verification page");
   assert.doesNotMatch(boundRecovery.reply, /account\/access|didit\.me|didit\.id/i);
 
+  const repeatRecovery = await handleChat({ channel:"email", messages:[expiredQuestion,{role:"assistant",content:"Open verification from your rental to check its current status and restart there if prompted."},{role:"user",content:"The link still says expired"}] }, {...claimed.rentalContext,booking:{...claimed.rentalContext.booking,idVerifyStatus:"required",verificationApprovalProven:false,verificationChecks:undefined}});
+  assert.match(repeatRecovery.reply,/reopening verification still fails.*would like the team to help/i);
+  assert.equal(repeatRecovery.humanRequested,undefined,'An offer of help does not automatically hand the conversation to a human');
+  assert.doesNotMatch(repeatRecovery.reply,/didit\.me|didit\.id|account\/access/i);
+
   const firstExtension = put("booking_change_requests", { bookingId:booking._id, accountId:renter._id, type:"extend", status:"pending" });
   const secondExtension = put("booking_change_requests", { bookingId:booking._id, accountId:renter._id, type:"extend", status:"approved" });
   const ambiguousExtensionEmail = put("email_messages", {
@@ -251,8 +256,9 @@ const inbound = put("email_messages", {
   assert.equal(hundredLines.sourceClaim.rentalContext.booking.lineItemsComplete, true,
     "the maximum supported complete email projection remains marked complete");
   const hundredLineAnswer = await handleChat({ channel: "email", messages: hundredLines.sourceClaim.history }, hundredLines.sourceClaim.rentalContext);
-  assert.equal(hundredLineAnswer.booking.id, hundredLines.sourceBooking._id,
-    "a complete 100-line rental with one verified window keeps the established add-on link behavior");
+  assert.equal(hundredLineAnswer.booking, null, "Internal booking snapshots are not returned to callers");
+  assert.equal(hundredLines.sourceClaim.equipmentAddition?.bookingId, hundredLines.sourceBooking._id,
+    "A complete 100-line rental is linked through the verified email claim used by the inbound route");
 
   const oneHundredOneLines = await claimBookingWithLineCount(101, "f");
   assert.equal(oneHundredOneLines.sourceClaim.rentalContext.booking.lineItems.length, 100);
@@ -398,6 +404,48 @@ const inbound = put("email_messages", {
   assert.doesNotMatch(answerFacts, /recorded rental figure excluding refundable security is unavailable/i, "an unidentified rental must not be presented as the selected rental");
 
   const accountProjection = await accounts.myBookings.handler({ db }, { token: "chat-context-token" });
+  // Signed-in Gaffer reads this same account projection. An approved result
+  // must carry provenance and pickup coverage, not just the display status.
+  const verificationAccount = put("accounts", { email: "verified-projection@example.invalid" });
+  put("sessions", { token: "verification-projection-token", accountId: verificationAccount._id, expiresAt: Date.now() + 60_000 });
+  const todayLabel = Math.floor(Date.now() / 86400000) * 86400000;
+  const verificationBooking = put("bookings", {
+    accountId: verificationAccount._id, status: "confirmed", paidConfirmedAt: Date.now() - 1000,
+    idVerifyStatus: "verified", idVerifiedAt: Date.now() - 86400000,
+    verificationProvider: "didit", idVerificationSource: "didit",
+    verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },
+    lineItems: [{ title: "Camera", qty: 1, start: todayLabel + 86400000, end: todayLabel + 172800000, pickupTime: "10:00", returnTime: "17:00" }],
+  });
+  const projectVerification = async () => (await accounts.myBookings.handler({ db }, { token: "verification-projection-token" }))
+    .find(row => row._id === verificationBooking._id);
+  const approvedProjection = await projectVerification();
+  assert.equal(approvedProjection.verificationApprovalProven, true);
+  assert.equal(approvedProjection.verificationExpiredForRental, false);
+  assert.equal(approvedProjection.verificationPickupIssue, null);
+  const { verificationRecovery } = load("shared/gafferVerificationGuidance.ts");
+  assert.match(verificationRecovery("Is my verification approved?", {
+    status: approvedProjection.idVerifyStatus, source: approvedProjection.idVerificationSource,
+    checks: approvedProjection.verificationChecks, approvalProven: approvedProjection.verificationApprovalProven,
+    expired: approvedProjection.verificationExpiredForRental, pickupIssue: approvedProjection.verificationPickupIssue,
+  }), /recorded as approved.*don't need to repeat/i);
+  await db.patch(verificationBooking._id, { diditProviderPendingRevision: 1 });
+  const pendingProjection = await projectVerification();
+  assert.equal(pendingProjection.verificationApprovalProven, false, "pending provider changes cannot prove approval");
+  assert.equal(pendingProjection.verificationChecks, null, "pending provider changes cannot expose stale checks");
+  await db.patch(verificationBooking._id, { diditProviderPendingRevision: undefined, status: "pending_verification", idVerifiedAt: Date.now() - 91 * 86400000 });
+  const expiredProjection = await projectVerification();
+  assert.equal(expiredProjection.verificationExpiredForRental, true);
+  assert.equal(expiredProjection.verificationPickupIssue, "expires", "an expired pending rental needs a new check");
+  await db.patch(verificationBooking._id, { status: "confirmed", idVerifiedAt: Date.now() - 86400000,
+    verificationLateBlockedProviderStatus: "Approved", verificationLateBlockedAt: Date.now() });
+  const lateProjection = await projectVerification();
+  assert.equal(Object.hasOwn(lateProjection, "verificationLateApprovalBlocked"), false, "internal late-decision flags stay private");
+  assert.equal(lateProjection.verificationApprovalProven, false, "late approval cannot be presented as usable");
+  assert.equal(lateProjection.verificationWindowClosed, true, "guidance receives the safe closed-window outcome");
+  assert.match(verificationRecovery("Is my verification approved?", {
+    status: lateProjection.idVerifyStatus, approvalProven: lateProjection.verificationApprovalProven,
+    windowClosed: lateProjection.verificationWindowClosed, checks: lateProjection.verificationChecks,
+  }), /verification is closed/i);
   const projectedChatBooking = accountProjection.find(row => row._id === chatBooking._id);
   assert.equal(projectedChatBooking.lineItemsComplete, false,
     "the renter account projection marks malformed item rows rather than crashing or declaring a complete subset");

@@ -1,5 +1,6 @@
 import { formatGbp } from "@/lib/pricing";
 import { ChatAperture } from "./ChatAperture";
+import styles from "./CancellationSettlementText.module.css";
 
 type SettlementAmounts = {
   refundPence: number;
@@ -34,22 +35,25 @@ export function CancellationSettlementText({ progress }: { progress: Cancellatio
   if (progress.settlement?.unpaid) return "Unpaid checkout cancelled.";
   const pending = progress.settledBooking;
   const breakdown = settlement.refundBreakdown;
-  return <>
-    <span className="relative flex min-w-0 items-center gap-2 font-semibold text-amber-50">
-      <span className="block size-10 shrink-0" aria-hidden="true"><ChatAperture small /></span>{pending ? "Rental cancelled." : "Cancellation complete."}
-    </span>
-    <span className="mt-1 grid min-w-0 gap-1 leading-relaxed" data-testid="cancellation-receipt-breakdown">
-      {settlement.refundPence > 0 && <span><strong className="tabular-nums">{formatGbp(settlement.refundPence / 100)}</strong> {refundDescriptions[pending?.refundState ?? "sent"]}</span>}
-      {breakdown && <span className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-amber-100/80">
-        <span>Rental refund <strong className="tabular-nums">{formatGbp(breakdown.rentalRefundPence / 100)}</strong></span>
-        <span>Refundable security <strong className="tabular-nums">{formatGbp(breakdown.securityRefundPence / 100)}</strong></span>
-      </span>}
-      {!!settlement.creditPence && <span><strong className="tabular-nums">{formatGbp(settlement.creditPence / 100)}</strong> account credit issued.</span>}
-      {!!settlement.creditOffsetPence && <span><strong className="tabular-nums">{formatGbp(settlement.creditOffsetPence / 100)}</strong> applied to a previous membership credit reversal.</span>}
-      {(settlement.creditPence === null || settlement.creditNeedsChecking) && <span>Some account credit details need checking.</span>}
-      {!settlement.refundPence && settlement.creditPence === 0 && !settlement.creditOffsetPence && <span>No refund or account credit was issued.</span>}
-      {pending?.holdState === "processing" && <span>Card hold release is processing.</span>}
-      {pending?.holdState === "review" && <span>Card hold release needs review.</span>}
-    </span>
-  </>;
+  return <section className={styles.card} aria-label="Cancellation settlement">
+    <div className={styles.header}>
+      <span className={styles.art} aria-hidden="true"><ChatAperture small /></span>
+      <div><div className={styles.eyebrow}>Cancellation receipt</div>
+        <h3 className={styles.title}>{pending ? "Rental cancelled." : "Cancellation complete."}</h3>
+      </div>
+    </div>
+    <div className={styles.details} data-testid="cancellation-receipt-breakdown">
+      {settlement.refundPence > 0 && <div className={`${styles.row} ${styles.primary}`}><span><strong className={styles.amount}>{formatGbp(settlement.refundPence / 100)}</strong> {refundDescriptions[pending?.refundState ?? "sent"]}</span></div>}
+      {breakdown && <div className={styles.split}>
+        <div className={styles.splitCell}>Rental refund <strong>{formatGbp(breakdown.rentalRefundPence / 100)}</strong></div>
+        <div className={styles.splitCell}>Refundable security <strong>{formatGbp(breakdown.securityRefundPence / 100)}</strong></div>
+      </div>}
+      {!!settlement.creditPence && <div className={styles.row}><span><strong className={styles.amount}>{formatGbp(settlement.creditPence / 100)}</strong> account credit issued.</span></div>}
+      {!!settlement.creditOffsetPence && <div className={styles.row}><span><strong className={styles.amount}>{formatGbp(settlement.creditOffsetPence / 100)}</strong> applied to a previous membership credit reversal.</span></div>}
+      {(settlement.creditPence === null || settlement.creditNeedsChecking) && <div className={styles.row}>Some account credit details need checking.</div>}
+      {!settlement.refundPence && settlement.creditPence === 0 && !settlement.creditOffsetPence && <div className={styles.row}>No refund or account credit was issued.</div>}
+      {pending?.holdState === "processing" && <div className={styles.row}>Card hold release is processing.</div>}
+      {pending?.holdState === "review" && <div className={styles.row}>Card hold release needs review.</div>}
+    </div>
+  </section>;
 }

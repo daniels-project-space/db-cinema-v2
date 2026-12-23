@@ -36,13 +36,17 @@ export function allowsExcessInvoice(b:any) {
   return hasItemisedExcessInvoiceTerms(readAgreementSnapshot(b?.agreementSnapshot)?.version);
 }
 export function savedCardRentalValue(b: any) {
+  if (!Array.isArray(b?.lineItems) || !b.lineItems.length || b.lineItems.some((line:any)=>!line)) throw Error("The retained equipment replacement value needs review.");
   const identified=b.lineItems.filter((line:any)=>line.lineInstanceId!==undefined).map((line:any)=>line.lineInstanceId);
   if(new Set(identified).size!==identified.length)throw Error("The retained equipment replacement value needs review.");
-  return b.lineItems.reduce((sum:number,line:any)=>{
+  const totalPence=b.lineItems.reduce((sum:number,line:any)=>{
     const value=replacementValueForLine(b.replacementValues,line);
     if(typeof value!=="number"||!Number.isSafeInteger(value)||value<0||!Number.isSafeInteger(line.qty)||line.qty<1)throw Error("The retained equipment replacement value needs review.");
-    return sum+value*line.qty/100;
+    const linePence=value*line.qty;
+    if(!Number.isSafeInteger(linePence)||!Number.isSafeInteger(sum+linePence))throw Error("The retained equipment replacement value needs review.");
+    return sum+linePence;
   },0);
+  return totalPence/100;
 }
 export function securityAmendmentTermsSnapshot(priorDeposit:number|undefined,deposit:number,priorLimit:number|undefined,limit:number|undefined,policy:string|undefined) {
  return JSON.stringify([priorDeposit,deposit,priorLimit,limit,policy]);

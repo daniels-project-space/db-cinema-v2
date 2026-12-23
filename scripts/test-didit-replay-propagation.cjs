@@ -1,0 +1,25 @@
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const ts = require('typescript');
+const source = fs.readFileSync('convex/didit.ts', 'utf8');
+const start = source.indexOf('async function processAuthenticatedDiditEvent(');
+const end = source.indexOf('\n// Invoked only by an internal recovery coordinator.', start);
+assert(start >= 0 && end > start);
+const compiled = ts.transpileModule(source.slice(start, end) + '\nexport { processAuthenticatedDiditEvent };', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const mod = {exports:{}};
+const internal = {bookings:{setDiditResult:'set', flagDiditProcessingFailure:'flag', verificationAccess:'read'}};
+new Function('module','exports','internal','HISTORICAL_WEBHOOK_ROUTING_READY','validDiditDecisionTimestamp','mapDecision','hasResubmissionDetails','diditReviewReason',compiled)(mod,mod.exports,internal,false,()=>true,()=>({status:'pending'}),()=>false,()=> 'review');
+const processEvent=mod.exports.processAuthenticatedDiditEvent;
+(async()=>{
+ const calls=[];const fence={inboxId:'inbox-1',generation:2,sourceEventId:'event-1',sourceEventAt:1000};
+ const event={vendor_data:'dbc-booking-booking-1',session_id:'session-1',event_id:'event-1',created_at:1,webhook_type:'status.updated',status:'In Progress'};
+ const ctx={runMutation:async (ref,args)=>{calls.push({ref,args});return true}};
+ assert.equal(await processEvent(ctx,event,{},async()=> 'processing_error',async()=>false,fence),true);
+ assert.deepEqual(calls.map(x=>x.ref),['set']); assert.deepEqual(calls[0].args.replayFence,fence);
+ calls.length=0; const failedCtx={runMutation:async (ref,args)=>{calls.push({ref,args});if(ref==='set')throw Error('fixture failure');return true}};
+ assert.equal(await processEvent(failedCtx,event,{},async()=> 'processing_error',async()=>false,fence),'processing_error');
+ assert.deepEqual(calls.map(x=>x.ref),['set','flag']); assert.deepEqual(calls[1].args.replayFence,fence);
+ calls.length=0;assert.equal(await processEvent(ctx,{...event,vendor_data:'dbc-proposal-proposal-1'},{},async()=> 'processing_error',async()=>false,fence),'processing_error');assert.equal(calls.length,0);
+ calls.length=0;assert.equal(await processEvent(ctx,event,{},async()=> 'processing_error',async()=>false),true);assert.equal(calls[0].args.replayFence,undefined);
+ console.log('PASS Didit replay helper propagates the claim and holds unsupported routes.');
+})().catch(error=>{console.error(error);process.exitCode=1});

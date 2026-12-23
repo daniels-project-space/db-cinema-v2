@@ -82,3 +82,60 @@ assert.match(checkout, /Collect and return in Trafalgar Square/, "Checkout visib
 assert.match(checkout, /Delivery, quoted by distance/, "Delivery remains a distinct fulfilment choice");
 
 process.stdout.write("PASS checkout renter entrypoints: add-to-kit and basket stay date-only; exact times and fulfilment controls are selected in checkout.\n");
+
+// Exercise the real checkout navigation at the viewport sizes used by renters.
+const navigation = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, "test-checkout-visual-browser.cjs")], {
+  cwd: root,
+  env: { ...process.env, DBC_CHECKOUT_STEP_FOCUS_ONLY: "1" },
+  stdio: "inherit",
+});
+if (navigation.error) throw navigation.error;
+if (navigation.status !== 0) process.exit(navigation.status ?? 1);
+
+const deliveryRecovery = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, "test-checkout-visual-browser.cjs")], {
+  cwd: root,
+  env: { ...process.env, DBC_DELIVERY_MEMBER_RECOVERY_ONLY: "1" },
+  stdio: "inherit",
+});
+if (deliveryRecovery.error) throw deliveryRecovery.error;
+if (deliveryRecovery.status !== 0) process.exit(deliveryRecovery.status ?? 1);
+
+const consentWithdrawal = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, "test-checkout-visual-browser.cjs")], {
+  cwd: root,
+  env: { ...process.env, DBC_CHECKOUT_CONSENT_WITHDRAWAL_ONLY: "1" },
+  stdio: "inherit",
+});
+if (consentWithdrawal.error) throw consentWithdrawal.error;
+if (consentWithdrawal.status !== 0) process.exit(consentWithdrawal.status ?? 1);
+
+const photoConsent = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, "test-checkout-visual-browser.cjs")], {
+  cwd: root,
+  env: { ...process.env, DBC_CHECKOUT_PHOTO_CONSENT_ONLY: "1" },
+  stdio: "inherit",
+});
+if (photoConsent.error) throw photoConsent.error;
+if (photoConsent.status !== 0) process.exit(photoConsent.status ?? 1);
+
+const unavailableRemoval = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, "test-checkout-visual-browser.cjs")], {
+  cwd: root,
+  env: { ...process.env, DBC_CHECKOUT_REMOVE_UNAVAILABLE_ONLY: "1" },
+  stdio: "inherit",
+});
+if (unavailableRemoval.error) throw unavailableRemoval.error;
+if (unavailableRemoval.status !== 0) process.exit(unavailableRemoval.status ?? 1);
+
+const billingDelivery = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, "test-checkout-visual-browser.cjs")], {
+  cwd: root,
+  env: { ...process.env, DBC_CHECKOUT_BILLING_DELIVERY_ONLY: "1" },
+  stdio: "inherit",
+});
+if (billingDelivery.error) throw billingDelivery.error;
+if (billingDelivery.status !== 0) process.exit(billingDelivery.status ?? 1);
+
+const photoPreview = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, "test-checkout-visual-browser.cjs")], {
+  cwd: root,
+  env: { ...process.env, DBC_CHECKOUT_PHOTO_PREVIEW_ONLY: "1" },
+  stdio: "inherit",
+});
+if (photoPreview.error) throw photoPreview.error;
+if (photoPreview.status !== 0) process.exit(photoPreview.status ?? 1);

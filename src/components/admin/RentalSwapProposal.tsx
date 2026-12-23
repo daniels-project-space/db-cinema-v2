@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { validAdminGafferRemovalDraft } from "../../../shared/adminGafferRemovalDraft";
+import { adminGafferRefundLineIdentity } from "../../../shared/adminGafferRefundDraft";
 import { useMutation, usePaginatedQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { formatGbp } from "@/lib/pricing";
@@ -90,6 +92,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
   const ready = readiness.data;
   const readinessTimedOut = useChatReadTimeout(ready === undefined && !readiness.failed ? String(readinessAttempt) : null);
   const [open, setOpen] = useState(false);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
   const [requestedQuote, setRequestedQuote] = useState<ItemChangeQuoteRequest | null>(null);
   const [lineIndex, setLineIndex] = useState("");
   const [action, setAction] = useState<ChangeAction>("replace");
@@ -111,6 +114,34 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
   const currentLinesKey = equipmentChangeLinesKey(items);
   currentReview.current = review?.linesKey === currentLinesKey ? review.requestId : null;
   const itemLabels = equipmentChangeLineLabels(items);
+  useEffect(() => {
+    const element = detailsRef.current;
+    if (!element) return;
+    function prepareRemoval(event: Event) {
+      const draft = (event as CustomEvent<unknown>).detail;
+      if (!validAdminGafferRemovalDraft(draft) || open || busy || staged.length || review) {
+        event.preventDefault();
+        return;
+      }
+      const line = items[draft.index];
+      if (!line || adminGafferRefundLineIdentity(line, draft.index) !== draft.identity ||
+          line.title.trim().slice(0, 120) !== draft.title) {
+        event.preventDefault();
+        setMessage("The rental items changed. Select the current item before quoting.");
+        setOpen(true);
+        return;
+      }
+      setOpen(true);
+      setLineIndex(String(draft.index));
+      setAction(draft.action === "replace" ? "replace" : "remove");
+      setReplacement(null);
+      setSearch("");
+      setMessage("");
+    }
+    element.addEventListener("admin-gaffer-removal-draft", prepareRemoval);
+    return () => element.removeEventListener("admin-gaffer-removal-draft", prepareRemoval);
+  }, [items, open, busy, staged.length, review]);
+
   const previousLinesKey = useRef(currentLinesKey);
   const invalidatedRequestId = useRef<string | null>(null);
 
@@ -291,7 +322,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
     }
   }
 
-  return <details data-testid="admin-equipment-change" tabIndex={-1} open={open} className="group mt-3 w-full max-w-[680px] overflow-hidden rounded-[18px] border border-white/[0.1] bg-[linear-gradient(145deg,rgba(52,43,32,.60),rgba(25,26,26,.96)_55%,rgba(18,19,19,.98))] text-sm shadow-[0_14px_35px_rgba(0,0,0,.24)] backdrop-blur-xl" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details ref={detailsRef} data-testid="admin-equipment-change" tabIndex={-1} open={open} className="group mt-3 w-full max-w-[680px] overflow-hidden rounded-[18px] border border-white/[0.1] bg-[linear-gradient(145deg,rgba(52,43,32,.60),rgba(25,26,26,.96)_55%,rgba(18,19,19,.98))] text-sm shadow-[0_14px_35px_rgba(0,0,0,.24)] backdrop-blur-xl" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-3 marker:hidden sm:p-3.5">
       <span className="flex min-w-0 items-center gap-2.5">
         <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-[#d8ae7a]/25 bg-[#d8ae7a]/[0.09] text-base text-[#e5bd91]">↔</span>

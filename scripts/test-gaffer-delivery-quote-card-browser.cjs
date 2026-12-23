@@ -54,6 +54,36 @@ async function main() {
     browser = await connect();
     await browser.cmd("Page.enable");
     await browser.cmd("Runtime.enable");
+    if (process.env.DBC_DELIVERY_MALFORMED_ONLY === "1") {
+      for (const width of [320, 1280]) {
+        await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 768 });
+        await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+        for (let attempt = 0; attempt < 100 && !await browser.evaluate(`!!document.querySelector('[data-testid="gaffer-delivery-quote-card"]')`); attempt++) await wait(50);
+        for (const expression of [
+          `{...window.quote,items:[null]}`,
+          `{...window.quote,groups:[null]}`,
+          `{...window.quote,oneWayTotal:NaN}`,
+          `{...window.quote,oneWayTotal:-1}`,
+          `{...window.quote,postcode:{bad:true}}`,
+          `{...window.quote,postcode:'not a postcode'}`,
+          `{...window.quote,groups:[]}`,
+          `{...window.quote,groups:[{start:'2035-02-30',end:'2035-03-01',oneWay:18,roundTrip:36}]}`,
+        ]) {
+          await browser.evaluate(`window.renderDeliveryCard(${expression})`); await wait(100);
+          const result = await browser.evaluate(`(()=>({text:document.querySelector('[data-testid="gaffer-delivery-quote-card"]')?.innerText??'',actions:document.querySelectorAll('[data-testid="gaffer-delivery-quote-card"] a, [data-testid="gaffer-delivery-quote-card"] button').length,errors:window.errors}))()`);
+          assert.match(result.text, /couldn.t load this delivery quote/i, `A damaged quote is clearly unavailable at ${width}px: ${JSON.stringify(result)}`);
+          assert.equal(result.actions, 0, 'Damaged quote cannot create a checkout link');
+          assert.deepEqual(result.errors, [], 'Damaged metadata cannot crash the widget');
+        }
+        await browser.evaluate(`window.renderDeliveryCard(window.quote,[null])`); await wait(100);
+        assert.match(await browser.evaluate(`document.querySelector('[data-testid="gaffer-delivery-quote-card"]')?.innerText??''`), /couldn.t load this delivery quote/i, 'Malformed basket context does not create an actionable quote');
+        await browser.evaluate(`window.renderDeliveryCard(window.quote,[{listingId:{toString:'invalid'},start:'2035-11-20',end:'2035-11-21'}])`); await wait(100);
+        assert.match(await browser.evaluate(`document.querySelector('[data-testid="gaffer-delivery-quote-card"]')?.innerText??''`), /couldn.t load this delivery quote/i, 'Malformed basket identity cannot crash the widget or create an action');
+        await browser.evaluate(`window.renderDeliveryCard()`); await wait(100);
+        assert(await browser.evaluate(`document.querySelector('[data-testid="gaffer-delivery-quote-card"]')?.innerText.includes('Sony FX3')`), 'The card recovers with a valid quote');
+      }
+      console.log('PASS malformed Gaffer delivery quotes fail closed and recover on mobile and desktop.'); return;
+    }
     for (const width of [320, 390, 768, 1280, 1440]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: width < 400 ? 844 : 900, deviceScaleFactor: 1, mobile: width < 768 });
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
@@ -65,17 +95,17 @@ async function main() {
       assert.equal(state.photos.length, 2, `${width}px shows actual photos for each selected item`);
       assert(state.photos.every(photo => photo.complete && photo.width > 100 && photo.height > 100), `${width}px listing photos load: ${JSON.stringify(state.photos)}`);
       assert.equal(state.featuredCount, 1, `${width}px has one lead listing image, without duplicating any rental item`);
-      assert(state.featuredPhotoWidth >= 100, `${width}px lead photo has enough visual weight: ${JSON.stringify(state)}`);
-      assert.equal(state.headerPriceCount, 0, `${width}px shows each route price only beside its own option`);
+      assert(state.featuredPhotoWidth >= 54, `${width}px lead photo remains legible: ${JSON.stringify(state)}`);
+      assert.equal(state.headerPriceCount, 0, `${width}px avoids repeating the selected route price`);
+      assert.equal(await browser.evaluate(`(()=>{const title=document.querySelector('[data-testid="gaffer-delivery-quote-card"] h3'),photo=document.querySelector('[data-featured="true"] img');if(!title?.querySelector('svg')||!photo)return false;const t=title.getBoundingClientRect(),p=photo.getBoundingClientRect();return p.right<=t.left+1&&t.top<p.bottom&&t.bottom>p.top})()`),true,`${width}px places the real featured photo beside the quote heading`);
       assert.equal(await browser.evaluate(`(() => {
         const options = document.querySelector('[data-testid="gaffer-delivery-options"]');
         const lead = document.querySelector('[data-featured="true"]');
         const dates = document.querySelector('[data-testid="gaffer-delivery-rental-dates"]');
         const items = document.querySelector('[data-testid="gaffer-delivery-items-panel"]');
         return options.getBoundingClientRect().bottom <= dates.getBoundingClientRect().top &&
-          dates.getBoundingClientRect().bottom <= items.getBoundingClientRect().top &&
-          items.contains(lead) && items.querySelectorAll('article').length === 2 && !items.textContent.includes('20 Nov');
-      })()`), true, `${width}px places the route prices above shared dates and both photos in a single rental kit group`);
+          !items.contains(lead) && items.querySelectorAll('article').length === 1 && !items.textContent.includes('20 Nov');
+      })()`), true, `${width}px keeps route prices, shared dates and both photos in a single rental kit group`);
       assert(state.links.length === 2 && state.links.every(link => link.height >= 44), `${width}px both checkout options have a comfortable tap target`);
       assert(state.links.some(link => link.href.includes("deliveryLegs=one_way") && link.href.includes("deliveryPostcode=SW1A1AA")), `${width}px one-way selection carries only route and postcode into checkout`);
       assert(state.links.some(link => link.href.includes("deliveryLegs=round_trip") && link.href.includes("deliveryPostcode=SW1A1AA")), `${width}px round-trip selection carries only route and postcode into checkout`);
@@ -95,7 +125,14 @@ async function main() {
       assert.doesNotMatch(await browser.evaluate(dateSummary), /10:00|17:00|London time/, "Legacy quote items without times remain date-only");
       assert(state.terms && state.terms.href.startsWith("/legal/delivery-disclaimer?version=") && state.terms.target === "_blank" && state.terms.height >= 44, `${width}px full delivery terms are a visible, keyboard-accessible link with a comfortable tap target`);
       assert.equal(state.termsCount, 1, `${width}px shows one full-terms action`);
-      assert(state.aperture && /do not set it up/i.test(state.text), `${width}px custom Gaffer aperture and no-setup boundary are visible`);
+      assert(/transport only.*setup is not included/i.test(state.text), `${width}px no-setup boundary is visible`);
+      assert.equal(await browser.evaluate(`(() => {
+        const title=document.querySelector('[data-featured="true"] [class*="featuredCaption"]');
+        const image=document.querySelector('[data-featured="true"] img');
+        const card=document.querySelector('[data-testid="gaffer-delivery-quote-card"]');
+        return !!title && !!image && title.textContent.includes('Sony FX3') &&
+          title.getBoundingClientRect().width > 0 && title.getBoundingClientRect().top >= image.getBoundingClientRect().bottom - 1;
+      })()`), true, `${width}px pairs the featured listing name with its actual photo without duplicating mobile text`);
       assert.deepEqual(state.errors, [], `${width}px has no browser runtime errors`);
       const screenshot = `/tmp/dbc-gaffer-delivery-quote-${width}.png`;
       const captured = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
@@ -163,10 +200,11 @@ async function main() {
     }
   } finally {
     browser?.close();
-    if (chrome.exitCode === null) { try { chrome.kill("SIGTERM"); } catch {} await wait(500); if (chrome.exitCode === null) { try { chrome.kill("SIGKILL"); } catch {} } }
+    await global.__dbcLaunch0.close();
+    server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
+    await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
   }
 }
 

@@ -554,6 +554,7 @@ export const promoteQualifiedLaterHandover=internalMutation({args:{claimId:v.id(
   const name=verificationDetail(booking.agreementName),address=verificationDetail(booking.billingAddress),approvedAt=claim.decisionAt!;
   await ctx.db.patch(booking._id,{diditSessionId:claim.sessionId!,idVerificationSource:"didit",idVerifyStatus:"verified",idVerifiedAt:approvedAt,verificationExpiresAt:approvedAt+90*86400000,verificationChecks:claim.checks!,diditProviderStatus:claim.providerStatus,diditEventId:claim.providerEventId,diditEventAt:claim.providerEventAt,renterPersonKey:claim.personKey,diditPersonKeySessionId:claim.personKey?claim.sessionId:undefined,diditProviderPendingRevision:undefined,diditLaterHandoverSourceId:claim._id,diditShadowSourceId:undefined,verificationReusedFrom:undefined,verificationReusedSourceSessionId:undefined,verificationFreshRequired:undefined,verificationEvidenceRevision:nextVerificationEvidenceRevision(booking)});
   await ctx.db.patch(account._id,{activeDiditLaterHandover:undefined,rentalVerification:{sourceBookingId:booking._id,sourceSessionId:claim.sessionId!,name,address,verifiedAt:approvedAt,expiresAt:approvedAt+90*86400000}});
+  if(account.privateVerificationPortraitConsentVersion) await ctx.scheduler.runAt(Math.max(Date.now(),approvedAt+86400000),internal.privateVerificationPortrait.activate,{accountId:account._id});
   await ctx.db.patch(claim._id,{state:"promoted"});
   await postRentalMessage(ctx,{accountId:account._id,bookingId:booking._id,sender:"system",text:"Didit has approved your verification. Your remaining pickup can proceed once the other rental requirements are met."});
   await queueRmv2Sync(ctx,booking._id);
@@ -614,9 +615,20 @@ export const claimHistoricalReconciliation=internalMutation({args:{ledgerId:v.id
 export const finishHistoricalReconciliation=internalMutation({args:{ledgerId:v.id("verification_source_sessions"),eventRevision:v.number(),generation:v.number(),dueAt:v.number(),leaseGeneration:v.number(),success:v.boolean()},handler:async(ctx,args)=>{
   const binding=await historicalProviderBinding(ctx,args.ledgerId),record=await ctx.db.get(args.ledgerId),now=Date.now();
   if(!binding || !record || record.eventRevision!==args.eventRevision || record.reconcileGeneration!==args.generation || record.reconcileDueAt!==args.dueAt || record.reconcileLeaseGeneration!==args.leaseGeneration || (record.reconcileLeaseUntil??0)<=now)return false;
-  if(args.success && record.providerObservation?.eventRevision===args.eventRevision){
+  if(args.success && record.providerObservation?.eventRevision===args.eventRevision &&
+    record.providerObservation.status==="Approved" && record.needsReconciliation) {
+    // The provider read can finish before the separately scheduled restore.
+    // Recheck the same guarded restore here so an identical reread cannot
+    // strand the fence after a failed or lost scheduled mutation.
+    await restoreHistoricalSourceCore(ctx,{ledgerId:args.ledgerId,eventRevision:args.eventRevision});
+  }
+  const restored=await ctx.db.get(args.ledgerId);
+  const awaitingApprovedRestore=restored?.needsReconciliation===true &&
+    restored.providerObservation?.eventRevision===args.eventRevision &&
+    restored.providerObservation.status==="Approved";
+  if(args.success && record.providerObservation?.eventRevision===args.eventRevision && !awaitingApprovedRestore){
     await ctx.db.patch(record._id,{reconcileDueAt:undefined,reconcileLeaseUntil:undefined,reconcileAttempts:0});
-    if(record.needsReconciliation)await queueOwnerNotification(ctx,{eventKey:`historical-verification-review:${record._id}:${args.eventRevision}`,kind:"verification_failure",accountId:record.accountId,bookingId:record.bookingId,title:"Previous verification changed",body:"Review the previous verification and linked rentals before handover."});
+    if(restored?.needsReconciliation)await queueOwnerNotification(ctx,{eventKey:`historical-verification-review:${record._id}:${args.eventRevision}`,kind:"verification_failure",accountId:record.accountId,bookingId:record.bookingId,title:"Previous verification changed",body:"Review the previous verification and linked rentals before handover."});
     return true;
   }
   const attempts=(record.reconcileAttempts??0)+1;
@@ -647,7 +659,7 @@ export const recordHistoricalObservation=internalMutation({args:{ledgerId:v.id("
   if(approved){const account=await ctx.db.get(record.accountId),claimId=account?.activeDiditLaterHandover&&ctx.db.normalizeId("didit_later_handover_claims",account.activeDiditLaterHandover);if(claimId)await ctx.scheduler.runAfter(0,(internal as any).laterHandoverAuthority.promoteQualifiedLaterHandover,{claimId});}
   return true;
 }});
-export const restoreHistoricalSource=internalMutation({args:{ledgerId:v.id("verification_source_sessions"),eventRevision:v.number()},handler:async(ctx,args)=>{
+async function restoreHistoricalSourceCore(ctx:MutationCtx,args:{ledgerId:Id<"verification_source_sessions">,eventRevision:number}){
   const binding=await historicalProviderBinding(ctx,args.ledgerId),record=await ctx.db.get(args.ledgerId),now=Date.now();
   if(!binding || !record || !record.needsReconciliation || record.eventRevision!==args.eventRevision || args.eventRevision<=0 || record.providerObservation?.eventRevision!==args.eventRevision || record.providerObservation.status!=="Approved" || record.providerObservation.decisionAt!==record.verifiedAt || !["identity","selfie","address"].every(key=>(record.providerObservation?.checks as any)?.[key]==="approved"))return false;
   const source=await ctx.db.get(record.bookingId),account=await ctx.db.get(record.accountId);
@@ -664,7 +676,8 @@ export const restoreHistoricalSource=internalMutation({args:{ledgerId:v.id("veri
   await enqueueHistoricalProjection(ctx,record,args.eventRevision,false);
   await queueRmv2Sync(ctx,source._id);
   return true;
-}});
+}
+export const restoreHistoricalSource=internalMutation({args:{ledgerId:v.id("verification_source_sessions"),eventRevision:v.number()},handler:restoreHistoricalSourceCore});
 async function enqueueHistoricalProjection(ctx:MutationCtx,record:any,eventRevision:number,pending:boolean){
   const generation=(record.projectionGeneration??0)+1,dueAt=Date.now()+RECONCILE_LEASE_MS,job={ledgerId:record._id,eventRevision,generation,pending,cursor:null};
   await ctx.db.patch(record._id,{projectionRevision:eventRevision,projectionGeneration:generation,projectionPending:pending,projectionCursor:null,projectionDueAt:dueAt,projectionAttempts:0});

@@ -141,6 +141,7 @@ export function mapBookingForSync(
 
   return {
     id: String(b._id),
+    ...(b.stripeCheckoutSessionId ? { checkoutSessionId: b.stripeCheckoutSessionId } : {}),
     revision: b.rmv2Revision ?? 0,
     status: b.status,
     ...(returnReceipt ? { returnReceipt } : {}),
@@ -237,6 +238,12 @@ export function mapBookingForSync(
         const pickupTime = signedLine?.pickupTime ?? null;
         const returnTime = signedLine?.returnTime ?? null;
         return { reservationId: String(r._id), inventoryUnitId: String(r.inventoryUnitId),
+          ...(process.env.MANAGER_HANDOVER_PROVENANCE_FEED_ENABLED === "enabled" ? {
+            reservationSource:r.source, reservationStatus:r.status,
+            reservationEndExclusive:r.endExclusive===true,
+            reservationTurnaroundBufferMinutes:r.turnaroundBufferMinutes ?? null,
+            reservationOriginalEnd:r.end,
+          } : {}),
           ...(process.env.ACTIVE_EXCHANGE_PROVISIONAL_FEED_ENABLED === "enabled" && r.status === "active" && r.externalRef?.startsWith("active-exchange:") && r.externalRef.slice(16) ? {provisionalExchangeRequestId:`exchange_${r.externalRef.slice(16)}`} : {}),
           ...(r.lineInstanceId ? {lineInstanceId: r.lineInstanceId} : {}),
           rmv2ItemId: unit?.rmv2ItemId ?? null, name: unit?.name ?? "Unmapped equipment",

@@ -109,6 +109,10 @@ function RequestHistory({ token, bookingId, admin = false, dateChangePending = f
     <button ref={restoreFocus} type="button" onClick={event => retryHistory(event.currentTarget)} className="mt-1 inline-flex min-h-11 items-center rounded-xl border border-amber-100/25 px-3 font-semibold text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">Retry request history</button>
   </aside>;
   if (!visibleRequests.length && status !== "CanLoadMore" && status !== "LoadingMore") {
+    if (admin && status === "Exhausted") return <section ref={rootRef} className={styles.root} aria-label="Review customer requests">
+      <header><h3 ref={restoreFocus} data-testid="rental-customer-requests" tabIndex={-1}>Customer requests</h3></header>
+      <p className={styles.explanation}>No rental requests to show.</p>
+    </section>;
     return readAttempt && status === "Exhausted" ? <p ref={restoreFocus} tabIndex={-1} role="status" className={styles.explanation}>No rental requests to show.</p> : null;
   }
   function open(id: string, next: typeof decision, closeApproved = false) {

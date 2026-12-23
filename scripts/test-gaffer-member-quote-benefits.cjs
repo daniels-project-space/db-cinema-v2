@@ -152,6 +152,7 @@ async function exactQuote(nextAccount, start = "2035-11-23", end = "2035-11-25")
     nextAccount: accountFor({ loyaltyLevel: 3, loyaltyPercent: 10 }),
   });
   assert.equal(result.cards[0].item.memberBenefitKind, undefined, "stale loyalty flags without a trusted admin assignment or earned-rental marker cannot grant a benefit");
+  assert.doesNotMatch(narration, /Apply their 10% gear discount/, "Gaffer must not tell its narrator to promise an unearned discount");
 
   result = await recommend({
     token: "signed-session",
@@ -160,6 +161,13 @@ async function exactQuote(nextAccount, start = "2035-11-23", end = "2035-11-25")
   assert.equal(result.cards[0].item.memberBenefitKind, "loyalty", "Gaffer recognizes the trusted immediate admin-assigned Encore benefit");
   assert.equal(result.cards[0].item.memberPct, 10);
   assert.equal(result.cards[0].item.memberTotal, 90, "Gaffer shows the same assigned percentage as checkout before a completed rental");
+
+  result = await recommend({
+    token: "signed-session",
+    nextAccount: accountFor({ loyaltyLevel: 3, loyaltyPercent: 2, loyaltyCompleted: 0, loyaltyAdminAssigned: true }),
+  });
+  assert.equal(result.cards[0].item.memberPct, 10, "the assigned tier determines the displayed percentage even if a stale percentage differs");
+  assert.equal(result.cards[0].item.memberTotal, 90, "the card and checkout use the same assigned-tier saving");
 
   for (const [level, percent] of [[1, 2], [2, 4], [3, 10]]) {
     result = await recommend({

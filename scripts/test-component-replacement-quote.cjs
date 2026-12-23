@@ -33,7 +33,7 @@ const guestCapability = "ab".repeat(32);
 const security = load("shared/rentalSecurity.ts");
 const futureDay = Math.floor(Date.now() / 86400000) * 86400000 + 30 * 86400000;
 const input = { items: [{ listingId: "listings-kit", start: futureDay, end: futureDay, qty: 1, componentReplacementOptionId: 'a'.repeat(64) }], price: { items: [{ total: 10, resolvedComponentAllocation: allocation, resolvedPhysicalDemands: [] }], replacementSum: 100, savedCardLimit: security.cardLimitForPolicy(security.SECURITY_POLICY_VERSION, 100), securityPolicyVersion: security.SECURITY_POLICY_VERSION, componentReplacementPricingEvidence: { fingerprint: "canonical quote" }, componentReplacementCreditBalances: { refundPence: 0, earnedPence: 0 }, componentReplacementMembershipFingerprint: "null", acct: null } };
-input.fulfilment='pickup';input.pickupTime='09:00';input.returnTime='17:00';input.customer={email:'renter@example.invalid',name:'Example Renter',billingAddress:'London',phone:'+44 7700 900123'};Object.assign(input.price,{customerEmail:'renter@example.invalid',subtotal:10,totalReduction:0,deliveryFee:0,sameDayFee:0,membershipFee:0,creditApplied:0,depositAmount:0,depositHoldAmount:0,protection:'verify',combinedTotalDue:10});Object.assign(input.price.items[0],{listingId:'listings-kit',title:'Kit',start:futureDay,end:futureDay,qty:1,resolvedPhysicalDemands:demands,resolvedComponentNames:{original:'Original lens',replacement:'Replacement lens'}});
+input.fulfilment='pickup';input.pickupTime='09:00';input.returnTime='17:00';input.customer={email:'renter@example.invalid',name:'Example Renter',billingAddress:'123 Fixture Street, London SW1A 1AA',billingPostcode:'SW1A 1AA',phone:'+44 7700 900123'};Object.assign(input.price,{customerEmail:'renter@example.invalid',subtotal:10,totalReduction:0,deliveryFee:0,sameDayFee:0,membershipFee:0,creditApplied:0,depositAmount:0,depositHoldAmount:0,protection:'verify',combinedTotalDue:10});Object.assign(input.price.items[0],{listingId:'listings-kit',title:'Kit',start:futureDay,end:futureDay,qty:1,resolvedPhysicalDemands:demands,resolvedComponentNames:{original:'Original lens',replacement:'Replacement lens'}});
 Object.assign(input.price,{pricingVersion:'funding-v1',benefitKind:'none',refundCreditApplied:0,earnedCreditApplied:0,membershipCreditApplied:0,membershipSignupOfferSaving:0,weekendSaving:0,loyaltySaving:0,quotedDeliveryFee:0});
 input.price.componentReplacementCatalogFingerprint = load("shared/componentReplacementStockFingerprint.ts").replacementCatalogFingerprint([{ listingId: "listings-kit", start: futureDay, end: futureDay }], [catalogRow]);
 (async () => {
@@ -41,6 +41,9 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     await assert.rejects(action.issue.handler(ctx, {input: {...input, items: [{...input.items[0], ...changes}]}, requestId, guestCapability}), /one item with valid dates/i, 'A quote must not offer lines that checkout cannot accept');
   for(const phone of [undefined,'','123456','++44 7700 900123'])
     await assert.rejects(action.issue.handler(ctx,{input:{...input,customer:{...input.customer,phone}},requestId,guestCapability}),/valid phone/i,'Invalid phone is rejected before issuing an offer');
+  for(const billingPostcode of [undefined,'','SW1A 2AA'])
+    await assert.rejects(action.issue.handler(ctx,{input:{...input,customer:{...input.customer,billingPostcode}},requestId,guestCapability}),/billing postcode/i,'A mismatched or absent billing postcode cannot be accepted');
+  await assert.rejects(action.issue.handler(ctx,{input:{...input,selectedMembership:{tier:'pro',intro:'trial',termsVersion:'old'}},requestId,guestCapability}),/membership terms/i);
   const first = await action.issue.handler(ctx, { input, requestId, guestCapability });
   const opaqueCtx={...ctx,runQuery:async(ref,args)=>{assert.equal(ref,'componentReplacementPreview.resolveOption');assert.deepEqual(args,{listingId:'listings-kit',optionId:'a'.repeat(64)});return {originalMasterItemId:'old',replacementMasterItemId:'new'};}};
   await assert.rejects(action.issue.handler(opaqueCtx,{input:{...input,items:[input.items[0],input.items[0]]},requestId:'multiple-replacements-0001',guestCapability}),/choose one replacement/i,'multiple replacement lines must not be represented as one accepted substitution');
@@ -139,6 +142,8 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
   const {componentReplacementOptionId, ...checkoutLine}=input.items[0];
   const checkoutInput={...input,items:[checkoutLine]};
   const repriced=await action.checkoutPricing.handler(ctx,{...checkoutRef,input:checkoutInput});
+  await assert.rejects(action.checkoutPricing.handler(ctx,{...checkoutRef,input:{...checkoutInput,customer:{...checkoutInput.customer,billingPostcode:'SW1A 2AA'}}}),/booking details|membership terms/i);
+  await assert.rejects(action.checkoutPricing.handler(ctx,{...checkoutRef,input:{...checkoutInput,selectedMembership:{tier:'pro',intro:'trial',termsVersion:load('shared/membership.ts').MEMBERSHIP_TERMS_VERSION}}}),/booking details|membership terms/i);
   assert.equal(repriced.proof.quoteId,first.quoteId,'Checkout reprices the accepted, owner-bound quote');
   assert.deepEqual(lastPricingInput.items[0].componentReplacement,{originalMasterItemId:'old',replacementMasterItemId:'new'},'The replacement comes from the accepted server quote, not the caller');
   await assert.rejects(action.checkoutPricing.handler(ctx,{...checkoutRef,input:{...checkoutInput,items:[{...checkoutLine,start:futureDay+86400000}]} }),/basket changed/i);
@@ -168,7 +173,8 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
   await assert.rejects(action.acceptOffer.handler(ctx,consent),/changed/i);
   resolvedNames={original:'Original lens',replacement:'Replacement lens'};
   const proof = { quoteId: first.quoteId, pricingDigest: saved.pricingDigest, guestOwnerDigest: saved.ownerKey.slice("guest:".length) };
-  const pending = { agreementRequestId:'guest-agreement-attempt-01', phone:'+44 7700 900123', lineItems:first.offer.items.map(item=>({listingId:item.listingId,title:item.title,start:item.start,end:item.end,qty:item.quantity,lineTotal:item.totalPence/100,dailyRate:catalogRow.dailyRate,lateRateBasis:'unit-v1'})), replacementQuoteProof: proof,pricingVersion:'funding-v1',benefitKind:'none',customerEmail:first.offer.customerEmail,customerName:first.offer.customerName,billingAddress:first.offer.billingAddress,fulfilment:'pickup',pickupTime:input.pickupTime,returnTime:input.returnTime,securityPolicyVersion:input.price.securityPolicyVersion,protection:'verify',subtotal:10,discount:0,deliveryFee:0,depositAmount:0,depositHoldAmount:0,savedCardLimit:input.price.savedCardLimit,expectedTotalDue:10,expectedCheckoutAmountPence:1000,agreementName:'Example Renter',securityHoldConsent:true,laterChargeConsent:true,agreementDocs:first.offer.documents.map(({kind,version})=>({kind,version})) };
+  const pending = { agreementRequestId:'guest-agreement-attempt-01', phone:'+44 7700 900123', lineItems:first.offer.items.map(item=>({listingId:item.listingId,title:item.title,start:item.start,end:item.end,qty:item.quantity,lineTotal:item.totalPence/100,dailyRate:catalogRow.dailyRate,lateRateBasis:'unit-v1'})), replacementQuoteProof: proof,pricingVersion:'funding-v1',benefitKind:'none',customerEmail:first.offer.customerEmail,customerName:first.offer.customerName,billingAddress:first.offer.billingAddress,billingPostcode:first.offer.billingPostcode,fulfilment:'pickup',pickupTime:input.pickupTime,returnTime:input.returnTime,securityPolicyVersion:input.price.securityPolicyVersion,protection:'verify',subtotal:10,discount:0,deliveryFee:0,depositAmount:0,depositHoldAmount:0,savedCardLimit:input.price.savedCardLimit,expectedTotalDue:10,expectedCheckoutAmountPence:1000,agreementName:'Example Renter',securityHoldConsent:true,laterChargeConsent:true,agreementDocs:first.offer.documents.map(({kind,version})=>({kind,version})) };
+  await assert.rejects(createPending.handler({db},{...pending,billingPostcode:'SW1A 2AA'}),/differs from the accepted replacement offer/i);
   const deliveryOffer={...first.offer,fulfilment:'delivery',deliveryAddress:'The Grand Building, London WC2N 5EJ',deliveryPostcode:'WC2N 5EJ',documents:[...first.offer.documents,{kind:'delivery-disclaimer',version:load('shared/rentalAgreement.ts').DELIVERY_TERMS_VERSION,title:'Delivery arrangements'}]};
   const {_id,_creationTime,createdAt,expiresAt,...issueArgs}=saved;
   await assert.rejects(state.issue.handler({db},{...issueArgs,requestId:'invalid-documents-issue-0001',pricedAt:createdAt,offer:{...first.offer,documents:[]}}),/rental agreements changed/i,'An offer with missing agreement documents must not be issued');
@@ -482,14 +488,15 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
   assert.equal(JSON.stringify(saved).includes("canonical quote"), false);
   await assert.rejects(action.issue.handler(ctx, { input: { ...input, price: { ...input.price, componentReplacementPricingEvidence: { fingerprint: "changed" } } }, requestId, guestCapability }), /changed/i);
   await assert.rejects(action.issue.handler(ctx, { input, requestId }), /capability/i);
-  const guestSignup=await action.issue.handler(ctx,{input:{...input,selectedMembership:{tier:'pro',intro:'trial'}},requestId:'replacement-guest-signup-01',guestCapability});
+  const membershipTermsVersion=load('shared/membership.ts').MEMBERSHIP_TERMS_VERSION;
+  const guestSignup=await action.issue.handler(ctx,{input:{...input,selectedMembership:{tier:'pro',intro:'trial',termsVersion:membershipTermsVersion}},requestId:'replacement-guest-signup-01',guestCapability});
   await action.acceptOffer.handler(ctx,{quoteId:guestSignup.quoteId,guestCapability,presentedOffer:guestSignup.offer,accepted:true});
   const signupRecord=await db.get(guestSignup.quoteId), signupRequest='guest-membership-request-0123456789abcdef';
   const seedHash=require('node:crypto').createHash('sha256').update(signupRequest).digest('hex');
   put('accounts',{_id:'accounts-guest-stub',email:input.customer.email,checkoutSeedHash:seedHash,emailVerificationRequired:true});
   put('accounts',{_id:'accounts-foreign',email:'foreign@example.invalid',checkoutSeedHash:'0'.repeat(64),emailVerificationRequired:true});
-  put('membership_checkouts',{_id:'membership_checkouts-guest',accountId:'accounts-guest-stub',tier:'pro',intro:'trial',requestId:signupRequest,state:'creating',expiresAt:Date.now()+60000});
-  put('membership_checkouts',{_id:'membership_checkouts-other',accountId:'accounts-guest-stub',tier:'pro',intro:'trial',requestId:signupRequest,state:'creating',expiresAt:Date.now()+60000});
+  put('membership_checkouts',{_id:'membership_checkouts-guest',accountId:'accounts-guest-stub',tier:'pro',intro:'trial',termsVersion:membershipTermsVersion,requestId:signupRequest,state:'creating',expiresAt:Date.now()+60000});
+  put('membership_checkouts',{_id:'membership_checkouts-other',accountId:'accounts-guest-stub',tier:'pro',intro:'trial',termsVersion:membershipTermsVersion,requestId:signupRequest,state:'creating',expiresAt:Date.now()+60000});
   const signupProof={quoteId:guestSignup.quoteId,pricingDigest:signupRecord.pricingDigest,guestOwnerDigest:signupRecord.ownerKey.slice(6)};
   const signupPending={...pending,replacementQuoteProof:signupProof,accountId:'accounts-guest-stub',creditAccountId:'accounts-guest-stub',membershipCheckoutId:'membership_checkouts-guest',agreementRequestId:'guest-acceptance-attempt-01'};
   await assert.rejects(state.authorizeAcceptedReplacementForBooking({db},{...signupProof,guestOwnerDigest:'0'.repeat(64)},signupPending),/not available/i);
@@ -583,9 +590,13 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     setMock('stripe', {default:StripeFixture});
     setMock('../shared/rentalAgreementRelease', {RENTAL_DRAFT_RELEASE_READY:true});
     setMock('./lib/rentalSwapAuthority', {checkoutStockAuthorityAvailable:()=>true,swapAuthorityAvailable:()=>true});
-    Object.assign(process.env, {COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'fixture',DIDIT_WORKFLOW_ID:'fixture',DIDIT_WEBHOOK_SECRET:'fixture',DIDIT_APPLICATION_ID:'fixture',DIDIT_ENVIRONMENT:'sandbox',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:'fixture',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'fixture',INVOICE_SECRET:'fixture',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture',BUSINESS_INVOICE_ADDRESS:'London',RESEND_API_KEY:'fixture',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>',INBOUND_REPLY_ADDRESS:'rental-replies@dbcinemarentals.com'});
+    Object.assign(process.env, {SHARED_STOCK_PAIRED_CHECKOUT_ENABLED:'true',COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'fixture',DIDIT_WORKFLOW_ID:'fixture',DIDIT_WEBHOOK_SECRET:'fixture',DIDIT_APPLICATION_ID:'fixture',DIDIT_ENVIRONMENT:'sandbox',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:'fixture',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'pmc_fixture',INVOICE_SECRET:'fixture',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture',BUSINESS_INVOICE_ADDRESS:'London',RESEND_API_KEY:'fixture',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>',INBOUND_REPLY_ADDRESS:'rental-replies@dbcinemarentals.com'});
     Object.assign(process.env,{SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',RMV2_OUTBOUND_ENABLED:'true',RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',SHARED_STOCK_WEBSITE_SECRET:'fixture-shared-stock-secret-over-32'});
     const checkout=load('convex/checkout.ts'), bookings=load('convex/bookings.ts');
+    const pairedState=load('convex/replacementStockReservation.ts'), pairedActions=load('convex/replacementStockReservationActions.ts');
+    const {paidPendingStockFingerprint}=load('convex/lib/paidPendingStockItems.ts');
+    const pairedRequests=[];
+
     const price={...e2eInput.price, deliveryGroups:[],totalDue:10,totalBeforeCredit:10,freedCount:0,month:'2040-01', items:e2eInput.price.items.map(item=>({...item,deposit:100,dailyRate:10}))};
     checkoutPriceFixture=price;
     const e2eAction=load('convex/componentReplacementQuote.ts');
@@ -596,12 +607,23 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     const stockRecoveryJobs=[];
     const e2eCtx={db,scheduler:{runAfter:async(...job)=>stockRecoveryJobs.push(job)},runQuery:async(ref,args)=>{
       if(ref==='settings.get')return {acceptingOrders:true};
+      if(ref==='replacementStockReservation.context')return pairedState.context.handler(e2eCtx,args);
       if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(e2eCtx,args);
       if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(e2eCtx,args);
       if(ref==='bookings.verificationAccess')return bookings.verificationAccess.handler(e2eCtx,args);
       if(ref==='savedCardState.context')return db.get(args.bookingId);
       return ctx.runQuery(ref,args);
     },runAction:async(ref,args)=>{
+      if(ref==='replacementStockReservationActions.reserve')return pairedActions.reserve.handler(e2eCtx,args);
+      if(ref==='replacementStockReservationActions.bindSession')return pairedActions.bindSession.handler(e2eCtx,args);
+      if(ref==='replacementStockReservationActions.releaseExpired')return pairedActions.releaseExpired.handler(e2eCtx,args);
+      if(ref==='sharedStockBridge.send'){
+        const request=args.request;
+        pairedRequests.push(request);
+        if(request.operation==='reserveBooking')return {status:'confirmed',result:{fingerprint:paidPendingStockFingerprint(request.args.items),holdsStock:true}};
+        if(request.operation==='bindBookingReservation')return {status:'confirmed',result:{sessionId:request.args.sessionId}};
+        throw Error('Unexpected shared stock operation '+request.operation);
+      }
       if(ref==='sync.syncHyggloReservations'){
         if (stripeSession?.payment_status === 'paid' && (await db.get(stripeSession.metadata.bookingId)).checkoutPaidAt)
           stockRefreshedAfterReceipt = true;
@@ -621,6 +643,8 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
       if(ref==='checkout.prepareSavedCard')return;
       throw Error('Unexpected action '+ref);
     },runMutation:async(ref,args)=>{
+      if(ref==='replacementStockReservation.prepare')return pairedState.prepare.handler(e2eCtx,args);
+      if(ref==='replacementStockReservation.advance')return pairedState.advance.handler(e2eCtx,args);
       if(ref==='bookings.createPending')return bookings.createPending.handler(e2eCtx,args);
       if(ref==='bookings.placeHolds')return bookings.placeHolds.handler(e2eCtx,args);
       if(ref==='bookings.expireUnpaidPending')return bookings.expireUnpaidPending.handler(e2eCtx,args);
@@ -667,6 +691,8 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     await db.patch('inventory_units-new',{rmv2ItemId:'mapped-replacement-lens'});
     const checkoutResult=await checkout.start.handler(e2eCtx,structuredClone(checkoutInput));
     assert.equal(checkoutResult.sessionId,'cs_replacement_fixture');
+    assert.deepEqual(pairedRequests.map(request=>request.operation),['reserveBooking','bindBookingReservation'],'Checkout reserves and binds its Manager stock before returning a payment link');
+
     assert.equal(stripeCreates,1);
     assert.equal(stripeParams.line_items.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),1000);
     const e2eBooking=await db.get(stripeParams.metadata.bookingId);

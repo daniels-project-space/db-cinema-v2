@@ -12,7 +12,7 @@ export function CheckoutAccessoryRecovery({ recovery, items, scope, removeMany, 
   recovery: AccessoryOfferRecovery | null;
   items: CartItem[];
   scope: string | null;
-  removeMany: (keys: string[], expected: {basket: string; scope: string}) => Promise<void>;
+  removeMany: (keys: string[], expected: {basket: string; scope: string}, isCurrent?: () => boolean) => Promise<void>;
   onRemoved: () => void;
 }) {
   const pending = useRef(false);
@@ -37,7 +37,7 @@ export function CheckoutAccessoryRecovery({ recovery, items, scope, removeMany, 
     setBusy(true);
     setError("");
     const sameScope = () => active.current && currentScope.current === recovery.scope;
-    const request = Promise.resolve().then(() => removeMany(recovery.lineKeys, { basket: recovery.basket, scope: recovery.scope }));
+    const request = Promise.resolve().then(() => removeMany(recovery.lineKeys, { basket: recovery.basket, scope: recovery.scope }, sameScope));
     try {
       await withActionDeadline(request, "Accessory removal timed out");
       if (sameScope()) onRemoved();

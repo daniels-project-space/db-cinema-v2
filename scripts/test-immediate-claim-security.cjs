@@ -47,6 +47,7 @@ const ctx={db,storage:{getUrl:async storageId=>`https://fixture.invalid/evidence
 const state=load('convex/securityChargeState.ts');
 const emailInbox=load('convex/emailInbox.ts');
 let bankMode='paid',createCalls=0,invoiceCreateCalls=0,invoiceItemCreateCalls=0,invoiceCreateFailureMode='none';
+let afterInvoiceCreate;
 const intents=new Map();
 const invoices=new Map(),invoiceItems=new Map(),invoiceCreateKeys=new Map(),invoiceItemKeys=new Map();
 const claimInvoicePayments = new Map();
@@ -72,6 +73,7 @@ class StripeFixture {
    const id=`in_${args.metadata.securityChargeId.replaceAll('-','_')}`,created=Math.floor(Date.now()/1000);
    const invoice={id,customer:args.customer,collection_method:args.collection_method,days_until_due:args.days_until_due,auto_advance:args.auto_advance,pending_invoice_items_behavior:args.pending_invoice_items_behavior,description:args.description,metadata:args.metadata,currency:'gbp',created,status:'draft'};
    invoices.set(id,invoice);invoiceCreateKeys.set(options.idempotencyKey,id);
+   if(afterInvoiceCreate)await afterInvoiceCreate(invoice);
    if(invoiceCreateFailureMode==='after-create'){invoiceCreateFailureMode='none';const error=new Error('Synthetic Stripe response lost after invoice creation');error.statusCode=500;throw error;}
    return invoice;
   },
@@ -101,9 +103,11 @@ setMock('stripe',{default:StripeFixture});
 const actions=load('convex/securityCharges.ts');
 const actionCtx={
  runQuery:async(ref,args)=>{
+  if(ref==='securityChargeState.missingAssessmentBalanceEvidence')return [];
   if(ref==='securityChargeState.pendingPaymentReceipts')return state.pendingPaymentReceipts.handler(ctx,args);
   if(['securityChargeState.pending','securityChargeState.pendingRefunds','securityChargeState.pendingRefundNotices'].includes(ref))return [];
   if(ref==='securityChargeState.pendingExcessInvoices')return state.pendingExcessInvoices.handler(ctx,args);
+  if(ref==='securityChargeState.missingExcessInvoiceEvidence')return state.missingExcessInvoiceEvidence.handler(ctx,args);
   if(ref==='securityChargeState.byExcessInvoice')return state.byExcessInvoice.handler(ctx,args);
   if(ref==='securityChargeState.context')return state.context.handler(ctx,args);
   if(ref==='securityChargeState.noticeEvidence')return state.noticeEvidence.handler(ctx,args);
@@ -112,6 +116,7 @@ const actionCtx={
   throw Error('Unexpected query '+ref);
  },
  runMutation:async(ref,args)=>{
+  if(ref==='securityChargeState.deferExcessInvoiceEvidence')return state.deferExcessInvoiceEvidence.handler(ctx,args);
   if(ref==='adminAuth.assertAdminInternal'){if(args.token!==owner)throw Error('Admin access denied');return;}
   if(ref==='emailInbox.prepareRentalContextEmail')return emailInbox.prepareRentalContextEmail.handler(ctx,args);
   if(ref==='emailInbox.finishRentalContextEmail')return emailInbox.finishRentalContextEmail.handler(ctx,args);
@@ -130,6 +135,29 @@ function rental(policyVersion,agreementVersion){
 }
 (async()=>{
  const v1=security.SETUP_INTENT_SECURITY_POLICY_VERSION;
+ {
+ const largeHistory=rental(security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
+ const target=put('rental_security_charges',{bookingId:largeHistory._id,accountId:account._id,kind:'damage',amountPence:1000,cardAmountPence:0,excessInvoicePence:1000,excessInvoiceStatus:'pending',state:'notice_sent',noticeAt:Date.now()-1000,collectAfter:Date.now()-500,consentSnapshot:largeHistory.agreementSnapshot,evidenceIds:['fixture-evidence']});
+ for(let i=0;i<99;i++)put('rental_security_charges',{bookingId:largeHistory._id,accountId:account._id,kind:'damage',amountPence:1,state:'voided'});
+ put('rental_security_charges',{bookingId:largeHistory._id,accountId:account._id,kind:'damage',amountPence:1,state:'voided',disputedAt:Date.now()});
+ const context=await state.context.handler(ctx,{id:target._id});
+ assert.equal(context.collectionPaused,true,'Oversized claim history pauses collection even if a dispute is beyond the first page');
+ await assert.rejects(state.claim.handler(ctx,{id:target._id}),/history.*review|dispute/i,'Card collection cannot skip unscanned claims');
+ assert.deepEqual(await actions.createExcessInvoice.handler(actionCtx,{id:target._id}),{status:'attention'},'An excess invoice cannot be created from unscanned claim history');
+ assert.equal(invoiceCreateCalls,0,'The provider is not called for an oversized history');
+ assert.equal(createCalls,0,'The card is not charged for an oversized history');
+ assert.equal((await db.get(target._id)).excessInvoiceStatus,'attention','The invoice requires review instead of endlessly retrying');
+ assert.equal((await db.get(target._id)).excessInvoiceNextAt,undefined);
+ assert.equal(await state.claimExcessInvoice.handler(ctx,{id:target._id}),null,'A subsequent worker cannot restart the invoice');
+ assert.equal(await state.recordExcessInvoice.handler(ctx,{id:target._id,status:'creating',invoiceId:'in_late_fixture',createdAt:Date.now(),retryAt:Date.now()}),'attention','A stale worker cannot clear the history review');
+ assert.equal((await db.get(target._id)).excessInvoiceId,'in_late_fixture','A late provider identity is retained for reconciliation');
+ assert.equal((await db.get(target._id)).excessInvoiceNextAt,undefined,'A stale worker cannot restart retries');
+ const bounded=rental(security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
+ const eligible=put('rental_security_charges',{bookingId:bounded._id,accountId:account._id,kind:'damage',amountPence:1000,cardAmountPence:0,excessInvoicePence:1000,excessInvoiceStatus:'pending',state:'notice_sent',noticeAt:Date.now()-1000,consentSnapshot:bounded.agreementSnapshot});
+ for(let i=0;i<99;i++)put('rental_security_charges',{bookingId:bounded._id,accountId:account._id,kind:'damage',amountPence:1,state:'voided'});
+ assert.equal((await state.context.handler(ctx,{id:eligible._id})).collectionPaused,false,'A completely scanned 100-row history is not paused');
+ assert.ok(await state.claimExcessInvoice.handler(ctx,{id:eligible._id}),'An eligible bounded history can proceed to invoice creation');
+ }
  {
  const hybrid=rental(security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
  const actualReturnedAt=hybrid.actualReturnedAt;
@@ -491,11 +519,12 @@ function rental(policyVersion,agreementVersion){
  claimInvoicePayments.set(invoiceId,[{...payment,payment:{type:'payment_record',payment_record:'pr_external'}}]);
  await actions.reconcileExcessInvoicePayment.handler(actionCtx,{invoiceId});
  assert.equal((await db.get(noAllowanceRow._id)).excessInvoiceStatus,'open','Marking an invoice paid externally cannot generate a Stripe payment receipt');
- claimInvoicePayments.set(invoiceId,[{...payment,payment:{type:'payment_intent',payment_intent:'pi_claim_invoice'}}]);
+ claimInvoicePayments.set(invoiceId,[{...payment,livemode:false,status_transitions:{paid_at:Math.floor(paidAt/1000)},payment:{type:'payment_intent',payment_intent:'pi_claim_invoice'}}]);
  failClaimReceipt=true;
  await actions.reconcileExcessInvoicePayment.handler(actionCtx,{invoiceId});
  const paidInvoiceRow=await db.get(noAllowanceRow._id);
  assert.equal(paidInvoiceRow.excessInvoiceStatus,'paid','A matching Stripe payment settles its bound claim invoice even when email fails');
+ assert.deepEqual(paidInvoiceRow.excessInvoicePayments,[{paymentId:'inpay_claim_invoice',paymentIntentId:'pi_claim_invoice',amountPence:2000,paidAt:Math.floor(paidAt/1000)*1000,livemode:false}]);
  assert(paidInvoiceRow.excessInvoiceNextAt>Date.now(),'Failed paid-invoice receipt email must remain scheduled');
  const messagesAfterInvoicePayment=tables.get('messages').length;
  failClaimReceipt=false;
@@ -530,6 +559,21 @@ function rental(policyVersion,agreementVersion){
  await assert.rejects(actions.submitClaim.handler(actionCtx,{...args,bookingId:issueFree._id,requestId:'v22-clean-return-claim-01',amount:1}),/item-specific inspected issue/,'clean return cannot create a damage claim');
  const issueFreeEvidence=await makeEvidence(issueFree,'cleanlate001');
  await assert.rejects(actions.submitClaim.handler(actionCtx,{...args,bookingId:issueFree._id,requestId:'v22-clean-late-claim-001',kind:'late',claimBasis:undefined,itemKey:undefined,evidenceIds:[issueFreeEvidence],amount:1}),/remaining recorded assessment/,'clean return cannot create a late-fee claim');
+ {
+ const race=rental(immediate,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
+ const target=put('rental_security_charges',{bookingId:race._id,accountId:account._id,kind:'damage',amountPence:1000,cardAmountPence:0,excessInvoicePence:1000,excessInvoiceStatus:'pending',state:'notice_sent',noticeAt:Date.now()-1000,consentSnapshot:race.agreementSnapshot,customerId:'cus_fixture',reason:'Synthetic damage'});
+ const emailCount=emailCalls.length,itemCount=invoiceItemCreateCalls;
+ afterInvoiceCreate=async()=>{
+  for(let i=0;i<100;i++)put('rental_security_charges',{bookingId:race._id,accountId:account._id,kind:'damage',amountPence:1,state:'voided',...(i===99?{disputedAt:Date.now()}: {})});
+  assert.equal(await state.claimExcessInvoice.handler(ctx,{id:target._id}),null);
+ };
+ const result=await actions.createExcessInvoice.handler(actionCtx,{id:target._id});afterInvoiceCreate=undefined;
+ const row=await db.get(target._id);
+ assert.deepEqual(result,{status:'attention'},'A newly oversized history stops a worker already creating a draft');
+ assert.equal(row.excessInvoiceStatus,'attention');assert.equal(row.excessInvoiceNextAt,undefined);
+ assert.equal(invoices.get(row.excessInvoiceId).status,'draft','The created draft stays unfinalized for reconciliation');
+ assert.equal(invoiceItemCreateCalls,itemCount);assert.equal(emailCalls.length,emailCount,'The renter is not sent an invoice');
+ }
  console.log('PASS saved-card claims: legacy v20-v35 terms remain versioned; v36 uses one capped card attempt plus a 7-day itemized Stripe invoice; invoice and payment retries are idempotent; zero allowance skips card collection; declines block excess invoicing; historical notices, SCA, refunds, and clean-return safeguards remain intact.');
 })().catch(async error=>{
  console.error(error);process.exitCode=1;

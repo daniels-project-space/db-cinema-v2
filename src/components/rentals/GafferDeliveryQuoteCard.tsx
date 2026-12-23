@@ -5,8 +5,11 @@ import { SmartImage } from "@/components/SmartImage";
 import { IconPin, IconTruck } from "@/components/icons";
 import { ChatAperture } from "./ChatAperture";
 import { DELIVERY_TERMS_VERSION } from "../../../shared/rentalAgreement";
+import { DELIVERY_SCOPE_NOTE } from "../../../shared/deliveryScope";
 import { deliveryBasketMatchesFingerprint, gafferDeliveryCheckoutHref } from "../../../shared/gafferDeliveryQuote";
 import { listingImageSources } from "../../../shared/listingImages";
+import { normalizeDeliveryPostcode } from "../../../shared/deliveryPostcode";
+import styles from "./GafferDeliveryQuoteCard.module.css";
 
 type DeliveryQuote = {
   postcode: string;
@@ -19,6 +22,37 @@ type DeliveryQuote = {
   items: Array<{ listingId: string; title: string; slug?: string | null; image?: string | null; imageSources?: string[]; start: string; end: string; pickupTime?: string; returnTime?: string }>;
   basketFingerprint: string;
 };
+
+// A response or persisted conversation may contain incomplete older metadata.
+// Do not turn a partial quote into a price or checkout action.
+function safeDeliveryQuote(value: unknown): value is DeliveryQuote {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const quote = value as Record<string, unknown>;
+  const amount = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  const date = (value: unknown) => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  };
+  const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+  const optionalString = (value: unknown) => value == null || typeof value === "string";
+  const time = (value: unknown) => value == null || typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+  if (typeof quote.postcode !== "string" || !normalizeDeliveryPostcode(quote.postcode) || !amount(quote.oneWayTotal) || !amount(quote.roundTripTotal) ||
+      typeof quote.timedPricing !== "boolean" || typeof quote.basketFingerprint !== "string" || !quote.basketFingerprint || !optionalString(quote.vehicleLabel) ||
+      !(quote.preferredLeg == null || quote.preferredLeg === "one_way" || quote.preferredLeg === "round_trip")) return false;
+  if (!Array.isArray(quote.groups) || !quote.groups.length || !quote.groups.every(group => record(group) && date(group.start) && date(group.end) &&
+      (group.start as string) <= (group.end as string) && amount(group.oneWay) && amount(group.roundTrip))) return false;
+  return Array.isArray(quote.items) && quote.items.length > 0 && quote.items.every(item => record(item) && typeof item.listingId === "string" && !!item.listingId &&
+    typeof item.title === "string" && !!item.title.trim() && date(item.start) && date(item.end) && (item.start as string) <= (item.end as string) &&
+    time(item.pickupTime) && time(item.returnTime) && optionalString(item.slug) && optionalString(item.image) &&
+    (item.imageSources == null || Array.isArray(item.imageSources) && item.imageSources.every(source => typeof source === "string")));
+}
+
+function safeCartContext(value: unknown): value is any[] {
+  return Array.isArray(value) && value.every(item => item && typeof item === "object" && !Array.isArray(item) &&
+    typeof item.listingId === "string" && typeof item.start === "string" && typeof item.end === "string" &&
+    (item.pickupTime == null || typeof item.pickupTime === "string") && (item.returnTime == null || typeof item.returnTime === "string"));
+}
 
 function pounds(value: number) {
   return new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", minimumFractionDigits: Number.isInteger(value) ? 0 : 2 }).format(value);
@@ -46,7 +80,23 @@ function groupQuoteItems(items: DeliveryQuote["items"]) {
   return [...grouped.values()];
 }
 
+function DeliveryQuoteArtwork() {
+  return <div className={styles.art} data-testid="gaffer-delivery-artwork" aria-hidden="true">
+    <ChatAperture />
+    <svg className={styles.orbit} viewBox="0 0 160 110" fill="none">
+      <g>
+        <ellipse cx="80" cy="55" rx="72" ry="28" transform="rotate(-17 80 55)" stroke="currentColor" strokeOpacity=".52" strokeWidth=".8" />
+        <circle cx="142" cy="32" r="2" fill="#ffe1a0" />
+        <circle cx="23" cy="79" r="1.2" fill="#f3bf72" />
+      </g>
+      <circle cx="20" cy="31" r="1.4" fill="#ffe1a0" />
+      <circle cx="130" cy="83" r="1.1" fill="#f3bf72" />
+    </svg>
+  </div>;
+}
+
 export function GafferDeliveryQuoteCard({ quote, cartItems }: { quote: DeliveryQuote; cartItems: any[] }) {
+  if (!safeDeliveryQuote(quote) || !safeCartContext(cartItems)) return <p data-testid="gaffer-delivery-quote-card" role="status" className="mt-3 rounded-xl border border-amber-100/20 bg-amber-100/[.05] p-3 text-xs leading-relaxed text-amber-50">We couldn’t load this delivery quote. Ask Gaffer or the team to check it again.</p>;
   const currentBasket = deliveryBasketMatchesFingerprint(quote.basketFingerprint, cartItems.map(item => ({
     listingId: String(item.listingId ?? ""), start: String(item.start ?? ""), end: String(item.end ?? ""),
     ...(typeof item.pickupTime === "string" ? { pickupTime: item.pickupTime } : {}),
@@ -64,25 +114,46 @@ export function GafferDeliveryQuoteCard({ quote, cartItems }: { quote: DeliveryQ
   const pickupTime = sharedPeriod?.pickupTime;
   const returnTime = sharedPeriod?.returnTime;
   const deliveryTermsHref = `/legal/delivery-disclaimer?version=${encodeURIComponent(DELIVERY_TERMS_VERSION)}`;
+  const renderItem = (item: (typeof displayedItems)[number]) => (
+    <article key={item.key} data-testid="gaffer-delivery-item" data-featured={item === featuredItem || undefined} className={styles.item}>
+      <div className={styles.photo}>
+        <SmartImage fit="contain" src={item.photos[0]} fallbackSources={item.photos.slice(1)} alt={`${item.title} listing photo`} loading={item === featuredItem ? "eager" : "lazy"} className="aspect-[4/3] w-full" />
+      </div>
+      <div className="min-w-0 [overflow-wrap:anywhere]">
+        <p className={`break-words text-sm font-semibold leading-snug text-white/95 ${item === featuredItem ? styles.featuredCaption : ""}`}>
+          {item.slug ? <Link href={`/gear/${encodeURIComponent(item.slug)}`} className="hover:text-[#f1d0a5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d39f]">{item.title}</Link> : item.title}
+          {item.quantity > 1 && <span className="ml-1.5 whitespace-nowrap text-[#efc88f]" data-testid="gaffer-delivery-item-quantity">×{item.quantity}</span>}
+        </p>
+        {showItemDates && <p className="mt-1.5 text-[10px] text-white/65">{itemPeriod(item)}</p>}
+      </div>
+    </article>
+  );
+  const itemsPanel = displayedItems.length > 1 ? <section aria-label="Other items in this rental" data-testid="gaffer-delivery-items-panel" className={styles.itemsPanel}>
+          <h4 className="mb-2 text-xs font-semibold text-white/90 @min-[520px]:text-sm">Other items in this rental</h4>
+          <div className={styles.itemList}>
+            {displayedItems.slice(1).map(renderItem)}
+          </div>
+          {remainingItems > 0 && <p className="mt-2 px-0.5 text-[10px] text-white/55">+ {remainingItems} more {remainingItems === 1 ? "item" : "items"} in your basket</p>}
+        </section> : null;
+
 
   return (
     <section data-testid="gaffer-delivery-quote-card" aria-label="Delivery price preview" className="renter-chat-glass @container relative isolate ml-2 min-w-0 overflow-hidden rounded-[24px] p-3 text-white sm:ml-10 sm:rounded-[28px] sm:p-5">
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_50%_0%,#d89f5038,transparent_36%),radial-gradient(ellipse_at_95%_100%,#b072382b,transparent_40%)]" />
-      <div className="relative grid min-w-0 gap-3 @min-[520px]:gap-4">
-        <div className="min-w-0">
-          <header className="min-w-0">
-            <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[#ebbb7c]/35 bg-[#f7c37a]/[.07] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[.15em] text-[#f7d8aa]">
-              <IconTruck aria-hidden="true" className="h-4 w-4 shrink-0" />
-              <span className="min-w-0">{currentBasket ? "Delivery quote" : "Earlier quote"}</span>
-            </div>
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-3">
-              <h3 className="text-[clamp(18px,4.2cqw,28px)] font-semibold leading-tight tracking-tight">{currentBasket ? "Choose your delivery" : "Refresh your delivery quote"}</h3>
-              <span className="hidden shrink-0 @min-[520px]:block" aria-hidden="true"><ChatAperture small /></span>
-            </div>
-            <p className="mt-1.5 flex items-center gap-1.5 text-xs leading-snug text-white/75 @min-[520px]:text-sm">
+      <div className={styles.layout}>
+        <div className={styles.quoteIntro}>
+        {featuredItem && <div className={styles.featuredItem}>{renderItem(featuredItem)}</div>}
+        <div className={styles.details}>
+          <header className={styles.hero}>
+            {!featuredItem && <DeliveryQuoteArtwork />}
+            <h3 className={styles.title}><IconTruck aria-hidden="true" />{currentBasket ? "Delivery quote" : "Earlier quote"}</h3>
+            {!currentBasket && <p className={styles.subtitle}>Refresh the price for your current basket.</p>}
+            <div className={styles.summary}>
+              <span>
               <IconPin aria-hidden="true" className="h-4 w-4 shrink-0 text-[#efc88f]" />
               <strong className="min-w-0 font-semibold tracking-wide text-[#f0ca94]">{quote.postcode}</strong>
-            </p>
+              </span>
+            </div>
           </header>
           {!currentBasket ? (
             <div className="mt-2 min-w-0 rounded-[14px] border border-amber-100/20 bg-amber-100/[.055] p-2.5 @min-[520px]:p-3">
@@ -105,6 +176,7 @@ export function GafferDeliveryQuoteCard({ quote, cartItems }: { quote: DeliveryQ
             </div>
           )}
         </div>
+        </div>
         {currentBasket && quote.groups.length === 1 && <div data-testid="gaffer-delivery-rental-dates" aria-label="Rental dates and times" className="col-span-full grid grid-cols-2 gap-2 rounded-[14px] border border-white/[.12] bg-white/[.035] px-3 py-2.5 @min-[520px]:px-4 @min-[520px]:py-3">
           {([["Pickup", quote.groups[0].start, pickupTime], ["Return", quote.groups[0].end, returnTime]] as const).map(([label, date, time], index) => <div key={label} className={`flex min-w-0 items-start gap-2 ${index ? "border-l border-white/10 pl-3" : ""}`}>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4 shrink-0 text-[#efc88f] @min-[520px]:h-5 @min-[520px]:w-5"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>
@@ -119,31 +191,12 @@ export function GafferDeliveryQuoteCard({ quote, cartItems }: { quote: DeliveryQ
         {currentBasket && quote.groups.length > 1 && <div data-testid="gaffer-delivery-rental-dates" aria-label="Rental periods" className="col-span-full flex min-w-0 flex-wrap gap-1.5 rounded-[14px] border border-white/10 bg-white/[.025] p-2.5">
           {quote.groups.map((group, index) => <span key={`${group.start}-${group.end}-${index}`} className="rounded-full border border-white/10 bg-black/15 px-2.5 py-1 text-[10px] text-white/65">{dateLabel(group.start)} – {dateLabel(group.end)}</span>)}
         </div>}
+        {itemsPanel}
       </div>
-      {displayedItems.length > 0 && <section aria-label="Items in this rental" data-testid="gaffer-delivery-items-panel" className="mt-3 min-w-0 border-t border-white/[.13] pt-3">
-          <h4 className="mb-2 text-xs font-semibold text-white/90 @min-[520px]:text-sm">Items in this rental</h4>
-          <div className="grid gap-2 @min-[520px]:has-[article:nth-child(2)]:grid-cols-2">
-              {displayedItems.map(item => (
-                <article key={item.key} data-testid="gaffer-delivery-item" data-featured={item === featuredItem || undefined} className="grid min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-2.5 rounded-[16px] border border-white/[.12] bg-[linear-gradient(135deg,rgba(255,255,255,.07),rgba(255,255,255,.025))] p-2 sm:gap-3 sm:rounded-[18px] sm:p-2.5 @min-[230px]:grid-cols-[minmax(102px,28%)_minmax(0,1fr)]">
-                  <div className="overflow-hidden rounded-[12px] border border-[#e5bf88]/20 bg-black/25 shadow-[inset_0_1px_0_rgba(255,255,255,.1)] sm:rounded-[14px]">
-                    <SmartImage fit="contain" src={item.photos[0]} fallbackSources={item.photos.slice(1)} alt={`${item.title} listing photo`} className="aspect-[4/3] w-full" />
-                  </div>
-                  <div className="min-w-0 [overflow-wrap:anywhere]">
-                    <p className="break-words text-[11px] font-semibold leading-snug text-white/90 sm:text-xs">
-                      {item.slug ? <Link href={`/gear/${encodeURIComponent(item.slug)}`} className="hover:text-[#f1d0a5] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d39f]">{item.title}</Link> : item.title}
-                      {item.quantity > 1 && <span className="ml-1.5 whitespace-nowrap text-[#efc88f]" data-testid="gaffer-delivery-item-quantity">×{item.quantity}</span>}
-                    </p>
-                    {showItemDates && <p className="mt-1.5 text-[9px] text-white/55 sm:text-[10px]">{itemPeriod(item)}</p>}
-                  </div>
-                </article>
-              ))}
-          </div>
-          {remainingItems > 0 && <p className="mt-2 px-0.5 text-[10px] text-white/55">+ {remainingItems} more {remainingItems === 1 ? "item" : "items"} in your basket</p>}
-        </section>}
       {currentBasket && <div className="relative mt-3 flex min-w-0 flex-col gap-2 border-t border-white/10 pt-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
         <div className="min-w-0">
           <p data-testid="gaffer-delivery-quote-disclaimer" className="text-[11px] leading-relaxed text-white/65">Checkout confirms the address, price and availability.</p>
-          <p className="mt-1 text-[11px] leading-relaxed text-white/65">We deliver the gear; we do not set it up.</p>
+          <p className="mt-1 text-[11px] leading-relaxed text-white/65">{DELIVERY_SCOPE_NOTE}</p>
         </div>
         <Link href={deliveryTermsHref} target="_blank" rel="noopener noreferrer" data-testid="gaffer-delivery-terms-link" className="inline-flex min-h-11 w-fit shrink-0 items-center gap-1.5 rounded-full border border-[#e9c38e]/25 bg-[#e9c38e]/[.055] px-3 text-[10px] font-semibold text-[#f3d4a7] underline decoration-[#f3d4a7]/55 underline-offset-4 transition-colors hover:border-[#e9c38e]/45 hover:bg-[#e9c38e]/[.1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d39f]">Read delivery terms <span aria-hidden="true">↗</span></Link>
       </div>}

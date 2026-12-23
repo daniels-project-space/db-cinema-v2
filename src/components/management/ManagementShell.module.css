@@ -9,6 +9,10 @@
 .managementHeader .breadcrumb button:hover { color: #fff; }
 .managementHeader .breadcrumb strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .managementHeader .actor { flex: none; }
+@media (max-width: 1024px) {
+  .management:has(.shell[data-management-role="renter"]) .managementHeader { flex-wrap: wrap; row-gap: 4px; }
+  .management:has(.shell[data-management-role="renter"]) .managementHeader .actor { min-width: 0; max-width: 100%; margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
+}
 .management .shell[data-management-role=admin][data-management-screen=accounts] .heading { display: none; }
 @media (min-width:1351px) { .management .shell[data-management-role=admin][data-management-screen=accounts] { grid-template-columns:200px minmax(0,1fr); } }
 @media (min-width:1601px) {
@@ -19,7 +23,7 @@
 @media (max-width: 640px) {
   .management:has(.shell[data-management-role="renter"]) .managementHeader { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 9px; padding: 8px 12px; }
   .management:has(.shell[data-management-role="renter"]) .managementHeader .breadcrumb { min-width: 0; font-size: 11px; }
-  .management:has(.shell[data-management-role="renter"]) .managementHeader .actor { grid-column: 1 / -1; justify-content: flex-end; }
+  .management:has(.shell[data-management-role="renter"]) .managementHeader .actor { grid-column: 1 / -1; min-width: 0; max-width: 100%; justify-content: flex-end; flex-wrap: wrap; }
   .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] { gap: 6px; }
   .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] > a,
   .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] > button,
@@ -72,8 +76,8 @@
 .breadcrumb strong { font-weight: 500; }
 .actor { display: flex; align-items: center; gap: 12px; font-size: 11px; }
 .actor small { display: block; color: #8d8c89; font-size: 10px; margin-top: 3px; }
-.avatar { display: grid; place-items: center; height: 34px; width: 34px; border-radius: 50%; background: #baa18b; color: #1b1917; font-weight: 600; }
-.avatar img { height: 100%; width: 100%; border-radius: inherit; object-fit: cover; }
+.avatar { position: relative; display: grid; place-items: center; overflow: hidden; height: 34px; width: 34px; border-radius: 50%; background: #baa18b; color: #1b1917; font-weight: 600; }
+.avatar img { position: absolute; inset: 0; height: 100%; width: 100%; border-radius: inherit; object-fit: cover; }
 .content { padding: 28px 30px 60px; max-width: 1720px; margin-inline: auto; }
 .heading h1 { font-family: Georgia, serif; font-size: clamp(29px, 3vw, 38px); letter-spacing: -.015em; font-weight: 400; line-height: 1.2; }
 .heading p { margin-top: 9px; color: #9c9b96; font-size: 13px; }
@@ -183,9 +187,18 @@
   padding:0;
   overflow:hidden;
 }
-.shell[data-management-screen="messages"] .content > :not(.heading) {
+.shell[data-management-screen="messages"] .content > :not(.heading):not(details):not([data-management-notice]) {
   flex:1 1 0;
   min-height:0;
+}
+.shell[data-management-screen="messages"] .content > [data-management-notice] {
+  flex:0 0 auto;
+}
+.shell[data-management-screen="messages"] .content > details {
+  flex:0 0 auto;
+  min-width:0;
+  max-height:40%;
+  overflow:auto;
 }
 .profileMenuTrigger .profileAvatar { width:32px; height:32px; }
 .profileTriggerText { max-width:142px; overflow:hidden; color:#eeeae4; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }

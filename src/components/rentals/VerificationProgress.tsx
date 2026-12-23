@@ -18,7 +18,7 @@ import {
 } from "../../../shared/verificationProgress";
 import { verificationJourney, verificationLinkLabel } from "../../../shared/verificationJourney";
 import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp } from "../../../shared/renterRentalActionGate";
-import { customerDiditRetryAvailable, DIDIT_DOCUMENT_EXPIRED, needsDiditSessionRestart } from "../../../shared/diditFailureReason";
+import { customerDiditRetryAvailable, isDiditDocumentExpiredNote, needsDiditSessionRestart } from "../../../shared/diditFailureReason";
 import { DIDIT_RETRY_STATUS_PENDING } from "../../../shared/diditRenterRetryPending";
 import type { VerificationBooking } from "../../../shared/rentalReadiness";
 import { SmartImage } from "@/components/SmartImage";
@@ -427,13 +427,15 @@ export function VerificationProgress({
       });
     };
   }, []);
-  const chat = `/account?rental=${encodeURIComponent(bookingId)}#chat`;
+  // A checkout-session guest can view this page without an account session.
+  // Send them to a route they can actually use to reach the team.
+  const chat = account.token ? `/account?rental=${encodeURIComponent(bookingId)}#chat` : "/contact";
   if (bookingReadUnavailable || (readAttempt > 0 && booking === undefined && (account.token || checkoutSessionId))) {
     return <section aria-label="Rental verification" className={styles.panel}>
       <h2>Verification status</h2>
       <p role="status" className={styles.intro}>{bookingReadUnavailable ? "We couldn’t load your verification status." : "Checking verification status…"}</p>
       <div className={styles.signInActions}>
-        <button ref={bookingReadRetryButton} type="button" className={styles.refreshButton} aria-disabled={!bookingReadUnavailable} onClick={event => {
+        <button ref={bookingReadRetryButton} type="button" className={styles.signInAction} aria-disabled={!bookingReadUnavailable} onClick={event => {
           if (bookingReadUnavailable) {
             bookingReadFocusScope.current = document.activeElement === event.currentTarget ? bookingReadScope : null;
             setReadAttempt(attempt => attempt + 1);
@@ -485,7 +487,7 @@ export function VerificationProgress({
   const showVerificationAction = ready && !journey.closed && !dateCorrectionRequired && !providerChecking && !booking.verificationRetryPending &&
     (pickupRenewalAvailable || !approvalEvidenceIncomplete && !pickupIssue) && !laterPickupHeading;
   const retryLimitReached = (booking.verificationRetryLimitUntil ?? 0) > now &&
-    (booking.idVerifyStatus === "rejected" || booking.idVerifyStatus === "requires_input" && booking.verificationNote === DIDIT_DOCUMENT_EXPIRED);
+    (booking.idVerifyStatus === "rejected" || booking.idVerifyStatus === "requires_input" && isDiditDocumentExpiredNote(booking.verificationNote));
   const canContinueVerification = showVerificationAction && !retryLimitReached &&
     (booking.idVerifyStatus !== "manual_review" && booking.idVerifyStatus !== "rejected" ||
       customerDiditRetryAvailable(booking.idVerifyStatus, booking.verificationNote));

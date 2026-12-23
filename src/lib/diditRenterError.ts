@@ -50,6 +50,11 @@ export function diditRenterOpenFailure(error: unknown): { message: string; retry
   }
   const message = error instanceof Error ? error.message : "";
   const normalized = message.replace(/^Uncaught Error:\s*/, "");
+  if (normalized.includes("Didit returned an unreadable verification result.")) return {
+    message: "We couldn’t read Didit’s latest result. Check verification status before continuing.",
+    retryable: false,
+    next: "check_status",
+  };
   if (["Please sign in to verify this booking", "Sign in to retry this rental's verification",
     "Verification changed. Sign in and refresh this rental"].some(fragment => normalized.includes(fragment))) return signIn;
   const match = safeErrors.find(([fragment]) => normalized.includes(fragment));

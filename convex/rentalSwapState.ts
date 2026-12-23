@@ -2,6 +2,7 @@ import { internalMutation, internalQuery, mutation, query, type QueryCtx } from 
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation as fencedInternalMutation, mutation as fencedMutation } from "./fencedMutations";
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
+import { activeExchangeDowngradeStatus } from "./lib/activeExchangeDowngradeStatus";
 import { v } from "convex/values";
 import { assertSwapStockReconciled } from "./lib/swapStockFence";
 import { internal } from "./_generated/api";
@@ -480,10 +481,11 @@ export const listActiveExchangeDrafts=query({args:{token:v.string(),bookingId:v.
       ctx.db.query("active_exchange_manager_operations").withIndex("by_proposal",q=>q.eq("proposalId",draft._id)).unique(),
       ctx.db.query("active_exchange_downgrade_operations").withIndex("by_proposal",q=>q.eq("proposalId",draft._id)).unique(),
     ]);
+    const downgradeConflict=downgrade?await ctx.db.query("active_exchange_downgrade_conflicts").withIndex("by_operation",q=>q.eq("operationId",downgrade._id)).unique():null;
     let settlementStatus="";
     if(draft.status==="draft")settlementStatus="Draft · not sent";
     else if(draft.status==="sent")settlementStatus="Sent · awaiting renter";
-    else if(draft.quote.deltaPence<=0||draft.quote.restore?.some((row:any)=>row.amountPence>0))settlementStatus=downgrade?"Refund workflow staged · rental unchanged":"This adjustment cannot be settled automatically · rental unchanged";
+    else if(draft.quote.deltaPence<=0||draft.quote.restore?.some((row:any)=>row.amountPence>0))settlementStatus=activeExchangeDowngradeStatus(downgrade,!!downgradeConflict);
     else if(payment?.state==="paid")settlementStatus=settlement?.state==="applied"?settlement.managerConversionReceipt?"Rental update applied · manager confirmed":"Rental update applied · manager sync pending":"Payment received · waiting for verified handover";
     else if(payment?.state==="created")settlementStatus=payment.expiresAt>Date.now()?"Payment link open · awaiting renter":"Payment link expired · new estimate needed";
     else if(payment?.state==="unpaid_terminal")settlementStatus="Payment link expired or failed · new estimate needed";

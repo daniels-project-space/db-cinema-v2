@@ -128,9 +128,9 @@ export default function CartPage() {
         compact
         mobileTight
       />
-      <main className="section-window mx-auto max-w-5xl px-6 pb-28 pt-8 sm:pb-12">
+      <main className={`section-window mx-auto max-w-5xl px-6 ${items.length ? "pb-28 pt-8 sm:pb-12" : "pb-10 pt-4 sm:pb-12 sm:pt-8"}`}>
         {items.length === 0 ? (
-          <div className="mt-16 text-center">
+          <div className="mt-4 text-center sm:mt-8">
             <div className="hud-label">Empty slate</div>
             <p className="mt-3 text-white/40">Your kit is empty.</p>
             <Link href="/gear" className="btn-primary mt-6 px-7 py-3">
@@ -194,8 +194,8 @@ export default function CartPage() {
                           </div>
                         ) : null}
                       </div>
-                      <div className="col-span-2 col-start-1 row-start-2 mt-2 flex flex-row items-center justify-end gap-3 sm:col-span-1 sm:col-start-auto sm:row-start-auto sm:mt-0 sm:flex-col sm:items-end sm:justify-between">
-                        {!listingUnavailable && <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} applied={appliedDuration} onApplied={setAppliedDuration} currentTotal={quote?.items[idx]?.total ?? it.total} currentQuoteReady={!!quote} quoteEnabled={checkoutAvailable}/></div>}
+                      <div className="col-span-full col-start-1 row-start-2 mt-2 flex flex-row items-start justify-end gap-3">
+                        {!listingUnavailable && <div className="min-w-0 w-full"><CartThirdDayOffer item={it} applied={appliedDuration} onApplied={setAppliedDuration} currentTotal={quote?.items[idx]?.total ?? it.total} currentQuoteReady={!!quote} quoteEnabled={checkoutAvailable}/></div>}
                         <button
                           onClick={() => void cartAction.run(() => removeAsync(it.key))}
                           disabled={cartAction.pending}

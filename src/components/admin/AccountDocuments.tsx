@@ -5,6 +5,8 @@ import { api } from "@cvx/_generated/api";
 import { documentReadiness } from "../../../shared/documentReadiness";
 import styles from "./AccountDocuments.module.css";
 import { SmartImage } from "@/components/SmartImage";
+import { OrphanProposalRecovery } from "./OrphanProposalRecovery";
+import { LateVerificationRetentionNotice } from "./LateVerificationRetentionNotice";
 
 function documentTitle(kind: string) {
   if (kind.startsWith("selfie-")) return "Selfie · liveness image";
@@ -189,13 +191,14 @@ export function AccountDocuments({
   const currentArchives=(archives ?? []).map(archive=>({...archive,retention:{...archive.retention,viewable:archive.retention.viewable && (archive.retention.expiresAt===null || archive.retention.expiresAt>clock)}}));
   const allFiles = currentArchives.filter(a => a.status !== "deleted").flatMap(archive => archive.documents.map(document => ({...document,available:archive.retention.viewable && document.available,archive}))).sort((a,b)=>Number(a.kind.includes("full_"))-Number(b.kind.includes("full_")) || a.savedAt-b.savedAt);
   const files = allFiles.filter(d => documentTitle(d.kind).toLowerCase().includes(search.toLowerCase()) && (filter === "all" || filter === "saved" && d.available || filter === "attention" && !d.available));
-  const selectedFile = allFiles.find(d => d.id === selectedDocument) ?? files[0];
+  const selectedFile = files.find(d => d.id === selectedDocument) ?? files[0];
   const selectedArchive = selectedFile?.archive ?? currentArchives.find(a => a.status !== "deleted");
   const savedCount = allFiles.filter(d => d.available).length;
   const active = currentArchives.some(a => a.retention.status === "active-rental");
   const retentionNeedsReview = currentArchives.some(a => "needsReview" in a.retention && a.retention.needsReview);
   const unhealthy = retentionNeedsReview || currentArchives.some(a => a.status !== "deleted" && a.retention.viewable && !a.copiesReady);
   const shortDate = (at: number) => new Date(at).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});
+  const retentionTimeline = <ol aria-label="Document retention timeline">{["Uploaded","Saved","Rental active","Closed","90-day retention"].map((name,i) => <li key={name} className={i === 0 && allFiles.length || i === 1 && savedCount || i === 2 && active ? styles.reached : ""}><span/><strong>{name}</strong><small>{i === 0 && allFiles[0] ? shortDate(Math.min(...allFiles.map(d => d.savedAt))) : i === 1 && selectedArchive?.completedAt ? shortDate(selectedArchive.completedAt) : i === 2 && active ? "Active" : i === 4 && selectedArchive?.retention.expiresAt ? shortDate(selectedArchive.retention.expiresAt) : "—"}</small></li>)}</ol>;
   useEffect(()=>{
     if(!preview || !archives)return;
     const archive=archives.find(a=>a.documents.some(d=>d.id===preview.documentId));
@@ -225,7 +228,7 @@ export function AccountDocuments({
   }, [accountId, token]);
   useEffect(() => {
     if (selectedFile?.available && selectedDocument === null) void view(selectedFile);
-  }, [accountId, token, selectedFile?.id, selectedFile?.available]);
+  }, [accountId, token, selectedFile?.id, selectedFile?.available, selectedDocument]);
   useEffect(
     () => () => {
       scope.current++;
@@ -312,6 +315,19 @@ export function AccountDocuments({
     if (!selectedFile || preview?.documentId !== selectedFile.id) return;
     setError("The browser could not preview this file. Try opening or downloading the saved original; the archive has not been changed.");
   }
+  function resetDocumentSelection() {
+    scope.current++;
+    request.current?.abort();
+    request.current = null;
+    if (activeUrl.current) URL.revokeObjectURL(activeUrl.current);
+    activeUrl.current = null;
+    originalTrigger.current = null;
+    setOriginalOpen(false);
+    setPreview(null);
+    setSelectedDocument(null);
+    setBusy(false);
+    setError("");
+  }
   function restoreOriginalFocus() {
     setOriginalOpen(false);
     const trigger = originalTrigger.current;
@@ -329,21 +345,26 @@ export function AccountDocuments({
         <div className={styles.identity}><div><h2>{customer.name}</h2><span className={customer.verified ? styles.good : styles.pending}>{customer.verified ? "✓ Verified customer" : "Not currently verified"}</span></div><p>{customer.email}</p></div>
         <nav aria-label="Customer profile sections">{["Overview","Rentals","Conversations","Documents","Notes"].map(name => <button type="button" key={name} aria-pressed={name === "Documents"} onClick={() => onSection?.(name.toLowerCase())}>{name}</button>)}</nav>
       </div>}
-      <div className={styles.stats}>
+      {!embedded && <div className={styles.stats}>
         <div><DocumentIcon /><p><strong>{archives === undefined ? "…" : savedCount}</strong><span>{retentionNeedsReview ? "accessible" : "saved"} document{savedCount === 1 ? "" : "s"}</span></p></div>
         <div><span className={styles.shield}><DocumentIcon type="shieldCheck" /></span><p><strong>{unhealthy ? "Documents need attention" : savedCount ? "Documents saved" : "Awaiting documents"}</strong><span>{retentionNeedsReview ? "Retention review required" : unhealthy ? "Repair incomplete or missing copies" : "Private copies linked to this account"}</span></p></div>
         <div><span className={styles.lock}><DocumentIcon type="lock" /></span><p><strong>{active ? "Retention protected" : selectedArchive?.retention.viewable ? "Within retention" : "Retention status"}</strong><span>{active ? "Active rentals keep documents available" : "90 days after rental closure"}</span></p></div>
-      </div>
+      </div>}
       <div className={styles.retentionStrip}>
-        <span className={styles.shield}><DocumentIcon type="shield" /></span><div><strong>Retained during the rental and normally for 90 days after closure.</strong><p>Open cases extend retention; uncertain records require review.</p></div>
-        <ol aria-label="Document retention timeline">{["Uploaded","Saved","Rental active","Closed","90-day retention"].map((name,i) => <li key={name} className={i === 0 && allFiles.length || i === 1 && savedCount || i === 2 && active ? styles.reached : ""}><span/><strong>{name}</strong><small>{i === 0 && allFiles[0] ? shortDate(Math.min(...allFiles.map(d => d.savedAt))) : i === 1 && selectedArchive?.completedAt ? shortDate(selectedArchive.completedAt) : i === 2 && active ? "Active" : i === 4 && selectedArchive?.retention.expiresAt ? shortDate(selectedArchive.retention.expiresAt) : "—"}</small></li>)}</ol>
+        <span className={styles.shield}><DocumentIcon type="shield" /></span><div><strong>{embedded ? "Document retention" : "Retained during the rental and normally for 90 days after closure."}</strong><p>{embedded ? "Normally 90 days after closure. Open cases extend retention." : "Open cases extend retention; uncertain records require review."}</p></div>
+        {embedded && <details className={styles.retentionTimelineDisclosure}><summary>View timeline</summary>
+        {retentionTimeline}
+        </details>}
+        {!embedded && retentionTimeline}
       </div>
       <DocumentReadinessCard archives={archives} verified={verified ?? customer?.verified ?? false} verificationExpiresAt={verificationExpiresAt} />
+      <OrphanProposalRecovery token={token} />
+      {currentArchives.filter(archive=>archive.latePayloadReview).map(archive=><LateVerificationRetentionNotice key={`late-provider-${archive._id}`} className={styles.repair} rentalReference={`DBC-${String(archive.bookingId).slice(-8).toUpperCase()}`} missingCompletion={archive.latePayloadMissingCompletion} onOpenRental={onRental ? ()=>onRental(String(archive.bookingId)) : undefined} />)}
       {error && <p role="alert" className={styles.error}>{error}</p>}
       {notice && <p role="status" className={styles.notice}>{notice}</p>}
       <div className={styles.columns}>
         <section className={styles.library} aria-label="Saved documents">
-          <header><h3>Saved documents</h3><label className={styles.search}><span>⌕</span><input type="search" aria-label="Search documents" placeholder="Search documents…" value={search} onChange={e => setSearch(e.target.value)} /></label><select aria-label="Filter documents" value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All documents</option><option value="saved">Saved copies</option><option value="attention">Needs attention</option></select></header>
+          <header><h3>Saved documents{embedded && archives !== undefined && <span className={styles.documentCount}> {savedCount}</span>}</h3><label className={styles.search}><span>⌕</span><input type="search" aria-label="Search documents" placeholder="Search documents…" value={search} onChange={e => {resetDocumentSelection();setSearch(e.target.value);}} /></label><select aria-label="Filter documents" value={filter} onChange={e => {resetDocumentSelection();setFilter(e.target.value);}}><option value="all">All documents</option><option value="saved">Saved copies</option><option value="attention">Needs attention</option></select></header>
           {archives === undefined ? <p role="status" className={styles.empty}>Loading retained documents…</p> : !files.length ? <p className={styles.empty}>{allFiles.length ? "No documents match this search." : "No saved documents yet. Recover archived verification files or wait for the renter’s upload."}</p> : <ul>{files.map(document => <li key={document.id} className={selectedFile?.id === document.id ? styles.selected : ""}>
             <button type="button" className={styles.fileIdentity} onClick={() => {setSelectedDocument(document.id); if(document.available) void view(document);}} aria-label={`Select ${documentTitle(document.kind)}`}>
               <PrivateDocumentThumb key={`${accountId}:${document.id}`} token={token} accountId={accountId} document={document} />

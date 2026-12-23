@@ -15,6 +15,19 @@ put('sessions',{token:'fixture-renter',accountId:account._id,expiresAt:Date.now(
 const b=put('bookings',{accountId:account._id,guestEmail:account.email,status:'active',total:150,subtotal:100,depositAmount:50,stripePaymentIntentId:'pi_fixture',lineItems:[{listingId:'camera',title:'Camera',qty:1,start:1,end:2,lineTotal:100}]});
 const ctx={db,scheduler:{runAfter:async()=>{}},runMutation:async(ref,args)=>{const [module,fn]=ref.split('.');return ({rentalPriceState:state,rentalOperations:ops,adminAuth:load("convex/adminAuth.ts")})[module][fn].handler(ctx,args)},runQuery:async(ref,args)=>{const [module,fn]=ref.split('.');return ({rentalPriceState:state,diditShadow})[module][fn].handler(ctx,args)}};
 (async()=>{
+ const withdrawalCalls=[];
+ const proposalFixture={_id:'price-proposal-fixture',accountId:account._id,bookingId:b._id,status:'awaiting_acceptance'};
+ const withdrawalCtx={
+  runMutation:async(ref,args)=>{withdrawalCalls.push(ref);if(ref==='rentalPriceState.authorizeAdminWrite'||ref==='rentalPriceState.close')return;throw Error('Unexpected mutation')},
+  runQuery:async(ref,args)=>{withdrawalCalls.push(ref);if(ref==='rentalPriceState.context')return {request:proposalFixture,booking:{activePriceAdjustmentId:proposalFixture._id}};if(ref==='adminGafferScope.recheck')return;throw Error('Unexpected query')},
+ };
+ await assert.rejects(payments.withdraw.handler(withdrawalCtx,{token,id:proposalFixture._id,expectedAccountId:'foreign',bookingId:b._id}),/selected price proposal changed/i);
+ assert(!withdrawalCalls.includes('rentalPriceState.close'),'Foreign proposals never close');
+ withdrawalCalls.length=0;
+ await assert.rejects(payments.withdraw.handler(withdrawalCtx,{token,id:proposalFixture._id,expectedAccountId:account._id}),/selected price proposal changed/i);
+ withdrawalCalls.length=0;
+ assert.deepEqual(await payments.withdraw.handler(withdrawalCtx,{token,id:proposalFixture._id,expectedAccountId:account._id,bookingId:b._id}),{withdrawn:true});
+ assert.deepEqual(withdrawalCalls,['rentalPriceState.authorizeAdminWrite','rentalPriceState.context','adminGafferScope.recheck','rentalPriceState.close']);
  await assert.rejects(state.preview.handler(ctx,{token:'outsider',bookingId:b._id,newTotal:125}),/unauthorized/);
  const failedRefund=put('rental_refunds',{bookingId:b._id,requestId:'price-failed-refund',amountPence:1000,status:'failed'});
  await assert.rejects(state.preview.handler(ctx,{token,bookingId:b._id,newTotal:125}),/refund to settle/i,'a failed refund fences a new price change');

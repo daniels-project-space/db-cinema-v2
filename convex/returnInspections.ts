@@ -86,7 +86,7 @@ async function assertCaseRetentionAvailable(ctx: any, booking: any) {
   }
   if (booking.status === "returned" && !retainedArchive && (!Number.isFinite(booking.returnedAt) || booking.returnedAt <= Date.now() - 90 * 86400000)) throw Error("Verification retention has already expired or its closure date is unknown. Review this case before opening it; expired copies cannot be revived.");
 }
-export const openCase = mutation({ args: { token: v.string(), bookingId: v.id("bookings"), itemKey: v.string(), caseType:v.optional(v.union(v.literal("damage"),v.literal("loss"),v.literal("theft"),v.literal("insurance_follow_up"),v.literal("other"))), details: v.string(), requestId: v.string(), confirmed: v.boolean(), reviewedMatches:v.optional(v.array(v.object({id:v.id("rental_damage_cases"),status:v.union(v.literal("open"),v.literal("closed")),openedAt:v.number()}))) }, handler: async (ctx, args) => {
+export const openCase = mutation({ args: { token: v.string(), bookingId: v.id("bookings"), itemKey: v.string(), expectedItemTitle: v.optional(v.string()), caseType:v.optional(v.union(v.literal("damage"),v.literal("loss"),v.literal("theft"),v.literal("insurance_follow_up"),v.literal("other"))), details: v.string(), requestId: v.string(), confirmed: v.boolean(), reviewedMatches:v.optional(v.array(v.object({id:v.id("rental_damage_cases"),status:v.union(v.literal("open"),v.literal("closed")),openedAt:v.number()}))) }, handler: async (ctx, args) => {
   await caseAdminWrite(ctx, args.token, "returnInspections.openCase");
   const details = args.details.trim();
   const caseType=args.caseType??"damage";
@@ -106,6 +106,7 @@ export const openCase = mutation({ args: { token: v.string(), bookingId: v.id("b
   if (!booking || !["confirmed", "active", "returned"].includes(booking.status)) throw Error("Only a confirmed, active or returned rental can have an internal case.");
   const item = (await returnInspectionSchedule(ctx, booking)).find(value => value.key === args.itemKey);
   if (!item) throw Error("The selected rental item is no longer available for a case.");
+  if (args.expectedItemTitle !== undefined && item.title !== args.expectedItemTitle) throw Error("The selected rental item changed. Review it before opening a case.");
   await assertCaseRetentionAvailable(ctx,booking);
   const account = await accountForRental(ctx, booking);
   const openedAt = Date.now();

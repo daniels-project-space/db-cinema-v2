@@ -13,13 +13,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 (async () => {
   const actualBasket = process.env.DBC_WIDGET_ACTUAL_BASKET_ONLY === "1";
+  const consentIntegration = process.env.DBC_WIDGET_CONSENT_ONLY === "1";
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-gaffer-mobile-widget-"));
   const entry = `import React from 'react';import {createRoot} from 'react-dom/client';import {BotBubble} from './src/components/BotBubble';import styles from './src/components/HomeGearSearch.module.css';window.fixtureLiveRecommendations={ready:true,groups:{'0':{ready:true,preferred:{listingId:'sony-fx3',slug:'sony-fx3',title:'Sony FX3 camera',available:true,automaticEligible:true,requestCompatible:true},options:[]}},basket:[]};function SearchFixture(){return <><div className='fixture-spacer' aria-hidden='true'/><section className={styles.root}><div className='flex flex-wrap items-center justify-between gap-4'><div><p className='hud-label text-accent-300'>Your next shoot starts here</p><h2 className='mt-2 font-display text-2xl font-semibold text-white'>Find it. Pick your time. Make it yours.</h2></div><div className={styles.searchField}><form className={styles.inputShell} role='search'><svg className='h-5 w-5 shrink-0 text-accent-300' viewBox='0 0 24 24' aria-hidden='true'><circle cx='10' cy='10' r='6'/><path d='m15 15 5 5'/></svg><input className='min-w-0 flex-1 bg-transparent text-sm text-white' placeholder='Search gear or categories'/><a aria-label='Have AI assemble your kit' className='group/ai inline-flex items-center gap-1.5 rounded-full border border-accent-300/30 bg-accent-500/15 px-2.5 py-2 text-[10px] text-accent-200'><svg className='h-3.5 w-3.5 shrink-0' viewBox='0 0 20 20' aria-hidden='true'><path d='m10 1.8 1.45 5.1 5.1 1.45-5.1 1.45L10 14.9l-1.45-5.1-5.1-1.45 5.1-1.45L10 1.8Z'/></svg><span>AI kit</span></a></form></div></div></section></>}createRoot(document.getElementById('root')).render(<><SearchFixture/><BotBubble/></>);`;
   await esbuild.build({
     stdin: { contents: entry.replace("<section className={styles.root}>", "<section id='home-gear-search' className={styles.root}>").replace(
       "<><SearchFixture/><BotBubble/></>",
       actualBasket ? "<CartProvider><SearchFixture/><BotBubble/><BasketProbe/></CartProvider>" : "<><SearchFixture/><BotBubble/></>",
-    ) + (actualBasket ? `import{CartProvider,useCart}from'./src/components/cart/CartProvider';function BasketProbe(){const cart=useCart();window.fixtureActualBasket=cart.items;window.fixtureActualBasketReady=cart.hydrated;return null;}` : ""), resolveDir: root, loader: "tsx" },
+    ).replace('<BotBubble/>', consentIntegration ? '<BotBubble/><CookieConsent/>' : '<BotBubble/>') + (consentIntegration ? `import {CookieConsent} from './src/components/CookieConsent';` : '') + (actualBasket ? `import{CartProvider,useCart}from'./src/components/cart/CartProvider';function BasketProbe(){const cart=useCart();window.fixtureActualBasket=cart.items;window.fixtureActualBasketReady=cart.hydrated;return null;}` : ""), resolveDir: root, loader: "tsx" },
     outfile: path.join(directory, "fixture.js"),
     bundle: true,
     platform: "browser",
@@ -37,6 +38,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       build.onResolve({ filter: /^@\/components\/SmartImage$/ }, () => ({ path: path.join(root, "src/components/SmartImage.tsx") }));
       build.onResolve({ filter: /^@\/components\/rentals\/ChatAperture$/ }, () => ({ path: path.join(root, "src/components/rentals/ChatAperture.tsx") }));
       build.onResolve({ filter: /^@\/components\/rentals\/GafferExtensionOfferCard$/ }, () => ({ path: path.join(root, "src/components/rentals/GafferExtensionOfferCard.tsx") }));
+      if (process.env.DBC_GAFFER_MALFORMED_DELIVERY_ONLY === "1") build.onResolve({ filter: /^@\/components\/rentals\/GafferDeliveryQuoteCard$/ }, () => ({ path: path.join(root, "src/components/rentals/GafferDeliveryQuoteCard.tsx") }));
       build.onResolve({ filter: /^@\/lib\/rentalExtensionSelection$/ }, () => ({ path: path.join(root, "src/lib/rentalExtensionSelection.ts") }));
       build.onResolve({ filter: /^@\/components\/rentals\/HumanHandoffOffer$/ }, () => ({ path: path.join(root, "src/components/rentals/HumanHandoffOffer.tsx") }));
       build.onResolve({ filter: /^@\/components\/rentals\/RentalChatReminderCard$/ }, () => ({ path: path.join(root, "src/components/rentals/RentalChatReminderCard.tsx") }));
@@ -61,6 +63,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
           case "home-search-css": contents = `export default {root:'root',searchField:'searchField',inputShell:'inputShell'}`; break;
           case "checkout-status": contents = `export const useCheckoutStatus=()=>({enabled:true,loading:false,cancellationProtection:false})`; break;
           case "next/link": contents = `${common}export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`; break;
+          case "@/lib/analytics": contents = `export const applyConsent=()=>{},isAdminPath=()=>false,readConsent=()=>null`; break;
+          case "@/lib/firstPartyAnalytics": contents = `export const onAnalyticsConsentChange=()=>()=>{},trackFirstPartyEvent=()=>{}`; break;
           case "@/lib/convexHttpSite": contents = `export const convexHttpSiteUrl=()=>location.origin`; break;
           case "next/navigation": contents = `export const usePathname=()=>location.pathname==='/checkout'?'/checkout':'/gear'`; break;
           case "convex/react": contents = `import React from 'react';export function useQuery(ref,args){const [,refresh]=React.useState(0);React.useEffect(()=>{const cb=()=>refresh(x=>x+1);window.addEventListener('fixture-thread',cb);return()=>window.removeEventListener('fixture-thread',cb)},[]);if(ref==='chat.myTeamSupportStatus')return args==='skip'?undefined:{teamHandling:window.fixtureTeamHandling?.[args?.bookingId??'support']===true};return ref==='gafferSelection.read'?{revision:0,lines:[]}:window.fixtureLoading?undefined:window.fixtureAccount?(window.fixtureThreads?.[args?.bookingId??'support']??[]):null}function fixtureChatRead(ref,args){const key=args?.bookingId??'support';if(window.fixtureThreadReadMode){window.fixtureReadArgs={...window.fixtureReadArgs,[ref]:args};if(ref==='chat.myThread'&&window.fixtureThreadReadMode==='error'&&!args?.readAttempt)return Error('Failed to fetch');if(ref==='chat.myThread'&&window.fixtureThreadReadMode==='stall'&&!args?.readAttempt||window.fixtureHoldReadRetry&&args?.readAttempt)return undefined}if(ref==='chat.myTeamSupportStatus')return {teamHandling:window.fixtureTeamHandling?.[key]===true,hasCancellationStatus:window.fixtureHasCancellationStatus?.[key]===true};return window.fixtureLoading?undefined:window.fixtureAccount?(window.fixtureThreads?.[key]??[]):null}export function useQueries(queries){const [,refresh]=React.useState(0);React.useEffect(()=>{const cb=()=>refresh(x=>x+1);window.addEventListener('fixture-thread',cb);return()=>window.removeEventListener('fixture-thread',cb)},[]);return Object.fromEntries(Object.entries(queries).map(([key,{query,args}])=>[key,query==='chat.myThread'||query==='chat.myTeamSupportStatus'?fixtureChatRead(query,args):query==='reviewInvitations.eligibility'?window.fixtureReviews?.[args.bookingId]:query==='rentalRequests.context'?(window.fixtureRentalActionFailure&&!args.refreshKey?Error('Fixture request check failure'):window.fixtureRentalActions?.[args.bookingId]):query==='rentalExtensions.state'?window.fixtureExtensionState?.[args.bookingId]:query==='rentalAdditionState.customerState'?window.fixtureAddition?.[args.bookingId]:query==='rentalDeliveryState.customerQuote'?window.fixtureDeliveryQuotes?.[args.bookingId]?.[args.id]??null:query==='cancellationRecovery.renterStatus'?(window.fixtureCancellationReadArgs=args,window.fixtureCancellationError&&(!args.readAttempt||args.readAttempt===window.fixtureRejectCancellationReadAttempt)?Error('Private cancellation query failure'):window.fixtureCancellation?.[args.bookingId]??null):query==='rentalSwapState.activeExchangeForRenter'?window.fixtureExchanges?.[args.bookingId]?.[args.id]??null:query==='activeExchangeConsent.offer'?window.fixtureExchangeSettlement?.[args.bookingId]?.[args.id]??null:query==='rentalPriceState.list'?window.fixturePriceRows?.[args.bookingId]:query==='rentalSwapState.customerProposal'?window.fixtureSwaps?.[args.bookingId]?.[args.id]??null:query==='rentalCreditOffers.get'?window.fixtureCredits?.[args.offerId]??null:undefined]))}export function usePaginatedQuery(){return {results:[],status:'Exhausted',loadMore:()=>{}}}export function useAction(ref){return async args=>{if(ref==='rentalDelivery.accept'){window.fixtureDeliveryPaymentAccepted=args;return {processing:true}}if(ref==='rentalPricePayments.accept'){window.fixtureAcceptedPrice=args;window.fixturePriceRows.rentalA[0].status='applied';window.dispatchEvent(new Event('fixture-thread'));return {applied:true}}if(ref==='rentalSwapPayments.accept'){window.fixtureAcceptedSwap=args;return {status:'refund_pending'}}return null}}export function useMutation(ref){return async args=>{window.fixtureMutation={ref,args};if(window.fixtureWait)await window.fixtureWait;if(ref==='chat.resumeGaffer'){const key=args.bookingId??'support';if(window.fixtureResumeReject)throw Error('Failed to fetch');if(window.fixtureHoldResume)await new Promise(resolve=>window.releaseFixtureResume=resolve);window.fixtureTeamHandling={...(window.fixtureTeamHandling??{}),[key]:false};window.dispatchEvent(new Event('fixture-thread'));return {ok:true}}if(ref==='chat.requestHuman')return {ok:true};if(ref==='rentalSwapState.acceptActiveExchangeEstimate'){window.fixtureExchangeAccepted=args;window.fixtureExchanges[args.bookingId][args.id].status='accepted';window.dispatchEvent(new Event('fixture-thread'));return {ok:true}}if(ref==='rentalAdditionState.acceptAdditionQuote'){window.fixtureAdditionAccepted=args;return {ok:true}}if(ref==='reviews.submitNative'){window.fixtureReviews[args.bookingId]={reviewed:true,reviewStatus:'pending',eligible:false,canCheck:false};window.dispatchEvent(new Event('fixture-thread'));return {ok:true,status:'pending'}}if(ref==='rentalRequests.requestAdditionReview'){const id='enquiry-'+args.requestId;const old=window.fixtureThreads[args.bookingId]?.some(message=>message._id===id);if(!old){window.fixtureThreads[args.bookingId]=[...(window.fixtureThreads[args.bookingId]??[]),{_id:id,sender:'renter',text:'Can I add this equipment to my rental?',meta:{kind:'equipment_addition_enquiry',gear:[{title:'Sony FX3',qty:1,start:args.lines[0].start,end:args.lines[0].end,imageSources:['/fixture-fx3.jpg']}],gearCount:1}}];window.dispatchEvent(new Event('fixture-thread'))}return {messageId:id}}if(ref==='chat.send'||ref==='chat.recordGafferUserMessage'){if(window.fixtureRejectSend)throw Error('Failed to fetch');const key=args.bookingId??'support';if(window.fixtureEarlyThread)return {messageId:'early-question',handledByHuman:false};window.fixtureThreads[key]=[...(window.fixtureThreads[key]??[]),{_id:'question-'+key,sender:'renter',text:args.text,clientRequestId:args.requestId},{_id:'answer-'+key,sender:'bot',text:'Here is the extension estimate.',gafferAnsweredRenterId:'question-'+key,meta:window.fixtureSendExtensionOffer?{extensionOffer:window.fixtureSendExtensionOffer}:undefined}];window.dispatchEvent(new Event('fixture-thread'));if(window.fixtureLoseStoredSend)throw Error('Failed to fetch');return {messageId:'question-'+key,handledByHuman:false}}return null}}`; break;
@@ -69,7 +73,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
           case "@/lib/clientRequestId": contents = `export const createClientRequestId=()=> 'fixture-request-'+(window.fixtureRequestSequence=(window.fixtureRequestSequence??0)+1)`; break;
           case "@/lib/site": contents = `export const CONTACT_EMAIL='info@dbcinemarentals.com'`; break;
           case "@/components/EmailLink": contents = `${common}export function EmailLink({label,className,ariaLabel,subject}){return <a href={'mailto:info@dbcinemarentals.com'+(subject?'?subject='+encodeURIComponent(subject):'')} aria-label={ariaLabel} className={className}>{label}</a>}`; break;
-          case "@/components/icons": contents = `${common}const Icon=()=>null;const IconSend=props=><svg {...props} viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.5'><path d='M4.5 11.5L20 4l-4.5 16-4-7zM11.5 13L20 4'/></svg>;const IconX=()=> <span aria-hidden='true'>×</span>;export const IconSliders=Icon,IconTrash=Icon,IconCheck=Icon,IconArrowRight=Icon;export const IconStar=props=><svg viewBox="0 0 24 24" {...props}><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z" fill="currentColor"/></svg>;export {IconX,IconSend}`; break;
+          case "@/components/icons": contents = `${common}const Icon=()=>null;const IconSend=props=><svg {...props} viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.5'><path d='M4.5 11.5L20 4l-4.5 16-4-7zM11.5 13L20 4'/></svg>;const IconX=()=> <span aria-hidden='true'>×</span>;export const IconSliders=Icon,IconTrash=Icon,IconCheck=Icon,IconArrowRight=Icon,IconPin=Icon,IconTruck=Icon;export const IconStar=props=><svg viewBox="0 0 24 24" {...props}><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z" fill="currentColor"/></svg>;export {IconX,IconSend}`; break;
           case "@/components/account/AccountProvider": contents = `import React from 'react';export function useAccount(){const [,refresh]=React.useState(0);React.useEffect(()=>{const cb=()=>refresh(x=>x+1);window.addEventListener('fixture-account',cb);return()=>window.removeEventListener('fixture-account',cb)},[]);return window.fixtureAccount??({token:null,me:null})}`; break;
           case "@/components/cart/CartProvider": contents = `export const useCart=()=>({items:window.fixtureBasket??[],add(item){window.fixtureAddedItem=item},async addAsync(item,isCurrent){if(window.fixtureHoldBasketAdd)await new Promise(resolve=>window.releaseFixtureBasketAdd=resolve);if(isCurrent&&!isCurrent()){window.fixtureBasketScopeRejected=true;throw Error('The active chat changed');}window.fixtureAddedItem=item;window.fixtureBasket=[...(window.fixtureBasket??[]),item];return true},remove(){},async switchItemAsync(){}})`; break;
           case "@/components/chat/BotAvatar": contents = `${common}export function BotAvatar(){return <span aria-hidden='true'>G</span>}export function BotAvatarBadge(){return <span aria-hidden='true'>G</span>}`; break;
@@ -108,6 +112,96 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     client = await connect("about:blank");
     await client.cmd("Page.enable");
     const origin = `http://127.0.0.1:${server.address().port}`;
+    if (consentIntegration) {
+      for (const width of [320,390]) {
+        await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,mobile:true,deviceScaleFactor:1});
+        await client.cmd('Page.navigate',{url:origin});
+        for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="cookie-consent-container"]')&&!!document.querySelector('.launcher')`);i++)await wait(30);
+        assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="cookie-consent-container"]')).display!=='none'`),true,'Fresh visitor sees the consent prompt');
+        await client.evaluate(`document.querySelector('.launcher').click()`);
+        for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Message Gaffer"]')&&getComputedStyle(document.querySelector('[data-testid="cookie-consent-container"]')).display==='none'`);i++)await wait(30);
+        assert(await client.evaluate(`(()=>{const input=document.querySelector('[aria-label="Message Gaffer"]'),r=input.getBoundingClientRect();return getComputedStyle(document.querySelector('[data-testid="cookie-consent-container"]')).display==='none'&&document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===input})()`),`Consent never obstructs the chat composer at ${width}px`);
+        fs.writeFileSync(`/tmp/dbc-local-chat-consent-open-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        await client.evaluate(`document.querySelector('[aria-label="Close chat"]').click()`);
+        for(let i=0;i<100&&!await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="cookie-consent-container"]')).display!=='none'`);i++)await wait(30);
+        assert(await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="cookie-consent-container"]')).display!=='none'`),'Consent returns after the chat closes');
+      }
+      console.log('PASS real Gaffer widget and cookie prompt open/close integration at 320px and 390px.');return;
+    }
+    if (process.env.DBC_GAFFER_MALFORMED_DELIVERY_ONLY === "1") {
+      for (const width of [320, 1280]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, mobile: width < 600, deviceScaleFactor: 1 });
+        await client.cmd("Page.navigate", { url: origin });
+        for (let i=0;i<100&&!await client.evaluate(`!!document.querySelector('.launcher')`);i++) await wait(30);
+        await client.evaluate(`localStorage.removeItem('dbc_bot');window.fixtureBasket=[{listingId:'camera',start:'2035-11-20',end:'2035-11-21'}];window.fetch=async()=>({ok:true,json:async()=>({reply:'Here is your delivery estimate.',cards:[],deliveryQuote:{postcode:'SW1A 1AA',oneWayTotal:18,roundTripTotal:36,timedPricing:true,basketFingerprint:'broken',groups:[{start:'2035-11-20',end:'2035-11-21',oneWay:18,roundTrip:36}],items:[null]}})});window.dispatchEvent(new CustomEvent('dbc:open-gaffer-chat'))`);
+        for (let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Message Gaffer"]')`);i++) await wait(30);
+        await client.evaluate(`(()=>{const input=document.querySelector('[aria-label="Message Gaffer"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Can you deliver?');input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[aria-label="Send message"]').click()})()`);
+        for (let i=0;i<400&&!await client.evaluate(`!!document.querySelector('[data-testid="gaffer-delivery-quote-card"]')`);i++) await wait(30);
+        const result=await client.evaluate(`(()=>{const panel=document.querySelector('.chat-panel'),card=panel?.querySelector('[data-testid="gaffer-delivery-quote-card"]');return {text:panel?.innerText??'',card:card?.innerText??'',actions:card?.querySelectorAll('a,button').length??0,composer:!!panel?.querySelector('[aria-label="Message Gaffer"]'),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
+        assert(result.composer&&!result.overflow, `Chat remains usable at ${width}px: ${JSON.stringify(result)}`);
+        assert.match(result.text,/Can you deliver\?/);
+        assert.match(result.card,/couldn.t load this delivery quote/i);
+        assert.equal(result.actions,0,'Damaged quote has no payment or checkout action');
+        assert.doesNotMatch(result.text,/Something went wrong|CHAT UNAVAILABLE/);
+        if(width===320) fs.writeFileSync('/tmp/dbc-gaffer-malformed-delivery-320.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      }
+      console.log('PASS malformed delivery quote preserves the Gaffer widget without an actionable price.'); return;
+    }
+    if (process.env.DBC_WIDGET_LAUNCHER_COLLISION_ONLY === "1") {
+      for (const width of [320, 390, 768, 1280]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, mobile: width < 600, deviceScaleFactor: 1 });
+        await client.cmd("Page.navigate", { url: `${origin}/?collision=${width}` });
+        for (let i=0;i<100&&!await client.evaluate(`location.search==='?collision=${width}'&&!!document.querySelector('.launcher')`);i++) await wait(30);
+        await client.evaluate(`(()=>{const main=document.createElement('main');main.id='main-content';const button=document.createElement('button');button.textContent='View details';button.dataset.collisionTarget='true';Object.assign(button.style,{position:'fixed',bottom:'12px',right:'12px',width:'180px',height:'48px'});main.append(button);document.body.append(main);window.dispatchEvent(new Event('resize'));})()`);
+        const separated = `(()=>{const a=document.querySelector('.launcher').getBoundingClientRect(),b=document.querySelector('[data-collision-target]').getBoundingClientRect();return a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom})()`;
+        for(let i=0;i<100&&!await client.evaluate(separated);i++) await wait(30);
+        assert(await client.evaluate(separated), `The chat launcher must not cover an action at ${width}px`);
+      }
+      console.log("PASS Gaffer launcher avoids other page actions at phone, tablet and desktop widths.");
+      return;
+    }
+    if (process.env.DBC_WIDGET_SUGGESTIONS_ONLY === "1") {
+      for (const width of [320, 390, 1280]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, mobile: width < 600, deviceScaleFactor: 1 });
+        await client.cmd("Page.navigate", { url: origin });
+        for (let i = 0; i < 100 && !await client.evaluate(`!!document.querySelector('.launcher')`); i++) await wait(30);
+        await client.evaluate(`localStorage.removeItem('dbc_bot');window.dispatchEvent(new CustomEvent('dbc:open-gaffer-chat'))`);
+        const group = '[role="group"][aria-label="Suggested replies"]';
+        for (let i = 0; i < 100 && !await client.evaluate(`!!document.querySelector('${group}')`); i++) await wait(30);
+        await wait(700);
+        const geometry = await client.evaluate(`(()=>{const group=document.querySelector('${group}'),panel=document.querySelector('.chat-panel'),r=group.getBoundingClientRect(),p=panel.getBoundingClientRect();return {width:group.clientWidth,scrollWidth:group.scrollWidth,left:r.left,right:r.right,panelLeft:p.left,panelRight:p.right,buttons:[...group.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,height:r.height}})}})()`);
+        assert(geometry.scrollWidth <= geometry.width + 1, JSON.stringify(geometry));
+        assert(geometry.buttons.length >= 3 && geometry.buttons.every(b => b.left >= geometry.panelLeft && b.right <= geometry.panelRight && b.height >= (width < 600 ? 43 : 35)), JSON.stringify(geometry));
+        if (width < 600) {
+          assert(new Set(geometry.buttons.map(b => Math.round(b.top))).size > 1, "Phone suggestions wrap instead of clipping");
+          assert(await client.evaluate(`document.querySelector('.chat-panel').getBoundingClientRect().height <= 521`), "New mobile conversations fit their content");
+        }
+        fs.writeFileSync(`/tmp/dbc-gaffer-suggestions-${width}.png`, Buffer.from((await client.cmd("Page.captureScreenshot", {format:"png"})).data, "base64"));
+        await client.evaluate(`document.querySelector('${group} button').click()`);
+      }
+      console.log("PASS Gaffer suggestions wrap and remain fully visible at 320, 390 and 1280px.");
+      return;
+    }
+    if (process.env.DBC_WIDGET_CANCEL_DATES_ONLY === "1") {
+      for (const width of [320, 390, 1280]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, mobile: width < 600, deviceScaleFactor: 1 });
+        await client.cmd("Page.navigate", { url: `${origin}/auth` });
+        for (let i = 0; i < 80 && !await client.evaluate(`!!window.fixtureThreads && !!document.querySelector('.launcher')`); i++) await wait(30);
+        await client.evaluate(`window.fixtureThreads.rentalA=[{_id:'cancel-1',sender:'renter',text:'Please cancel',meta:{type:'rental_change_request',kind:'cancel',cancellationChoice:'credit'}}];
+          window.fixtureRentalActions={rentalA:{start:Date.parse('2026-11-02T00:00:00Z'),end:Date.parse('2026-11-03T00:00:00Z')}};
+          window.dispatchEvent(new CustomEvent('dbc:open-gaffer-chat',{detail:{bookingId:'rentalA'}}));`);
+        const card = '[data-request-kind="cancel"]';
+        for (let i = 0; i < 100 && !await client.evaluate(`!!document.querySelector('${card}')?.innerText.includes('2 Nov')`); i++) await wait(30);
+        assert.match(await client.evaluate(`document.querySelector('${card}')?.innerText`), /Rental dates[\s\S]*2 Nov – 3 Nov/);
+        assert(await client.evaluate(`(()=>{const card=document.querySelector('${card}');return card.scrollWidth<=card.clientWidth+1})()`));
+        fs.writeFileSync(`/tmp/dbc-widget-cancel-dates-${width}.png`, Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+        await client.evaluate(`window.fixtureRentalActions={};window.dispatchEvent(new Event('fixture-thread'))`);
+        for (let i = 0; i < 80 && await client.evaluate(`!!document.querySelector('${card}')?.innerText.includes('Rental dates')`); i++) await wait(30);
+        assert.equal(await client.evaluate(`!!document.querySelector('${card}')?.innerText.includes('Rental dates')`), false, "Missing ownership context must not retain old dates");
+      }
+      console.log("PASS cancellation dates in authenticated widget at 320, 390 and 1280; missing context clears dates.");
+      return;
+    }
     if (process.env.DBC_WIDGET_DELIVERY_CORRECTION_ONLY === "1") {
       for (const width of [320,1280]) {
         await client.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,mobile:width<600,deviceScaleFactor:1});
@@ -1488,9 +1582,13 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         await client.evaluate(`window.fixtureThreads.rentalA=[{_id:'gear-a',sender:'bot',text:'Here is another option.',meta:{catalogueItems:[{title:'Sony FX3',slug:'sony-fx3',listingId:'fixture-camera',category:'Cameras',heroImage:'/fixture-fx3.jpg',availability:'dates_required'}]}},{_id:'owner-copy',sender:'owner',text:'Team reply',meta:{catalogueItems:[{title:'Private team note',slug:'fake-listing',listingId:'fixture-wrong'}]}}];window.dispatchEvent(new CustomEvent('dbc:open-gaffer-chat',{detail:{bookingId:'rentalA'}}))`);
         for(let i=0;i<80&&!await client.evaluate(`(document.querySelector('[data-testid="gaffer-catalogue-request-change"]')?.getBoundingClientRect().height??0)>=43.99`);i++)await wait(30);
         const link=await client.evaluate(`(()=>{const action=document.querySelector('[data-testid="gaffer-catalogue-request-change"]');return {href:action?.getAttribute('href'),height:action?.getBoundingClientRect().height,staffAction:!!document.querySelector('[data-message-id="owner-copy"] [data-testid="gaffer-catalogue-request-change"]')}})()`);
-        assert.equal(link.href,'/account?rental=rentalA&gearMessage=gear-a#chat');
+        assert.equal(link.href,'/account?rental=rentalA&gearMessage=gear-a&gearListing=fixture-camera#chat');
         assert(link.height>=43.99&&!link.staffAction,JSON.stringify(link));
         assert.equal(await client.evaluate('window.fixtureMutation??null'),null);
+        await client.evaluate(`document.querySelector('[data-testid="gaffer-catalogue-request-change"]').click()`);
+        for(let i=0;i<80&&!await client.evaluate(`location.pathname==='/account'`);i++)await wait(30);
+        const destination=await client.evaluate(`({path:location.pathname,rental:new URLSearchParams(location.search).get('rental'),message:new URLSearchParams(location.search).get('gearMessage'),listing:new URLSearchParams(location.search).get('gearListing'),hash:location.hash})`);
+        assert.deepEqual(destination,{path:'/account',rental:'rentalA',message:'gear-a',listing:'fixture-camera',hash:'#chat'},'Clicking retains the rental, message and selected listing without submitting a request');
       }
       console.log('PASS widget gear suggestions link to the exact saved message without submitting a request.');
       return;
@@ -1773,6 +1871,18 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         for(let i=0;i<80&&!await client.evaluate(`!!window.fixtureThreads && !!document.querySelector('.launcher')`);i++)await wait(30);
         await client.evaluate(`window.fixtureRentalActions={rentalA:{status:'confirmed',actionReady:true,canRequestDelivery:true}};window.fixtureExtensionState={rentalA:{actionReady:true,locked:false,requests:[]}};window.fixtureThreads.rentalA=[{_id:'estimate-a',sender:'bot',text:'Here are your extension dates.',meta:{extensionOffer:{bookingId:'rentalA',quoteStatus:'duration_required',items:[{index:0,title:'Camera',qty:1}]} }},{_id:'return-action-a',sender:'bot',text:'You can ask for another return time.',meta:{renterAction:{kind:'handover',handoverKind:'return'}}},{_id:'owner-delivery',sender:'owner',text:'Choose how to receive this rental.',meta:{renterAction:{kind:'delivery'}}},{_id:'user-copy-a',sender:'renter',text:'My message',meta:{renterAction:{kind:'cancel'}}},{_id:'verification-action-a',sender:'bot',text:['Please keep your documents private.','[Open the old verification](/account/verification/rentalA)','[Continue now](https://verify.didit.me/earlier-link)','[Open contact form](/contact)'].join(String.fromCharCode(10)),meta:{renterAction:{kind:'verification'}}},{_id:'verification-only-a',sender:'bot',text:'[Continue verification](https://verify.didit.me/old-only)',meta:{renterAction:{kind:'verification'}}}];window.dispatchEvent(new CustomEvent('dbc:open-gaffer-chat',{detail:{bookingId:'rentalA'}}))`);
         await client.evaluate(`{
+          window.fixtureRentalActions.rentalA={...window.fixtureRentalActions.rentalA,start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,4),items:[{title:'Sony FX3',qty:1,imageSources:['/fixture-fx3.jpg']},{title:'Sony lens',qty:2,imageSources:['/fixture-fx6.jpg']}]};
+          window.fixtureThreads.rentalA.push({_id:'cancel-summary',sender:'renter',text:'Please cancel this rental.',meta:{type:'rental_change_request',kind:'cancel',cancellationChoice:'credit'}});
+          window.dispatchEvent(new Event('fixture-thread'));
+        }`);
+        for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-message-id="cancel-summary"] [data-testid="cancellation-rental-kit"]')`);i++)await wait(30);
+        const cancellation=await client.evaluate(`(()=>{const card=document.querySelector('[data-message-id="cancel-summary"] [data-testid="rental-schedule-request-card"]');if(!card)return null;return {text:card.innerText,rows:card.querySelectorAll('[data-testid="cancellation-rental-kit"] li').length,fits:card.scrollWidth<=card.clientWidth+1&&card.getBoundingClientRect().right<=innerWidth};})()`);
+        assert(cancellation && cancellation.rows===2 && cancellation.fits, `Cancellation summary fits at ${width}: ${JSON.stringify(cancellation)}`);
+        assert.match(cancellation.text,/Rental dates.*Items in this rental.*Sony FX3.*Sony lens/s);
+        await client.evaluate(`document.querySelector('[data-message-id="cancel-summary"]').scrollIntoView({block:'center',behavior:'instant'})`);
+        fs.writeFileSync(`/tmp/dbc-widget-cancellation-summary-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        await client.evaluate(`window.fixtureThreads.rentalA=window.fixtureThreads.rentalA.filter(m=>m._id!=='cancel-summary');window.dispatchEvent(new Event('fixture-thread'))`);
+        await client.evaluate(`{
           const originalEnd=Date.UTC(2030,0,4);
           window.fixtureThreads.rentalA=[{_id:'stale-estimate',sender:'bot',text:'Here is your extension estimate.',meta:{extensionOffer:{bookingId:'rentalA',quoteStatus:'available',total:999,availableIndexes:[0],availableItems:[{index:0,listingId:'camera',qty:1,title:'Sony FX3',originalEnd,originalReturnTime:'17:00'}]}}},...window.fixtureThreads.rentalA];
           window.fixtureThreads.rentalA.push({_id:'schedule-request',sender:'renter',text:'Could I bring both listings back later?',meta:{type:'rental_change_request',kind:'handover',requestedHandover:{kind:'return',time:'19:00',lineIndexes:[0,1]}}});
@@ -1905,8 +2015,10 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       if (device.mobile) assert(await client.evaluate(`!!document.querySelector('button[aria-label="Close Gaffer chat"]')`), `The phone panel dims the page behind it at ${device.width}px`);
        if (device.mobile) {
          const panel = await client.evaluate(`(()=>{const r=document.querySelector('.chat-panel')?.getBoundingClientRect();return{top:r?.top,bottom:r?.bottom,height:r?.height,viewport:innerHeight}})()`);
+         fs.writeFileSync(`/tmp/dbc-gaffer-panel-${device.name}.png`, Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false })).data, "base64"));
          assert(panel.height <= panel.viewport * 0.90 + 1 && panel.top >= 0 && panel.bottom <= panel.viewport, `The Gaffer panel stays compact and inside the phone viewport at ${device.width}px: ${JSON.stringify(panel)}`);
-         assert(panel.height >= panel.viewport * 0.80, `The Gaffer panel preserves enough room for messages and the composer at ${device.width}px: ${JSON.stringify(panel)}`);
+         const controls = await client.evaluate(`(()=>{const p=document.querySelector('.chat-panel').getBoundingClientRect(), els=[...document.querySelectorAll('.chat-panel button.chip-in, .chat-panel [aria-label="Message Gaffer"], .chat-panel [aria-label="Send message"], .chat-panel [aria-label="Close chat"]')];return els.map(e=>{const r=e.getBoundingClientRect();return {label:e.getAttribute('aria-label')||e.textContent.trim(),left:r.left,right:r.right,top:r.top,bottom:r.bottom,inside:r.left>=p.left-1&&r.right<=p.right+1&&r.top>=p.top-1&&r.bottom<=p.bottom+1}})})()`);
+         assert(controls.length>=9 && controls.every(control=>control.inside), `Idle suggestions and composer remain inside the compact panel at ${device.width}px: ${JSON.stringify(controls)}`);
        }
       const greeting = await client.evaluate(`document.querySelector('.chat-panel .msg-left .whitespace-pre-wrap')?.textContent?.trim() ?? ''`);
       assert.match(greeting, /^Hi! I'm Gaffer\./, `The initial Gaffer greeting renders the assistant name as text at ${device.width}px`);
@@ -1917,13 +2029,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       if (device.mobile) assert(quickReplies.every(chip => Math.round(chip.height) >= 44), `Gaffer quick replies meet the 44px phone touch target at ${device.width}px: ${JSON.stringify(quickReplies)}`);
       if (device.mobile) {
         const rail = await client.evaluate("(()=>{const e=document.querySelector('.chat-panel [aria-label^=\"Suggested replies\"]'),s=e&&getComputedStyle(e),r=e?.getBoundingClientRect();return{exists:!!e,scrollWidth:e?.scrollWidth,clientWidth:e?.clientWidth,overflowX:s?.overflowX,flexWrap:s?.flexWrap,left:r?.left,right:r?.right}})()");
-        assert(rail.exists&&rail.flexWrap==="nowrap"&&rail.overflowX==="auto"&&rail.scrollWidth>rail.clientWidth, "Gaffer suggestions use one compact, horizontally scrollable phone rail at "+device.width+"px: "+JSON.stringify(rail));
-        const rows=await client.evaluate("(()=>{const e=document.querySelector('.chat-panel [aria-label^=\"Suggested replies\"]');return new Set([...e.querySelectorAll('button.chip-in')].map(b=>Math.round(b.getBoundingClientRect().top))).size})()");
-        assert.equal(rows,1,"All Gaffer suggestions share one row and leave vertical room for the conversation at "+device.width+"px");
+        assert(rail.exists&&rail.scrollWidth<=rail.clientWidth+1, "Gaffer suggestions fit the phone panel without horizontal clipping at "+device.width+"px: "+JSON.stringify(rail));
         const visualPass=process.env.DBC_VISUAL_PASS||"baseline";
         fs.writeFileSync("/tmp/dbc-gaffer-chips-pass"+visualPass+"-"+device.name+"-start.png",Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
-        const lastReply=await client.evaluate("(()=>{const rail=document.querySelector('.chat-panel [aria-label^=\"Suggested replies\"]'),items=[...rail.querySelectorAll('button.chip-in')];rail.scrollLeft=rail.scrollWidth;const r=items.at(-1).getBoundingClientRect(),box=rail.getBoundingClientRect();return{label:items.at(-1).textContent.trim(),left:r.left,right:r.right,railLeft:box.left,railRight:box.right,scrollLeft:rail.scrollLeft}})()");
-        assert(lastReply.left>=rail.left-1&&lastReply.right<=rail.right+1&&lastReply.scrollLeft>0,"The final quick reply can be reached by horizontal touch scrolling at "+device.width+"px: "+JSON.stringify(lastReply));
+        const lastReply=await client.evaluate("(()=>{const rail=document.querySelector('.chat-panel [aria-label^=\"Suggested replies\"]'),items=[...rail.querySelectorAll('button.chip-in')];const r=items.at(-1).getBoundingClientRect(),box=rail.getBoundingClientRect();return{label:items.at(-1).textContent.trim(),left:r.left,right:r.right,railLeft:box.left,railRight:box.right}})()");
+        assert(lastReply.left>=rail.left-1&&lastReply.right<=rail.right+1,"The final quick reply remains reachable at "+device.width+"px: "+JSON.stringify(lastReply));
         fs.writeFileSync("/tmp/dbc-gaffer-chips-pass"+visualPass+"-"+device.name+"-end.png",Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
       }
       else assert(quickReplies.every(chip => Math.round(chip.height) >= 36), `Gaffer quick replies remain comfortably tappable off-phone at ${device.width}px: ${JSON.stringify(quickReplies)}`);
@@ -2018,11 +2128,17 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await client.evaluate(`(()=>{
       const timed = { listingId:'sony-fx3',slug:'sony-fx3',title:'Sony FX3 camera',image:null,imageSources:[${JSON.stringify(listingImage)}],start:'2030-01-01',end:'2030-01-15',days:14,perDay:88.57,total:1240,available:true };
       const unpriced = { listingId:'sony-fx6',slug:'sony-fx6',title:'Sony FX6 camera',imageSources:['/fixture-fx6.jpg'],start:'2030-01-04',end:'2030-01-06',days:3,perDay:55.67,total:167,pricing:{daily:62},estimated:true };
+      const dateParts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(part=>[part.type,part.value]));
+      const today=[dateParts.year,dateParts.month,dateParts.day].join('-');
+      const sameDay={listingId:'same-day-lens',slug:'same-day-lens',title:'Same day lens',start:today,end:today,days:1,perDay:18,total:18,available:true};
+      const rentalAddition={...sameDay,listingId:'same-day-addition',slug:'same-day-addition',title:'Rental addition',addonBookingId:'booking-1'};
       window.fixtureLiveRecommendations = { groups: {
         '0':{ready:true,preferred:{...timed,automaticEligible:true,requestCompatible:true},options:[]},
         '1':{ready:false,preferred:{...unpriced,start:null,end:null,days:1,perDay:62,total:62,available:null,automaticEligible:true,requestCompatible:true},options:[]},
+        '2':{ready:true,preferred:{...sameDay,automaticEligible:true,requestCompatible:true},options:[]},
+        '3':{ready:true,preferred:{...rentalAddition,automaticEligible:true,requestCompatible:true},options:[]},
       },basket:[] };
-      window.fetch=async()=>({ok:true,json:async()=>({reply:'Here is my answer.',cards:[{kind:'add',item:timed},{kind:'add',item:unpriced}]})});
+      window.fetch=async()=>({ok:true,json:async()=>({reply:'Here is my answer.',cards:[{kind:'add',item:timed},{kind:'add',item:unpriced},{kind:'add',item:sameDay},{kind:'add',item:rentalAddition}]})});
       document.querySelector('[aria-label="Contact us — chat with Gaffer"]').click();
     })()`);
     await wait(250);
@@ -2030,6 +2146,10 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     for(let attempt=0;attempt<150&&!await client.evaluate(`!!document.querySelector('[aria-label="Save chat and set up alerts"]')`);attempt++)await wait(50);
     const guestOrder=await client.evaluate(`(()=>{const panel=document.querySelector('.chat-panel');return {text:panel.textContent,card:!!panel.querySelector('[aria-label="Save chat and set up alerts"]')}})()`);
     assert(guestOrder.card && guestOrder.text.indexOf('Here is my answer.') < guestOrder.text.indexOf('Stay in the loop'),'Guest onboarding follows the Gaffer answer');
+    await client.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:640,mobile:true,deviceScaleFactor:1});await wait(100);
+    const activeLayout=await client.evaluate(`(()=>{const panel=document.querySelector('.chat-panel').getBoundingClientRect(),input=document.querySelector('[aria-label="Message Gaffer"]').getBoundingClientRect(),send=document.querySelector('.chat-panel button[aria-label="Send message"]').getBoundingClientRect();return{top:panel.top,bottom:panel.bottom,height:panel.height,viewport:innerHeight,inputTop:input.top,inputBottom:input.bottom,sendTop:send.top,sendBottom:send.bottom}})()`);
+    fs.writeFileSync('/tmp/dbc-gaffer-active-320x640.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false})).data,'base64'));
+    assert(activeLayout.height>=activeLayout.viewport*0.8 && activeLayout.top>=0 && activeLayout.bottom<=activeLayout.viewport && activeLayout.inputBottom<=activeLayout.bottom && activeLayout.sendBottom<=activeLayout.bottom,`An active conversation has room and keeps its composer visible: ${JSON.stringify(activeLayout)}`);
     for (const width of [320,390]) {
       await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,mobile:true,deviceScaleFactor:1});await wait(80);
       const invitation = await client.evaluate(`(()=>{const card=document.querySelector('[aria-label="Save chat and set up alerts"]'),bounds=card.getBoundingClientRect();return{pageWidth:document.documentElement.scrollWidth,cardLeft:bounds.left,cardRight:bounds.right,fit:card.scrollWidth<=card.clientWidth+1,actions:[...card.querySelectorAll('button')].map(button=>{const rect=button.getBoundingClientRect();return{height:rect.height,left:rect.left,right:rect.right}})}})()`);
@@ -2040,6 +2160,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.match(recommendationPrices[0], /14 rental days · 1[–-]15 Jan 2030/);
     assert.match(recommendationPrices[1], /From\s+£62\.00\s+\/ day/, 'An undated recommendation shows the base daily rate');
     assert.doesNotMatch(recommendationPrices[1], /equipment total|4[–-]6 Jan 2030|£167/, 'Placeholder dates and their provisional total stay hidden');
+    assert.match(recommendationPrices[2], /£18\.00\s+equipment total[\s\S]*Same-day fee applies at checkout/, 'Same-day recommendation clearly labels equipment-only pricing');
+    assert.doesNotMatch(recommendationPrices[3], /Same-day fee applies/, 'A change to an existing rental does not advertise a new-checkout same-day fee');
     assert.equal(await client.evaluate(`document.querySelector('.chat-panel img[alt="Sony FX3 camera"]')?.getAttribute('src')`),listingImage,'A rental card uses its listing image when only imageSources is present');
     for (const width of [320,390]) {
       await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,mobile:true,deviceScaleFactor:1});

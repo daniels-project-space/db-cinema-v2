@@ -32,6 +32,7 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
   const gearCardCopy=fs.readFileSync('src/components/GearCard.tsx','utf8');
   assert.match(gearCardCopy,/trackFirstPartyEvent\(track,\s*\{\s*type:\s*"listing_open"/,'Opening a gear card records a consent-gated first-party listing click');
   assert.match(insightsCopy,/only browsers that accepted analytics/i,'The admin labels on-site counts as consented traffic');
+  assert.match(insightsCopy,/Recorded search events, including older records/,'The search total describes its legacy event coverage');
   assert.match(insightsCopy,/undetected bots may remain/i,'First-party analytics does not promise complete bot exclusion');
   assert.match(insightsCopy,/<summary>About these numbers<\/summary>/,'Detailed traffic caveats stay available in a compact disclosure');
   assert.doesNotMatch(insightsCopy,/label:"No-result searches"/,'No-result counts are not repeated in both the KPI strip and unmet-demand panel');
@@ -267,6 +268,13 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
   assert.equal(searchReport.insights.searchCount,3,'Each new search counts once alongside legacy search events');
   assert.equal(searchReport.insights.noResults,2,'Historical misses stay visible in the raw count');
   assert.deepEqual(searchReport.insights.misses, [['test lens',1],['unlisted mount',1]]);
+  await analytics.track.handler({db},{type:'search_filtered_without_results',path:'Sony FX3',sessionId:human.get()});
+  await analytics.track.handler({db},{type:'search_filtered_without_results',path:'private@example.com',sessionId:human.get()});
+  const filteredReport = await snapshot();
+  assert.deepEqual(filteredReport.insights.searchOutcomes, { completed:3, noResults:2 }, 'Filtered empty views count towards search outcome rates');
+  assert.equal(filteredReport.insights.filteredNoResults,1,'Filtered empty views are separately counted and private terms are rejected');
+  assert.deepEqual(filteredReport.insights.filteredSearches,[['sony fx3',1]],'Filter-only search terms remain separate and exclude private terms');
+  assert.deepEqual(filteredReport.insights.misses,searchReport.insights.misses,'Filter-only misses do not imply missing inventory');
   assert.deepEqual(before.insights.journey.observedAttempts, {
     checkoutSessions: 3, paymentHandoffs: 1, recoveredPayments: 1, recentBeforePayment: 1, inactiveBeforePayment: 0, exitStages: [],
     stageReach: [['Checkout opened', 3], ['Details & agreements complete', 0], ['Payment requested', 0]],

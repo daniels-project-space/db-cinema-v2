@@ -9,6 +9,7 @@ import { findReviewInvitationMessage, reconcileReviewInvitationEmail, reconcileR
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { queueRentalEmail } from "./lib/rentalEmailQueue";
 import { assertAdminGafferRentalScope } from "./adminGafferScope";
+import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { consentedReviewAvatar, uploadedReviewAvatar } from "./lib/reviewAvatar";
 
 async function invitationState(ctx: any, booking: any) {
@@ -87,6 +88,25 @@ export const sendByAdmin = mutation({
   },
 });
 
+/** Confirmed Gaffer action. Recheck ownership, permissions and eligibility at send time. */
+export const sendFromGaffer = mutation({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    const booking = await assertAdminGafferRentalScope(ctx, { ...args, includeArchive: false });
+    const scoped = ["ADMIN_SESSION_CUSTOMER_READ_V2", "ADMIN_SESSION_RENTAL_CASES_V2", "ADMIN_SESSION_BILLING_PORTAL_V2", "ADMIN_SESSION_VERIFICATION_V2"].some(key => process.env[key] === "enabled");
+    if (scoped) {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertAdminScopeSession(ctx, args.token, "rentals:write");
+      await ctx.db.insert("admin_audit_log", { at: Date.now(), success: true, limited: false, fn: "reviewInvitations.sendFromGaffer", entityId: String(args.bookingId) });
+    } else await assertAdmin(ctx, args.token, "reviewInvitations.sendFromGaffer", { entityId: String(args.bookingId) });
+    const result = await invitationState(ctx, booking);
+    if (result.state === "sent" || result.state === "sending" || result.state === "delivery_uncertain" || result.state === "reviewed" || result.state === "closed") return { state: result.state };
+    if (result.state !== "ready") throw Error("This rental is not currently eligible for a review invitation.");
+    await postInvitation(ctx, booking, result.account);
+    return { state: "sent" as const };
+  },
+});
+
 export const eligibility = query({
   args: { token: v.string(), bookingId: v.id("bookings"), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId }) => {
@@ -102,7 +122,8 @@ export const eligibility = query({
     const context = await reviewContext(ctx, b);
     const reason = customerReviewGate(context);
     const eligible = canReview && !reason && b.reviewEligibilityFingerprint === reviewSettlementFingerprint(context);
-    const profilePhotoUrl = eligible ? await uploadedReviewAvatar(ctx, account) : null;
+    const canManagePhoto = !!review && reviewStatus !== "rejected" && review.source === "native";
+    const profilePhotoUrl = eligible || canManagePhoto ? await uploadedReviewAvatar(ctx, account) : null;
     const profilePhotoId = profilePhotoUrl ? account?.avatarOwnedStorageId ?? null : null;
     const rejectedReview = review && reviewStatus === "rejected" ? {
       submissionDate: review.date,
@@ -111,7 +132,9 @@ export const eligibility = query({
       showProfilePhoto: review.authorImagePublic === true && !!profilePhotoId && review.authorImageStorageId === profilePhotoId,
       feedback: review.moderationNoteShared ? review.moderationNote ?? null : null,
     } : null;
-    return { reviewed, reviewStatus, photoPublic: !!(review && await consentedReviewAvatar(ctx, account, review)), profilePhotoAvailable: !!profilePhotoId, profilePhotoId, profilePhotoUrl, rejectedReview,
+    return { reviewed, reviewStatus,
+      reviewPhotoConsent: canManagePhoto && review ? { reviewDate: review.date, photoRevision: review.authorImageRevision ?? 0 } : null,
+      photoPublic: !!(review && await consentedReviewAvatar(ctx, account, review)), profilePhotoAvailable: !!profilePhotoId, profilePhotoId, profilePhotoUrl, rejectedReview,
       encoreEligible:!encoreGate(b), eligible,
       canCheck: canReview && !reason, suppressed: ["deposit_retained", "partial_refund"].includes(reason ?? "") };
   },

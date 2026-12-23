@@ -5,6 +5,8 @@ const ts = require("typescript");
 const { load } = require("./lib/rentalTestHarness.cjs");
 const sharedKnowledge = load("shared/gafferPublicKnowledge.ts");
 const securityPolicy = load("shared/rentalSecurity.ts");
+const actualLegal = load("src/lib/legal.ts");
+const actualFaqPolicy = load("src/lib/currentFaqs.ts");
 const setupFaq = sharedKnowledge.faqsForSecurityPolicy({}).find(faq => /set up.*equipment/i.test(faq.q));
 assert.match(setupFaq?.a ?? "", /do not set up/i, "Gaffer must not promise onsite equipment setup");
 const voiceKnowledge = fs.readFileSync(path.join(__dirname, "gaffer-knowledge.js"), "utf8");
@@ -18,6 +20,14 @@ assert.match(voiceKnowledge, /7 days 30%, 14 days 35%, and 30 days 40%/,
   "voice fallback rates must match the current rental-duration ladder");
 assert.match(voiceKnowledge, /only the single best eligible gear benefit/i,
   "voice must not stack or promise blanket membership and Encore discounts");
+assert.match(voiceKnowledge, /earned or refund credit can pay eligible\s+rental charges, approved additions or extensions, or separately quoted delivery/i,
+  "voice must explain eligible credit funding separately from price benefits");
+for (const faqs of [sharedKnowledge.FAQS, sharedKnowledge.faqsForSecurityPolicy({})]) {
+  const credit = faqs.find(faq => faq.q === "How can I use account credit?")?.a ?? "";
+  assert.match(credit, /earned or refund credit.*approved additions or extensions.*delivery after the applicable price benefit/i);
+  assert.match(credit, /cannot pay membership fees or separately payable rental security/i);
+  assert.match(credit, /First-month membership credit applies only to the remaining original rental balance at checkout/i);
+}
 assert.doesNotMatch(voiceKnowledge, /Members save a further 10-30% on every rental/i,
   "voice must not repeat the superseded member-percentage claim");
 assert.equal(sharedKnowledge.isCancellationProtectionEnabled({ cancellationProtectionEnabled: true, assessmentSecurityEnabled: false }), false,
@@ -167,9 +177,13 @@ const currentFaqFacts = buildCurrentFaqFacts();
 const currentRentalChatCancellation = currentFaqFacts("09:00–22:00, daily")
   .find((fact) => fact.startsWith(`${questions.cancellations} `)) ?? "";
 assert.match(currentRentalChatCancellation, /seven or more London calendar days before the earliest equipment start/);
-assert.match(currentRentalChatCancellation, /at least 48 hours before scheduled pickup, but fewer than seven London calendar days/);
-assert.match(currentRentalChatCancellation, /less than 48 hours before scheduled pickup allows no rental refund or credit; exactly 48 hours remains credit-only/);
+assert.match(currentRentalChatCancellation, /more than 48 hours before scheduled pickup, but fewer than seven London calendar days/);
+assert.match(currentRentalChatCancellation, /48 hours or less before scheduled pickup, there is no rental refund or credit/);
 assert.match(currentRentalChatCancellation, /DB Cinema cancels a confirmed rental before pickup for any reason/);
+const actualCurrentFaqs = actualFaqPolicy.faqsForLegalVersion(actualLegal.IMMEDIATE_CLAIM_LEGAL_VERSION);
+assert.match(answerFor(actualCurrentFaqs, questions.cancellations), /48 hours or less before scheduled pickup, there is no rental refund or credit/);
+assert.match(answerFor(actualCurrentFaqs, questions.deposits), /rises by £100 per extra £1,000/);
+assert.match(answerFor(actualCurrentFaqs, questions.cancellations), /DB Cinema cancels a confirmed rental before pickup for any reason/);
 assert.doesNotMatch(currentRentalChatCancellation, /v24 terms|unexpectedly unavailable/);
 const currentDepositFact = currentFaqFacts("09:00–22:00, daily").find(fact => fact.startsWith(`${questions.deposits} `)) ?? "";
 assert.match(currentDepositFact, /rises by £100 per extra £1,000/,
@@ -179,7 +193,8 @@ const legacyHoldDepositFact = legacyHoldFacts("09:00–22:00, daily").find(fact 
 assert.match(legacyHoldDepositFact, /temporary card authorisation of £50 below £1,000/,
   "Gaffer keeps its answers aligned with an explicitly selected legacy card-hold policy");
 assert.match(supportGafferSource, /inclusiveSevenDayCancellationBoundary: currentImmediateClaimTerms/);
-assert.match(supportGafferSource, /lessThan48HourCancellationBoundary: currentImmediateClaimTerms/);
+assert.match(supportGafferSource, /lessThan48HourCancellationBoundary: false/,
+  "Current rental-chat policy treats exactly 48 hours as no refund");
 assert.match(supportGafferSource, /companyCancellationForAnyReasonEnabled: currentImmediateClaimTerms/);
 const supportChatSource = fs.readFileSync(path.join(__dirname, "../convex/chat.ts"), "utf8");
 assert.match(supportChatSource, /checkoutUi:\{[^\n]*cancellationProtectionEnabled:isCancellationProtectionEnabled/,

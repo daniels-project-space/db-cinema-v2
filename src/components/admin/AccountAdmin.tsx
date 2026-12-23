@@ -1,5 +1,5 @@
 "use client";
-import { firstDialablePhone, isCheckoutPhone } from "../../../shared/checkoutPhone";
+import { firstDialablePhone, isCheckoutPhone, phoneDialTarget } from "../../../shared/checkoutPhone";
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery, usePaginatedQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
@@ -21,7 +21,7 @@ import { MembershipInvoiceRecovery } from "./MembershipInvoiceRecovery";
 import { PossibleRestrictedIdentityAccountMatches } from "./PossibleRestrictedIdentityMatch";
 import { AdminCaseMatches } from "./AdminCaseMatches";
 import { AdminCheckoutBasket } from "./AdminCheckoutBasket";
-import { accountControls, findRentalControlTarget, focusOpenedRentalControl, unavailableRentalControlMessage, type AccountControl } from "./accountControlSearch";
+import { openRentalAdditionDraft, accountControls, findRentalControlTarget, focusOpenedRentalControl, openRentalCancellationDraft, openRentalLateOfferDraft, openRentalRemovalDraft, openRentalRefundDraft, openRentalReturnDraft, unavailableRentalControlMessage, type AccountControl } from "./accountControlSearch";
 import { AccountControlSearch } from "./AdminControlFinder";
 import { AdminGaffer } from "./AdminGaffer";
 import { GuestRentalClaimRecovery } from "./GuestRentalClaimRecovery";
@@ -129,6 +129,7 @@ export function AccountAdmin({
   onEmail,
   onDocumentsChange,
   initialControlFocus,
+  initialControlQuery = "",
 }: {
   token: string;
   onDocumentsChange?: (customer: string | null) => void;
@@ -136,15 +137,17 @@ export function AccountAdmin({
   onConversation?: (accountId: string, bookingId: string | null) => void;
   onEmail?: (email: string, bookingId?: string) => void;
   initialControlFocus?: {accountId:string; email:string; bookingId?:string; controlId:string} | null;
+  initialControlQuery?: string;
 }) {
   const profileRef = useRef<HTMLElement>(null);
+  const [guideQuery, setGuideQuery] = useState(initialControlQuery);
   const directorySelection = useRef<HTMLButtonElement>(null);
   const conversationBackButton = useRef<HTMLButtonElement>(null);
   const actionRailRef = useRef<HTMLElement>(null);
   const profileDrawerOpener = useRef<HTMLButtonElement>(null);
   const profileDrawerClose = useRef<HTMLButtonElement>(null);
   const profileControlOpener = useRef<HTMLElement | null>(null);
-  const [profileControlFocus, setProfileControlFocus] = useState<{accountId: string; section: string} | null>(null);
+  const [profileControlFocus, setProfileControlFocus] = useState<{accountId: string; section: string; selector?: string} | null>(null);
   const verificationRef = useRef<HTMLSelectElement>(null);
   const membershipRef = useRef<HTMLSelectElement>(null);
   const encoreRef = useRef<HTMLSelectElement>(null);
@@ -192,7 +195,7 @@ export function AccountAdmin({
   const [cardClaimNavigation, setCardClaimNavigation] = useState(0);
   const [safetyView, setSafetyView] = useState<"notes" | "restriction">("notes");
   const [controlNotice, setControlNotice] = useState("");
-  const [controlIntent, setControlIntent] = useState<{accountId:string; bookingId:string; selector:string; label:string; sequence:number; focusOnly?:boolean; extensionReviewTarget?:string} | null>(null);
+  const [controlIntent, setControlIntent] = useState<{accountId:string; bookingId:string; selector:string; label:string; sequence:number; focusOnly?:boolean; extensionReviewTarget?:string; refundDraft?: AccountControl["refundDraft"]; returnDraft?: AccountControl["returnDraft"]; cancellationDraft?: AccountControl["cancellationDraft"]; removalDraft?: AccountControl["removalDraft"]; lateOfferDraft?: AccountControl["lateOfferDraft"]; additionDraft?: AccountControl["additionDraft"]} | null>(null);
   const [equipmentEnquiry, setEquipmentEnquiry] = useState<{accountId: string; bookingId: string; messageId: string; sequence: number; replacement?: boolean} | null>(null);
   useEffect(() => { setControlIntent(null); setControlNotice(""); setEquipmentEnquiry(null); }, [selectedId, activeConversationId, token]);
   useEffect(() => {
@@ -495,7 +498,7 @@ export function AccountAdmin({
     setPendingStars(previous => new Set(previous).add(key));
     setStarState({ scope: origin, pending: true });
     try {
-      await setStarred({ token, accountId: selected.id, starred: !selected.starred });
+      await setStarred({ token, accountId: selected.id, starred: !selected.starred, expectedRevision: selected.starRevision ?? 0, requestId: crypto.randomUUID() });
       if (scope.current === origin) setStarState(null);
     } catch {
       if (scope.current === origin) setStarState({ scope: origin, pending: false, error: "Could not confirm the favourite update. Check the star before retrying." });
@@ -688,9 +691,32 @@ export function AccountAdmin({
       }
       finished = true;
       for (let group = button.closest("details"); group && root.contains(group); group = group.parentElement?.closest("details") ?? null) group.open = true;
-      if (controlIntent.focusOnly) {
-        const focusTarget = button instanceof HTMLDetailsElement ? button.querySelector<HTMLElement>("summary") ?? button : button;
+      if (controlIntent.additionDraft) {
+        if (!openRentalAdditionDraft(button, controlIntent.additionDraft)) setControlNotice("Close the current equipment form before preparing another.");
+      }
+      else if (controlIntent.lateOfferDraft) {
+        if (!openRentalLateOfferDraft(button, controlIntent.lateOfferDraft)) setControlNotice("Close the current late offer before preparing another.");
+      }
+      else if (controlIntent.removalDraft) {
+        if (!openRentalRemovalDraft(button, controlIntent.removalDraft)) setControlNotice("Open the equipment change form to review this item.");
+      }
+      else if (controlIntent.focusOnly) {
+        if (button instanceof HTMLDetailsElement) button.open = true;
+        // The price panel is a preview form. Focus its input when available,
+        // leaving its review and confirmation steps entirely to the admin.
+        const priceInput = controlIntent.selector === "rental-price-adjustment-tools"
+          ? button.querySelector<HTMLElement>('input[aria-label="New rental total"]:not(:disabled)') : null;
+        const focusTarget = priceInput ?? (button instanceof HTMLDetailsElement ? button.querySelector<HTMLElement>("summary") ?? button : button);
         focusOpenedRentalControl(focusTarget, root);
+      }
+      else if (controlIntent.cancellationDraft) {
+        if (!openRentalCancellationDraft(button, controlIntent.cancellationDraft)) setControlNotice("Close the current cancellation form before preparing another.");
+      }
+      else if (controlIntent.returnDraft) {
+        if (!openRentalReturnDraft(button, controlIntent.returnDraft)) setControlNotice("Close the current return form before preparing another inspection.");
+      }
+      else if (controlIntent.refundDraft) {
+        if (!openRentalRefundDraft(button, controlIntent.refundDraft)) setControlNotice("Close the current refund form before preparing another draft.");
       }
       else if (button.getAttribute("aria-expanded") !== "true") button.click();
       button.scrollIntoView({block:"center", behavior:"auto"});
@@ -710,15 +736,39 @@ export function AccountAdmin({
 
   useEffect(() => {
     if (!profileControlFocus || profileControlFocus.accountId !== selected?.id || profileControlFocus.section !== section || panelClosed) return;
-    const frame = requestAnimationFrame(() => {
+    let frame = 0, finished = false;
+    const focus = () => {
+      if (finished) return;
       const panel = actionRailRef.current?.querySelector<HTMLElement>("#customer-action-content");
       if (!panel?.getClientRects().length) return;
-      const target = panel.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? panel;
+      const selectedPanel = profileControlFocus.selector
+        ? panel.querySelector<HTMLElement>(`[data-testid="${profileControlFocus.selector}"]`) : null;
+      if (profileControlFocus.selector && !selectedPanel) return;
+      // Reveal enclosing disclosures before focusing a nested control.
+      for (let ancestor = selectedPanel?.parentElement; ancestor && ancestor !== panel; ancestor = ancestor.parentElement) {
+        if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
+      }
+      if (selectedPanel instanceof HTMLDetailsElement) selectedPanel.open = true;
+      const disclosure = selectedPanel?.querySelector<HTMLDetailsElement>(":scope > details");
+      if (disclosure) disclosure.open = true;
+      const target = (selectedPanel instanceof HTMLDetailsElement ? selectedPanel.querySelector<HTMLElement>(":scope > summary") : disclosure?.querySelector<HTMLElement>(":scope > summary") ?? selectedPanel)
+        ?? panel.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? panel;
+      if (!target.matches('button, input, select, textarea, a[href], summary, [tabindex]')) target.tabIndex = -1;
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: "nearest", behavior: "auto" });
+      finished = true;
       setProfileControlFocus(null);
-    });
-    return () => cancelAnimationFrame(frame);
+    };
+    frame = requestAnimationFrame(focus);
+    const observer = new MutationObserver(focus);
+    if (actionRailRef.current) observer.observe(actionRailRef.current, {childList:true, subtree:true});
+    const timeout = window.setTimeout(() => {
+      if (!finished) {
+        setControlNotice("This panel is unavailable or has no records for this account.");
+        setProfileControlFocus(null);
+      }
+    }, 5000);
+    return () => { finished = true; cancelAnimationFrame(frame); observer.disconnect(); window.clearTimeout(timeout); };
   }, [profileControlFocus, selected?.id, section, panelClosed]);
 
   function openControl(control: AccountControl, targetBookingId?: string) {
@@ -749,7 +799,7 @@ export function AccountAdmin({
       setRentalView(control.view === "actions" ? "actions" : "history");
       if (targetRental && selected) {
         setManagedRentalSelection({accountId:selected.id, bookingId:targetRental.id});
-        if (control.selector) setControlIntent({accountId:selected.id, bookingId:targetRental.id, selector:control.selector, label:control.label, focusOnly:control.focusOnly, extensionReviewTarget:control.extensionReviewTarget, sequence:Date.now()});
+        if (control.selector) setControlIntent({accountId:selected.id, bookingId:targetRental.id, selector:control.selector, label:control.label, focusOnly:control.focusOnly, extensionReviewTarget:control.extensionReviewTarget, refundDraft:control.refundDraft, sequence:Date.now()});
       }
     }
     if (control.section === "billing" && (control.view === "payments" || control.view === "invoices" || control.view === "credits")) {
@@ -766,7 +816,7 @@ export function AccountAdmin({
       profileControlOpener.current = opener;
     }
     if (selected && (!control.rental || !control.selector))
-      setProfileControlFocus({accountId: selected.id, section: destination});
+      setProfileControlFocus({accountId: selected.id, section: destination, selector: control.profileSelector});
     else setProfileControlFocus(null);
     setPanelClosed(false);
     setSection(destination);
@@ -1009,7 +1059,7 @@ export function AccountAdmin({
             <p>{detailReadFailed ? "Couldn’t load this customer’s rentals and controls." : "This customer’s details are unavailable."}</p>
             <button type="button" className={styles.billingPortalButton} onClick={() => setDetailRead({ scope: currentScope, attempt: detailReadAttempt + 1 })}>Retry customer details</button>
           </div>}
-          <AccountControlSearch contextKey={`${selected.id}:${activeConversation?.id ?? "support"}`} rentalSelected={!!activeRental} notice={controlNotice} onSelect={openControl} />
+          <AccountControlSearch contextKey={`${selected.id}:${activeConversation?.id ?? "support"}`} initialQuery={guideQuery} rentalSelected={!!activeRental} notice={controlNotice} onSelect={control => { setGuideQuery(""); openControl(control); }} />
           {activeRental && <details className={styles.adminGaffer}><summary>Ask Gaffer · private</summary><AdminGaffer key={`${selected.id}:${activeRental.id}`} token={token} accountId={selected.id} bookingId={activeRental.id} onOpenControl={control => openControl(control, activeRental.id)} onOpenConversation={(targetAccountId, targetBookingId) => onConversation?.(targetAccountId, targetBookingId)} onSearchCustomer={address => { setInput(address); setEmail(address); setPage(0); setTierFilter("all"); setEncoreFilter("all"); setVerificationFilter("all"); setDirectoryView("all"); setSelectedId(null); setMobilePane("directory"); }}/></details>}
           {starState?.scope === currentScope && starState.error && <p className={styles.starError} role="alert">{starState.error}</p>}
           <RentalConversation
@@ -1083,7 +1133,7 @@ export function AccountAdmin({
                   <h2 data-testid="admin-profile-name">{selected.name || "DB Cinema renter"}</h2>
                   <span className={styles.profilePhone} data-testid="admin-profile-phone">{displayPhone || "No phone on file"}</span>
                 </div>
-                {displayPhone && <a className={styles.profileCall} data-testid="admin-profile-call" href={`tel:${displayPhone.replace(/[^\d+]/g, "")}`} aria-label={`Call ${selected.name || "customer"}`}>
+                {displayPhone && <a className={styles.profileCall} data-testid="admin-profile-call" href={`tel:${phoneDialTarget(displayPhone)}`} aria-label={`Call ${selected.name || "customer"}`}>
                   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M5 4h4l2 5-2.5 1.7a15 15 0 0 0 4.8 4.8L15 13l5 2v4c0 1.1-.9 2-2 2C10.3 21 3 13.7 3 6c0-1.1.9-2 2-2Z"/></svg>
                   Call
                 </a>}

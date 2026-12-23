@@ -1,6 +1,7 @@
 import { calendarStockRequest, stockRequest, stockRequestFields, validateCalendarStockRequest, validateCartStockItems } from "./lib/stockRequest";
 import { stockTimePrecision, stockWindow, capacityBands, intersectCapacity, windowCapacity, rentalSlots, type CapacityBand } from "./lib/stockWindows";
 import { hasFreshSharedStock } from "./lib/shared_stock_sync";
+import { boundedReservationRows, noteReservationScanLimit, reservationScanBudget, reservationScanExceeded, RELEVANT_RESERVATION_LIMIT, type ReservationScanBudget } from "./lib/boundedReservationRead";
 import { isAllowedReturnTime, rentalWindow, RENTAL_TIME_SLOTS, rentalTimeOptions, londonRentalInstant, type RentalWindowInput } from "../shared/rentalWindow";
 import { billableRentalDays, isRentalDayCount, rentalPricingDays } from "../shared/rentalDuration";
 import { MAX_RENTAL_DATE_SPAN_DAYS } from "../shared/newRentalDates";
@@ -16,9 +17,10 @@ function readableStockCapacity(unit: { active?: boolean; quantityOwned?: number 
   return retiredWithKnownCapacity(unit) ? 0 : inventoryCapacity(unit);
 }
 
+const validStockClock = (time?: string | null) => !time || /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+
 function basketStockWindow(item: RentalWindowInput, precision: boolean) {
-  const validClock = (time?: string | null) => !time || /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
-  if (!validClock(item.pickupTime) || !validClock(item.returnTime)) return null;
+  if (!validStockClock(item.pickupTime) || !validStockClock(item.returnTime)) return null;
   try {
     return stockWindow(item, precision);
   } catch (error) {
@@ -152,6 +154,7 @@ export type AvailabilityReadCache = {
   occupancyByReservationId: Map<string, Promise<Iv | null>>;
   stockTimePrecision?: Promise<boolean>;
   sharedStockFresh?: Promise<boolean>;
+  reservationBudget: ReservationScanBudget;
 };
 
 export function createAvailabilityReadCache(): AvailabilityReadCache {
@@ -160,6 +163,7 @@ export function createAvailabilityReadCache(): AvailabilityReadCache {
     inventoryUnits: new Map(),
     reservationsByUnit: new Map(),
     occupancyByReservationId: new Map(),
+    reservationBudget: reservationScanBudget(),
   };
 }
 
@@ -204,18 +208,15 @@ export function peak(intervals: Iv[]): number {
 
 async function unitReservations(ctx: any, unitId: any, lo: number, hi: number, excludeBookingId?: string, cache?: AvailabilityReadCache): Promise<Iv[]> {
   const key = String(unitId);
+  const budget = cache?.reservationBudget ?? reservationScanBudget();
   const res = cache
-    ? await memoRead(cache.reservationsByUnit, key, () => ctx.db
-        .query("reservations")
-        .withIndex("by_unit", (q: any) => q.eq("inventoryUnitId", unitId))
-        .collect())
-    : await ctx.db
-        .query("reservations")
-        .withIndex("by_unit", (q: any) => q.eq("inventoryUnitId", unitId))
-        .collect();
-  const intervals = await Promise.all(res
+    ? await memoRead(cache.reservationsByUnit, key, () => boundedReservationRows(ctx, unitId, budget))
+    : await boundedReservationRows(ctx, unitId, budget);
+  const relevant = res
     .filter((row: any) => !excludeBookingId || String(row.bookingId) !== excludeBookingId)
-    .filter((row: any) => reservationNeedsInspection(row, lo - 2 * DAY, hi + 2 * DAY))
+    .filter((row: any) => reservationNeedsInspection(row, lo - 2 * DAY, hi + 2 * DAY));
+  if (relevant.length > RELEVANT_RESERVATION_LIMIT) reservationScanExceeded(budget, unitId, "window");
+  const intervals = await Promise.all(relevant
     .map((row: any) => cache && row._id
       ? memoRead(cache.occupancyByReservationId, String(row._id), () => reservationOccupancy(ctx, row))
       : reservationOccupancy(ctx, row)));
@@ -238,6 +239,7 @@ export async function listingAvailability(
   cache?: AvailabilityReadCache,
 ) {
   const requested = { start, end, pickupTime, returnTime };
+  if (!validStockClock(pickupTime) || !validStockClock(returnTime)) throw Error("Invalid rental time");
   if (!basketStockWindow(requested, false)) return { available: 0, owned: 0 };
   const stockFresh = cache
     ? await (cache.sharedStockFresh ??= hasFreshSharedStock(ctx))
@@ -425,7 +427,7 @@ export const forCartLines = query({
 });
 
 const NEXT_AVAILABLE_DAYS = 90;
-const NEXT_AVAILABILITY_RESERVATION_LIMIT = 1000;
+const NEXT_AVAILABILITY_RESERVATION_LIMIT = RELEVANT_RESERVATION_LIMIT;
 
 export function reservationNeedsInspection(row: any, endFloor: number, startCeiling: number): boolean {
   if (!["confirmed", "active", "hold"].includes(row.status)) return false;
@@ -597,6 +599,7 @@ export const nextAvailableForCart = query({
       owned[id] !== null && owned[id] < quantity * (line.request.qty ?? 1))).map(line => line.index));
     const reservations = new Map<number, Map<string, Iv[]>>();
     const unconfirmedLines = new Set<number>();
+    const scanBudget = reservationScanBudget();
     for (const [unitId, windows] of unitSearchWindows) {
       const checkedWindows = windows.filter(window => !exceedingCapacity.has(window.lineIndex));
       if (!checkedWindows.length) continue;
@@ -604,9 +607,9 @@ export const nextAvailableForCart = query({
         for (const window of checkedWindows) unconfirmedLines.add(window.lineIndex);
         continue;
       }
-      const rows = (await ctx.db.query("reservations").withIndex("by_unit", (q: any) =>
-        q.eq("inventoryUnitId", unitId),
-      ).collect());
+      let rows: any[];
+      try { rows = await boundedReservationRows(ctx, unitId, scanBudget); }
+      catch { for (const window of checkedWindows) unconfirmedLines.add(window.lineIndex); continue; }
       const readOccupancy = new Map<string, ReturnType<typeof reservationOccupancy>>();
       for (const window of checkedWindows) {
         if (unconfirmedLines.has(window.lineIndex)) continue;
@@ -614,6 +617,7 @@ export const nextAvailableForCart = query({
         // Leave room for London normalization at both ends of each search.
         const relevant = rows.filter((row: any) => reservationNeedsInspection(row, window.from - 2 * DAY, window.until + 2 * DAY));
         if (relevant.length > NEXT_AVAILABILITY_RESERVATION_LIMIT) {
+          noteReservationScanLimit(scanBudget, unitId, "window");
           unconfirmedLines.add(window.lineIndex);
           continue;
         }
@@ -772,8 +776,10 @@ export const forCalendar = query({
     for(const { id: uid, capacity } of capacities){
       if (capacity === null) return refreshRequired();
       owned[uid] = capacity;
-      const rows=(await ctx.db.query("reservations").withIndex("by_unit",q=>q.eq("inventoryUnitId",uid as any)).collect()).filter(row=>reservationNeedsInspection(row,reservationEndFloor,reservationStartCeiling));
-      if(rows.length>NEXT_AVAILABILITY_RESERVATION_LIMIT)return refreshRequired();
+      let rows: any[];
+      try { rows=(await boundedReservationRows(ctx, uid, cache.reservationBudget)).filter(row=>reservationNeedsInspection(row,reservationEndFloor,reservationStartCeiling)); }
+      catch { return refreshRequired(); }
+      if(rows.length>NEXT_AVAILABILITY_RESERVATION_LIMIT){noteReservationScanLimit(cache.reservationBudget,uid,"window");return refreshRequired();}
       try {
         occupied[uid] = (await Promise.all(rows.map(async row => {
           try {
@@ -891,7 +897,7 @@ export const forTimeSlots=query({
       if (owned === null) return { ...empty, stockStatus: "refresh_required" as const };
       let reservations: Iv[];
       try {
-        reservations = await unitReservations(ctx,uid,window.start,window.end);
+        reservations = await unitReservations(ctx,uid,window.start,window.end,undefined,cache);
       } catch {
         return { ...empty, stockStatus: "refresh_required" as const };
       }

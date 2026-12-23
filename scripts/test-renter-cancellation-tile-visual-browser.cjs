@@ -87,12 +87,15 @@ async function main() {
       assert.equal(fullRefund.activeOutcome, "Full refund or 100% account credit", `${width}px the active window shows the exact available outcome`);
       assert(fullRefund.activeLabel && fullRefund.visibleOutcomeCopies === 1, `${width}px the active outcome appears once in the visible timeline`);
       assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('ol li .number')].map(marker=>marker.textContent)`), ["1", "2", "3"], `${width}px all three timeline windows have visible sequence markers`);
+      const calendarGlyphs = await browser.evaluate(`([...document.querySelectorAll('ol .windowGlyph')].map(glyph=>{const svg=glyph.querySelector('svg'),box=svg.getBoundingClientRect();return {width:box.width,height:box.height,calendar:!!svg.querySelector('rect'),marks:svg.querySelectorAll('path,circle').length}}))`);
+      assert(calendarGlyphs.length===3&&calendarGlyphs.every(glyph=>glyph.calendar&&glyph.marks>=2&&glyph.width>=17&&glyph.height>=17),`${width}px all cancellation windows use distinct calendar glyphs: ${JSON.stringify(calendarGlyphs)}`);
+      if(width>=1280) assert(calendarGlyphs.every(glyph=>glyph.width>=30&&glyph.height>=30),`${width}px desktop calendar glyphs have the reference's visual weight`);
       assert.equal(await browser.evaluate(`(() => {
         const current = document.querySelector('ol li[aria-current="step"]');
         const inactive = document.querySelector('ol li:not([aria-current])');
-        return getComputedStyle(current.querySelector('.range')).backgroundImage.startsWith('linear-gradient')
-          && getComputedStyle(inactive.querySelector('.range')).backgroundImage === 'none';
-      })()`), true, `${width}px only the applicable cancellation window receives the gold heading band`);
+        return getComputedStyle(current.querySelector('.window')).borderColor !== getComputedStyle(inactive.querySelector('.window')).borderColor
+          && getComputedStyle(current.querySelector('.range')).backgroundImage === 'none';
+      })()`), true, `${width}px only the applicable cancellation window receives the gold highlight`);
       assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('ol li[aria-current="step"] .number')).animationName`), "currentWindowGlow", `${width}px the current cancellation window has a restrained highlight`);
       await browser.cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
       assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('ol li[aria-current="step"] .number')).animationName`), "none", `${width}px the active-window animation respects reduced motion`);
@@ -103,8 +106,9 @@ async function main() {
       assert(await browser.evaluate(`(() => {
         const [refund, credit] = document.querySelectorAll('fieldset label');
         const first = refund.getBoundingClientRect(), second = credit.getBoundingClientRect();
-        return refund.parentElement === credit.parentElement && Math.abs(first.bottom - second.top) < 1
-          && first.left === second.left && first.right === second.right
+        const beside = first.right <= second.left + 1 && first.top === second.top;
+        const stacked = Math.abs(first.bottom - second.top) < 1 && first.left === second.left && first.right === second.right;
+        return refund.parentElement === credit.parentElement && (beside || stacked)
           && [refund, credit].every(row => {
             const glyph = row.querySelector('svg').getBoundingClientRect();
             const name = row.querySelector('strong').getBoundingClientRect();
@@ -112,16 +116,15 @@ async function main() {
             return glyph.right < name.left && name.right < radio.left;
           });
       })()`), `${width}px choice rows share one panel with clear glyph, label and radio columns`);
-      assert(fullRefund.glyphWidth >= 64 && fullRefund.glyphWidth <= 72, `${width}px the interactive choices use the centred aperture from the approved board`);
+      assert.equal(fullRefund.glyphWidth, undefined, `${width}px the guide has no redundant header artwork`);
       assert(await browser.evaluate(`(() => {
         const card = document.querySelector('[data-testid="renter-cancellation-summary"]');
         const heading = card.querySelector('h3').getBoundingClientRect();
-        const art = card.querySelector('[class*="aperture"]').getBoundingClientRect();
         const choices = card.querySelector('fieldset').getBoundingClientRect();
         const timeline = card.querySelector('ol').getBoundingClientRect();
-        return art.bottom <= heading.top && Math.abs(art.left + art.right - heading.left - heading.right) <= 1
-          && heading.bottom < choices.top && choices.bottom <= timeline.top;
-      })()`), `${width}px the centred header leads into the refund choices before the supporting timeline`);
+        const booking = card.querySelector('[data-testid="renter-cancellation-booking-window"]').getBoundingClientRect();
+        return heading.bottom <= timeline.top && timeline.bottom <= booking.top && booking.bottom <= choices.top;
+      })()`), `${width}px timing windows lead into the booking result and settlement choices`);
       assert.equal(fullRefund.columnCount, width >= 768 ? 3 : 1, `${width}px cancellation windows use equal desktop cards and a mobile stack`);
       if (width < 400) assert.equal(fullRefund.windowMinHeight, "0px", `${width}px cancellation cards do not retain desktop height on phones`);
       if (width < 400) assert(fullRefund.maxWindowHeight <= 170, `${width}px cancellation cards keep compact mobile spacing: ${fullRefund.maxWindowHeight}px`);
@@ -135,16 +138,24 @@ async function main() {
       assert.equal(await browser.evaluate(`getComputedStyle(document.activeElement).outlineStyle`), "solid", `${width}px keyboard focus stays visible on refund choices`);
       await browser.evaluate(`document.querySelector('fieldset input[type="radio"]').click()`);
       assert.deepEqual(await browser.evaluate(`Array.from(document.querySelectorAll('fieldset input[type="radio"]'), input=>({checked:input.checked,indicator:getComputedStyle(input).backgroundImage.startsWith('radial-gradient')}))`), [{checked:true,indicator:true},{checked:false,indicator:false}], `${width}px only the selected refund choice has a filled indicator`);
+      await browser.cmd("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await browser.cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      assert.match(await browser.evaluate(`document.activeElement?.getAttribute('href') ?? ''`), /^\/legal\/cancellation\?version=/, `${width}px terms follow the applicable choices`);
+      assert.equal(await browser.evaluate(`getComputedStyle(document.activeElement).outlineStyle`), "solid", `${width}px the terms link has visible keyboard focus`);
 
-      for (const [kind, expected] of [["store_credit", "100% account credit only"], ["no_refund", "No refund or account credit"]]) {
+      for (const [kind, expected] of [["store_credit", "100% account credit only"], ["no_refund", "No rental refund or account credit"]]) {
         await browser.evaluate(`window.renderTile(${JSON.stringify(kind)})`);
         for (let attempt = 0; attempt < 50 && !await browser.evaluate(`document.querySelector('ol li[aria-current="step"]')?.dataset.window===${JSON.stringify(kind)}`); attempt++) await wait(20);
         const state = await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="renter-cancellation-summary"]'),active=card.querySelector('ol li[aria-current="step"]'),outcome=active?.querySelector('.window p')?.textContent.trim();return{radios:card.querySelectorAll('input[type="radio"]').length,outcome,marked:!!active}})()`);
         assert.equal(state.radios, 0, `${width}px ${kind} does not expose a refund/credit choice`);
         assert.equal(state.outcome, expected, `${width}px ${kind} shows the correct active-window outcome`);
         assert(state.marked, `${width}px ${kind} marks its current timeline window`);
+        assert.match(await browser.evaluate(`document.querySelector('[data-testid="renter-cancellation-summary"]').innerText`), /Refundable security, if any, is settled separately/, `${width}px ${kind} makes clear that refundable security is separate`);
       }
       if (width === 390) {
+        await browser.evaluate(`window.renderTile("store_credit", "2026-10-v16")`);
+        for(let i=0;i<50&&!await browser.evaluate(`document.querySelector('[data-testid="renter-cancellation-policy-line"]')?.innerText.includes("accepted terms")`);i++)await wait(20);
+        assert.match(await browser.evaluate(`document.querySelector('[data-testid="renter-cancellation-summary"]').innerText`), /Refundable security, if any, is settled separately/, "Historic credit-only terms do not imply refundable security is retained");
         for (const [version, expected] of [
           ["2026-11-v21", "More than 7 London calendar days"],
           ["2026-12-v36", "7 or more London calendar days"],

@@ -1,13 +1,20 @@
 import gafferPrompt from "./lib/gafferVoicePrompt.cjs";
 import gafferAgentUpdater from "./lib/gafferVoiceAgentPrompt.cjs";
+import voiceSettings from "./lib/gafferVoiceTurnSettings.cjs";
 
-const agentId = process.env.GAFFER_VOICE_AGENT_ID ?? "agent_4601kvk2pfznfrws6ah700jnxvfv";
+// Include the agents actually used by the sales and support call surfaces.
+// The explicit legacy override remains supported for a targeted update.
+const agentIds = process.env.GAFFER_VOICE_AGENT_ID?.trim()
+  ? [process.env.GAFFER_VOICE_AGENT_ID.trim()]
+  : voiceSettings.configuredGafferVoiceAgentIds();
 const apiKey = process.env.ELEVENLABS_API_KEY ?? "";
 const apply = process.argv.includes("--apply");
-const result = await gafferAgentUpdater.syncGafferVoiceAgentPrompt({
-  agentId,
+const result = await gafferAgentUpdater.syncGafferVoiceAgentPrompts({
+  agentIds,
   apiKey,
   prompt: gafferPrompt.GAFFER_VOICE_PROMPT,
   apply,
 });
-console.log(`${result.mode}: Gaffer voice prompt (${result.promptLength} characters); turn eagerness ${result.turnSettings.turn_eagerness}, speculative turns ${result.turnSettings.speculative_turn ? "enabled" : "disabled"}; ${result.attachedTools} tools attached, IDs preserved.`);
+for (const agent of result.agents) {
+  console.log(`${agent.agentId}: ${agent.mode}; prompt ${agent.promptLength} characters; turn eagerness ${agent.turnSettings.turn_eagerness}, speculative turns ${agent.turnSettings.speculative_turn ? "enabled" : "disabled"}; ${agent.attachedTools} tools attached, IDs preserved.`);
+}

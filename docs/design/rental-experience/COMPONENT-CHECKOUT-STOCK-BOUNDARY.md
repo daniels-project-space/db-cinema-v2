@@ -1,0 +1,7 @@
+# Component replacement checkout stock boundary
+
+The local candidate includes a paired pre-payment reservation protocol for an accepted component replacement. It binds the physical allocation and exact time windows to a Manager reservation, then binds that reservation to the Stripe checkout session before returning the checkout URL. A paid checkout promotes the same bound reservation; an expired checkout is released only after Stripe confirms that the matching session expired unpaid. An uncertain or unbound session needs reconciliation and is not evidence that stock can be released.
+
+This path remains disabled unless `SHARED_STOCK_PAIRED_CHECKOUT_ENABLED` and the underlying checkout stock authority are enabled together. The paired candidate requires compatible website and Manager deployments and qualification; a website-local hold alone cannot reserve inventory on Manager or Hygglo. Synthetic lifecycle and handler tests do not establish that the real provider connection, competing external writers, or both deployed applications are coordinated. Do not enable the path on that basis alone.
+
+Existing paid-booking claims still require recorded payment and the applicable verification evidence. The tests in `scripts/test-replacement-stock-checkout-lifecycle.cjs` and `scripts/test-booking-stock-claims.cjs` exercise the local candidate and the separate paid-booking protocol, including rejection of unverified reuse without its matching source. Neither test changes live inventory or proves production acceptance.

@@ -17,9 +17,10 @@ type RentalContextEmailFence = RefundNoticeFence |
   { swapAdjustment: { receiptId: Id<"rental_swap_adjustment_receipts">; claimAt: number } } |
   { deliveryAdjustment: { receiptId: Id<"rental_delivery_receipts">; claimAt: number; documentSnapshot: string } } |
   { extensionId: Id<"booking_change_requests">; extensionInvoiceSnapshot: string } |
-  { activeExchangeAdjustment: { receiptId: Id<"active_exchange_adjustment_receipts">; claimAt: number } };
+  { activeExchangeAdjustment: { receiptId: Id<"active_exchange_adjustment_receipts">; claimAt: number } } |
+  { downgradeAdjustment: { receiptId: Id<"active_exchange_downgrade_adjustment_receipts">; claimAt: number } };
 
-export async function sendPinnedBusinessMail(ctx:any,transport:"gmail"|"resend",mail:MailInput):Promise<{sent:boolean;ambiguous?:boolean;resendEmailId?:string;gmailMessageId?:string;gmailThreadId?:string;gmailRfcMessageId?:string}> {
+export async function sendPinnedBusinessMail(ctx:any,transport:"gmail"|"resend",mail:MailInput,returnStatement?:{bookingId:Id<"bookings">;generation:number;statementSnapshot:string}):Promise<{sent:boolean;ambiguous?:boolean;resendEmailId?:string;gmailMessageId?:string;gmailThreadId?:string;gmailRfcMessageId?:string}> {
   if(transport!=="gmail")return sendBusinessMailTracked(mail);
   const attachments=mail.attachments??[];
   if(typeof mail.replyTo!=="string"||!mail.deliveryKey||attachments.reduce((size,attachment)=>size+(attachment.content?.length??0),0)>20_000_000||attachments.some(attachment=>!!attachment.path||!attachment.filename||/[\r\n]/.test(attachment.filename)||typeof attachment.content!=="string"||!attachment.content||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(attachment.content)))return {sent:false,ambiguous:false};
@@ -28,7 +29,7 @@ export async function sendPinnedBusinessMail(ctx:any,transport:"gmail"|"resend",
       const contentType = mailAttachmentContentType(attachment.filename, attachment.contentType);
       return { filename:attachment.filename, content:attachment.content!, ...(contentType ? { contentType } : {}) };
     });
-    const receipt:any=await ctx.runAction((internal as any).gmailTransport.send,{mail:{deliveryKey:mail.deliveryKey,to:mail.to,subject:mail.subject,html:mail.html,...(mail.text!==undefined?{text:mail.text}:{}),replyTo:mail.replyTo,...(mail.cc?.length?{cc:mail.cc}:{}),...(mail.inReplyTo?{inReplyTo:mail.inReplyTo}:{}),...(mail.references?.length?{references:mail.references}:{}),...(gmailAttachments.length?{attachments:gmailAttachments}:{})}});
+    const receipt:any=await ctx.runAction((internal as any).gmailTransport.send,{mail:{deliveryKey:mail.deliveryKey,to:mail.to,subject:mail.subject,html:mail.html,...(mail.text!==undefined?{text:mail.text}:{}),replyTo:mail.replyTo,...(mail.cc?.length?{cc:mail.cc}:{}),...(mail.inReplyTo?{inReplyTo:mail.inReplyTo}:{}),...(mail.references?.length?{references:mail.references}:{}),...(gmailAttachments.length?{attachments:gmailAttachments}:{})},...(returnStatement?{returnStatement}:{})});
     if(receipt.status==="accepted"&&receipt.providerMessageId)return {sent:true,ambiguous:false,gmailMessageId:receipt.providerMessageId,gmailThreadId:receipt.providerThreadId,gmailRfcMessageId:receipt.messageId};
     return {sent:false,ambiguous:receipt.status!=="failed_before_dispatch"};
   }catch{return {sent:false,ambiguous:true};}
@@ -97,7 +98,10 @@ export async function sendRentalContextEmail(
   const extensionStale = fence && "extensionId" in fence && (!expectedAccountId || !await ctx.runQuery(internal.emailInbox.beforeRentalExtensionEmail, {
     bookingId, expectedAccountId, ...fence, providerId: prepared.providerId, recipientEmail: mail.to,
   }));
-  if (rescheduleStale || swapStale || deliveryStale || extensionStale ||
+  const downgradeStale = fence && "downgradeAdjustment" in fence && !await ctx.runQuery(internal.emailInbox.beforeRentalDowngradeAdjustmentEmail, {
+    bookingId, ...fence.downgradeAdjustment, providerId:prepared.providerId, recipientEmail:mail.to,
+  });
+  if (rescheduleStale || swapStale || deliveryStale || extensionStale || downgradeStale ||
       currentBeforeSend && !await currentBeforeSend()) {
     await ctx.runMutation(internal.emailInbox.finishRentalContextEmail, { bookingId, providerId: prepared.providerId, result: "suppressed" });
     return { sent: false, state: "untracked" };

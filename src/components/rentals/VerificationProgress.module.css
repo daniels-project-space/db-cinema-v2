@@ -175,7 +175,7 @@
 .signInAction:hover:not(:disabled) {
   background: linear-gradient(125deg, #ffe2b7, #d6a475);
 }
-.signInAction:disabled {
+.signInAction:disabled, .signInAction[aria-disabled="true"] {
   opacity: .7;
 }
 .signInAction:focus-visible {

@@ -154,14 +154,36 @@ const {agreementsForSecurityPolicy}=load('src/lib/legal.ts');
   const {belongsToRentalAccount}=load('convex/lib/rentalAccount.ts');
   assert.equal(belongsToRentalAccount(booking,{_id:account._id,email:account.email}),false,'unverified email cannot claim a legacy rental or its credit');
   assert.equal(belongsToRentalAccount(booking,account),true,'verified email can claim its legacy rental');
+  // Model Convex's indexed async stream, including its equality constraints.
+  // The stock path must not see the same hold once per status-index query.
+  const reservationQuery = build => {
+    const equals=[];
+    const range={eq:(field,value)=>{equals.push([field,value]);return range;}};
+    if(build)build(range);
+    const select=()=>[...(holdDeleted?[]:[allocationHold]),...confirmedReservations]
+      .filter(row=>equals.every(([field,value])=>row[field]===value));
+    const query={collect:async()=>select(),first:async()=>select()[0]??null,unique:async()=>{const rows=select();assert(rows.length<=1);return rows[0]??null;},take:async limit=>select().slice(0,limit),order:()=>query,
+      async *[Symbol.asyncIterator](){for(const row of select())yield row;}};
+    return query;
+  };
   const db={
     get:async id=>id==='booking-credit'?booking:id==='owner-account'?account:id===listingId?listing:id===inventoryUnitId?unit:id===allocationHold._id?(holdDeleted?null:allocationHold):confirmedReservations.find(row=>row._id===id)??null,
-    query:table=>({withIndex:index=>({collect:async()=>table==='credits'?[credit]:table==='reservations'?[...(holdDeleted?[]:[allocationHold]),...confirmedReservations]:[],first:async()=>table==='accounts'?account:table==='rental_chat_reminder_plans'?reminderPlans[0]??null:null,unique:async()=>table==='accounts'?account:null,take:async()=>table==='credits'?[credit]:table==='normalized_account_email_migrations'?[{_id:'normalized-email-v1',key:'accounts-v1',complete:true}]:table==='accounts'&&index==='by_normalized_email'?[account]:[],order:()=>({take:async()=>[]})})}),
+    query:table=>({withIndex:(index,build)=>table==='reservations'?reservationQuery(build):({collect:async()=>table==='credits'?[credit]:[],first:async()=>table==='accounts'?account:table==='rental_chat_reminder_plans'?reminderPlans[0]??null:null,unique:async()=>table==='accounts'?account:null,take:async()=>table==='credits'?[credit]:table==='normalized_account_email_migrations'?[{_id:'normalized-email-v1',key:'accounts-v1',complete:true}]:table==='accounts'&&index==='by_normalized_email'?[account]:[],order:()=>({take:async()=>[]})})}),
     patch:async(id,patch)=>{patches.push({id,patch});if(id===booking._id)Object.assign(booking,patch);if(id===credit._id)Object.assign(credit,patch);if(id===allocationHold._id)Object.assign(allocationHold,patch);const reminder=reminderPlans.find(row=>row._id===id);if(reminder)Object.assign(reminder,patch);},
     delete:async id=>{if(id===allocationHold._id)holdDeleted=true;},
     insert:async(table,value)=>{if(table==="admin_notifications")return "notification-fixture";if(table==="rental_email_deliveries"){queuedEmails.push(value);return "delivery-fixture";}if(table==='rental_chat_reminder_plans'){const row={_id:'reminder-plan-fixture',...value};reminderPlans.push(row);return row._id;}assert.equal(table,"reservations");const row={_id:`reservation-${++reservationSerial}`,...value};confirmedReservations.push(row);return row._id;},
   };
   const bookingCtx={db,scheduler:{runAfter:async()=>{}}};
+  const {assertPhysicalRentalInventory}=load('convex/lib/rentalInventory.ts');
+  const competitor={_id:'competing-reservation',inventoryUnitId,listingId,bookingId:'other-booking',qty:1,status:'confirmed',source:'site',...stockWindow};
+  const otherUnit={...competitor,_id:'other-unit-reservation',inventoryUnitId:'another-unit'};
+  const cancelled={...competitor,_id:'cancelled-reservation',status:'cancelled'};
+  confirmedReservations.push(otherUnit,cancelled);
+  await assertPhysicalRentalInventory(bookingCtx,[{inventoryUnitId,...line}],booking._id);
+  confirmedReservations.push(competitor);
+  await assert.rejects(assertPhysicalRentalInventory(bookingCtx,[{inventoryUnitId,...line}],booking._id),/already reserved/,
+    'a real overlapping confirmed reservation still blocks this checkout');
+  confirmedReservations.length=0;
   const creditReceipt = await recordPaidCheckoutReceipt.handler(bookingCtx,{bookingId:'booking-credit',sessionId:'cs-booking-credit',paymentIntentId:'pi_paid',amountTotalPence:9000,currency:'GBP',paymentStatus:'paid'});
   const creditConfirmation = await confirm.handler(bookingCtx,{bookingId:'booking-credit',paymentIntentId:'pi_paid'});
   assert.equal(booking.status,'confirmed',JSON.stringify({creditReceipt,creditConfirmation,issue:booking.verificationConfirmationIssue}));

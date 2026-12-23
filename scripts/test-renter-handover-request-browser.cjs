@@ -790,7 +790,7 @@ const entry = `
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form button:not([type="button"])').disabled`),false,"The renter can send the cancellation choice and reason for team review");
     await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form button:not([type="button"])').click()`);await wait(100);
     const pendingCancellationCall=(await client.evaluate("window.fixtureCalls")).at(-1);assert.equal(pendingCancellationCall.ref,"rentalRequests.submit");assert.equal(pendingCancellationCall.args.kind,"cancel");assert.equal(pendingCancellationCall.args.cancellationChoice,"refund");assert.match(pendingCancellationCall.args.detail,/Please cancel my rental/);
-    for (const [cancel, expected, timing] of [["store_credit", /100% account credit only/i, /More than 48 hours before pickup.*Fewer than 7 calendar days before first item/i], ["no_refund", /No refund or account credit/i, /48 hours or less before pickup/i]]) {
+    for (const [cancel, expected, timing] of [["store_credit", /100% account credit only/i, /More than 48 hours before pickup.*Fewer than 7 calendar days before first item/i], ["no_refund", /No rental refund or account credit/i, /48 hours or less before pickup/i]]) {
       await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?status=pending_verification&cancel=${cancel}&version=2026-11-v26`});
       for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-message-id="request-cancel"] button')`);i++)await wait(50);
       await client.evaluate(`document.querySelector('[data-message-id="request-cancel"] button').click()`);await wait(80);
@@ -807,7 +807,7 @@ const entry = `
     for (const width of [390, 1440]) for (const [kind, outcome, timing, radios] of [
       ['full_refund', /Full refund or 100% account credit/i, /7\+ days before first item/i, 2],
       ['store_credit', /100% account credit only/i, /More than 48 hours before pickup/i, 0],
-      ['no_refund', /No refund or account credit/i, /48 hours or less before pickup/i, 0],
+      ['no_refund', /No rental refund or account credit/i, /48 hours or less before pickup/i, 0],
     ]) {
       await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<768});
       await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?status=confirmed&cancel=${kind}&version=2026-11-v34`});

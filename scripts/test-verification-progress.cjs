@@ -12,7 +12,48 @@ const activeAgreementDocs=legalTerms.agreementsForSecurityPolicy(activeSecurityP
 assert.equal(renterVerificationNote('Didit requested a team review: address 42 Example Road did not match'), 'Didit has referred your verification to the team for review.');
 assert.equal(renterVerificationNote('Didit requested a team review (internal fraud risk).'), 'Didit has referred your verification to the team for review.');
 assert.equal(renterVerificationNote('Didit requested a team review of the proof of address.'), 'Didit requested a team review of the proof of address.');
+for (const note of ['Didit requested a team review (internal fraud risk).','Didit requested a team review of the proof of address.']) {
+ for (const status of ['required','processing','requires_input','rejected','verified','not_required','cancelled'])
+  assert.equal(renterVerificationNote(note,status),null,`Historical review is hidden for ${status}`);
+ assert.ok(renterVerificationNote(note,'manual_review'),'Current manual review is shown');
+ assert.equal(renterVerificationNote(note,'manual_review',true),null,'A pending provider update hides an older review');
+ assert.equal(renterVerificationNote(note,undefined,true),null,'A pending provider update hides a legacy review');
+}
 assert.equal(renterVerificationNote('Please resubmit your proof of address.'), 'Please resubmit your proof of address.');
+const providerNotes=load('shared/diditFailureReason.ts');
+for (const status of ['verified','rejected','processing','manual_review','required','not_required','cancelled'])
+ assert.equal(renterVerificationNote(providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE,status),null,`Old generic resubmission prompt is hidden for ${status}`);
+assert.equal(renterVerificationNote(providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE,'requires_input'),providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE);
+assert.equal(renterVerificationNote(providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE,undefined),providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE,'Legacy missing status retains guidance');
+for (const [note,status] of [
+ [providerNotes.DIDIT_DOCUMENT_EXPIRED,'requires_input'],
+ [providerNotes.DIDIT_UNREADABLE_ID,'rejected'],
+ [providerNotes.diditSessionRestartNote('Expired'),'requires_input'],
+ [providerNotes.diditAddressMismatchNotes.requires_input,'requires_input'],
+ [providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE,'requires_input'],
+ ['Please resubmit your proof of address.','requires_input'],
+]) {
+ assert.ok(renterVerificationNote(note,status), 'Current provider guidance remains visible');
+ assert.equal(renterVerificationNote(note,status,true),null,'A pending provider update hides older guidance');
+}
+assert.equal(renterVerificationNote('Your account details changed. Complete a new identity and address check before handover.','requires_input',true),'Your account details changed. Complete a new identity and address check before handover.','Independent account guidance is retained');
+const freshCheckNotes=[
+ 'Your previous verification changed. Please complete a new check before handover.',
+ 'Your account details changed. Complete a new identity and address check before handover.',
+ 'Your verification expired. Complete a new check before handover.',
+];
+const otherRentalNote='The other rental’s verification was not approved. You can complete verification separately for this rental.';
+for(const note of freshCheckNotes){
+ for(const status of ['verified','processing','manual_review','rejected','not_required']) assert.equal(renterVerificationNote(note,status),null,`Old fresh-check prompt hidden for ${status}`);
+ for(const status of ['required','requires_input',undefined]) assert.equal(renterVerificationNote(note,status),note,`Fresh-check prompt shown for ${status}`);
+}
+assert.equal(renterVerificationNote(otherRentalNote,'verified'),null,'A verified rental hides the other rental failure');
+assert.equal(renterVerificationNote(otherRentalNote,'processing'),otherRentalNote,'Dependent status is preserved when the other rental fails');
+const historicalReuseNote='Your recent approved identity and address verification was reused for this rental.';
+for(const status of ['requires_input','rejected','required','processing','manual_review',undefined])
+ assert.equal(renterVerificationNote(historicalReuseNote,status),null,`An old reuse note must not imply approval while status is ${status}`);
+assert.equal(renterVerificationNote(historicalReuseNote,'verified'),historicalReuseNote,'Current verified reuse retains its explanatory note');
+assert.equal(renterVerificationNote(historicalReuseNote,'verified',true),null,'A newer pending provider result cannot display an older reuse approval');
 assert.equal(renterVerificationNote('Provider diagnostic: suspected fraud; ID AB123456; DOB 01/01/1990','requires_input'),null,'unknown provider diagnostics never reach renters');
 assert.equal(renterVerificationNote('A new check is required before handover: internal fraud signal 42 Example Road','requires_input'),'A new check is required before handover. Open verification to continue.','admin reasons are not copied into renter responses');
 const {verificationJourney}=load('shared/verificationJourney.ts');
@@ -211,13 +252,65 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  assert.equal(awaitingRetry.verificationRetryPending,true,'A dispatched renter retry awaiting Didit proof projects a renter-safe pending flag');
  assert.equal('diditReviewClaim' in awaitingRetry,false,'The private provider audit claim never reaches the renter');
  await db.patch(b._id,{diditReviewClaim:undefined});
- await db.patch(b._id,{verificationNote:'Didit requested a team review (internal fraud risk).'});
+ await db.patch(b._id,{verificationNote:'Didit requested a team review (internal fraud risk).',idVerifyStatus:'manual_review'});
  assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,'Didit has referred your verification to the team for review.','the verification page does not expose provider risk codes');
  assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,'Didit has referred your verification to the team for review.','the rental account also hides provider risk codes');
+ for (const status of ['required','processing','requires_input','rejected','verified','not_required','cancelled']) {
+  await db.patch(b._id,{idVerifyStatus:status});
+  assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,null,`Verification page hides historical review for ${status}`);
+  assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,null,`Account hides historical review for ${status}`);
+  assert.equal(b.verificationNote,'Didit requested a team review (internal fraud risk).','Stored evidence is unchanged');
+  assert.equal(b.idVerifyStatus,status,'Provider status is unchanged');
+ }
+ await db.patch(b._id,{idVerifyStatus:'manual_review',diditProviderPendingRevision:1});
+ assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,null,'Verification page hides review during provider refresh');
+ assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,null,'Account hides review during provider refresh');
+ await db.patch(b._id,{idVerifyStatus:'requires_input',diditProviderPendingRevision:undefined});
+ for(const status of ['verified','rejected','processing','manual_review','required','requires_input',undefined]) {
+  await db.patch(b._id,{verificationNote:providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE,idVerifyStatus:status});
+  const expected=status===undefined||status==='requires_input'?providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE:null;
+  assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,expected,`Verification page generic prompt respects ${status}`);
+  assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,expected,`Account generic prompt respects ${status}`);
+  assert.equal(b.verificationNote,providerNotes.DIDIT_GENERIC_RESUBMISSION_NOTE,'Stored evidence is unchanged');
+  assert.equal(b.idVerifyStatus,status,'Provider status is unchanged');
+ }
+ await db.patch(b._id,{idVerifyStatus:'requires_input',diditProviderPendingRevision:1});
+ assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,null,'Pending update hides generic prompt in verification');
+ assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,null,'Pending update hides generic prompt in account');
+ await db.patch(b._id,{diditProviderPendingRevision:undefined});
+ for(const note of [...freshCheckNotes,otherRentalNote]) {
+  for(const status of ['verified','processing','manual_review','requires_input',undefined]) {
+   await db.patch(b._id,{verificationNote:note,idVerifyStatus:status});
+   const expected=note===otherRentalNote?(status==='verified'?null:note):(['requires_input',undefined].includes(status)?note:null);
+   assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,expected,`Verification page fresh guidance respects ${status}`);
+   assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,expected,`Account fresh guidance respects ${status}`);
+   assert.equal(b.verificationNote,note,'Stored fresh-check evidence remains unchanged');
+   assert.equal(b.idVerifyStatus,status,'Fresh-check projection preserves provider status');
+  }
+ }
+ await db.patch(b._id,{idVerifyStatus:'requires_input'});
+ await db.patch(b._id,{verificationNote:providerNotes.DIDIT_DOCUMENT_EXPIRED,diditProviderPendingRevision:1});
+ assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,null,'Verification page hides old failure guidance during refresh');
+ assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,null,'Account view hides old failure guidance during refresh');
+ assert.equal(b.verificationNote,providerNotes.DIDIT_DOCUMENT_EXPIRED,'Refresh projection preserves stored evidence');
+ assert.equal(b.idVerifyStatus,'requires_input','Refresh projection preserves provider status');
+ await db.patch(b._id,{diditProviderPendingRevision:undefined});
  await db.patch(b._id,{verificationNote:'Your overlapping equipment allocation needs a team review against the £12,000 per-person limit.'});assert.doesNotMatch((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,/12,000|15,000|per-person|equipment allocation/);
  await db.patch(b._id,{verificationNote:'Raw provider diagnostic: suspected fraud; document AB123456; DOB 01/01/1990'});
  assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,null,'the verification API excludes raw provider diagnostics');
  assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,null,'the account API excludes raw provider diagnostics');
+ for(const status of ['requires_input','rejected','required','processing','verified']) {
+  await db.patch(b._id,{verificationNote:historicalReuseNote,idVerifyStatus:status});
+  const expected=status==='verified'?historicalReuseNote:null;
+  assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,expected,`Verification page reuse note respects ${status}`);
+  assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,expected,`Account view reuse note respects ${status}`);
+  assert.equal(b.idVerifyStatus,status,'The renter projection never mutates the provider result');
+ }
+ await db.patch(b._id,{idVerifyStatus:'verified',diditProviderPendingRevision:1,verificationNote:historicalReuseNote});
+ assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'})).verificationNote,null,'Verification page hides the older approval while the provider refreshes');
+ assert.equal((await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===b._id).verificationNote,null,'Account view hides the older approval while the provider refreshes');
+ await db.patch(b._id,{diditProviderPendingRevision:undefined});
+ await db.patch(b._id,{idVerifyStatus:'requires_input',verificationNote:'Raw provider diagnostic: suspected fraud; document AB123456; DOB 01/01/1990'});
  assert(await bookings.verificationProgress.handler(ctx,{bookingId:b._id,checkoutSessionId:'cs_exact'}));
  const purchaseBooking=put('bookings',{...b,_id:'booking-purchase-fixture',stripeCheckoutSessionId:'cs_purchase_original',status:'confirmed',paidConfirmedAt:Date.now(),total:240,currency:'GBP',invoiceSnapshot:{total:150,lineItems:[line(camera)]}});
  const originalCheckout={bookingId:purchaseBooking._id,checkoutSessionId:'cs_purchase_original',includePurchase:true};

@@ -11,11 +11,57 @@ import { queueOwnerNotification } from './lib/adminPush';
 import { archiveCaseConversation } from './lib/chatCaseArchive';
 import { queueRmv2Sync } from './lib/rmv2SyncQueue';
 import { bumpVerificationRetentionRevision } from './lib/verificationRetentionRevision';
-import { rentalRevenueSnapshot, queueChangedRentalRevenue } from './lib/rentalRevenueSync';
+import { rentalRevenueSnapshot, queueChangedRentalRevenue, queueRevenueEvidenceSync } from './lib/rentalRevenueSync';
 import { CHAT_ATTACHMENT_LIMIT } from '../shared/chatAttachmentPolicy';
 import { hasAmbiguousBookingLateRate } from './lib/lateFee';
 import {stripeApprovalLink} from '../shared/stripeApprovalLink';
 import {cashDepositSettlementConfirmed} from '../shared/depositRefundStatus';
+
+export const capturePaymentEvidence=internalMutation({args:{id:v.id('rental_security_charges'),bookingId:v.id('bookings'),intentId:v.string(),eventId:v.string(),succeededAt:v.number(),amountPence:v.number(),livemode:v.boolean()},handler:async(ctx,a)=>{
+ const r=await ctx.db.get(a.id);
+ if(!r||r.bookingId!==a.bookingId||r.state!=='paid'||r.intentId!==a.intentId||r.paidPence!==a.amountPence||
+   a.amountPence!==(r.cardAmountPence??r.amountPence)||!/^pi_[A-Za-z0-9_]+$/.test(a.intentId)||!/^evt_[A-Za-z0-9_]+$/.test(a.eventId)||
+   !Number.isSafeInteger(r.createdAt)||r.createdAt<=0||!Number.isSafeInteger(a.succeededAt)||a.succeededAt<=0||a.succeededAt%1000!==0||a.succeededAt<Math.floor(r.createdAt/1000)*1000||a.succeededAt>Date.now()+60000)
+   throw Error('The bank success evidence does not match this assessment.');
+ if(r.paymentEvidence){
+  if(r.paymentEvidence.eventId!==a.eventId||r.paymentEvidence.succeededAt!==a.succeededAt||r.paymentEvidence.amountPence!==a.amountPence||r.paymentEvidence.livemode!==a.livemode)
+   throw Error('Conflicting bank success evidence requires reconciliation.');
+  return;
+ }
+ await ctx.db.patch(a.id,{paymentEvidence:{eventId:a.eventId,succeededAt:a.succeededAt,amountPence:a.amountPence,livemode:a.livemode}});
+ await queueRevenueEvidenceSync(ctx,a.bookingId);
+}});
+
+export const capturePaymentBalanceEvidence=internalMutation({args:{id:v.id('rental_security_charges'),bookingId:v.id('bookings'),intentId:v.string(),chargeId:v.string(),transactionId:v.string(),occurredAt:v.number(),amountPence:v.number(),livemode:v.boolean()},handler:async(ctx,a)=>{
+ const r=await ctx.db.get(a.id);
+ if(!r||r.bookingId!==a.bookingId||r.state!=='paid'||r.intentId!==a.intentId||r.paidPence!==a.amountPence||
+   a.amountPence!==(r.cardAmountPence??r.amountPence)||!Number.isSafeInteger(a.amountPence)||a.amountPence<=0||
+   !/^pi_[A-Za-z0-9_]+$/.test(a.intentId)||!/^ch_[A-Za-z0-9_]+$/.test(a.chargeId)||!/^txn_[A-Za-z0-9_]+$/.test(a.transactionId)||
+   !Number.isSafeInteger(r.createdAt)||!Number.isSafeInteger(a.occurredAt)||a.occurredAt%1000!==0||
+   a.occurredAt<Math.floor(r.createdAt/1000)*1000||a.occurredAt>Date.now()+60000||
+   r.paymentEvidence&&r.paymentEvidence.livemode!==a.livemode)
+   throw Error('The bank balance evidence does not match this assessment.');
+ const owners=await ctx.db.query('rental_security_charges').withIndex('by_payment_balance_transaction',q=>q.eq('paymentBalanceEvidence.transactionId',a.transactionId)).take(2);
+ if(owners.some(owner=>owner._id!==a.id))throw Error('The bank balance transaction is already linked to another assessment.');
+ const proof={chargeId:a.chargeId,transactionId:a.transactionId,occurredAt:a.occurredAt,amountPence:a.amountPence,livemode:a.livemode};
+ if(r.paymentBalanceEvidence){
+  if(JSON.stringify(r.paymentBalanceEvidence)!==JSON.stringify(proof))throw Error('Conflicting bank balance evidence requires reconciliation.');
+  return;
+ }
+ await ctx.db.patch(a.id,{paymentBalanceEvidence:proof});
+ await queueRevenueEvidenceSync(ctx,a.bookingId);
+}});
+
+export const missingAssessmentBalanceEvidence=internalQuery({args:{},handler:async(ctx)=>{
+ const rows=await ctx.db.query('rental_security_charges').withIndex('by_payment_balance_check',q=>q.eq('state','paid').lte('paymentBalanceCheckedAt',Date.now()-6*3600000))
+  .filter(q=>q.and(q.eq(q.field('paymentEvidence'),undefined),q.eq(q.field('paymentBalanceEvidence'),undefined))).take(25);
+ return rows.filter(r=>!r.paymentEvidence&&!r.paymentBalanceEvidence&&!!r.intentId).map(r=>r._id);
+}});
+export const claimAssessmentBalanceCheck=internalMutation({args:{id:v.id('rental_security_charges')},handler:async(ctx,{id})=>{
+ const r=await ctx.db.get(id),now=Date.now();
+ if(!r||r.state!=='paid'||!r.intentId||r.paymentEvidence||r.paymentBalanceEvidence||(r.paymentBalanceCheckedAt??0)>now-6*3600000)return false;
+ await ctx.db.patch(id,{paymentBalanceCheckedAt:now});return true;
+}});
 const released = (state:string) => ['failed','voided'].includes(state);
 const idArgs={id:v.id('rental_security_charges')};
 const RECEIPT_LEASE_MS=120_000;
@@ -199,7 +245,7 @@ export const prepareFromFrozenReturnDecision=internalMutation({args:prepareArgs,
  }
  return prepareClaim(ctx,{...a,immediate:true});
 }});
-export const context=internalQuery({args:idArgs,handler:async(ctx,{id})=>{const charge=await ctx.db.get(id);if(!charge)return null;const booking=await ctx.db.get(charge.bookingId),account=await ctx.db.get(charge.accountId);const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',charge.bookingId)).take(100);return {charge,booking,account,collectionPaused:rows.some(r=>r.disputedAt&&!r.disputeResolvedAt)||!!booking?.cancellationDecision||!account||account.blockedAt!=null};}});
+export const context=internalQuery({args:idArgs,handler:async(ctx,{id})=>{const charge=await ctx.db.get(id);if(!charge)return null;const booking=await ctx.db.get(charge.bookingId),account=await ctx.db.get(charge.accountId);const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',charge.bookingId)).take(101);return {charge,booking,account,collectionPaused:rows.length>100||rows.some(r=>r.disputedAt&&!r.disputeResolvedAt)||!!booking?.cancellationDecision||!account||account.blockedAt!=null};}});
 export const byExcessInvoice=internalQuery({args:{invoiceId:v.string()},handler:async(ctx,{invoiceId})=>ctx.db.query('rental_security_charges').withIndex('by_excess_invoice',q=>q.eq('excessInvoiceId',invoiceId)).unique()});
 export const claimExcessInvoice=internalMutation({args:idArgs,handler:async(ctx,{id})=>{
  const r=await ctx.db.get(id);if(!r||!(r.excessInvoicePence??0))return null;
@@ -207,9 +253,10 @@ export const claimExcessInvoice=internalMutation({args:idArgs,handler:async(ctx,
  if(!b||!account||account.blockedAt!=null||b.accountId!==r.accountId||!allowsExcessInvoice(b)||r.consentSnapshot!==b.agreementSnapshot||!r.noticeAt||!r.excessInvoiceStatus)return null;
  if((r.cardAmountPence??r.amountPence)>0&&(r.state!=='paid'||r.paidPence!==r.cardAmountPence)){if(r.state==='failed')await ctx.db.patch(id,{excessInvoiceStatus:'blocked',excessInvoiceNextAt:undefined,excessInvoiceError:'The saved-card attempt did not succeed. No excess-only invoice was sent.'});return null;}
  if((r.cardAmountPence??r.amountPence)===0&&r.state!=='notice_sent')return null;
- const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',r.bookingId)).take(100);
- if(rows.some(row=>row.disputedAt&&!row.disputeResolvedAt)||b.cancellationDecision||typeof b.actualReturnedAt!=='number'||!Number.isSafeInteger(b.actualReturnedAt)||now>b.actualReturnedAt+SECURITY_COLLECTION_DAYS*86400000)return null;
  if(['open','paid','blocked','attention'].includes(r.excessInvoiceStatus))return null;
+ const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',r.bookingId)).take(101);
+ if(rows.length>100){await ctx.db.patch(id,{excessInvoiceStatus:'attention',excessInvoiceNextAt:undefined,excessInvoiceLeaseUntil:undefined,excessInvoiceError:'Claim history needs review before an excess invoice can be sent.',updatedAt:now});return null;}
+ if(rows.some(row=>row.disputedAt&&!row.disputeResolvedAt)||b.cancellationDecision||typeof b.actualReturnedAt!=='number'||!Number.isSafeInteger(b.actualReturnedAt)||now>b.actualReturnedAt+SECURITY_COLLECTION_DAYS*86400000)return null;
  if((r.excessInvoiceLeaseUntil??0)>now)return null;
  if(r.excessInvoiceAttemptedAt&&now>r.excessInvoiceAttemptedAt+23*3600000&&!r.excessInvoiceId){await ctx.db.patch(id,{excessInvoiceStatus:'attention',excessInvoiceNextAt:undefined,excessInvoiceLeaseUntil:undefined,excessInvoiceError:'The Stripe invoice result is uncertain beyond the idempotency window. Reconcile the existing invoice before retrying.'});return null;}
  await ctx.db.patch(id,{excessInvoiceStatus:'creating',excessInvoiceAttemptedAt:r.excessInvoiceAttemptedAt??now,excessInvoiceLeaseUntil:now+120000,excessInvoiceNextAt:now+120000,updatedAt:now,excessInvoiceError:undefined});
@@ -220,6 +267,13 @@ export const recordExcessInvoice=internalMutation({args:{...idArgs,status:v.unio
  if(a.invoiceId){const bound=await ctx.db.query('rental_security_charges').withIndex('by_excess_invoice',q=>q.eq('excessInvoiceId',a.invoiceId)).unique();if(bound&&bound._id!==r._id)throw Error('This Stripe invoice is already bound to another rental claim.');if(r.excessInvoiceId&&r.excessInvoiceId!==a.invoiceId)throw Error('A different Stripe invoice is already bound to this claim.');}
  // Provider reads can finish out of order. An already observed payment is terminal.
  if(r.excessInvoiceStatus==='paid')return 'paid' as const;
+ // A worker that was already talking to Stripe may finish after the oversized
+ // history guard stopped retries. Keep any provider identity for reconciliation,
+ // but never let that stale response clear the review state.
+ if(r.excessInvoiceStatus==='attention'&&r.excessInvoiceError==='Claim history needs review before an excess invoice can be sent.'){
+  await ctx.db.patch(a.id,{...(a.invoiceId?{excessInvoiceId:a.invoiceId}:{}),...(a.hostedUrl?{excessInvoiceHostedUrl:a.hostedUrl}:{}),...(a.dueAt?{excessInvoiceDueAt:a.dueAt}:{}),...(a.createdAt?{excessInvoiceCreatedAt:a.createdAt}:{}),updatedAt:Date.now()});
+  return 'attention' as const;
+ }
  const leaseUntil=a.status==='creating'?r.excessInvoiceLeaseUntil:undefined;
  const retryAt=leaseUntil==null?a.retryAt:Math.max(a.retryAt??0,leaseUntil);
  await ctx.db.patch(a.id,{excessInvoiceStatus:a.status,...(a.invoiceId?{excessInvoiceId:a.invoiceId}:{}),...(a.hostedUrl?{excessInvoiceHostedUrl:a.hostedUrl}:{}),...(a.dueAt?{excessInvoiceDueAt:a.dueAt}:{}),...(a.createdAt?{excessInvoiceCreatedAt:a.createdAt}:{}),excessInvoiceLeaseUntil:leaseUntil,excessInvoiceNextAt:retryAt,excessInvoiceError:a.error,updatedAt:Date.now()});
@@ -251,11 +305,24 @@ export const pendingExcessInvoices=internalQuery({args:{},handler:async(ctx)=>{
  }
  return ids.slice(0,50);
 }});
-export const markExcessInvoicePaid=internalMutation({args:{...idArgs,invoiceId:v.string(),paidAt:v.number()},handler:async(ctx,{id,invoiceId,paidAt})=>{
+export const markExcessInvoicePaid=internalMutation({args:{...idArgs,invoiceId:v.string(),paidAt:v.number(),payments:v.optional(v.array(v.object({paymentId:v.string(),paymentIntentId:v.string(),amountPence:v.number(),paidAt:v.number(),livemode:v.boolean()})))},handler:async(ctx,{id,invoiceId,paidAt,payments})=>{
  const r=await ctx.db.get(id);if(!r||r.excessInvoiceId!==invoiceId||!r.excessInvoicePence)return;
- if(r.excessInvoiceStatus==='paid')return;
- await ctx.db.patch(id,{excessInvoiceStatus:'paid',excessInvoicePaidAt:paidAt,excessInvoiceNextAt:Date.now(),excessInvoiceEmailLeaseUntil:undefined,excessInvoiceError:undefined,updatedAt:Date.now()});
+ if(payments&&(payments.length===0||payments.length>100||new Set(payments.map(p=>p.paymentId)).size!==payments.length||new Set(payments.map(p=>p.paymentIntentId)).size!==payments.length||payments.some(p=>!/^inpay_[A-Za-z0-9_]+$/.test(p.paymentId)||!/^pi_[A-Za-z0-9_]+$/.test(p.paymentIntentId)||!Number.isSafeInteger(p.amountPence)||p.amountPence<=0||!Number.isSafeInteger(p.paidAt)||p.paidAt<=0||p.paidAt%1000!==0||p.paidAt>Date.now()+60000)||payments.reduce((sum,p)=>sum+p.amountPence,0)!==r.excessInvoicePence))throw Error('The excess invoice payment evidence needs review.');
+ if(r.excessInvoiceStatus==='paid'&&r.excessInvoicePayments)return;
+ const revenueBefore=await rentalRevenueSnapshot(ctx,r._id);
+ const alreadyPaid=r.excessInvoiceStatus==='paid';
+ await ctx.db.patch(id,{excessInvoiceStatus:'paid',excessInvoicePaidAt:paidAt,...(payments?{excessInvoicePayments:payments}:{}),...(!alreadyPaid?{excessInvoiceNextAt:Date.now(),excessInvoiceEmailLeaseUntil:undefined,excessInvoiceError:undefined}:{}),updatedAt:Date.now()});
+ await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);
+ if(alreadyPaid)return;
  await postRentalMessage(ctx,{accountId:r.accountId,bookingId:r.bookingId,sender:'system',text:`Stripe confirmed payment of the £${(r.excessInvoicePence/100).toFixed(2)} excess claim invoice ${String(r._id).slice(-8)}. This settled only the documented amount above the saved-card allowance.`});
+}});
+export const deferExcessInvoiceEvidence=internalMutation({args:idArgs,handler:async(ctx,{id})=>{
+ const r=await ctx.db.get(id);if(r?.excessInvoiceStatus==='paid'&&!r.excessInvoicePayments)
+  await ctx.db.patch(id,{excessInvoiceEvidenceCheckedAt:Date.now()});
+}});
+export const missingExcessInvoiceEvidence=internalQuery({args:{},handler:async(ctx)=>{
+ const rows=await ctx.db.query('rental_security_charges').withIndex('by_excess_invoice_evidence',q=>q.eq('excessInvoiceStatus','paid').lte('excessInvoiceEvidenceCheckedAt',Date.now()-6*3600000)).take(25);
+ return rows.filter(r=>!r.excessInvoicePayments&&r.excessInvoiceId).map(r=>({id:r._id,invoiceId:r.excessInvoiceId!}));
 }});
 export const finishExcessInvoiceReceipt = internalMutation({
  args:{...idArgs,status:v.union(v.literal("sent"),v.literal("retry"),v.literal("review"))},
@@ -328,7 +395,8 @@ export const claim=internalMutation({args:idArgs,handler:async(ctx,{id})=>{
  if(b!.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION && (b!.savedCardChargeReservedPence??0)+(b!.savedCardChargePaidPence??0)+retainedReturnSecurityPence(b)>Math.round(b!.savedCardLimit!*100))throw Error('The retained security and later card collections exceed the combined accepted limit.');
  const account=await ctx.db.get(r.accountId);if(!account||account.blockedAt!=null)throw Error('The account requires review before collection.');
  if(r.consentSnapshot!==b!.agreementSnapshot||r.accountId!==b!.accountId)throw Error('The retained rental/account consent changed.');
- const reviews=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',r.bookingId)).take(100);
+ const reviews=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',r.bookingId)).take(101);
+ if(reviews.length>100)throw Error('Claim history needs review before collection.');
  if(reviews.some(row=>row.disputedAt&&!row.disputeResolvedAt))throw Error('An unresolved renter dispute pauses all saved-card collections for this rental.');
  const immediate=isImmediateClaimSecurityPolicy(b!.securityPolicyVersion);
  if(!['notice_sent','uncertain'].includes(r.state)||!r.noticeAt||!r.collectAfter||r.collectAfter>Date.now())throw Error(immediate?'The itemised notice must be sent before collection.':'Collection is blocked until the notice period finishes and any dispute is resolved.');
@@ -389,8 +457,11 @@ export const pending=internalQuery({args:{},handler:async(ctx)=>{
 }});
 export const reconciliationFailed=internalMutation({args:{...idArgs,permanent:v.boolean(),refund:v.optional(v.boolean())},handler:async(ctx,a)=>{
  const r=await ctx.db.get(a.id);if(!r)return;const count=(a.refund?r.refundReconcileCount:r.reconcileFailures)??0;
+ // Ignore a failed poll arriving after another worker settled the refund.
+ if(a.refund&&(!r.refundReceipt||['succeeded','failed'].includes(r.refundReceipt.status)))return;
  const next=a.permanent||count>=4?undefined:Date.now()+Math.min(3600000,300000*2**count);
  await ctx.db.patch(a.id,a.refund?{refundReconcileCount:count+1,refundReconcileAt:next}:{reconcileFailures:count+1,reconcileNextAt:next,error:'Bank reconciliation needs review. No replacement charge is created automatically.'});
+ if(a.refund&&next===undefined)await queueOwnerNotification(ctx,{eventKey:`security-refund-reconcile-review:${r._id}:${r.refundNonce??1}`,kind:'deposit_refund_failure',bookingId:r.bookingId,accountId:r.accountId,title:'Assessment refund needs review',body:'The bank refund could not be reconciled automatically. Check the original Stripe refund before retrying. No new refund was issued by this check.'});
 }});
 export const pendingRefunds=internalQuery({args:{},handler:async(ctx)=>{
  const rows=await ctx.db.query('rental_security_charges').withIndex('by_refund_reconcile',q=>q.gte('refundReconcileAt',1).lte('refundReconcileAt',Date.now())).take(25);
@@ -448,6 +519,9 @@ export const recordRefund=internalMutation({args:{...idArgs,receipt:refundReceip
  const r=await ctx.db.get(a.id);if(!r||!r.refundReceipt||r.intentId!==a.receipt.paymentIntentId||r.refundReceipt.attemptedAt!==a.receipt.attemptedAt||r.refundReceipt.amountPence!==a.receipt.amountPence)throw Error('Refund receipt differs from the exact saved fee settlement.');
  if(r.refundReceipt.stripeRefundId&&r.refundReceipt.stripeRefundId!==a.receipt.stripeRefundId||r.refundReceipt.approvalRequestId&&r.refundReceipt.approvalRequestId!==a.receipt.approvalRequestId)throw Error('Refund provider identity differs from the saved reference.');
  if(!Number.isSafeInteger(a.refundedPence)||a.refundedPence<0||a.refundedPence>(r.paidPence??0))throw Error('Invalid fee refund receipt.');
+ // A slower poll must not replace a terminal provider result with stale
+ // pending evidence. A genuine failure after success remains reconcilable.
+ if(r.refundReceipt.status==='failed'||r.refundReceipt.status==='succeeded'&&a.receipt.status!=='succeeded'&&a.receipt.status!=='failed')return r.refundReceipt;
  const previous=r.refundedPence??0,delta=a.refundedPence-previous;
  const count=(r.refundReconcileCount??0)+1,finished=['succeeded','failed'].includes(a.receipt.status);
  const refundNoticeSequence=delta>0?(r.refundNoticeSequence??0)+1:r.refundNoticeSequence;

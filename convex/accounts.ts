@@ -10,10 +10,11 @@ import { verificationDocumentProjection } from "./lib/verificationDocumentProjec
 import { diditRenterRetryPending } from "../shared/diditRenterRetryPending";
 import { laterPickupBlocked } from "../shared/rentalHandover";
 import { revokeChangedProfileVerification } from "./lib/profileVerification";
-import { renterVerificationNote, verificationPickupIssue, verificationValidUntil, verificationWindowClosed } from "../shared/verificationProgress";
+import { bookingVerificationExpired, renterVerificationNote, verificationExpired, verificationNoticeBlocked, verificationPickupIssue, verificationValidUntil, verificationWindowClosed } from "../shared/verificationProgress";
 import { enqueueVerifiedGuestClaims } from "./lib/guestRentalClaimQueue";
 import { renterRentalActionReadyWithSource } from "./lib/renterRentalActionGate";
-import { hasValidPaidCheckoutTimestamp, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
+import { bookingVerificationProvenance, hasValidPaidCheckoutTimestamp, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
+import { customerDiditRetryAvailable } from "../shared/diditFailureReason";
 import { hasSuccessfulPaidCheckoutReceipt } from "./lib/paidCheckoutReceipt";
 import { unpaidCheckoutCancellationAvailable } from "./lib/unpaidCheckoutCancellation";
 import { verificationSourceReady } from "./lib/verificationSourceFence";
@@ -243,11 +244,17 @@ export const sweepExpiredSessions = internalMutation({
  * confirmed or active booking keeps its original approval. The nested-field
  * index and page cap keep the cleanup bounded as the account table grows. */
 export const purgeExpiredRentalVerification = internalMutation({
-  args: { cursor: v.optional(v.string()) },
-  handler: async (ctx, { cursor }) => {
+  args: { cursor: v.optional(v.string()), phase: v.optional(v.literal("approved")) },
+  handler: async (ctx, { cursor, phase }) => {
     const now = Date.now();
-    const page = await ctx.db.query("accounts")
-      .withIndex("by_rental_verification_expiry", q => q.lte("rentalVerification.expiresAt", now))
+    // Older rows can have an expiry later than the canonical 90-day boundary.
+    // Scan the approval-time index as a second bounded pass to find those too.
+    const query = phase === "approved"
+      ? ctx.db.query("accounts").withIndex("by_rental_verification_approved", q =>
+        q.gt("rentalVerification.verifiedAt", 0).lte("rentalVerification.verifiedAt", now - 90 * 86400000))
+      : ctx.db.query("accounts").withIndex("by_rental_verification_expiry", q =>
+        q.gt("rentalVerification.expiresAt", 0).lte("rentalVerification.expiresAt", now));
+    const page = await query
       .order("asc")
       .paginate({ cursor: cursor ?? null, numItems: 50, maximumRowsRead: 50 });
     let cleared = 0;
@@ -256,10 +263,10 @@ export const purgeExpiredRentalVerification = internalMutation({
       const record = account?.rentalVerification;
       const indexedRecord = candidate.rentalVerification;
       if (!account || !record || !indexedRecord ||
-        !Number.isSafeInteger(record.expiresAt) || record.expiresAt > now ||
+        (!phase && (!Number.isSafeInteger(record.expiresAt) || record.expiresAt > now)) ||
         record.sourceBookingId !== indexedRecord.sourceBookingId ||
         record.verifiedAt !== indexedRecord.verifiedAt ||
-        record.expiresAt !== indexedRecord.expiresAt) continue;
+        !Object.is(record.expiresAt, indexedRecord.expiresAt)) continue;
       const canonicalExpiry = verificationValidUntil(record);
       if (!Number.isSafeInteger(canonicalExpiry)) continue;
       if (canonicalExpiry! > now) {
@@ -270,8 +277,9 @@ export const purgeExpiredRentalVerification = internalMutation({
       await ctx.db.patch(account._id, { rentalVerification: undefined, idVerified: false });
       cleared++;
     }
-    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.accounts.purgeExpiredRentalVerification, { cursor: page.continueCursor });
-    return { cleared, hasMore: !page.isDone };
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.accounts.purgeExpiredRentalVerification, { cursor: page.continueCursor, ...(phase ? { phase } : {}) });
+    else if (!phase) await ctx.scheduler.runAfter(0, internal.accounts.purgeExpiredRentalVerification, { phase: "approved" });
+    return { cleared, hasMore: !page.isDone || !phase };
   },
 });
 
@@ -762,6 +770,10 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
       const starts = displayedLines.map((li: any) => li.start);
       const ends = displayedLines.map((li: any) => li.end);
       const verificationExpiresAt = verificationValidUntil(b);
+      // The renter projection only exposes whether approval is usable. Keep
+      // the internal late-decision gate and its provenance out of the response.
+      const lateApprovalBlocked = b.verificationLateBlockedProviderStatus === "Approved" && !!b.verificationLateBlockedAt;
+      const verificationApprovalProven = !lateApprovalBlocked && documentProjection.sourceAllowed && bookingVerificationProvenance(b) !== null;
       const cancellation = gafferCancellationFacts(b, cancellationAssessedAt);
       // Keep contact and location details private until payment, confirmed
       // status and a complete booking-level Didit approval are all recorded.
@@ -800,6 +812,15 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
         idVerifyStatus: b.idVerifyStatus ?? "required",
         laterPickupStatus,
         idVerifiedAt: b.idVerifiedAt ?? null,
+        verificationApprovalProven,
+        verificationExpiredForRental: bookingVerificationExpired(b),
+        verificationPickupIssue: ["confirmed", "pending_verification"].includes(b.status) && b.idVerifyStatus === "verified"
+          ? verificationExpired(b) && !verificationApprovalProven ? "expires" : verificationPickupIssue(b)
+          : null,
+        verificationFailureReason: documentProjection.sourceAllowed && b.diditProviderPendingRevision == null
+          ? renterVerificationNote(b.verificationNote, b.idVerifyStatus) : null,
+        verificationRetryAvailable: b.idVerifyStatus === "rejected" && documentProjection.sourceAllowed && b.diditProviderPendingRevision == null &&
+          b.verificationProvider === "didit" && !!b.diditSessionId && customerDiditRetryAvailable(b.idVerifyStatus, b.verificationNote),
         pickupVerificationIssue: ["pending_verification", "confirmed"].includes(b.status) && b.idVerifyStatus === "verified" ? verificationPickupIssue(b) : null,
         paidConfirmedAt: b.paidConfirmedAt ?? null,
         checkoutPaidAt: b.checkoutPaidAt ?? null,
@@ -839,8 +860,8 @@ async function enrichBookings(ctx:any,rows:any[],account:any) {
         address: handoverReady && !laterPickupBlocked(laterPickupStatus) ? b.address ?? null : null,
         pickupTime: b.pickupTime ?? null,
         returnTime: b.returnTime ?? null,
-        verificationNote: renterVerificationNote(b.verificationNote, b.idVerifyStatus),
-        verificationWindowClosed: verificationWindowClosed(b, cancellationAssessedAt),
+        verificationNote: renterVerificationNote(b.verificationNote, b.idVerifyStatus, b.diditProviderPendingRevision != null),
+        verificationWindowClosed: lateApprovalBlocked || verificationNoticeBlocked(b) || verificationWindowClosed(b, cancellationAssessedAt),
         noHandoverClosurePending: b.status === "pending_verification" && b.noHandoverClosureFence != null,
         verificationArchiveReady,
         documentExpiresAt: b.documentExpiresAt ?? null,

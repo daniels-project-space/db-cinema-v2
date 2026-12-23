@@ -67,6 +67,9 @@ export type RentalCashEvent = {
 };
 type CashAllocation = Omit<RentalCashEvent, "occurredAt"> & {
   providerAmountPence?: number;
+  verifiedPaymentAt?: number;
+  verifiedLivemode?: boolean;
+  exchangeSessionId?: string;
   operation?: { kind: "addition" | "delivery" | "extension"; id: string; sessionId: string };
 };
 type RentalCashLedger =
@@ -356,14 +359,34 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
     seenRefundIds.add(refundId);
     knownRefundStatuses.set(refundId, "succeeded");
   }
+  const claimPaymentIds = new Set<string>();
   for (const charge of securityCharges) {
+    if (charge.excessInvoiceStatus === "paid") {
+      const expected = safeMinor(charge.excessInvoicePence), payments = charge.excessInvoicePayments;
+      const cardAmount = safeMinor(charge.cardAmountPence ?? charge.amountPence), assessed = safeMinor(charge.amountPence);
+      if (!expected || cardAmount === null || assessed === null || cardAmount + expected !== assessed ||
+          cardAmount > 0 && (charge.state !== "paid" || charge.paidPence !== cardAmount) ||
+          !/^in_[A-Za-z0-9_]+$/.test(charge.excessInvoiceId ?? "") || !Array.isArray(payments) || !payments.length || payments.length > 100) return { complete: false };
+      let total = 0;
+      const ids = new Set<string>();
+      for (const payment of payments) {
+        const amount = safeMinor(payment.amountPence);
+        if (!amount || !/^inpay_[A-Za-z0-9_]+$/.test(payment.paymentId) || !/^pi_[A-Za-z0-9_]+$/.test(payment.paymentIntentId) ||
+            ids.has(payment.paymentId) || claimPaymentIds.has(payment.paymentIntentId) || cashSources.has(payment.paymentIntentId) || compensatedPaymentIds.has(payment.paymentIntentId) ||
+            !Number.isSafeInteger(payment.paidAt) || payment.paidAt <= 0 || payment.paidAt % 1000 !== 0 || payment.paidAt > Date.now() + 60000 || typeof payment.livemode !== "boolean") return { complete: false };
+        ids.add(payment.paymentId); claimPaymentIds.add(payment.paymentIntentId); total += amount;
+        cashAllocations?.push({ kind: "payment", paymentIntentId: payment.paymentIntentId, amountPence: amount, providerAmountPence: amount, verifiedPaymentAt: payment.paidAt, verifiedLivemode: payment.livemode });
+      }
+      if (!Number.isSafeInteger(total) || total !== expected) return { complete: false };
+      securityChargeNetPence += total;
+    }
     if (charge.state !== "paid") {
       if ((charge.paidPence ?? 0) !== 0 || charge.attemptedAt && !["failed", "voided"].includes(charge.state)) return { complete: false };
       continue;
     }
     const paid = safeMinor(charge.paidPence), assessed = safeMinor(charge.amountPence), refunded = safeMinor(charge.refundedPence ?? 0);
     if (paid === null || paid === 0 || assessed === null || paid > assessed || refunded === null || refunded > paid ||
-        typeof charge.intentId !== "string" || !charge.intentId || cashSources.has(charge.intentId) || compensatedPaymentIds.has(charge.intentId) ||
+        typeof charge.intentId !== "string" || !charge.intentId || cashSources.has(charge.intentId) || claimPaymentIds.has(charge.intentId) || compensatedPaymentIds.has(charge.intentId) ||
         charge.refundReceipt && !["succeeded", "failed"].includes(charge.refundReceipt.status)) return { complete: false };
     let evidencedRefundPence = 0;
     for (const receipt of [...(charge.refundHistory ?? []), ...(charge.refundReceipt ? [charge.refundReceipt] : [])]) {
@@ -512,7 +535,7 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
   }
   if (!Number.isSafeInteger(creditPence)) return { complete: false };
   if (cashAllocations) {
-    const grossForDatedPayments = new Map<string, Pick<CashAllocation, "providerAmountPence" | "operation">>();
+    const grossForDatedPayments = new Map<string, Pick<CashAllocation, "providerAmountPence" | "operation" | "exchangeSessionId">>();
     if (booking.checkoutPaymentStatus === "paid")
       grossForDatedPayments.set(booking.stripePaymentIntentId, { providerAmountPence: booking.checkoutPaymentAmountPence });
     for (const addition of additions) {
@@ -535,8 +558,31 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
           operation: { kind: "extension", id: extension._id, sessionId: extension.stripePaymentLinkId },
         });
     }
+    for (const source of exchange.sources) {
+      const attempt = await ctx.db.get(source.activeExchangePayment.attemptId);
+      if (attempt?.sessionId && attempt.paymentIntentId === source.paymentIntentId)
+        grossForDatedPayments.set(source.paymentIntentId, {
+          providerAmountPence: source.maxPaidPence, exchangeSessionId: attempt.sessionId,
+        });
+    }
     for (const [paymentIntentId, amountPence] of cashSources) {
-      if (amountPence > 0) cashAllocations.push({ kind: "payment", paymentIntentId, amountPence, ...grossForDatedPayments.get(paymentIntentId) });
+      const charge = securityCharges.find(row => row.intentId === paymentIntentId && row.state === "paid");
+      const proof = charge?.paymentEvidence;
+      const balance = charge?.paymentBalanceEvidence;
+      const verified = charge && proof && Number.isSafeInteger(charge.createdAt) && /^evt_[A-Za-z0-9_]+$/.test(proof.eventId) &&
+        proof.amountPence === amountPence && typeof proof.livemode === "boolean" &&
+        Number.isSafeInteger(proof.succeededAt) && proof.succeededAt > 0 && proof.succeededAt % 1000 === 0 &&
+        proof.succeededAt >= Math.floor(charge.createdAt / 1000) * 1000 && proof.succeededAt <= Date.now() + 60_000;
+      const verifiedBalance = charge && balance && Number.isSafeInteger(charge.createdAt) &&
+        /^ch_[A-Za-z0-9_]+$/.test(balance.chargeId) && /^txn_[A-Za-z0-9_]+$/.test(balance.transactionId) &&
+        balance.amountPence === amountPence && typeof balance.livemode === "boolean" &&
+        Number.isSafeInteger(balance.occurredAt) && balance.occurredAt % 1000 === 0 &&
+        balance.occurredAt >= Math.floor(charge.createdAt / 1000) * 1000 && balance.occurredAt <= Date.now() + 60_000 &&
+        (!proof || proof.livemode === balance.livemode);
+      if (amountPence > 0) cashAllocations.push({ kind: "payment", paymentIntentId, amountPence,
+        ...grossForDatedPayments.get(paymentIntentId),
+        ...(verified ? { providerAmountPence: amountPence, verifiedPaymentAt: proof.succeededAt, verifiedLivemode: proof.livemode } :
+          verifiedBalance ? { providerAmountPence: amountPence, verifiedPaymentAt: balance.occurredAt, verifiedLivemode: balance.livemode } : {}) });
     }
   }
   return Number.isSafeInteger(cashPence) && Number.isSafeInteger(creditPence)
@@ -613,14 +659,17 @@ export async function bookingRentalCashLedger(ctx: any, booking: any): Promise<R
   // the signed event is no longer available, without guessing from a booking
   // update or a payout date. Conflicting or duplicate proofs stay undated.
   const balances = new Map<string, any | null>();
+  const exchangeSessions = new Map(allocations.filter(a => a.kind === "payment" && a.exchangeSessionId)
+    .map(a => [a.paymentIntentId, a.exchangeSessionId]));
   const transactionKeys = new Map<string, string>();
   for (const row of balanceReceipts) {
     if (row.bookingId !== booking._id || row.currency !== "GBP" || typeof row.livemode !== "boolean" ||
         typeof row.transactionId !== "string" || !/^txn_[A-Za-z0-9_]+$/.test(row.transactionId) ||
         !Number.isSafeInteger(row.occurredAt) || row.occurredAt <= 0 || row.occurredAt % 1_000 !== 0 || row.occurredAt > Date.now() + 60_000 ||
         !Number.isSafeInteger(row.amountPence) || row.amountPence <= 0 || typeof row.paymentIntentId !== "string") continue;
-    const checkout = row.kind === "payment" && row.paymentIntentId === booking.stripePaymentIntentId &&
-      row.sessionId === booking.stripeCheckoutSessionId && /^ch_[A-Za-z0-9_]+$/.test(row.sourceId);
+    const checkout = row.kind === "payment" && /^ch_[A-Za-z0-9_]+$/.test(row.sourceId) &&
+      ((row.paymentIntentId === booking.stripePaymentIntentId && row.sessionId === booking.stripeCheckoutSessionId) ||
+        (!!exchangeSessions.get(row.paymentIntentId) && row.sessionId === exchangeSessions.get(row.paymentIntentId)));
     const refund = row.kind === "refund" && /^re_[A-Za-z0-9_]+$/.test(row.sourceId) && row.sessionId === undefined;
     if (!checkout && !refund) continue;
     const key = identity({ kind: row.kind, paymentIntentId: row.paymentIntentId, ...(refund ? { stripeRefundId: row.sourceId } : {}) });
@@ -644,11 +693,12 @@ export async function bookingRentalCashLedger(ctx: any, booking: any): Promise<R
     if (matchingEvent) dates.set(key, { occurredAt: matchingEvent.succeededAt, livemode: matchingEvent.livemode });
     else if (matchingBalance) dates.set(key, { occurredAt: matchingBalance.occurredAt, livemode: matchingBalance.livemode });
   }
-  const events = allocations.map(({ providerAmountPence: _gross, operation: _operation, ...event }) => {
+  const events = allocations.map(({ providerAmountPence: _gross, operation: _operation, exchangeSessionId: _session, verifiedPaymentAt, verifiedLivemode, ...event }) => {
     const date = dates.get(identity(event));
     const sourceDate = event.kind === "refund" ? dates.get(`payment:${event.paymentIntentId}`) : undefined;
-    const occurredAt = date && (!sourceDate || (date.livemode === sourceDate.livemode && date.occurredAt >= sourceDate.occurredAt))
-      ? date.occurredAt : null;
+    const effectiveDate = verifiedPaymentAt !== undefined ? {occurredAt:verifiedPaymentAt,livemode:verifiedLivemode!} : date;
+    const occurredAt = effectiveDate && (!sourceDate || (effectiveDate.livemode === sourceDate.livemode && effectiveDate.occurredAt >= sourceDate.occurredAt))
+      ? effectiveDate.occurredAt : null;
     if (occurredAt === null) {
       undated.count++;
       undated.netPence += event.amountPence;

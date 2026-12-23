@@ -15,10 +15,14 @@ import { gafferPickupDisclosureInstruction, TRAFALGAR_PICKUP_AREA } from "../../
 import { isSignOff, pageBrief } from "@/components/gaffer/callContext";
 import { createHintController } from "@/components/gaffer/hintTiming";
 import { createResponseTurnGate } from "@/components/gaffer/responseTurnGate";
+import { createAudioFrameOrder } from "./audioFrameOrder";
 import { micState, requestMic } from "@/components/gaffer/micPermission";
 import { isVoiceProviderSetupFailure, voiceDisconnectEnding, VOICE_PROVIDER_SETUP_MESSAGE } from "@/components/gaffer/voiceFailure";
 
 const VOICE_SESSION_START_TIMEOUT_MS = 15_000;
+// Bound provider tool calls so a stalled lookup cannot hold the next spoken
+// answer indefinitely. An expired action may already have reached its service.
+const VOICE_TOOL_TIMEOUT_MS = 30_000;
 
 /**
  * Owns the live Gaffer voice session, above the page tree.
@@ -150,7 +154,7 @@ const GafferCtx = createContext<Ctx | null>(null);
 
 export function formatLiveCallContext(pathname: string | null | undefined, variables: Record<string, unknown>) {
   const pickupDisclosure = gafferPickupDisclosureInstruction(TRAFALGAR_PICKUP_AREA, null);
-  return `[Voice turn guidance — not caller speech] Gather required tool results before conclusions; deliver one settled, concise answer and never revise or restart it mid-speech. ${pickupDisclosure} [Current page and basket — not caller speech] Page: ${voicePublicContext(pathname ?? "/")}. ${JSON.stringify(voicePublicContext(variables))}. At cart/checkout, explain any unavailable item and offer only its actual same-date alternatives. Use check_basket before promising availability. Mention Show more replacements if the first two do not suit. Ask before switching. For emailed carts use email_checkout_cart; for account setup collect name, phone and email then setup_account. Never ask for a code or password.`;
+  return `[Voice turn guidance — not caller speech] Gather required tool results before conclusions; deliver one settled, concise answer and never revise or restart it mid-speech. Delivery and collection are transport only; DB Cinema does not set up, assemble, install, rig or operate equipment at the renter's location. Apply this to follow-up questions about setting it up. Account and software setup are separate. ${pickupDisclosure} [Current page and basket — not caller speech] Page: ${voicePublicContext(pathname ?? "/")}. ${JSON.stringify(voicePublicContext(variables))}. At cart/checkout, explain any unavailable item and offer only its actual same-date alternatives. Use check_basket before promising availability. Mention Show more replacements if the first two do not suit. Ask before switching. For emailed carts use email_checkout_cart; for account setup collect name, phone and email then setup_account. Never ask for a code or password.`;
 }
 
 function responseLength(value: unknown) {
@@ -620,8 +624,10 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           k,
           async (args: any) => {
             const toolCallerTurn = callerTurnNumber.current;
+            let toolExpired = false;
+            let toolTimer: ReturnType<typeof setTimeout> | undefined;
             const belongsToCurrentTurn = () => toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current;
-            const isCurrent = () => mine() && belongsToCurrentTurn();
+            const isCurrent = () => !toolExpired && mine() && belongsToCurrentTurn();
             const toolTurnKey = `${myGen}:${toolCallerTurn}`;
             // Work counts as activity, at both ends: the caller is owed the
             // full silence window from when the answer lands, not from before
@@ -637,7 +643,13 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
             memory.current.add("tool", JSON.stringify(voicePublicContext({ name: k, args, status: "in progress; do not repeat until its outcome is known" })));
             lastActivity.current = Date.now();
             try {
-              const result = await (toolsRef.current as any)[k](args, isCurrent);
+              const timeout = new Promise<never>((_, reject) => {
+                toolTimer = setTimeout(() => {
+                  toolExpired = true;
+                  reject(new Error("Voice tool timed out"));
+                }, VOICE_TOOL_TIMEOUT_MS);
+              });
+              const result = await Promise.race([(toolsRef.current as any)[k](args, isCurrent), timeout]);
               if (myCall === callGeneration.current && belongsToCurrentTurn()) {
                 const outcome = JSON.stringify(voicePublicContext({ name: k, args, result }));
                 memory.current.add("tool", outcome);
@@ -663,11 +675,12 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
               if (!belongsToCurrentTurn()) return "This request is outdated. Answer the caller's latest question instead.";
               return "The result could not be confirmed. Do not repeat any action without checking its status. Tell the caller you could not confirm it and offer the team help.";
             } finally {
+              if (toolTimer !== undefined) clearTimeout(toolTimer);
               if (myCall === callGeneration.current) {
                 const remainingForTurn = Math.max(0, (toolsInFlightByCallerTurn.current.get(toolTurnKey) ?? 1) - 1);
                 if (remainingForTurn === 0) toolsInFlightByCallerTurn.current.delete(toolTurnKey);
                 else toolsInFlightByCallerTurn.current.set(toolTurnKey, remainingForTurn);
-                if (isCurrent()) {
+                if (mine() && belongsToCurrentTurn()) {
                   // Only the current caller turn may authorize or release a continuation.
                   toolResponsePending.current = remainingForTurn === 0;
                   lastActivity.current = Date.now();
@@ -713,8 +726,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           const interruptOutput = session?.output?.interrupt?.bind(session.output);
           const playOutput = session?.output?.playAudio?.bind(session.output);
           const seenProviderToolCalls = new Set<string>();
-          let latestAudioEventId = -1;
-          const recentAudioChunks = new Set<string>();
+          const audioFrameOrder = createAudioFrameOrder();
           if (!updateMode || !interruptOutput || !playOutput) return;
           if (handleConnectionMessage) {
             connection.handleMessage = (event: any) => {
@@ -724,25 +736,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
               if (event?.type === "audio") {
                 const frame = event.audio_event ?? {};
                 if (!responseTurn.current.canPlayAudio(frame)) return;
-                const id = frame.event_id;
-                // One event ID can cover multiple audio chunks. Skip older IDs
-                // or an identical recent chunk before the SDK enqueues it.
-                if (typeof id === "number" && Number.isSafeInteger(id) && id >= 0) {
-                  if (id < latestAudioEventId) return;
-                  if (id > latestAudioEventId) {
-                    latestAudioEventId = id;
-                    recentAudioChunks.clear();
-                  }
-                  const chunk = frame.audio_base_64;
-                  if (typeof chunk === "string" && chunk) {
-                    // Identical PCM can still be valid at a different point
-                    // in the utterance, such as a chunk of silence.
-                    const chunkKey = frame.alignment ? `${chunk}:${JSON.stringify(frame.alignment)}` : chunk;
-                    if (recentAudioChunks.has(chunkKey)) return;
-                    recentAudioChunks.add(chunkKey);
-                    if (recentAudioChunks.size > 64) recentAudioChunks.delete(recentAudioChunks.values().next().value!);
-                  }
-                }
+                if (!audioFrameOrder.accept(frame)) return;
               }
               if (event?.type === "client_tool_call") {
                 const callId = event?.client_tool_call?.tool_call_id;
@@ -881,6 +875,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
               awaitingAgent.current = false;
               interruptionAwaitingCaller.current = false;
               callerInterruptedAgentResponse.current = false;
+              setVoiceRecovery("Gaffer’s audio overlapped. Please repeat your last question so I can answer clearly.");
             }
             recordTelemetry("agent_response_stop", event.event_id);
             settleAgentResponse();

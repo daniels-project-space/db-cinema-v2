@@ -1,5 +1,5 @@
 "use client";
-import { firstDialablePhone } from "../../../shared/checkoutPhone";
+import { firstDialablePhone, phoneDialTarget } from "../../../shared/checkoutPhone";
 import { emailDeliveryStatusLabel, ownerReplyFailureTitle, RESEND_DELIVERY_STATUSES, type ResendDeliveryStatus } from "../../../shared/emailDeliveryStatus";
 import { ChatAttachmentPreview } from "./ChatAttachmentPreview";
 import styles from "./RentalConversation.module.css";
@@ -152,6 +152,12 @@ function renterActionTitle(action: RenterChatAction) {
   return RENTER_CHAT_ACTIONS.find(choice => choice.value === action.kind)?.title ?? "Rental request";
 }
 
+function messageDate(value: unknown): Date | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 function stageTone(label: string): "positive" | "attention" | "neutral" {
   if (["Verification approved", "On hire", "Returned"].includes(label)) return "positive";
   if (/verification|documents|awaiting|cancelled/i.test(label)) return "attention";
@@ -214,7 +220,10 @@ function safeDeliveryPaymentQuoteId(message: { sender: string; meta?: any }) {
 
 function hasDedicatedMessageCard(meta: any, admin: boolean) {
   if (meta?.kind === "attachment") return typeof meta.attachmentId === "string" && meta.attachmentId.length > 0;
-  if (meta?.kind === "extension_request" || meta?.kind === "extension_payment") {
+  // Even an incomplete payment message must not fall through to linkifying its
+  // historical text. It gets a non-actionable recovery card below.
+  if (meta?.kind === "extension_payment") return true;
+  if (meta?.kind === "extension_request") {
     return Array.isArray(meta.items) && meta.items.length > 0;
   }
   if (meta?.kind === "late_extension_offer") return true;
@@ -222,6 +231,25 @@ function hasDedicatedMessageCard(meta: any, admin: boolean) {
   if (!admin && (meta?.kind === "rental_item_swap" || meta?.type === "rental_item_swap")) return typeof meta.swapId === "string" && meta.swapId.length > 0;
   if (!admin && meta?.kind === "active_exchange_estimate") return typeof meta.exchangeId === "string" && meta.exchangeId.length > 0;
   return false;
+}
+
+function validExtensionPaymentDetails(meta: any): boolean {
+  const validDate = (value: unknown) => {
+    if (typeof value !== "number" && typeof value !== "string") return false;
+    const time = (typeof value === "number" ? new Date(value) : new Date(value)).getTime();
+    return Number.isFinite(time) && time > 0;
+  };
+  if (!Array.isArray(meta?.items) || meta.items.length === 0 ||
+      !(meta.extraDays == null || Number.isSafeInteger(meta.extraDays) && meta.extraDays > 0) ||
+      !(meta.returnTime == null || typeof meta.returnTime === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(meta.returnTime)) ||
+      !(meta.benefitSaving == null || typeof meta.benefitSaving === "number" && Number.isFinite(meta.benefitSaving) && meta.benefitSaving >= 0) ||
+      !(meta.benefitLabel == null || typeof meta.benefitLabel === "string")) return false;
+  return meta.items.every((item: any) => item && typeof item === "object" && !Array.isArray(item) &&
+    typeof item.title === "string" && !!item.title.trim() && Number.isSafeInteger(item.qty) && item.qty > 0 && validDate(item.end) &&
+    (item.originalEnd == null || validDate(item.originalEnd)) &&
+    (item.originalReturnTime == null || typeof item.originalReturnTime === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.originalReturnTime)) &&
+    (item.lineIndex == null || Number.isSafeInteger(item.lineIndex) && item.lineIndex >= 0) &&
+    (item.imageSources == null || Array.isArray(item.imageSources) && item.imageSources.every((source: unknown) => typeof source === "string")));
 }
 
 type ExtensionMessageItem = { title: string; imageSources?: string[]; originalEnd?: number; originalReturnTime?: string | null };
@@ -326,7 +354,7 @@ function LateExtensionAccept({ token, requestId, fingerprint, onReply }: { token
     <p role="status" className="text-xs text-amber-100/80">The team is checking your extension payment. Your original return time still applies.</p>
     {onReply && <button type="button" onClick={onReply} className="min-h-11 rounded-xl border border-amber-200/30 px-3 text-xs font-semibold text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">Message the team</button>}
   </div>;
-  return <><button type="button" data-testid="late-extension-accept" onClick={() => void pay()} disabled={busy} className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#ffda90] to-[#c99452] px-4 py-2 text-sm font-semibold text-[#17120d] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-50">{busy ? "Checking secure payment…" : unconfirmed ? "Retry the same offer" : "Accept & continue to payment"}</button>{error && <p role="alert" className="mt-2 text-xs text-amber-100/80">{error}</p>}</>;
+  return <><button type="button" data-testid="late-extension-accept" onClick={() => void pay()} disabled={busy} className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#ffda90] to-[#c99452] px-4 py-2 text-sm font-semibold text-[#17120d] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-50">{busy ? "Checking secure payment…" : unconfirmed ? "Retry the same offer" : "Accept & continue to payment"}</button>{error && <><p role="alert" className="mt-2 text-xs text-amber-100/80">{error}</p>{onReply && <button type="button" onClick={onReply} className="mt-2 min-h-11 rounded-xl border border-amber-200/30 px-3 text-xs font-semibold text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">Message the team</button>}</>}</>;
 }
 
 export function RentalConversation(props: RentalConversationProps) {
@@ -394,6 +422,7 @@ function RentalConversationContent({
       }
     : null;
   const directAdminRentalChat = admin && threadReady && !!bookingId && !!accountId && !emailReplyContext;
+  const directAdminEmailChat = admin && threadReady && !!accountId && !emailReplyContext;
   const [linkedEmailReadAttempt, setLinkedEmailReadAttempt] = useState(0);
   const { data: emailThreadStatus, failed: emailThreadQueryFailed } = useOptionalConvexQuery(api.emailInbox.adminThread, admin && emailReplyContext
     ? { token, threadId: emailReplyContext.threadId as any, ...(linkedEmailReadAttempt ? { readAttempt: linkedEmailReadAttempt } : {}) }
@@ -411,8 +440,8 @@ function RentalConversationContent({
   const emailReplyPaused = !threadReady || !!(emailReplyStatusLoading || emailReplyDeliveryStatus || emailReplyUnavailable);
   const [rentalEmailReadAttempt, setRentalEmailReadAttempt] = useState(0);
   const { data: rentalEmailTarget, failed: rentalEmailTargetQueryFailed } = useOptionalConvexQuery(api.emailInbox.rentalOwnerEmailTarget,
-    directAdminRentalChat ? { token, bookingId: bookingId as any, accountId: accountId as any, ...(rentalEmailReadAttempt ? { readAttempt: rentalEmailReadAttempt } : {}) } : "skip");
-  const rentalEmailTargetTimedOut = useChatReadTimeout(directAdminRentalChat && rentalEmailTarget === undefined && !rentalEmailTargetQueryFailed
+    directAdminEmailChat ? { token, ...(bookingId ? { bookingId: bookingId as any } : {}), accountId: accountId as any, ...(rentalEmailReadAttempt ? { readAttempt: rentalEmailReadAttempt } : {}) } : "skip");
+  const rentalEmailTargetTimedOut = useChatReadTimeout(directAdminEmailChat && rentalEmailTarget === undefined && !rentalEmailTargetQueryFailed
     ? JSON.stringify([token, bookingId, accountId, rentalEmailReadAttempt])
     : null);
   const rentalEmailTargetFailed = rentalEmailTargetQueryFailed || rentalEmailTargetTimedOut;
@@ -460,7 +489,7 @@ function RentalConversationContent({
   }, [extensionState, extensionStateFailed, renterActionContext, renterActionContextFailed, token]);
   const [cancellationReadAttempt, setCancellationReadAttempt] = useState(0);
   const restoreCancellationStatusFocus = useRef(false);
-  const cancellationStatusResult = useRef<HTMLParagraphElement>(null);
+  const cancellationStatusResult = useRef<HTMLDivElement>(null);
   const { data: cancellationProgress, failed: cancellationQueryFailed } = useOptionalConvexQuery(
     api.cancellationRecovery.renterStatus,
     !admin && bookingId ? {
@@ -512,7 +541,7 @@ function RentalConversationContent({
   const renterPhone = admin
     ? firstDialablePhone(workspaceIdentity?.phone, thread && "renter" in thread ? thread.renter?.phone : null)
     : null;
-  const dialablePhone = renterPhone?.replace(/[^\d+]/g, "");
+  const dialablePhone = phoneDialTarget(renterPhone);
   const [before, setBefore] = useState<string | undefined>();
   const [historyReadAttempt, setHistoryReadAttempt] = useState(0);
   const { data: older, failed: olderHistoryFailed } = useOptionalConvexQuery(
@@ -777,6 +806,7 @@ function RentalConversationContent({
   const draftReplies = useAction(api.gaffer.ownerDrafts);
   const sendEmailOwnerReply = useAction(api.emailInbox.sendChatOwnerReply);
   const sendRentalOwnerEmail = useAction(api.emailInbox.sendRentalOwnerEmail);
+  const sendSupportOwnerEmail = useAction(api.emailInbox.sendSupportOwnerEmail);
   const [drafting, setDrafting] = useState(false);
   const [suggestionFailed, setSuggestionFailed] = useState(false);
   const [drafts, setDrafts] = useState<{ messageId: string | null; drafts: { label: string; text: string }[] } | null>(null);
@@ -787,8 +817,8 @@ function RentalConversationContent({
   const scopeKey = JSON.stringify([token, admin, bookingId ?? null, accountId ?? null]);
   const recentEmailNotice = rentalEmailNotice?.scope === scopeKey ? rentalEmailNotice : null;
   const [directReceiptReadAttempt, setDirectReceiptReadAttempt] = useState(0);
-  const directReceiptArgs = admin && bookingId && accountId && recentEmailNotice?.replyId
-    ? { token, bookingId: bookingId as any, accountId: accountId as any, replyId: recentEmailNotice.replyId,
+  const directReceiptArgs = admin && accountId && recentEmailNotice?.replyId
+    ? { token, ...(bookingId ? { bookingId: bookingId as any } : {}), accountId: accountId as any, replyId: recentEmailNotice.replyId,
         ...(directReceiptReadAttempt ? { readAttempt: directReceiptReadAttempt } : {}) }
     : "skip";
   const { data: directRentalEmailReceipt, failed: directReceiptQueryFailed } =
@@ -1330,7 +1360,7 @@ function RentalConversationContent({
   }
   async function submitRentalEmail(separateFromChatRequestId?: string) {
     const submitted = text.trim();
-    if (!directAdminRentalChat || !bookingId || !accountId || !rentalEmailTarget || staleRentalEmailTarget || !submitted || busy || sendInFlight.current === scope.current || directAttempt === undefined) return;
+    if (!directAdminEmailChat || !accountId || !rentalEmailTarget || staleRentalEmailTarget || !submitted || busy || sendInFlight.current === scope.current || directAttempt === undefined) return;
     if (separateFromChatRequestId ? !crossPending || separateSend?.id !== separateFromChatRequestId || separateSend.rentalEmail !== rentalEmailTarget.email : crossPending) return;
     const requestedScope = scope.current;
     const context = JSON.stringify([scopeKey, rentalEmailTarget.email]);
@@ -1343,11 +1373,14 @@ function RentalConversationContent({
     setBusy(true);
     setError(null);
     try {
-      const result = await withActionDeadline(sendRentalOwnerEmail({
-        token, bookingId: bookingId as any, accountId: accountId as any,
+      const emailArgs = {
+        token, accountId: accountId as any,
         expectedEmail: rentalEmailTarget.email, replyId: attempt.key, text: submitted,
         ...(separateFromChatRequestId ? { separateFromChatRequestId } : {}),
-      }), "Rental email acknowledgement timed out");
+      };
+      const result = await withActionDeadline(bookingId
+        ? sendRentalOwnerEmail({ ...emailArgs, bookingId: bookingId as any })
+        : sendSupportOwnerEmail(emailArgs), "Email acknowledgement timed out");
       if (scope.current !== requestedScope) return;
       setSeparateSend(null);
       if (result.recipientChanged) {
@@ -1709,8 +1742,18 @@ function RentalConversationContent({
     ...new Map(
       [...history, ...(thread?.page ?? [])].map((m) => [m._id, m]),
     ).values(),
-  ].sort((a, b) => a.at - b.at);
-  const [linkedChatMessage, setLinkedChatMessage] = useState<{id:string; kind:"extension"|"request"|"gear"|"delivery"|"credit"|"extension-payment"|"late-extension"} | null>(null);
+  ].sort((a, b) => {
+    const first = messageDate(a.at)?.getTime() ?? Infinity;
+    const second = messageDate(b.at)?.getTime() ?? Infinity;
+    if (first !== second) return first - second;
+    // The server returns each page newest-first. Two writes can share the
+    // same millisecond, so use Convex creation order before picking the latest
+    // update; otherwise a reversed page can make an older card look current.
+    const firstCreated = typeof a._creationTime === "number" && Number.isFinite(a._creationTime) ? a._creationTime : null;
+    const secondCreated = typeof b._creationTime === "number" && Number.isFinite(b._creationTime) ? b._creationTime : null;
+    return firstCreated !== null && secondCreated !== null ? firstCreated - secondCreated : 0;
+  });
+  const [linkedChatMessage, setLinkedChatMessage] = useState<{id:string; listingId?:string; kind:"extension"|"request"|"gear"|"delivery"|"credit"|"extension-payment"|"late-extension"} | null>(null);
   const handledLinkedChatMessage = useRef<string | null>(null);
   useEffect(() => {
     function readLinkedChatMessage() {
@@ -1718,6 +1761,7 @@ function RentalConversationContent({
       const extensionTargets = location.searchParams.getAll("extensionMessage");
       const requestTargets = location.searchParams.getAll("requestMessage");
       const gearTargets = location.searchParams.getAll("gearMessage");
+      const gearListings = location.searchParams.getAll("gearListing");
       const deliveryTargets = location.searchParams.getAll("deliveryMessage");
       const creditTargets = location.searchParams.getAll("creditMessage");
       const extensionPaymentTargets = location.searchParams.getAll("extensionPaymentMessage");
@@ -1725,8 +1769,9 @@ function RentalConversationContent({
       const targets = [...extensionTargets, ...requestTargets, ...gearTargets, ...deliveryTargets, ...creditTargets, ...extensionPaymentTargets, ...lateExtensionTargets];
       const rentals = location.searchParams.getAll("rental");
       setLinkedChatMessage(!admin && bookingId && location.pathname === "/account" && location.hash.toLowerCase() === "#chat" &&
-        rentals.length === 1 && rentals[0] === bookingId && targets.length === 1 && /^[a-zA-Z0-9_-]{1,128}$/.test(targets[0])
-        ? {id:targets[0],kind:extensionTargets.length ? "extension" : gearTargets.length ? "gear" : deliveryTargets.length ? "delivery" : creditTargets.length ? "credit" : extensionPaymentTargets.length ? "extension-payment" : lateExtensionTargets.length ? "late-extension" : "request"} : null);
+        rentals.length === 1 && rentals[0] === bookingId && targets.length === 1 && /^[a-zA-Z0-9_-]{1,128}$/.test(targets[0]) &&
+        (gearListings.length === 0 || gearTargets.length === 1 && gearListings.length === 1 && /^[a-zA-Z0-9_-]{1,128}$/.test(gearListings[0]))
+        ? {id:targets[0],...(gearListings.length ? {listingId:gearListings[0]} : {}),kind:extensionTargets.length ? "extension" : gearTargets.length ? "gear" : deliveryTargets.length ? "delivery" : creditTargets.length ? "credit" : extensionPaymentTargets.length ? "extension-payment" : lateExtensionTargets.length ? "late-extension" : "request"} : null);
     }
     readLinkedChatMessage();
     window.addEventListener("popstate", readLinkedChatMessage);
@@ -1737,6 +1782,8 @@ function RentalConversationContent({
     };
   }, [admin, bookingId]);
   const latestExtensionPaymentMessages = new Map<string, string>();
+  const latestExtensionPaymentOrder = new Map<string, {at:number; created:number | null; unknownOrder:boolean}>();
+  const ambiguousExtensionPayments = new Set<string>();
   const latestDeliveryQuoteMessages = new Map<string, string>();
   const latestPriceProposalMessages = new Map<string, string>();
   const latestDeliveryPaymentMessages = new Map<string, string>();
@@ -1760,9 +1807,24 @@ function RentalConversationContent({
       latestEquipmentAdditionMessageId = String(message._id);
       latestEquipmentAdditionMessages.set(additionId, latestEquipmentAdditionMessageId);
     }
-    if (message.sender === "system" && message.meta?.kind === "extension_payment" && typeof message.meta.requestId === "string" &&
-        Array.isArray(message.meta.items) && message.meta.items.length > 0) {
-      latestExtensionPaymentMessages.set(message.meta.requestId, String(message._id));
+    if (message.sender === "system" && message.meta?.kind === "extension_payment" && typeof message.meta.requestId === "string") {
+      const requestId = message.meta.requestId;
+      const at = messageDate(message.at)?.getTime() ?? Infinity;
+      const created = typeof message._creationTime === "number" && Number.isFinite(message._creationTime) ? message._creationTime : null;
+      const prior = latestExtensionPaymentOrder.get(requestId);
+      if (!prior || at > prior.at || (at === prior.at && created !== null && prior.created !== null && created > prior.created)) {
+        const unknownOrder = !!prior && at === prior.at && prior.unknownOrder;
+        latestExtensionPaymentMessages.set(requestId, String(message._id));
+        latestExtensionPaymentOrder.set(requestId, {at, created, unknownOrder});
+        // Equal known older timestamps cannot obscure a strictly newer write.
+        // Missing creation times remain ambiguous across the entire tied group.
+        if (!unknownOrder) ambiguousExtensionPayments.delete(requestId);
+      } else if (at === prior.at && (created === null || prior.created === null || created === prior.created)) {
+        // If neither timestamp establishes which update is newer, do not
+        // expose either card as the current payable instruction.
+        if (created === null || prior.created === null) prior.unknownOrder = true;
+        ambiguousExtensionPayments.add(requestId);
+      }
     }
     if (message.sender === "system" && message.meta?.type === "rental_price_proposal" &&
         typeof message.meta.priceAdjustmentId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(message.meta.priceAdjustmentId)) {
@@ -1771,8 +1833,7 @@ function RentalConversationContent({
   }
   const equipmentAddition = useRentalAdditionRead(token, admin ? undefined : bookingId, !!latestEquipmentAdditionMessageId);
   const linkedPayment = linkedChatMessage?.kind === "extension-payment" ? messages.find(message => String(message._id) === linkedChatMessage.id &&
-    message.sender === "system" && message.meta?.kind === "extension_payment" && typeof message.meta.requestId === "string" &&
-    Array.isArray(message.meta.items) && message.meta.items.length > 0) : undefined;
+    message.sender === "system" && message.meta?.kind === "extension_payment" && typeof message.meta.requestId === "string") : undefined;
   const linkedDelivery = linkedChatMessage?.kind === "delivery" ? messages.find(message => String(message._id) === linkedChatMessage.id &&
     (message.sender === "system" || message.sender === "bot") && message.meta?.kind === "delivery_quote" && typeof message.meta.quoteId === "string") : undefined;
   const linkedMessageId = linkedChatMessage?.kind === "extension-payment"
@@ -1791,7 +1852,7 @@ function RentalConversationContent({
         ? (message.sender === "bot" && isRenterVerificationChatAction(message.meta?.renterAction)) ||
           ((message.sender === "bot" || message.sender === "owner") && !!tools && normalizeRenterChatAction(message.meta?.renterAction) !== null)
       : message.sender === "bot" && (
-      linkedChatMessage.kind === "gear" ? Array.isArray(message.meta?.catalogueItems) && message.meta.catalogueItems.length > 0 :
+      linkedChatMessage.kind === "gear" ? Array.isArray(message.meta?.catalogueItems) && (linkedChatMessage.listingId ? message.meta.catalogueItems.filter((item:any) => item?.listingId === linkedChatMessage.listingId).length === 1 : message.meta.catalogueItems.length > 0) :
         !!message.meta?.extensionOffer && (!message.meta.extensionOffer.bookingId || message.meta.extensionOffer.bookingId === bookingId))));
   useEffect(() => {
     if (!linkedChatMessageFound || !linkedChatMessage) return;
@@ -1804,15 +1865,16 @@ function RentalConversationContent({
         : linkedChatMessage.kind === "gear" ? '[data-testid="gaffer-catalogue-label"]'
         : linkedChatMessage.kind === "delivery" ? '[data-testid="linked-delivery-quote"]'
         : linkedChatMessage.kind === "credit" ? '[data-testid="linked-credit-offer"]'
-        : linkedChatMessage.kind === "extension-payment" ? '[data-testid="extension-payment-chat-card"]'
+        : linkedChatMessage.kind === "extension-payment" ? '[data-testid="extension-payment-chat-card"], [data-testid="extension-payment-unavailable"]'
         : linkedChatMessage.kind === "late-extension" ? '[data-testid="late-extension-offer"]'
         : '[data-renter-action-title], [data-gaffer-verification-title]';
-      const heading = row?.querySelector<HTMLElement>(target);
+      const selectedGear = linkedChatMessage.kind === "gear" && linkedChatMessage.listingId ? Array.from(row?.querySelectorAll<HTMLElement>('[data-testid="gaffer-catalogue-card"]') ?? []).find(card => card.dataset.listingId === linkedChatMessage.listingId) : null;
+      const heading = linkedChatMessage.kind === "gear" && linkedChatMessage.listingId ? selectedGear : row?.querySelector<HTMLElement>(target);
       if (!heading) return;
       handledLinkedChatMessage.current = key;
       pinnedToLatest.current = false;
       heading.focus({ preventScroll: true });
-      row?.scrollIntoView({ behavior: "instant", block: "nearest" });
+      (selectedGear ?? row)?.scrollIntoView({ behavior: "instant", block: "nearest" });
     });
     return () => cancelAnimationFrame(frame);
   }, [bookingId, linkedChatMessageFound, linkedChatMessage, linkedMessageId, token]);
@@ -2047,6 +2109,14 @@ function RentalConversationContent({
       : Math.max(0, targetBottom - viewport.bottom);
     const keepLatestVisible = Math.max(0, latestBounds.top - viewport.top);
     scroller.scrollTop += invitation || attachmentUpdate || rentalItems ? needed : Math.min(needed, keepLatestVisible);
+    // On a narrow admin workspace, the rental-items card can take enough room
+    // to push the latest message partly above the scrollport. Prefer showing
+    // the message; the items remain available by scrolling down.
+    if (admin && workspaceIdentity && window.matchMedia("(max-width: 600px)").matches) {
+      const currentTop = scroller.getBoundingClientRect().top;
+      const currentLatestTop = latestMessage.getBoundingClientRect().top;
+      if (currentLatestTop < currentTop) scroller.scrollTop -= currentTop - currentLatestTop + 4;
+    }
     if (!admin && workspacePresentation) {
       const contentBounds = contentScroller?.getBoundingClientRect();
       const messagesBottom = scroller.getBoundingClientRect().bottom;
@@ -2311,7 +2381,7 @@ function RentalConversationContent({
       </section>}
       <div className={`management-conversation-main ${styles.main}`}>
       <div className={styles.mainContent}>
-      {(!workspaceIdentity || bookingId) && <div className={styles.bookingStrip}>
+      {(!workspaceIdentity || bookingId) && !(renterWorkspace && !bookingId) && <div className={styles.bookingStrip}>
         <div>{!workspaceIdentity && <h4 title={title}>{title}</h4>}<p>{bookingSummary ? `${bookingSummary.dates} · ${bookingSummary.count} ${bookingSummary.count === 1 ? "listing" : "listings"}` : bookingId ? "Messages, collection and return" : "Account support and enquiries"}</p>{bookingSummary?.handover && <p>{bookingSummary.handover}</p>}</div>
         <span className={styles.stage} data-testid="rental-stage" data-tone={stageTone(stageLabel ?? RENTAL_STAGE_LABELS[stage] ?? stage)}>{stageLabel ?? RENTAL_STAGE_LABELS[stage] ?? stage}</span>
         {bookingId && admin && workspaceIdentity && onReviewExtensions && <button type="button" className={styles.workspaceRentalShortcut} data-testid="admin-chat-extension-shortcut" aria-label="Review extension requests" aria-controls="customer-action-content" onClick={onReviewExtensions}>Extensions <span aria-hidden="true">→</span></button>}
@@ -2333,8 +2403,8 @@ function RentalConversationContent({
         </button>}
       </aside>}
       {cancellationProgress && showCancellationProgress && (
-        <aside data-testid="renter-cancellation-progress" className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-amber-200/20 bg-amber-200/[.06] px-4 py-2 text-xs text-amber-100">
-          <p role="status" ref={cancellationStatusResult} tabIndex={-1} className="rounded focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-amber-100"><CancellationSettlementText progress={cancellationProgress} /></p>
+        <aside data-testid="renter-cancellation-progress" className="grid min-w-0 gap-2 border-b border-amber-200/20 bg-amber-200/[.06] px-4 py-2 text-xs text-amber-100">
+          <div role="status" ref={cancellationStatusResult} tabIndex={-1} className="min-w-0 rounded focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-amber-100"><CancellationSettlementText progress={cancellationProgress} /></div>
           {cancellationProgress.status === "attention" && <button type="button" onClick={focusComposer} className="min-h-11 rounded-xl border border-amber-200/30 px-3 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Message the team</button>}
         </aside>
       )}
@@ -2418,8 +2488,10 @@ function RentalConversationContent({
         ) : (
           <>
           {visibleMessages.map((m, index) => {
-            const date = new Date(m.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-            const previousDate = index ? new Date(visibleMessages[index - 1].at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : null;
+            const timestamp = messageDate(m.at);
+            const date = timestamp?.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) ?? "Date unavailable";
+            const previousTimestamp = index ? messageDate(visibleMessages[index - 1].at) : null;
+            const previousDate = index ? previousTimestamp?.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) ?? "Date unavailable" : null;
             const mine = admin ? m.sender === "owner" : m.sender === "renter";
             const label =
               m.sender === "bot"
@@ -2506,11 +2578,18 @@ function RentalConversationContent({
             const deliveryPaymentQuoteId = !admin && bookingId ? safeDeliveryPaymentQuoteId(m) : null;
             if (deliveryPaymentQuoteId && (latestDeliveryQuoteMessages.has(deliveryPaymentQuoteId) || latestDeliveryPaymentMessages.get(deliveryPaymentQuoteId) !== String(m._id))) return null;
             const deliveryQuoteCard = deliveryQuoteId ?? deliveryPaymentQuoteId;
-            const extensionPaymentCard = m.meta?.kind === "extension_payment" && Array.isArray(m.meta.items) && m.meta.items.length > 0;
+            const extensionPaymentMessage = m.meta?.kind === "extension_payment";
+            const extensionPaymentAmbiguous = !admin && extensionPaymentMessage && ambiguousExtensionPayments.has(m.meta?.requestId);
+            const extensionPaymentCard = extensionPaymentMessage && !extensionPaymentAmbiguous && validExtensionPaymentDetails(m.meta);
+            const incompleteExtensionPayment = extensionPaymentMessage && !extensionPaymentCard;
             const extensionOffer = m.sender === "bot" ? m.meta?.extensionOffer : undefined;
             const extensionOfferCard = extensionOffer && (extensionOffer.quoteStatus === "unavailable" ||
               [extensionOffer.items, extensionOffer.availableItems, extensionOffer.unavailableItems].some(items => Array.isArray(items) && items.length > 0)) ? extensionOffer : undefined;
-            const wideMessage = (verificationCard && !m.verificationSuperseded) || gafferVerificationPath || customRenterCard || reviewCard || creditOfferCard || activeExchangeCard || renterActionCard || deliveryQuoteCard || reminderCard || extensionPaymentCard || !!extensionOfferCard;
+            const checkoutCartPath = approvedCheckoutCartPath(m.meta?.path);
+            const checkoutKitCard = (m.sender === "owner" || m.sender === "bot") && m.meta?.kind === "checkout_cart" &&
+              checkoutCartPath && Array.isArray(m.meta.items) && m.meta.items.length > 0 ? checkoutCartPath : null;
+            const catalogueMessage = m.sender === "bot" && Array.isArray(m.meta?.catalogueItems) && m.meta.catalogueItems.length > 0;
+            const wideMessage = (verificationCard && !m.verificationSuperseded) || gafferVerificationPath || customRenterCard || reviewCard || creditOfferCard || activeExchangeCard || renterActionCard || deliveryQuoteCard || reminderCard || extensionPaymentMessage || !!extensionOfferCard || !!checkoutKitCard || catalogueMessage;
             const dedicatedMessageCard = verificationCard || gafferVerificationPath || confirmationCard || decisionCard || reminderCard || returnCareGuidanceCard || customRenterCard || reviewCard || creditOfferCard || renterActionCard || deliveryQuoteCard || hasDedicatedMessageCard(m.meta, admin);
             const decisionRequestNames: Record<string, string> = { dates: "Date change", items: "Kit change", delivery: "Delivery", handover: "Pickup / return time", cancel: "Cancellation", refund: "Refund request", extension: "Extension" };
             const decisionOutcome = m.meta?.outcome ?? m.meta?.decision;
@@ -2550,9 +2629,6 @@ function RentalConversationContent({
               extensionStatus === "awaiting_payment" && !currentExtensionPaymentUrl ||
               !showExtensionPaymentDetails && extensionStatusText !== "Checking status"
             );
-            const checkoutCartPath = approvedCheckoutCartPath(m.meta?.path);
-            const checkoutKitCard = (m.sender === "owner" || m.sender === "bot") && m.meta?.kind === "checkout_cart" &&
-              checkoutCartPath && Array.isArray(m.meta.items) && m.meta.items.length > 0 ? checkoutCartPath : null;
             const checkoutCartExpiresAt = Number.isSafeInteger(m.meta?.expiresAt) && m.meta.expiresAt > 0 ? m.meta.expiresAt : null;
             const checkoutCartExpired = checkoutCartExpiresAt === null || (messageClock !== null && checkoutCartExpiresAt <= messageClock);
             const checkoutCartChecking = checkoutCartExpiresAt !== null && messageClock === null;
@@ -2565,7 +2641,7 @@ function RentalConversationContent({
                 data-sender={m.sender}
                 data-mine={mine}
                 data-wide-message-card={wideMessage ? "true" : undefined}
-                data-catalogue={m.sender === "bot" && Array.isArray(m.meta?.catalogueItems) && m.meta.catalogueItems.length > 0 ? "true" : undefined}
+                data-catalogue={catalogueMessage ? "true" : undefined}
                 className={`management-conversation-message ${styles.message} relative focus-visible:rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100 ${admin && historyTarget?.id === String(m._id) ? "rounded-2xl ring-2 ring-amber-300/70" : ""}`}
               >
                 {!admin && <span data-chat-read-marker aria-hidden="true" className="pointer-events-none absolute start-1/2 top-1 h-4 w-px" />}
@@ -2573,8 +2649,8 @@ function RentalConversationContent({
                 {!reminderCard && (!extensionOfferCard || admin) && !(m.sender === "system" && !admin) && <ChatAvatar key={`${m.sender}-${thread && "renter" in thread ? thread.renter?.photo : ""}`} sender={m.sender} name={thread && "renter" in thread ? thread.renter?.name : null} photo={thread && "renter" in thread ? thread.renter?.photo : null} />}
                 <div className={wideMessage ? `${styles.messageContent} ${styles.wideMessageContent}` : styles.messageContent}>
                   <div className={gafferUpdate ? "mb-1.5 flex min-w-0 items-center gap-2.5 text-xs text-white/55" : styles.messageMeta} data-testid={renterBookingConfirmed ? "confirmation-sender" : verificationApproved ? "verification-approval-sender" : undefined}>
-                    {gafferUpdate && <span aria-hidden="true" className="relative grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[#ecc58b]/45 bg-[#14110e] shadow-[inset_0_1px_rgba(255,235,197,.16),0_0_14px_rgba(207,150,76,.17)]"><ChatAperture small /></span>}
-                    {!reminderCard && <strong className={gafferUpdate ? "text-sm font-semibold text-white" : undefined}>{gafferUpdate ? "Gaffer" : label}</strong>}<time dateTime={new Date(m.at).toISOString()}>{new Date(m.at).toLocaleTimeString("en-GB", {hour:"2-digit",minute:"2-digit"})}</time>
+                    {gafferUpdate && !verificationRecovery && <span aria-hidden="true" className="relative grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[#ecc58b]/45 bg-[#14110e] shadow-[inset_0_1px_rgba(255,235,197,.16),0_0_14px_rgba(207,150,76,.17)]"><ChatAperture small /></span>}
+                    {!reminderCard && <strong className={gafferUpdate ? "text-sm font-semibold text-white" : undefined}>{gafferUpdate ? "Gaffer" : label}</strong>}{timestamp ? <time dateTime={timestamp.toISOString()}>{timestamp.toLocaleTimeString("en-GB", {hour:"2-digit",minute:"2-digit"})}</time> : <span>Time unavailable</span>}
                   </div>
                 <div
                   className={`management-conversation-message-copy min-w-0 max-w-full rounded-2xl border px-4 py-3 text-sm leading-relaxed ${m.sender === "bot" ? "border-emerald-300/15 bg-emerald-300/[0.07] text-emerald-50" : m.sender === "owner" ? "border-accent-300/25 bg-accent-500/15 text-orange-50" : m.sender === "system" ? "border-dashed border-sky-200/20 bg-sky-300/[0.04] text-sky-100/70" : "border-violet-300/20 bg-violet-300/10 text-violet-50"}`}
@@ -2617,7 +2693,7 @@ function RentalConversationContent({
                       : undefined}>
                     <ChatMessageText text={m.text} allowAdminNavigation={admin && !m.confirmationSuperseded} />
                   </BookingConfirmationMessageCard>}
-                  {reminderCard && <RentalChatReminderCard kind={m.meta.reminderKind} text={m.text} handover={m.meta.reminderHandover} dueAt={m.meta.reminderDueAt} sentAt={m.at} historical={m.reminderNeedsChecking} serverNow={messageClock} onReply={admin ? undefined : focusComposer}>
+                  {reminderCard && <RentalChatReminderCard kind={m.meta.reminderKind} text={m.text} handover={m.meta.reminderHandover} dueAt={m.meta.reminderDueAt} sentAt={m.at} historical={m.reminderNeedsChecking} serverNow={messageClock} onReply={admin ? undefined : focusComposer} checklistStorageId={!admin && bookingId ? JSON.stringify([bookingId, String(m._id), m.meta.reminderDueAt ?? m.at]) : undefined}>
                     <ChatMessageText text={m.text} />
                   </RentalChatReminderCard>}
                   {returnCareGuidanceCard && <ReturnCareGuidanceCard onReply={bookingId ? () => {
@@ -2641,7 +2717,7 @@ function RentalConversationContent({
                     onLatestUpdate={latestUpdateId && latestUpdateId !== String(m._id) ? () => focusChatUpdate(latestUpdateId) : undefined}
                     onReply={focusComposer} />}
                   {kitRequest && <RentalKitRequestCard request={kitRequest} original={<ChatMessageText text={m.text} allowAdminNavigation={admin} />} />}
-                  {scheduleRequest && <RentalChangeRequestCard request={scheduleRequest} detail={<ChatMessageText text={m.text} />} decision={requestDecision?.status} appliedUpdate={appliedDateUpdateId ? "dates" : appliedHandoverId ? "handover" : undefined} onDecision={requestUpdateId ? () => focusChatUpdate(requestUpdateId) : undefined} />}
+                  {scheduleRequest && <RentalChangeRequestCard request={scheduleRequest} rentalDates={bookingSummary?.dates} detail={<ChatMessageText text={m.text} />} decision={requestDecision?.status} appliedUpdate={appliedDateUpdateId ? "dates" : appliedHandoverId ? "handover" : undefined} onDecision={requestUpdateId ? () => focusChatUpdate(requestUpdateId) : undefined} />}
                   {renterChangeDecision && <RentalChangeMessageCard message={renterChangeDecision} detail={m.text ? <ChatMessageText text={m.text} /> : null}
                     onReply={focusComposer} onLatestUpdate={latestUpdateId && latestUpdateId !== String(m._id) ? () => focusChatUpdate(latestUpdateId) : undefined} />}
                   {decisionCard && !renterChangeDecision && <AutomatedRentalMessageCard eyebrow="Request update" title={decisionRequestNames[m.meta.requestKind] ?? "Rental request"} status={decisionStatus} tone={decisionTone} kind="decision" detailKind={m.meta.requestKind === "refund" ? "refund" : ["dates", "handover"].includes(m.meta.requestKind) ? "reschedule" : undefined}><ChatMessageText text={m.text} allowAdminNavigation={admin} /></AutomatedRentalMessageCard>}
@@ -2676,6 +2752,10 @@ function RentalConversationContent({
                     </article>)}</div>}
                     {(admin || !extensionQuoteChanged) && <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-100/15 bg-amber-100/[.045] px-3 py-2.5"><span className="min-w-0 text-xs leading-relaxed text-white/65 [overflow-wrap:anywhere]">{m.meta.extraDays} extra day{m.meta.extraDays === 1 ? "" : "s"}{m.meta.benefitSaving > 0 ? ` · ${m.meta.benefitLabel} saves £${Number(m.meta.benefitSaving).toFixed(2)}` : ""}</span><strong className="shrink-0 text-lg font-semibold text-amber-100">£{Number(m.meta.amount).toFixed(2)}</strong></div>}
                     <p className="mt-2 text-[10px] leading-relaxed text-white/55">{extensionStatus === "quote_changed" ? "Your rental changed. Ask the team for a fresh extension quote." : extensionStatus === "applied" ? "The extension has been confirmed." : !extensionExpired && (extensionStatus === "declined" || extensionStatus === "expired" || extensionStatus === "withdrawn") ? "This request is closed; check your booking for current return times." : "Check your booking for current return times. Changes apply only after approval and any payment due."}</p>
+                  </section>}
+                  {incompleteExtensionPayment && <section data-testid="extension-payment-unavailable" role="status" tabIndex={-1} className="mt-3 rounded-xl border border-amber-100/20 bg-amber-100/[.05] p-3 text-xs leading-relaxed text-amber-50">
+                    <p>Payment details are unavailable. Ask the team to check the extension before paying.</p>
+                    {!admin && <button type="button" onClick={focusComposer} className="mt-2 min-h-11 rounded-lg border border-amber-100/25 px-3 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Message the team</button>}
                   </section>}
                   {extensionPaymentCard && <section data-testid="extension-payment-chat-card" data-payment-ready={!!currentExtensionPaymentUrl || undefined} aria-label="Rental extension payment" tabIndex={-1} className={`${styles.extensionPaymentCard} mt-3 box-border w-full min-w-0 max-w-3xl overflow-hidden rounded-[24px] p-3.5 sm:p-5`}>
                     <header>
@@ -2759,7 +2839,7 @@ function RentalConversationContent({
                   {deliveryQuoteCard && <div role="group" aria-label="Delivery quote" data-testid="linked-delivery-quote" tabIndex={-1} className="min-w-0 rounded-[24px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
                     <RentalDeliveryQuoteApproval token={token} quoteId={deliveryQuoteCard} bookingId={bookingId} onReply={focusComposer} onViewHandover={handoverDetails && handoverDetails.fulfilment === "delivery" ? openHandoverDetails : undefined} />
                   </div>}
-                  {!admin && bookingId && (m.meta?.kind === "rental_item_swap" || m.meta?.type === "rental_item_swap") && m.meta.swapId && <RentalSwapApproval key={m.meta.swapId} token={token} bookingId={bookingId} swapId={m.meta.swapId}/>}
+                  {!admin && bookingId && (m.meta?.kind === "rental_item_swap" || m.meta?.type === "rental_item_swap") && m.meta.swapId && <RentalSwapApproval key={m.meta.swapId} token={token} bookingId={bookingId} swapId={m.meta.swapId} onReply={focusComposer}/>}
                   {dedicatedMessageCard && m.sender === "system" && (m.meta?.kind === "delivery_quote" || m.meta?.kind === "rental_item_swap" || m.meta?.type === "rental_item_swap") && <details data-testid="structured-message-details" className="mt-2 rounded-xl border border-white/[.1] bg-white/[.025] px-3 py-2.5 text-xs leading-relaxed text-white/65 backdrop-blur-xl"><summary className="min-h-9 cursor-pointer content-center font-medium text-white/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">More about this update</summary><div className="mt-2 border-t border-white/[.08] pt-2.5 leading-relaxed"><ChatMessageText text={m.text} /></div></details>}
                   {activeExchangeCard && <ActiveExchangeEstimate key={m.meta.exchangeId} token={token} bookingId={bookingId} exchangeId={m.meta.exchangeId} onReply={focusComposer} />}
                   {!additionQuoteId && !deliveryQuoteCard && m.meta?.kind === "paylink" && paymentUrl && (
@@ -2786,7 +2866,7 @@ function RentalConversationContent({
                     <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 8 8 5 8-5"/></svg>
                     Open email thread
                   </a>}
-                  {workspacePresentation && !verificationCard && !gafferVerificationPath && !gafferUpdate && !extensionPaymentCard && <time className={styles.bubbleTime} dateTime={new Date(m.at).toISOString()}>{new Date(m.at).toLocaleTimeString("en-GB", {hour:"2-digit",minute:"2-digit"})}</time>}
+                  {workspacePresentation && !verificationCard && !gafferVerificationPath && !gafferUpdate && !extensionPaymentCard && (timestamp ? <time className={styles.bubbleTime} dateTime={timestamp.toISOString()}>{timestamp.toLocaleTimeString("en-GB", {hour:"2-digit",minute:"2-digit"})}</time> : <span className={styles.bubbleTime}>Time unavailable</span>)}
                 </div>
                 </div>
                 </div>
@@ -2802,7 +2882,7 @@ function RentalConversationContent({
         )}
         {bookingSummary?.items?.length ? <section className={styles.rentalItemsCard} data-testid="rental-items-in-chat" aria-label="Items in this rental">
           <div className={styles.rentalItemsHeading}><strong>{renterWorkspace ? "Your kit" : bookingSummary.heading ?? "Items in this rental"}</strong><span>{`${bookingSummary.items.length} ${bookingSummary.items.length === 1 ? "listing" : "listings"}`}{renterWorkspace && bookingSummary.items.length > 1 && <svg className={styles.rentalItemsScrollCue} data-testid="rental-items-scroll-cue" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M2 10h16M6 6l-4 4 4 4m8-8 4 4-4 4" strokeLinecap="round" strokeLinejoin="round"/></svg>}</span></div>
-          <div className={styles.rentalItemsGrid} data-count={bookingSummary.items.length} {...(renterWorkspace && bookingSummary.items.length > 1 ? { tabIndex: 0, role: "region", "aria-label": "Rental items, scroll for more" } : {})}>
+          <div className={styles.rentalItemsGrid} data-count={bookingSummary.items.length}>
             {bookingSummary.items.map((item, index) => {
               const imageSources = item.imageSources?.length
                 ? item.imageSources
@@ -3001,16 +3081,16 @@ function RentalConversationContent({
             {busy ? "…" : workspacePresentation ? <><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M21 3 3 10l7 3 3 8 8-18ZM10 13l11-10"/></svg>{directAdminRentalChat && <span className="text-[10px] font-semibold">Chat</span>}</> : directAdminRentalChat ? "Send in chat" : "Send"}
           </button>
         </form>
-        {directAdminRentalChat && text.trim() && rentalEmailTargetFailed && <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-100/20 bg-amber-100/[.045] px-3 text-xs text-amber-50/90" role="status">
+        {directAdminEmailChat && text.trim() && rentalEmailTargetFailed && <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-100/20 bg-amber-100/[.045] px-3 text-xs text-amber-50/90" role="status">
           <span>Couldn’t load the registered email address.</span>
           <button type="button" className="min-h-11 font-medium underline underline-offset-2" data-testid="admin-rental-retry-email-target" onClick={retryRentalEmailTarget}>Retry email address</button>
         </div>}
-        {directAdminRentalChat && rentalEmailTarget && text.trim() && <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2" data-testid="admin-rental-email-option">
+        {directAdminEmailChat && rentalEmailTarget && text.trim() && <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2" data-testid="admin-rental-email-option">
           <div className="min-w-0">
             <p className="text-[10px] leading-4 text-white/65"><span className="block text-white/40">Registered email</span><span className="break-all text-[11px] text-white/75">{rentalEmailTarget.email}</span></p>
-            <p className="mt-0.5 text-[10px] leading-4 text-white/50">Includes a button back to this rental chat.</p>
+            <p className="mt-0.5 text-[10px] leading-4 text-white/50">Includes a button back to this {bookingId ? "rental" : "support"} chat.</p>
           </div>
-          <button type="button" data-testid="admin-rental-send-email" aria-label={rentalEmailNotice?.scope === scopeKey && rentalEmailNotice.state === "retryable" ? "Retry this message by email" : "Send this message as an email with a link to the rental chat"} onClick={() => void submitRentalEmail()} disabled={staleRentalEmailTarget || busy || crossPending || directAttempt === undefined} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-sky-200/20 bg-sky-200/[.055] px-3 text-xs font-medium text-sky-100 transition hover:bg-sky-200/[.12] disabled:opacity-40">
+          <button type="button" data-testid="admin-rental-send-email" aria-label={rentalEmailNotice?.scope === scopeKey && rentalEmailNotice.state === "retryable" ? "Retry this message by email" : `Send this message as an email with a link to the ${bookingId ? "rental" : "support"} chat`} onClick={() => void submitRentalEmail()} disabled={staleRentalEmailTarget || busy || crossPending || directAttempt === undefined} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-sky-200/20 bg-sky-200/[.055] px-3 text-xs font-medium text-sky-100 transition hover:bg-sky-200/[.12] disabled:opacity-40">
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 8 8 5 8-5"/></svg>
             {rentalEmailNotice?.scope === scopeKey && rentalEmailNotice.state === "retryable" ? "Retry email" : "Send by email"}
           </button>

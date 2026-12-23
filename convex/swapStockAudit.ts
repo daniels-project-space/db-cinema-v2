@@ -13,6 +13,7 @@ import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { assertStockExecution } from "./swapStockOperations";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import { swapConfirmationDetail } from "./lib/swapConfirmationDetail";
 
 const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 const evidenceFor=(receipt:any)=>({swapId:String(receipt.swapId),bookingId:String(receipt.bookingId),bookingRevision:receipt.bookingRevision,managerRequestId:receipt.managerRequestId,fingerprint:receipt.fingerprint,executionKey:receipt.executionKey,appliedAt:receipt.appliedAt,windows:receipt.windows.map((window:any)=>({...window,reservationId:String(window.reservationId),inventoryUnitId:String(window.inventoryUnitId)}))});
@@ -194,7 +195,7 @@ export const record = internalMutation({args:{id:v.id("swap_stock_applied_receip
   if(clear){
     await ctx.db.patch(booking._id,{activeItemSwapId:undefined});
     if(!receipt.confirmationSentAt){
-      const detail=`${swap.oldLine.qty} × ${swap.oldLine.title} replaced by ${swap.newLine.qty} × ${swap.newLine.title}.`;
+      const detail=`${swapConfirmationDetail(swap)}.`;
       await postRentalMessage(ctx,{accountId:swap.accountId,bookingId:booking._id,sender:"system",text:`Your equipment change is confirmed: ${detail}`,
         meta:{kind:"rental_item_swap_confirmed",swapId:swap._id,confirmationSentAt:now,kitFingerprint:rentalItemDateFingerprint(booking)}});
       await ctx.scheduler.runAfter(0,internal.notify.changeEmail,{bookingId:booking._id,expectedAccountId:swap.accountId,kind:"equipment updated",detail});

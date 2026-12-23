@@ -1,4 +1,6 @@
-import { isValidElement, type ReactNode } from "react";
+"use client";
+
+import { isValidElement, useEffect, useRef, type ReactNode } from "react";
 import { SmartImage } from "@/components/SmartImage";
 import { ChatAperture } from "./ChatAperture";
 import reminderStyles from "./AutomatedRentalReminder.module.css";
@@ -96,6 +98,22 @@ function ChecklistGlyph({ interactive }: { interactive: boolean }) {
   </svg>;
 }
 
+function ReminderChecklistItem({ item, storageKey, rowClasses }: { item: string; storageKey?: string; rowClasses: string }) {
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!input.current || !storageKey) return;
+    try { input.current.checked = window.sessionStorage.getItem(storageKey) === "1"; } catch { /* Storage may be unavailable. */ }
+  }, [storageKey]);
+  return <label className={`${rowClasses} cursor-pointer transition-colors hover:bg-white/[.045] has-[:checked]:bg-[#e6c28c]/[.07]`}>
+    <input ref={input} type="checkbox" className="peer sr-only" onChange={event => {
+      if (!storageKey) return;
+      try { window.sessionStorage.setItem(storageKey, event.currentTarget.checked ? "1" : "0"); } catch { /* Keep the current interaction usable. */ }
+    }} />
+    <ChecklistGlyph interactive />
+    <span className="min-w-0 [overflow-wrap:anywhere]">{item}</span>
+  </label>;
+}
+
 function ReminderArtwork() {
   return <div data-testid="reminder-artwork" className={reminderStyles.artwork}>
     <div className={reminderStyles.lens}><ChatAperture compact /></div>
@@ -123,6 +141,7 @@ export function AutomatedRentalMessageCard({
   checklist,
   checklistLabel = "Return checklist",
   checklistInteractive = false,
+  checklistStorageId,
   items,
   itemCount,
   onReply,
@@ -140,6 +159,7 @@ export function AutomatedRentalMessageCard({
   checklist?: string[];
   checklistLabel?: string;
   checklistInteractive?: boolean;
+  checklistStorageId?: string;
   items?: { title: string; qty: number | null; heroImage?: string | null; imageSources?: string[] }[];
   itemCount?: number;
   onReply?: () => void;
@@ -165,11 +185,13 @@ export function AutomatedRentalMessageCard({
         <header className={reminderStyles.header}>
           <p data-testid="reminder-eyebrow" className={reminderStyles.eyebrow}>{eyebrow}</p>
           <h4 className={reminderStyles.title}>{title}</h4>
+          {reminderType !== "halfway" && status.toLocaleLowerCase("en-GB").startsWith("1 hour before") &&
+            <span className={reminderStyles.timeBadge}>In 1 hour</span>}
         </header>
         <div className={reminderStyles.details}>
           <span className={reminderStyles.stageGlyph}><ReminderStageGlyph type={reminderType} /></span>
           <div className={reminderStyles.detailsBody}>
-            {showTiming && <div data-testid="reminder-timing" className={reminderStyles.timing}>
+            {showTiming && reminderType !== "halfway" && <div data-testid="reminder-timing" className={reminderStyles.timing}>
               <span>{scheduledTime ? <><time dateTime={scheduledTime} className="tabular-nums">{scheduledTime}</time> London time</> : status}</span>
             </div>}
             {reminderSchedule?.date && <time className={reminderStyles.date} data-testid="reminder-scheduled-date" dateTime={reminderSchedule.dateTime}>{reminderSchedule.date}</time>}
@@ -177,15 +199,12 @@ export function AutomatedRentalMessageCard({
           </div>
         </div>
         {isReturnChecklist && <ul key={typeof plainReminderText === "string" ? plainReminderText : checklistLabel} aria-label={checklistLabel} data-testid="rental-return-checklist" className={reminderStyles.checklist}>
-          {checklist.map((item) => {
+          {checklist.map((item, index) => {
             const rowClasses = "flex min-h-11 min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-sm leading-snug text-white/90 sm:gap-4 sm:px-4 sm:py-3 sm:text-base";
             return <li key={item} data-testid="rental-return-checklist-item">
               {checklistInteractive
-                ? <label className={`${rowClasses} cursor-pointer transition-colors hover:bg-white/[.045] has-[:checked]:bg-[#e6c28c]/[.07]`}>
-                    <input type="checkbox" className="peer sr-only" />
-                    <ChecklistGlyph interactive />
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{item}</span>
-                  </label>
+                ? <ReminderChecklistItem key={`${checklistStorageId ?? ""}:${item}`} item={item} rowClasses={rowClasses}
+                    storageKey={checklistStorageId ? `dbc:return-checklist:${checklistStorageId}:${index}` : undefined} />
                 : <div className={rowClasses}><ChecklistGlyph interactive={false} /><span className="min-w-0 [overflow-wrap:anywhere]">{item}</span></div>}
             </li>;
           })}
@@ -229,25 +248,31 @@ export function AutomatedRentalMessageCard({
 }
 
 export function ReturnCareGuidanceCard({ onReply }: { onReply?: () => void }) {
-  return <section data-testid="return-care-guidance-card" aria-label="Return care guidance" className="relative isolate mt-1 w-full max-w-[min(100%,52rem)] overflow-hidden rounded-[22px] border border-white/15 bg-[radial-gradient(ellipse_at_100%_100%,rgba(186,133,76,.2),transparent_52%),linear-gradient(145deg,rgba(44,45,49,.97),rgba(22,23,26,.98)_54%,rgba(28,27,27,.98))] p-3 text-white shadow-[inset_0_1px_0_rgba(255,255,255,.12),0_12px_30px_rgba(0,0,0,.22)] backdrop-blur-2xl sm:p-4">
-    <header className="flex min-w-0 items-center gap-3">
-      <span className="relative grid size-12 shrink-0 place-items-center overflow-hidden rounded-2xl border border-[#dbb179]/25 bg-[#dbb179]/[.07] shadow-[inset_0_1px_rgba(255,255,255,.13)]"><ChatAperture small /></span>
-      <h4 className="min-w-0 break-words text-base font-semibold leading-snug tracking-tight text-white sm:text-lg">No routine cleaning needed</h4>
+  return <section data-testid="return-care-guidance-card" aria-label="Return care guidance" className="@container/care relative isolate mt-1 w-full max-w-[min(100%,52rem)] overflow-hidden rounded-[22px] border border-[#dfcbb1]/30 bg-[radial-gradient(ellipse_at_100%_100%,rgba(186,133,76,.17),transparent_52%),linear-gradient(145deg,rgba(44,45,49,.97),rgba(22,23,26,.98)_54%,rgba(28,27,27,.98))] p-3 text-white shadow-[inset_0_1px_0_rgba(255,255,255,.12),0_12px_30px_rgba(0,0,0,.22)] backdrop-blur-2xl @min-[28rem]/care:p-5">
+    <header className="grid min-w-0 grid-cols-[44px_minmax(0,1fr)] items-center gap-3 @min-[28rem]/care:grid-cols-[56px_minmax(0,1fr)] @min-[28rem]/care:gap-4">
+      <span className="relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-2xl border border-[#dbb179]/30 bg-[#dbb179]/[.07] shadow-[inset_0_1px_rgba(255,255,255,.13),0_0_18px_#ddaa6820] @min-[28rem]/care:size-14"><ChatAperture small /></span>
+      <div className="min-w-0">
+        <p className="mb-1 text-[10px] font-semibold uppercase tracking-[.19em] text-[#edc58b]">Return care</p>
+        <h4 className="min-w-0 break-words text-lg font-semibold leading-tight tracking-tight text-white @min-[28rem]/care:text-2xl">No routine cleaning needed</h4>
+      </div>
     </header>
-    <div className="mt-3 overflow-hidden rounded-xl border border-white/[.12] bg-white/[.035]">
-        <p className="flex min-w-0 items-start gap-2.5 px-3 py-2.5 text-[13px] leading-relaxed text-white/90">
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="mt-0.5 size-4 shrink-0 text-[#ffd596]" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M4 8.5h16v11H4zM8 8.5V6h8v2.5M4 13h16M10 12v2h4v-2"/></svg>
-          <span>Pack each item securely in its supplied case.</span>
-        </p>
-        <p className="flex min-w-0 items-start gap-2.5 border-t border-white/[.1] px-3 py-2.5 text-[13px] leading-relaxed text-white/80">
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="mt-0.5 size-4 shrink-0 text-[#ffd596]" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3.5 19 6v5c0 4.4-2.8 7.6-7 9.5C7.8 18.6 5 15.4 5 11V6zM9 12l2 2 4-4"/></svg>
-          <span>Routine dirt and minor removable marks are excluded from damage claims under your rental terms.</span>
-        </p>
+    <div className="mt-3 grid gap-2 @min-[36rem]/care:grid-cols-2">
+      <p className="flex min-w-0 items-start gap-2.5 rounded-xl border border-white/[.12] bg-white/[.035] p-3 text-[13px] leading-relaxed text-white/90">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="mt-0.5 size-5 shrink-0 text-[#ffd596]" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M4 8.5h16v11H4zM8 8.5V6h8v2.5M4 13h16M10 12v2h4v-2"/></svg>
+        <span><strong className="block text-[#f4d5a5]">Packing</strong>Pack each item securely in its supplied case.</span>
+      </p>
+      <p className="flex min-w-0 items-start gap-2.5 rounded-xl border border-white/[.12] bg-white/[.035] p-3 text-[13px] leading-relaxed text-white/80">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="mt-0.5 size-5 shrink-0 text-[#ffd596]" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3.5 19 6v5c0 4.4-2.8 7.6-7 9.5C7.8 18.6 5 15.4 5 11V6zM9 12l2 2 4-4"/></svg>
+        <span><strong className="block text-[#f4d5a5]">Damage claims</strong>Routine dirt and minor removable marks are excluded from damage claims under your rental terms.</span>
+      </p>
     </div>
-    {onReply && <button type="button" data-testid="return-care-team-reply" onClick={onReply} className="mt-3 flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-[#e4bf87]/35 bg-gradient-to-r from-[#efc785]/[.13] to-[#efc785]/[.045] px-3 text-left text-sm font-semibold text-[#ffe0ac] shadow-[inset_0_1px_rgba(255,255,255,.1)] transition-colors hover:border-[#e4bf87]/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
+    {onReply && <footer className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+      <span className="text-xs text-white/70">Something missing or damaged?</span>
+      <button type="button" data-testid="return-care-team-reply" onClick={onReply} className="ml-auto flex min-h-11 max-w-full items-center gap-2.5 rounded-xl border border-[#e4bf87]/45 bg-gradient-to-r from-[#efc785]/[.2] to-[#efc785]/[.07] px-3 text-left text-sm font-semibold text-[#ffe0ac] shadow-[inset_0_1px_rgba(255,255,255,.1)] transition-colors hover:border-[#e4bf87]/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 motion-reduce:transition-none">
       <svg aria-hidden="true" viewBox="0 0 24 24" className="size-[18px] shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H8l-4 2v-4.5A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8.5 11.5h7"/></svg>
       <span className="min-w-0 flex-1">Talk to the team</span>
       <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg>
-    </button>}
+      </button>
+    </footer>}
   </section>;
 }

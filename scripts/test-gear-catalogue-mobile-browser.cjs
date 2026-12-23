@@ -181,13 +181,22 @@ async function main() {
       else if(width<600) assert(geometry.cards.every(card=>card.width>=140&&card.width<=200),`Wider phones use compact two-column listing cards without squeezing text at ${width}px: ${JSON.stringify(geometry.cards)}`);
       assert.equal(await browser.evaluate(`document.querySelector('.gear-card .font-mono')?.textContent.trim()`),`7-day £${formatRate(quote(listings[0].pricing,7).total)}`,`The FX3 weekly total matches the shared checkout pricing ladder at ${width}px`);
       if(width<640){
+        for(let attempt=0;attempt<40&&!await browser.evaluate(`!!document.querySelector('[aria-label="More gear categories"]')`);attempt++)await wait(20);
+        assert(await browser.evaluate(`(()=>{const rail=document.querySelector('[aria-label="Gear categories"]'),more=document.querySelector('[aria-label="More gear categories"]'),previous=document.querySelector('[aria-label="Previous gear categories"]'),tabs=[...rail.querySelectorAll('button')];return !!more&&!more.disabled&&previous.disabled&&tabs.filter(tab=>tab.getAttribute('aria-pressed')==='true').length===1&&!tabs[3].className.includes('ring-amber')})()`),`Only the selected category is highlighted and scrolling is discoverable at ${width}px`);
+        await browser.evaluate(`document.querySelector('[aria-label="More gear categories"]').click()`);
+        for(let attempt=0;attempt<80&&!await browser.evaluate(`document.querySelector('[aria-label="Gear categories"]').scrollLeft>10`);attempt++)await wait(25);
+        assert(await browser.evaluate(`!document.querySelector('[aria-label="Previous gear categories"]').disabled`),`Previous becomes available after scrolling at ${width}px`);
+        await wait(1200); // Let the browser finish the smooth category scroll before resetting the fixture.
+        await browser.evaluate(`(()=>{const rail=document.querySelector('[aria-label="Gear categories"]');rail.style.scrollSnapType='none';rail.scrollTo({left:0,behavior:'instant'})})()`);
+        for(let attempt=0;attempt<80&&!await browser.evaluate(`document.querySelector('[aria-label="Gear categories"]').scrollLeft<=4`);attempt++)await wait(25);
         for(let attempt=0;attempt<40&&!await browser.evaluate(`(()=>{const rail=document.querySelector('[role="group"][aria-label="Gear categories"]');return rail?.classList.contains('gear-category-rail--more-right')&&!rail.classList.contains('gear-category-rail--more-left')})()`);attempt++)await wait(20);
         geometry.edgeHints=await browser.evaluate(`(()=>{const rail=document.querySelector('[role="group"][aria-label="Gear categories"]');return{left:rail.classList.contains('gear-category-rail--more-left'),right:rail.classList.contains('gear-category-rail--more-right')}})()`);
+        await browser.evaluate(`document.querySelector('[aria-label="Gear categories"]').style.scrollSnapType=''`);
         assert(geometry.rail.left>=0&&geometry.rail.right<=width&&geometry.rail.height<=56,`Phone category rail stays inside the viewport and uses one compact row at ${width}px: ${JSON.stringify(geometry.rail)}`);
         assert(geometry.railScroll.scrollWidth>geometry.railScroll.clientWidth,`Phone categories remain horizontally scrollable at ${width}px`);
         assert(!geometry.edgeHints.left&&geometry.edgeHints.right,`The initial row signals more categories at the right edge only at ${width}px: ${JSON.stringify({...geometry.edgeHints,railScroll:geometry.railScroll})}`);
         assert(geometry.tabBoxes.every(box=>box.height>=44),`Every phone category keeps a 44px touch target at ${width}px`);
-        assert(geometry.toolbar.height<170,`One category row reduces the phone filter area below 170px at ${width}px: ${geometry.toolbar.height}`);
+        assert(geometry.toolbar.height<195,`One category row and its accessible navigation stay compact at ${width}px: ${geometry.toolbar.height}`);
         assert.equal(geometry.filtersDisplay,"none",`Secondary filters stay in the mobile Filters sheet until opened at ${width}px`);
         const initialShot=await browser.cmd("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});fs.writeFileSync(path.join(out,`catalog-${width}x${height}-initial.png`),Buffer.from(initialShot.data,"base64"));
 
@@ -250,6 +259,11 @@ async function main() {
       for (let attempt=0;attempt<80&&!await browser.evaluate(`(${outcomes})?.length`);attempt++) await wait(50);
       assert.deepEqual(await browser.evaluate(outcomes),[{type,path:query}],'The actual catalogue reports one completed search outcome');
     }
+    await navigateToFreshDocument(`http://127.0.0.1:${server.address().port}/gear?q=sony`);
+    for (let attempt=0;attempt<80&&!await browser.evaluate(`(${outcomes})?.length`);attempt++) await wait(50);
+    await browser.evaluate(`(()=>{const input=document.querySelector('[aria-label="Filter by maximum daily rental price"]');const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;setter.call(input,'25');input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    for (let attempt=0;attempt<80&&!await browser.evaluate(`(${outcomes})?.some(event=>event.type==='search_filtered_without_results')`);attempt++) await wait(50);
+    assert.deepEqual(await browser.evaluate(outcomes),[{type:'search_with_results',path:'sony'},{type:'search_filtered_without_results',path:'sony'}],'A filter that hides all matching gear is distinguished from missing inventory');
     await browser.cmd("Page.removeScriptToEvaluateOnNewDocument",{identifier:analyticsFixture.identifier});
     await navigateToFreshDocument(`http://127.0.0.1:${server.address().port}/gear?q=aputure`);
     for(let attempt=0;attempt<80&&!await browser.evaluate(`document.querySelector('.gear-card h3')?.textContent.includes('GM Zoom Lens')`);attempt++)await wait(50);

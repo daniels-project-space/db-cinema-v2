@@ -1,11 +1,21 @@
 import { v } from "convex/values";
 import { internalAction, internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { expectedExchangeCustody, validExchangeHandoverTime } from "./lib/activeExchangeHandoverTime";
 
 const canonical = (value:any):any => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])) : value;
 const fullPickupRecorded = (proposal:any) => {
   const rows=(proposal?.evidence??[]).filter((event:any)=>event.kind==="replacement_pickup"&&event.lineInstanceId===proposal?.replacementLineInstanceId);
   return rows.length>0&&rows.every((event:any)=>Number.isSafeInteger(event.quantity)&&event.quantity>0&&Number.isSafeInteger(event.occurredAt)&&event.occurredAt===rows[0].occurredAt)&&rows.reduce((sum:number,event:any)=>sum+event.quantity,0)===proposal?.newLine?.qty;
+};
+// The manager must receive this with the stock claim, not infer quote or line
+// identity later from an unrelated handover observation.
+const handoverBinding = (mapping:any, proposal:any) => {
+  const line = mapping.lineWindows?.[proposal.lineIndex];
+  const items = line?.newItems?.filter((item:any) => item.start === mapping.exchangeAt);
+  if (!line || line.replacementLineInstanceId !== proposal.replacementLineInstanceId ||
+      !proposal.replacementLineInstanceId || !mapping.quoteSnapshot || !Array.isArray(items) || !items.length) return null;
+  return { quoteFingerprint: mapping.quoteSnapshot, replacementLineInstanceId: proposal.replacementLineInstanceId, items };
 };
 
 export const requestHandover = internalMutation({args:{proposalId:v.id("active_exchange_proposals")},handler:async(ctx,args)=>{
@@ -28,7 +38,9 @@ export const lease = internalMutation({args:{operationId:v.id("active_exchange_m
   const reservations=await Promise.all(claim.reservationIds.map(id=>ctx.db.get(id)));
   if(reservations.length!==claim.reservationSnapshot.length||reservations.some((item,index)=>!item||item.status!=="active"||item.source!=="site"||item.bookingId!==booking._id||item.externalRef!==`active-exchange:${row.proposalId}`||item.endExclusive!==true||item.turnaroundBufferMinutes!==60||item.inventoryUnitId!==claim.reservationSnapshot[index].inventoryUnitId||item.start!==claim.reservationSnapshot[index].start||item.end!==claim.reservationSnapshot[index].end||item.qty!==claim.reservationSnapshot[index].qty)){await ctx.db.patch(row._id,{state:"review",updatedAt:now});return null;}
   const base={bookingId:String(booking._id),bookingRevision:mapping.bookingRevision,exchangeAt:mapping.exchangeAt,oldItems:mapping.oldItems,newItems:mapping.newItems};
-  const request=handover?{operation:"readActiveSplitHandover" as const,args:{requestId:mapping.managerRequestId,fingerprint:row.fingerprint??""}}:row.state==="evidence"?{operation:"findActiveSplitEvidence" as const,args:base}:{operation:"acquireActiveSplit" as const,args:{requestId:mapping.managerRequestId,...base,attestationIds:row.attestationIds??[]}};
+  const binding=process.env.ACTIVE_EXCHANGE_MANAGER_BOUND_HANDOVER_ENABLED==="enabled"?handoverBinding(mapping,proposal):undefined;
+  if(row.state==="acquire"&&binding===null){await ctx.db.patch(row._id,{state:"review",updatedAt:now});return null;}
+  const request=handover?{operation:"readActiveSplitHandover" as const,args:{requestId:mapping.managerRequestId,fingerprint:row.fingerprint??""}}:row.state==="evidence"?{operation:"findActiveSplitEvidence" as const,args:base}:{operation:"acquireActiveSplit" as const,args:{requestId:mapping.managerRequestId,...base,attestationIds:row.attestationIds??[],...(binding?{handoverBinding:binding}:{})}};
   if(row.state==="acquire"&&!row.attestationIds?.length){await ctx.db.patch(row._id,{state:"review",updatedAt:now});return null;}
   await ctx.db.patch(row._id,{leaseToken:args.token,leaseUntil:now+60000,updatedAt:now});
   await ctx.scheduler.runAfter(60000,(internal as any).activeExchangeManagerDispatch.run,{operationId:row._id});
@@ -43,7 +55,9 @@ export const finish = internalMutation({args:{operationId:v.id("active_exchange_
   const reservations=await Promise.all(claim.reservationIds.map(id=>ctx.db.get(id)));
   if(reservations.length!==claim.reservationSnapshot.length||reservations.some((item,index)=>!item||item.status!=="active"||item.source!=="site"||item.bookingId!==booking._id||item.externalRef!==`active-exchange:${row.proposalId}`||item.endExclusive!==true||item.turnaroundBufferMinutes!==60||item.inventoryUnitId!==claim.reservationSnapshot[index].inventoryUnitId||item.start!==claim.reservationSnapshot[index].start||item.end!==claim.reservationSnapshot[index].end||item.qty!==claim.reservationSnapshot[index].qty)){await ctx.db.patch(row._id,{state:"review",leaseToken:undefined,leaseUntil:undefined,updatedAt:now});return;}
   const base={bookingId:String(booking._id),bookingRevision:mapping.bookingRevision,exchangeAt:mapping.exchangeAt,oldItems:mapping.oldItems,newItems:mapping.newItems};
-  const expected=args.state==="handover"?{operation:"readActiveSplitHandover",args:{requestId:mapping.managerRequestId,fingerprint:row.fingerprint??""}}:args.state==="evidence"?{operation:"findActiveSplitEvidence",args:base}:{operation:"acquireActiveSplit",args:{requestId:mapping.managerRequestId,...base,attestationIds:row.attestationIds??[]}};
+  const binding=process.env.ACTIVE_EXCHANGE_MANAGER_BOUND_HANDOVER_ENABLED==="enabled"?handoverBinding(mapping,proposal):undefined;
+  if(args.state==="acquire"&&binding===null){await ctx.db.patch(row._id,{state:"review",leaseToken:undefined,leaseUntil:undefined,updatedAt:now});return;}
+  const expected=args.state==="handover"?{operation:"readActiveSplitHandover",args:{requestId:mapping.managerRequestId,fingerprint:row.fingerprint??""}}:args.state==="evidence"?{operation:"findActiveSplitEvidence",args:base}:{operation:"acquireActiveSplit",args:{requestId:mapping.managerRequestId,...base,attestationIds:row.attestationIds??[],...(binding?{handoverBinding:binding}:{})}};
   if(JSON.stringify(canonical(args.request))!==JSON.stringify(canonical(expected))){await ctx.db.patch(row._id,{state:"review",leaseToken:undefined,leaseUntil:undefined,updatedAt:now});return;}
   if(args.result?.status==="confirmed"&&args.state==="evidence"){
     const ids=args.result.result?.attestationIds;
@@ -62,9 +76,8 @@ export const finish = internalMutation({args:{operationId:v.id("active_exchange_
     const response=args.result.result;
     let evidence:any;try{evidence=JSON.parse(response?.receipt);}catch{}
     const pickups=(proposal.evidence??[]).filter(event=>event.kind==="replacement_pickup"&&event.lineInstanceId===proposal.replacementLineInstanceId);
-    const expectedItems=new Map<string,number>();
-    for(const item of claim.reservationSnapshot)if(item.start<=evidence?.occurredAt&&item.end>evidence.occurredAt){const binding=mapping.unitBindings.find(value=>value.inventoryUnitId===item.inventoryUnitId);if(binding)expectedItems.set(binding.itemId,(expectedItems.get(binding.itemId)??0)+item.qty);}
-    const valid=response?.bookingId===String(booking._id)&&response?.bookingRevision===mapping.bookingRevision&&response?.requestId===mapping.managerRequestId&&response?.fingerprint===row.fingerprint&&response?.stockRisk===false&&evidence?.claimRequestId===mapping.managerRequestId&&evidence?.fingerprint===row.fingerprint&&typeof evidence?.eventId==="string"&&Number.isSafeInteger(evidence?.occurredAt)&&evidence.occurredAt<=now&&pickups.length>0&&pickups.every(event=>event.occurredAt===evidence.occurredAt)&&pickups.reduce((sum,event)=>sum+event.quantity,0)===proposal.newLine?.qty&&Array.isArray(evidence.items)&&evidence.items.length===expectedItems.size&&new Set(evidence.items.map((item:any)=>item.itemId)).size===evidence.items.length&&evidence.items.every((item:any)=>expectedItems.get(item.itemId)===item.quantity);
+    const expectedItems=expectedExchangeCustody(mapping,evidence?.occurredAt);
+    const valid=response?.bookingId===String(booking._id)&&response?.bookingRevision===mapping.bookingRevision&&response?.requestId===mapping.managerRequestId&&response?.fingerprint===row.fingerprint&&response?.stockRisk===false&&evidence?.claimRequestId===mapping.managerRequestId&&evidence?.fingerprint===row.fingerprint&&typeof evidence?.eventId==="string"&&!!evidence.eventId&&validExchangeHandoverTime(proposal,mapping,evidence?.occurredAt)&&pickups.length>0&&!!expectedItems&&Array.isArray(evidence.items)&&evidence.items.length===expectedItems.size&&new Set(evidence.items.map((item:any)=>item.itemId)).size===evidence.items.length&&evidence.items.every((item:any)=>expectedItems.get(item.itemId)===item.quantity);
     await ctx.db.patch(row._id,{handoverState:valid?"confirmed":"review",...(valid?{handoverReceipt:response.receipt}:{}),leaseToken:undefined,leaseUntil:undefined,updatedAt:now});
     if(valid&&process.env.ACTIVE_EXCHANGE_ATOMIC_APPLY_QUALIFIED==="enabled"&&process.env.ACTIVE_EXCHANGE_SETTLEMENT_LIFECYCLE_QUALIFIED==="enabled"&&process.env.ACTIVE_EXCHANGE_SETTLEMENT_PLAN_ENABLED==="enabled"){
       const payment=await ctx.db.query("active_exchange_checkout_attempts").withIndex("by_proposal",q=>q.eq("proposalId",proposal._id)).unique();

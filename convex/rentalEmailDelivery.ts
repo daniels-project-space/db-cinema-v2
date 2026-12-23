@@ -116,7 +116,10 @@ async function current(ctx: QueryCtx | MutationCtx, row: Doc<"rental_email_deliv
   const currentEmail=account?.email ?? (["paid_verification","verification_reminder"].includes(row.kind)?await paidVerificationRecipient(ctx,b):null) ?? (b.accountId ? null : b.guestEmail);
   const recipient = row.kind === "review" ? currentEmail?.trim().toLowerCase() : currentEmail;
   const pinnedEmail = row.kind === "review" ? row.recipientEmail?.trim().toLowerCase() : row.recipientEmail;
-  if (!recipient || (pinnedEmail && pinnedEmail !== recipient)) return false;
+  const verificationNotice = ["paid_verification", "verification_reminder", "verification"].includes(row.kind);
+  if (!recipient || (pinnedEmail && (verificationNotice
+    ? pinnedEmail.trim().toLowerCase() !== recipient.trim().toLowerCase()
+    : pinnedEmail !== recipient))) return false;
   if(row.kind === "pickup_reminder" || row.kind === "return_reminder") {
     return rentalReminderEmailScheduleCurrent(ctx, b, row);
   }
@@ -637,7 +640,8 @@ export const prepare=internalMutation({args:{deliveryId:v.id("rental_email_deliv
  const booking=await ctx.db.get(row.bookingId),account=await accountForRental(ctx,booking);
  const currentEmail = account?.email ?? (["paid_verification","verification_reminder"].includes(row.kind)?await paidVerificationRecipient(ctx,booking):null) ?? (booking?.accountId ? null : booking?.guestEmail);
  const recipientEmail = row.kind === "review" ? currentEmail?.trim().toLowerCase() : currentEmail;
- if (a.recipientEmail !== recipientEmail) return null;
+ const verificationNotice=["paid_verification","verification_reminder","verification"].includes(row.kind);
+ if (!recipientEmail || (verificationNotice ? a.recipientEmail.trim().toLowerCase()!==recipientEmail.trim().toLowerCase() : a.recipientEmail!==recipientEmail)) return null;
  if(row.payloadStorageId)return row.payloadStorageId;
  const isReminder=row.kind==="pickup_reminder"||row.kind==="return_reminder";
  if(isReminder&&(!booking||!a.reminderSnapshot||a.reminderSnapshot!==reminderSchedule(booking,row.kind as "pickup_reminder"|"return_reminder",row.reminderDay,await reminderReceipts(ctx,row.bookingId))))return null;

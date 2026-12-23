@@ -89,6 +89,22 @@ let provider='accepted';global.fetch=async(url,options)=>{assert.match(url,/^htt
  assert.equal(await manager.beforeDelivery.handler(ctx,{notificationId:providerOnlyAlert._id,generation:claim.generation}),null,'An already claimed Manager alert is suppressed');
  assert(await h.db.get(providerOnlyAlert._id),'The original delivery alert is preserved in the audit');
  assert.equal((await notifications.currentAdminNotification(ctx,canceledAlert))?._id,canceledAlert._id,'A separate definitive delivery failure remains actionable');
+ const verificationBooking=h.put('bookings',{guestEmail:'verification-alert@fixture.invalid',status:'confirmed',idVerifyStatus:'verified',verificationEvidenceRevision:4});
+ const oldVerification=h.put('rental_email_deliveries',{bookingId:verificationBooking._id,kind:'verification',state:'failed',verificationStatus:'verified',verificationRevision:3});
+ const oldVerificationAlert=h.put('admin_notifications',{kind:'email_failure',bookingId:verificationBooking._id,eventKey:`rental-email-failed:${oldVerification._id}`});
+ assert(await notifications.currentAdminNotification(ctx,oldVerificationAlert),'A failed notice remains actionable before a replacement is accepted');
+ const newVerification=h.put('rental_email_deliveries',{bookingId:verificationBooking._id,kind:'verification',state:'sent',verificationStatus:'verified',verificationRevision:4,verificationSchedule:h.load('convex/lib/rentalEmailQueue.ts').verificationConfirmationSchedule(verificationBooking),confirmationRecipient:{accountId:null,email:verificationBooking.guestEmail},providerMessageId:'verification-sent',providerDeliveryStatus:'accepted'});
+ assert.equal(await notifications.currentAdminNotification(ctx,oldVerificationAlert),null,'A current accepted confirmation supersedes the older definite failure');
+ await h.db.patch(newVerification._id,{providerDeliveryStatus:'bounced'});
+ assert(await notifications.currentAdminNotification(ctx,oldVerificationAlert),'A bounced replacement does not clear the earlier warning');
+ await h.db.patch(newVerification._id,{providerDeliveryStatus:'accepted',verificationRevision:3});
+ assert(await notifications.currentAdminNotification(ctx,oldVerificationAlert),'A stale verification revision cannot clear the warning');
+ await h.db.patch(newVerification._id,{verificationRevision:4,confirmationRecipient:{accountId:null,email:'other@fixture.invalid'}});
+ assert(await notifications.currentAdminNotification(ctx,oldVerificationAlert),'A replacement for a different recipient cannot clear the warning');
+ await h.db.patch(oldVerification._id,{state:'uncertain'});
+ const uncertainVerificationAlert=h.put('admin_notifications',{kind:'email_failure',bookingId:verificationBooking._id,eventKey:`rental-email-uncertain:${oldVerification._id}`});
+ await h.db.patch(newVerification._id,{confirmationRecipient:{accountId:null,email:verificationBooking.guestEmail}});
+ assert(await notifications.currentAdminNotification(ctx,uncertainVerificationAlert),'An ambiguous earlier send still requires investigation');
  const timeChangeQueue=h.load('convex/lib/rentalEmailQueue.ts');
  const handoverBooking=h.put('bookings',{guestEmail:'handover-update@fixture.invalid',status:'confirmed',fulfilment:'pickup',
   lineItems:[{listingId:'listings-handover-camera',title:'Camera',qty:1,start:now+86400000,end:now+2*86400000,pickupTime:'10:00',returnTime:'18:00'}]});

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const {load} = require('./lib/rentalTestHarness.cjs');
 const {sendSharedStockRequest} = load('convex/lib/sharedStockTransport.ts');
+const {paidPendingStockFingerprint} = load('convex/lib/paidPendingStockItems.ts');
 const bridge = load('convex/sharedStockBridge.ts');
 const secret = 'synthetic-stock-secret-at-least-32-characters';
 const config = {enabled:true,managerUrl:'https://fixture-manager.convex.site/dbcinema/booking-sync',secret};
@@ -8,6 +9,19 @@ const request = {operation:'acquire',args:{requestId:'website-request-000001',it
 const fingerprint = JSON.stringify([['camera-fixture',1000,3602000,1]]);
 const body = {version:1,operation:'acquire',request:{source:'website',...request.args},result:{requestId:request.args.requestId,fingerprint,state:'prepared',replayed:false}};
 (async()=>{
+ const reserve={operation:'reserveBooking',args:{requestId:'booking_fixture',bookingId:'fixture',bookingRevision:2,items:request.args.items}};
+ const reserved={version:1,operation:reserve.operation,request:{source:'website',...reserve.args},result:{requestId:'booking_fixture',fingerprint,holdsStock:true,replayed:false}};
+ const send=(input,receipt)=>sendSharedStockRequest(input,{...config,fetcher:async()=>new Response(JSON.stringify(receipt))});
+ assert.equal((await send(reserve,reserved)).status,'confirmed');
+ assert.equal((await send(reserve,{...reserved,result:{...reserved.result,holdsStock:false}})).status,'unknown');
+ const bindBooking={operation:'bindBookingReservation',args:{requestId:'booking_fixture',fingerprint,sessionId:'cs_fixture'}};
+ const boundBooking={version:1,operation:bindBooking.operation,request:{source:'website',...bindBooking.args},result:{...bindBooking.args,replayed:false}};
+ assert.equal((await send(bindBooking,boundBooking)).status,'confirmed');
+ assert.equal((await send(bindBooking,{...boundBooking,result:{...boundBooking.result,sessionId:'cs_other'}})).status,'unknown');
+ const releaseBooking={operation:'releaseBookingReservation',args:{...bindBooking.args,sessionStatus:'expired',paymentStatus:'unpaid'}};
+ const releasedBooking={version:1,operation:releaseBooking.operation,request:{source:'website',...releaseBooking.args},result:{...bindBooking.args,released:true,replayed:false}};
+ assert.equal((await send(releaseBooking,releasedBooking)).status,'confirmed');
+ assert.equal((await send({...releaseBooking,args:{...releaseBooking.args,paymentStatus:'paid'}},releasedBooking)).status,'offline');
  const extension={operation:'reserveExtension',args:{requestId:'extension_synthetic_transport',bookingId:'extension-booking',sourceRevision:3,
   fundingSnapshot:'a'.repeat(64),cardDuePence:1000,creditAppliedPence:0,oldItems:request.args.items,newItems:[{...request.args.items[0],returnAt:3000}]}};
  const {requestId,bookingId,sourceRevision,fundingSnapshot}=extension.args;
@@ -147,6 +161,10 @@ const body = {version:1,operation:'acquire',request:{source:'website',...request
  for(const altered of [{...paidExecution,holdsStock:false},{...paidExecution,fingerprint:'different-allocation'},{...paidConverted,fingerprint:'different-allocation'},{...paidConverted,holdsStock:true},{...paidConverted,bookingId:'other-booking'},{...paidConverted,extra:'untrusted'},{...paidConverted,version:2}]) assert.equal((await sendSharedStockRequest(paidRequest,{...config,fetcher:async()=>new Response(JSON.stringify(altered))})).status,'unknown','paid stock acknowledgements require the exact version, outcome/occupancy pair, identity and allocation');
  const alteredPaidRequest={...paidRequest,args:{...paidRequest.args,items:[{...paidRequest.args.items[0],quantity:2}]}};
  assert.equal((await sendSharedStockRequest(alteredPaidRequest,{...config,fetcher:async()=>new Response(JSON.stringify(paidExecution))})).status,'unknown','a receipt for a smaller allocation cannot acknowledge the current booking');
+ const movedPaidRequest={...paidRequest,args:{...paidRequest.args,bookingRevision:8,items:paidRequest.args.items.map(item=>({...item,start:item.start+35*86400000,returnAt:item.returnAt+35*86400000}))}};
+ assert.equal((await sendSharedStockRequest(movedPaidRequest,{...config,fetcher:async()=>new Response(JSON.stringify({...paidExecution,replayed:true}))})).status,'unknown','a held claim for the old dates cannot acknowledge a moved paid booking');
+ const movedFingerprint=paidPendingStockFingerprint(movedPaidRequest.args.items);
+ assert.deepEqual(await sendSharedStockRequest(movedPaidRequest,{...config,fetcher:async()=>new Response(JSON.stringify({...paidExecution,fingerprint:movedFingerprint,replayed:true}))}),{status:'confirmed',result:{...paidExecution,fingerprint:movedFingerprint,replayed:true}},'only an exact new-window receipt can acknowledge the moved booking');
  const paidConflict={version:1,operation:'acquirePaidBooking',error:'capacity_conflict'};
  assert.deepEqual(await sendSharedStockRequest(paidRequest,{...config,fetcher:async()=>new Response(JSON.stringify(paidConflict),{status:409})}),{status:'capacity_conflict'},'paid booking capacity conflicts are explicitly classified');
  const releaseRequest={operation:'releaseBooking',args:{bookingId:'booking-fixture',bookingRevision:8,eventId:'booking_booking-fixture_8_booking_returned',reason:'booking_returned'}};

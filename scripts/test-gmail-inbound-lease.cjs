@@ -14,6 +14,14 @@ const inbound = { secret: credential.secret, providerId: "gmail:message-1", refe
   await db.patch(row._id, { syncPendingMessageIds: ["message-1"] });
   const first = await connection.claimSync.handler(ctx, {});
   const lease = { generation: first.generation, historical: false };
+  await db.patch(row._id, { syncTargetHistoryId: "200", syncPageToken: "next-page" });
+  assert.equal(await connection.finishSync.handler(ctx, { generation: first.generation, historyId: "200" }), false, "unfinished pages cannot advance the mailbox checkpoint");
+  await db.patch(row._id, { syncPageToken: undefined });
+  assert.equal(await connection.finishSync.handler(ctx, { generation: first.generation, historyId: "200" }), false, "pending messages cannot be skipped by finishing sync");
+  assert.equal(row.historyId, "100");
+  await db.patch(row._id, { syncPendingMessageIds: [], });
+  assert.equal(await connection.finishSync.handler(ctx, { generation: first.generation, historyId: "201" }), false, "a different checkpoint cannot be committed");
+  await db.patch(row._id, { syncPendingMessageIds: ["message-1"], syncTargetHistoryId: undefined });
   await assert.rejects(() => inbox.ingest.handler(ctx, inbound), /lease lost/);
   await assert.rejects(() => inbox.ingest.handler(ctx, { ...inbound, providerId: "gmail:other", gmailLease: lease }), /lease lost/);
   await assert.rejects(() => inbox.ingest.handler(ctx, { ...inbound, gmailLease: { ...lease, historical: true } }), /lease lost/);

@@ -109,6 +109,32 @@ const refundPending = "The refund is still pending.";
 assert.deepEqual(groupCallSummaryPoints([refundPending, "The refund will be approved after the team checks it."]).find(({ id }) => id === "open")?.points, [refundPending],
   "an expected future approval does not settle a pending refund");
 const firstRefundPending = "The £50 refund for DBC-AAAA1234 is still pending.";
+const cameraRefundPending = "The £50 refund for the camera on DBC-AAAA1234 is still pending.";
+for (const update of [
+  "The £50 refund for the tripod on DBC-AAAA1234 was confirmed.",
+  "The £50 refund on DBC-AAAA1234 was confirmed.",
+  "The £50 refund for the camera and tripod on DBC-AAAA1234 was confirmed.",
+]) {
+  assert.deepEqual(groupCallSummaryPoints([cameraRefundPending, update]).find(({ id }) => id === "open")?.points, [cameraRefundPending],
+    `A different, missing or multi-item scope must not resolve the camera refund: ${update}`);
+}
+assert(!groupCallSummaryPoints([cameraRefundPending, "The camera refund of £50 on DBC-AAAA1234 was confirmed."]).some(({ id }) => id === "open"),
+  "The same explicitly named item can resolve despite word order");
+const pendingCameraPickup = "The pickup for the FX3 is still pending.";
+assert.deepEqual(groupCallSummaryPoints([pendingCameraPickup, "The pickup for the tripod was confirmed."]).find(({ id }) => id === "open")?.points, [pendingCameraPickup],
+  "Confirming a different item's pickup must not hide an open pickup");
+assert(!groupCallSummaryPoints([pendingCameraPickup, "The FX3 pickup was confirmed."]).some(({ id }) => id === "open"),
+  "The same explicitly named item's pickup can resolve");
+const firstGenericRefund = "The £50 refund is still pending.";
+const secondGenericRefund = "The £50 refund is awaiting approval.";
+assert.deepEqual(groupCallSummaryPoints([firstGenericRefund, secondGenericRefund, "The £50 refund was confirmed."]).find(({ id }) => id === "open")?.points,
+  [firstGenericRefund, secondGenericRefund], "One generic confirmation cannot identify which of two identical open refunds it resolved");
+const unidentifiedRefund = "The refund is still pending.";
+assert.deepEqual(groupCallSummaryPoints([unidentifiedRefund, firstGenericRefund, "The £50 refund was confirmed."]).find(({ id }) => id === "open")?.points,
+  [unidentifiedRefund, firstGenericRefund], "An unspecified open refund may be the same issue and makes a same-amount confirmation ambiguous");
+const cameraA = "The £50 refund for camera A is pending.";
+assert.deepEqual(groupCallSummaryPoints([cameraA, "The £50 refund for the camera was confirmed."]).find(({ id }) => id === "open")?.points,
+  [cameraA], "A missing item suffix must not resolve a specific camera's refund");
 for (const update of [
   "The £25 refund for DBC-AAAA1234 was confirmed.",
   "The £50 refund for DBC-BBBB5678 was confirmed.",
@@ -120,6 +146,15 @@ for (const update of [
 }
 assert(!groupCallSummaryPoints([firstRefundPending, "The £50.00 refund for dbc-aaaa1234 was confirmed."]).some(({id}) => id === "open"),
   "Matching explicit amount and booking reference resolve the pending refund despite formatting differences");
+const pendingGbp = "The 50 GBP refund for DBC-AAAA1234 is pending.";
+for (const update of ["The 25 GBP refund for DBC-AAAA1234 was confirmed.", "The 25 pounds refund for DBC-AAAA1234 was confirmed."]) {
+  assert.deepEqual(groupCallSummaryPoints([pendingGbp, update]).find(({id}) => id === "open")?.points, [pendingGbp],
+    `A different amount written without a pound sign must not clear the open refund: ${update}`);
+}
+assert(!groupCallSummaryPoints([pendingGbp, "The £50 refund for DBC-AAAA1234 was confirmed."]).some(({id}) => id === "open"),
+  "Equivalent GBP and pound-sign amounts resolve the same refund");
+assert(!groupCallSummaryPoints(["The payment of GBP 1,050.50 for DBC-AAAA1234 is pending.", "The payment of 1050.5 pounds for DBC-AAAA1234 was confirmed."]).some(({id}) => id === "open"),
+  "Currency words retain amount matching for formatted payments");
 assert(!groupCallSummaryPoints(["The £1,050.50 refund for DBC-AAAA1234 is pending.", "The refund confirmed for DBC-AAAA1234 was £1050.5."]).some(({id}) => id === "open"),
   "Grouping separators and sentence-ending punctuation preserve the amount match");
 const pendingPickup = "The pickup for DBC-AAAA1234 is still unconfirmed.";
@@ -168,6 +203,27 @@ for (const [pending, update] of [
   assert(!groupCallSummaryPoints([pending, update]).some(({ id }) => id === "open"), `A completed delivery clears its own open issue: ${update}`);
 }
 const ui = fs.readFileSync(path.join(root, "src/components/admin/GafferCalls.tsx"), "utf8");
+const pendingConfirmation = "The pickup for DBC-AAAA1234 is pending.";
+for (const [pending, update] of [
+  ["Proof of address for DBC-AAAA1234 is pending.", "The passport for DBC-AAAA1234 was approved."],
+  ["The selfie for DBC-AAAA1234 is pending.", "The identity document for DBC-AAAA1234 was approved."],
+  ["Verification for DBC-AAAA1234 is pending.", "The proof of address for DBC-AAAA1234 was approved."],
+  ["Verification for DBC-AAAA1234 is pending.", "Verification of proof of address for DBC-AAAA1234 was approved."],
+]) {
+  assert.deepEqual(groupCallSummaryPoints([pending, update]).find(({id}) => id === "open")?.points, [pending],
+    `A different verification component must not close the outstanding issue: ${update}`);
+}
+assert(!groupCallSummaryPoints(["Proof of address for DBC-AAAA1234 is pending.", "Address proof for DBC-AAAA1234 was approved."]).some(({id}) => id === "open"),
+  "Approval of the same document resolves its pending status");
+for (const update of [
+  "The pickup hasn't been confirmed for DBC-AAAA1234.",
+  "The pickup wasn’t confirmed for DBC-AAAA1234.",
+  "The pickup will be confirmed for DBC-AAAA1234.",
+  "The pickup is confirmed for DBC-AAAA1234 if payment clears.",
+]) {
+  assert(groupCallSummaryPoints([pendingConfirmation, update]).find(({ id }) => id === "open")?.points.includes(pendingConfirmation),
+    `A negated or conditional confirmation cannot close the pending pickup: ${update}`);
+}
 assert.match(ui, /preferredCallSummaryPoints\(c\.summary,\s*hasCurrentDetail\s*\?\s*detail\.summary\s*:\s*undefined\)/);
 assert.match(ui, /groupCallSummaryPoints\(summaryPoints\)/);
 assert.match(ui, /section\.label/);
@@ -175,3 +231,65 @@ assert.match(ui, /Open the transcript for details/);
 assert.match(ui, /detail\.turns\.map\(\(t, i\)\s*=>/);
 assert.match(ui, /\{t\.message\}/, "the full provider transcript remains visible when an admin opens a call");
 console.log("Gaffer call summary tests passed");
+
+for (const [pending, update] of [
+  ["The rental payment is pending.", "The deposit payment was confirmed."],
+  ["The delivery refund is pending.", "The rental refund was confirmed."],
+  ["The refund is pending.", "The refund was approved."],
+  ["The refund is pending.", "The refund is not pending because it failed."],
+  ["The membership payment is pending.", "The rental payment cleared."],
+]) {
+  assert.deepEqual(groupCallSummaryPoints([pending, update]).find(({ id }) => id === "open")?.points?.filter(point => point === pending), [pending],
+    `A different payment or an uncompleted refund must not resolve the original issue: ${update}`);
+}
+assert(!groupCallSummaryPoints(["The rental payment is pending.", "The rental payment cleared."]).some(({id}) => id === "open"),
+  "The matching settled payment resolves its own issue.");
+assert.deepEqual(groupCallSummaryPoints(["The refund is pending.", "The refund is no longer pending if the bank accepts it."])
+  .find(({id}) => id === "open")?.points?.filter(point => point === "The refund is pending."), ["The refund is pending."],
+  "Conditional removal of a pending state cannot establish a settled refund.");
+const pickupAtTen = "The pickup at 10:00 on Friday is pending.";
+for (const update of ["The pickup at 11:00 on Friday was confirmed.", "The pickup at 10:00 on Saturday was confirmed.", "The pickup was confirmed."]) {
+  assert.deepEqual(groupCallSummaryPoints([pickupAtTen, update]).find(({id}) => id === "open")?.points?.filter(point => point === pickupAtTen), [pickupAtTen],
+    `A different or unidentified handover time must not clear the pending one: ${update}`);
+}
+assert(!groupCallSummaryPoints([pickupAtTen, "The pickup at 10am on Friday was confirmed."]).some(({id}) => id === "open"),
+  "Equivalent handover times match across clock formats.");
+// Providers may abbreviate references or include the full identifier. A
+// different reference must not clear an outstanding issue just because it is
+// longer or shorter than the public eight-character booking reference.
+for (const [pending, update] of [
+  ["The pickup for DBC-AAAA123456 is pending.", "The pickup for DBC-BBBB123456 was confirmed."],
+  ["The £50 refund for DBC-ABC is pending.", "The £50 refund for DBC-XYZ was confirmed."],
+  ["The £50 refund for DBC-R-AAAA123456 is pending.", "The £50 refund for DBC-R-BBBB123456 was confirmed."],
+]) {
+  assert.deepEqual(groupCallSummaryPoints([pending, update]).find(({ id }) => id === "open")?.points, [pending],
+    `Different provider reference must not resolve the issue: ${update}`);
+}
+assert(!groupCallSummaryPoints(["The pickup for DBC-AAAA123456 is pending.", "The pickup for dbc-aaaa123456 was confirmed."])
+  .some(({ id }) => id === "open"), "The same expanded reference still resolves its own issue.");
+
+// A matching item and amount do not make different dated refunds the same
+// issue; repeated descriptors can also describe more than one physical item.
+for (const [pending, update] of [
+  ["The £50 refund for the camera on Monday is pending.", "The £50 refund for the camera on Tuesday was confirmed."],
+  ["The £50 refund for the camera on 2026-12-01 is pending.", "The £50 refund for the camera on 2026-12-02 was confirmed."],
+  ["The £50 refund for the camera on Monday is pending.", "The £50 refund for the camera was confirmed."],
+  ["The £50 refund for the camera is pending.", "The £50 refund for the camera on Monday was confirmed."],
+  ["The pickup for the camera is pending.", "The pickup for the camera on Monday was confirmed."],
+  ["The £50 refund for camera and camera is pending.", "The £50 refund for camera was confirmed."],
+]) {
+  assert.deepEqual(groupCallSummaryPoints([pending, update]).find(({ id }) => id === "open")?.points, [pending],
+    `Different or incomplete date/item scope must not resolve the issue: ${update}`);
+}
+assert(!groupCallSummaryPoints(["The £50 refund for the camera on Monday is pending.", "The £50 refund for the camera on Monday was confirmed."])
+  .some(({ id }) => id === "open"), "A matching item, amount and explicit day still resolve.");
+assert(!groupCallSummaryPoints(["The £50 refund for the camera is pending.", "The £50 refund for the camera was confirmed."])
+  .some(({ id }) => id === "open"), "An unambiguous matching item with no date on either side still resolves.");
+const pendingTen = "The pickup for the camera at 10am is pending.";
+assert.deepEqual(groupCallSummaryPoints([pendingTen, "The pickup for the camera was confirmed."])
+  .find(({ id }) => id === "open")?.points, [pendingTen], "A confirmation without the recorded time cannot resolve a time-specific pickup.");
+const pendingEleven = "The pickup for the camera at 11am is pending.";
+assert.deepEqual(groupCallSummaryPoints([pendingTen, pendingEleven, "The pickup for the camera at 10am was confirmed."])
+  .find(({ id }) => id === "open")?.points, [pendingTen, pendingEleven], "Two potentially related pickup issues remain visible without unique identities.");
+assert(!groupCallSummaryPoints(["The pickup time is still unconfirmed.", "Gaffer confirmed the pickup time for 10:00."])
+  .some(({ id }) => id === "open"), "A single generic unconfirmed pickup time may resolve when the time is supplied.");

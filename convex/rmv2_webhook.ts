@@ -107,6 +107,8 @@ export const push = internalAction({
         const evidence = (booking as typeof booking & { paymentEvidence?: PaidCheckoutEvidence }).paymentEvidence;
         const physical = Array.isArray(booking.physicalReservations) ? booking.physicalReservations : [];
         if (!evidence || !physical.length) return result(false, "paid_pending_stock_evidence_missing");
+        const sessionId = (booking as typeof booking & {checkoutSessionId?:string}).checkoutSessionId;
+        if (sessionId) await ctx.runAction((internal as any).replacementStockReservationActions.bindSession, {bookingId,sessionId});
         const items = paidPendingStockItems(physical);
         if (items.some((line: any) => typeof line.itemId !== "string" || !line.itemId ||
           !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.returnAt) || line.returnAt <= line.start ||
@@ -114,6 +116,7 @@ export const push = internalAction({
           return result(false, "paid_pending_stock_window_invalid");
         const acquired = await ctx.runAction(internal.sharedStockBridge.send, { request: { operation: "acquirePaidBooking", args: {
           requestId: `booking_${booking.id}`, bookingId: String(booking.id), bookingRevision: revision,
+          ...(sessionId ? { checkoutSessionId: sessionId } : {}),
           verificationState: "pending", paymentEvidence: evidence, items,
         } } });
         if (acquired.status === "capacity_conflict") return result(false, "paid_pending_stock_capacity_conflict");

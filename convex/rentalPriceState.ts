@@ -130,13 +130,15 @@ export const previewAdditionalPayment = internalQuery({
     }
   },
 });
-export const propose=mutation({args:{token:v.string(),bookingId:v.id("bookings"),requestId:v.string(),newTotal:v.number(),expectedSnapshot:v.string(),confirmed:v.boolean(),note:v.optional(v.string()),expectedAccountId:v.optional(v.id("accounts"))},handler:async(ctx,a)=>{
+export const propose=mutation({args:{token:v.string(),bookingId:v.id("bookings"),requestId:v.string(),newTotal:v.number(),expectedSnapshot:v.string(),confirmed:v.boolean(),note:v.optional(v.string()),renterNote:v.optional(v.string()),expectedAccountId:v.optional(v.id("accounts"))},handler:async(ctx,a)=>{
  await assertRentalFinanceWriteAccess(ctx,a.token,"rentalPriceState.propose");if(!a.confirmed||!a.expectedSnapshot||!/^[a-zA-Z0-9-]{16,80}$/.test(a.requestId))throw Error("Review and confirm the new rental price first.");
+ if(a.renterNote!==undefined&&a.renterNote.length>500)throw Error("The renter message must be 500 characters or fewer.");
+ const renterNote=a.renterNote?.trim()||undefined;
  if(a.expectedAccountId)await assertAdminGafferRentalScope(ctx,{ token:a.token,bookingId:a.bookingId,accountId:a.expectedAccountId,includeArchive:false });
  const prior=await ctx.db.query("rental_price_adjustments").withIndex("by_request",q=>q.eq("bookingId",a.bookingId).eq("requestId",a.requestId)).unique();
  if(prior){
    const reviewKey = a.expectedAccountId ? await additionalPaymentReviewKey(prior.baseSnapshot) : prior.baseSnapshot;
-   if(prior.newTotal!==a.newTotal||reviewKey!==a.expectedSnapshot||(prior.note??"")!==(a.note?.trim()??"")||a.expectedAccountId&&prior.accountId!==a.expectedAccountId)throw Error("This request belongs to a different price decision.");
+   if(prior.newTotal!==a.newTotal||reviewKey!==a.expectedSnapshot||(prior.note??"")!==(a.note?.trim()??"")||(prior.renterNote??"")!==(renterNote??"")||a.expectedAccountId&&prior.accountId!==a.expectedAccountId)throw Error("This request belongs to a different price decision.");
    return prior._id;
  }
  const s=await state(ctx,a.bookingId);
@@ -145,9 +147,9 @@ export const propose=mutation({args:{token:v.string(),bookingId:v.id("bookings")
  const quote=rentalPriceChange(s.b.total,s.b.depositAmount??0,s.refundedPence,a.newTotal);if(quote.direction!=="increase")throw Error("Use the rental refund control to decrease the price.");
  const account=await accountForRental(ctx,s.b);if(!account||account.blockedAt!=null||a.expectedAccountId&&account._id!==a.expectedAccountId)throw Error("The rental account is unavailable.");
  await freezeOriginalInvoice(ctx, s.b);
- const now=Date.now(),id=await ctx.db.insert("rental_price_adjustments",{bookingId:a.bookingId,accountId:account._id,requestId:a.requestId,baseSnapshot:s.snapshot,currentTotal:quote.current,newTotal:quote.newTotal,delta:quote.delta,note:a.note?.trim()||undefined,status:"awaiting_acceptance",reconcileAfter:now+7*86400000,createdAt:now,updatedAt:now,expiresAt:now+7*86400000});
+ const now=Date.now(),id=await ctx.db.insert("rental_price_adjustments",{bookingId:a.bookingId,accountId:account._id,requestId:a.requestId,baseSnapshot:s.snapshot,currentTotal:quote.current,newTotal:quote.newTotal,delta:quote.delta,note:a.note?.trim()||undefined,renterNote,status:"awaiting_acceptance",reconcileAfter:now+7*86400000,createdAt:now,updatedAt:now,expiresAt:now+7*86400000});
  await ctx.db.patch(a.bookingId,{activePriceAdjustmentId:id});
- await postRentalMessage(ctx,{accountId:account._id,bookingId:a.bookingId,sender:"system",text:`The team proposes a rental payment of £${quote.newTotal.toFixed(2)} (an additional £${quote.delta.toFixed(2)}). Your existing rental security terms are unchanged. Review and accept the proposal before paying; no extra money has been taken.`,meta:{type:"rental_price_proposal",priceAdjustmentId:id}});
+ await postRentalMessage(ctx,{accountId:account._id,bookingId:a.bookingId,sender:"system",text:`The team proposes a rental payment of £${quote.newTotal.toFixed(2)} (an additional £${quote.delta.toFixed(2)}). Your existing rental security terms are unchanged. Review and accept the proposal before paying; no extra money has been taken.${renterNote ? `\n\nMessage from the team: ${renterNote}` : ""}`,meta:{type:"rental_price_proposal",priceAdjustmentId:id}});
  await queueRmv2Sync(ctx,a.bookingId);return id;
 }});
 function priceRow(r:Doc<"rental_price_adjustments">,exposePayment:boolean,admin:boolean,booking:Doc<"bookings">|null){
@@ -158,7 +160,7 @@ function priceRow(r:Doc<"rental_price_adjustments">,exposePayment:boolean,admin:
  const invoiceReview = admin && r.status === "applied" && !settlementNeedsReview && !document
    ? originalNumber ? adjustmentInvoiceReview : originalInvoiceReview : undefined;
  const refundAwaitingApproval = r.status === "refund_review" && r.refundReceipt?.status === "awaiting_approval";
- return {id:r._id,currentTotal:r.currentTotal,newTotal:r.newTotal,delta:r.delta,note:r.note,status:r.status,createdAt:r.createdAt,expiresAt:r.expiresAt,acceptedAt:r.acceptedAt,refundAwaitingApproval,settlementNeedsReview,invoiceReady:!!document,paymentUrl:exposePayment&&["accepted","awaiting_payment"].includes(r.status)?safeUrl:undefined,...(admin?{approvalUrl:r.refundReceipt?.status==="awaiting_approval"?stripeApprovalLink(r.refundReceipt.approvalUrl,r.refundReceipt.approvalRequestId):undefined,...(invoiceReview?{invoiceReview}:{}),...(settlementNeedsReview&&r.paymentIntentId?{settlementPaymentReference:r.paymentIntentId}:{})}: {})};
+ return {id:r._id,currentTotal:r.currentTotal,newTotal:r.newTotal,delta:r.delta,...(admin?{note:r.note}:{}),renterNote:r.renterNote,status:r.status,createdAt:r.createdAt,expiresAt:r.expiresAt,acceptedAt:r.acceptedAt,refundAwaitingApproval,settlementNeedsReview,invoiceReady:!!document,paymentUrl:exposePayment&&["accepted","awaiting_payment"].includes(r.status)?safeUrl:undefined,...(admin?{approvalUrl:r.refundReceipt?.status==="awaiting_approval"?stripeApprovalLink(r.refundReceipt.approvalUrl,r.refundReceipt.approvalRequestId):undefined,...(invoiceReview?{invoiceReview}:{}),...(settlementNeedsReview&&r.paymentIntentId?{settlementPaymentReference:r.paymentIntentId}:{})}: {})};
 }
 export const list=query({args:{token:v.string(),bookingId:v.id("bookings"),admin:v.optional(v.boolean()),adjustmentId:v.optional(v.id("rental_price_adjustments")),readAttempt:v.optional(v.number())},handler:async(ctx,a)=>{
  let renterAccountId: Id<"accounts"> | undefined;

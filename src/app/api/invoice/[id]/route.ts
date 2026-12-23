@@ -134,7 +134,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     } catch { return new Response("PDF rendering failed", { status: 502 }); }
   }
 
-  if (sp.get("phase") === "swap-adjustment" || sp.get("phase") === "active-exchange-adjustment") {
+  if (["swap-adjustment", "active-exchange-adjustment", "active-exchange-downgrade"].includes(sp.get("phase") ?? "")) {
     const internalKey = req.headers.get("x-invoice-key");
     const receiptId = sp.get("receiptId");
     if (!internalKey || !receiptId) return new Response("Not found or unauthorized", { status: 403 });
@@ -144,7 +144,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          path: sp.get("phase") === "active-exchange-adjustment" ? "activeExchangeInvoice:adjustmentInvoiceData" : "invoiceAdjustments:swapAdjustmentInvoiceData",
+          path: sp.get("phase") === "active-exchange-downgrade" ? "activeExchangeDowngradeInvoice:adjustmentInvoiceData" : sp.get("phase") === "active-exchange-adjustment" ? "activeExchangeInvoice:adjustmentInvoiceData" : "invoiceAdjustments:swapAdjustmentInvoiceData",
           args: { receiptId, bookingId: id, key: internalKey },
           format: "json",
         }),

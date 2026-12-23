@@ -34,9 +34,17 @@ export function paidCheckoutStockReviewPending(booking: any, now = Date.now()): 
   return checkoutLocalStockNeedsReview(booking) && Number.isSafeInteger(booking?.checkoutPaidAt) && booking.checkoutPaidAt > 0 && booking.checkoutPaidAt <= now;
 }
 
+/** Missing raw status is supported for historical approvals; contradictory
+ * or malformed current provider evidence must never be treated as approval. */
+export function diditProviderStatusAllowsApproval(status: unknown): boolean {
+  if (status == null) return true;
+  return typeof status === "string" && status.trim().replace(/\s+/g, " ").toLowerCase() === "approved";
+}
+
 export function hasBookingDiditApproval(booking: any, now = Date.now()): boolean {
   return !!booking &&
     booking.diditProviderPendingRevision == null &&
+    diditProviderStatusAllowsApproval(booking.diditProviderStatus) &&
     booking.verificationProvider === "didit" &&
     booking.idVerifyStatus === "verified" &&
     ["didit", "reused_didit"].includes(booking.idVerificationSource) &&

@@ -103,7 +103,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   const report = {
     authorized: true, purchases: 7, purchasesPartial: true, eventsPartial: true,
-    pageViews: 30, listingOpens: 13, searchCount: 5, searchOutcomes: {completed:2,noResults:1}, uniqueVisitors: 20, cartAdds: 19, gaffer: 0, noResults: 4, checkouts: 18, interest: 0,
+    pageViews: 30, listingOpens: 13, searchCount: 5, searchOutcomes: {completed:2,noResults:1}, filteredNoResults:1, filteredSearches:[["sony fx3",1]], uniqueVisitors: 20, cartAdds: 19, gaffer: 0, noResults: 4, checkouts: 18, interest: 0,
     top: [], topOpened: [{listingId:"listing-1",title:"Sony FX3 camera",opens:8,adds:3,browserActivity:{opened:5,addedAfterOpen:2},marketingOnly:false,heroImage:null,imageSources:[]}], searches: [["unlisted mount",2],["large dolly",2]], misses: [["unlisted mount",2],["large dolly",2]], pages: [], terms: [], tags: [],
     series: [
       {date:"2026-10-25",visitors:0,clicks:0,adds:0,coverage:"unavailable"},
@@ -133,8 +133,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   };
   const unavailableRevenueReport = {...revenueReport,receiptsAvailable:false,receiptUnavailableReason:"Payment records need reconciliation."};
   const mocks = {
-    "convex/react": `export const useQuery = reference => reference === "insights" ? (location.search.includes("activity=populated") ? ${JSON.stringify(populatedActivityReport)} : location.search.includes("activity=complete") ? ${JSON.stringify(completeActivityReport)} : ${JSON.stringify(report)}) : reference === "dashboardPanels" ? (location.search.includes("receipts-unavailable=1") ? ${JSON.stringify(unavailableRevenueReport)} : ${JSON.stringify(revenueReport)}) : undefined;`,
-    "@cvx/_generated/api": 'export const api = {analytics:{insights:"insights",cartDemand:"cartDemand",dashboardPanels:"dashboardPanels"}};',
+    "convex/react": `export const usePaginatedQuery = () => ({status:"Exhausted",results:location.search.includes("receipts-unavailable=1") ? [{timing:null}] : [{timing:{dated:[{date:new Date().toISOString().slice(0,7)+"-01",receivedPence:12345,refundedPence:0,count:1}],undated:{receivedPence:0,refundedPence:0,count:0}},creditAttribution:{date:new Date().toISOString().slice(0,7)+"-01",pence:2500},bookingAttribution:{date:new Date().toISOString().slice(0,7)+"-01",cashPence:12345,creditPence:2500}}],loadMore:()=>{}}); export const useQuery = reference => reference === "insights" ? (location.search.includes("activity=populated") ? ${JSON.stringify(populatedActivityReport)} : location.search.includes("activity=complete") ? ${JSON.stringify(completeActivityReport)} : ${JSON.stringify(report)}) : reference === "dashboardPanels" ? (location.search.includes("receipts-unavailable=1") ? ${JSON.stringify(unavailableRevenueReport)} : ${JSON.stringify(revenueReport)}) : undefined;`,
+    "@cvx/_generated/api": 'export const api = {analytics:{insights:"insights",cartDemand:"cartDemand",dashboardPanels:"dashboardPanels",verifiedCashPage:"verifiedCashPage"}};',
   };
   const bundle = await esbuild.build({
     stdin: {
@@ -237,7 +237,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         const figure=section?.querySelector('[class*="demandSummary"]'), rect=figure?.getBoundingClientRect();
         return {total:figure?.querySelector('strong')?.textContent,rate:section?.querySelector('[data-testid=search-outcome-rate]')?.textContent,fits:rect?.left>=0&&rect?.right<=innerWidth};
       })()`);
-      assert.deepEqual(demand,{total:'4',rate:'50% of 2 searches with a recorded outcome found no listings',fits:true});
+      assert.deepEqual(demand,{total:'4',rate:'50% of 2 searches with a recorded outcome had no visible results',fits:true});
       if (width === 320 || width === 1440) {
         await browser.evaluate(`document.getElementById('insights-search-demand').parentElement.scrollIntoView({block:'center',behavior:'instant'})`);
         fs.writeFileSync(`/tmp/dbc-insights-search-outcomes-${width}.png`,Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
@@ -256,7 +256,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         const receipts=document.querySelector('[aria-label="Rental payment accounting"]');
         const receiptValues=[...receipts.querySelectorAll('[class*="receiptTotals"] strong')].map(value=>value.textContent);
         const receiptBoxes=[...receipts.querySelectorAll('[class*="receiptTotals"] > div')].map(card=>card.getBoundingClientRect());
-        return {route:location.pathname,paid:paid.querySelector('strong').textContent,paidNote:paid.querySelector('small').textContent,listingOpens:click.querySelector('strong').textContent,scopeFits:scope.left>=0&&scope.right<=innerWidth,notesPresent:!!notes&&!notes.open&&notesBox.left>=0&&notesBox.right<=innerWidth,notesSummary:notes?.querySelector('summary')?.textContent,notesBounds:notes&&[notesBox.left,notesBox.right,innerWidth],receiptTitle:receipts.querySelector('h2').textContent,receiptPeriod:receipts.querySelector('header>span').textContent,receiptValues,receiptCardsFit:receiptBoxes.every(box=>box.left>=0&&box.right<=innerWidth),receiptAccountingIsSeparate:receipts.textContent.includes('Account credit applied · not cash')&&receipts.textContent.includes('Refundable security is excluded')&&receipts.textContent.includes('2 receipts without a verified month are excluded')&&!receipts.textContent.includes('£623.45'),progressTitle:progress?.querySelector('h4')?.textContent,progressNote:progress?.querySelector('p')?.textContent,stages,outcomes:Object.fromEntries(outcomes.map(label=>[label.textContent,label.previousElementSibling.textContent])),
+        return {route:location.pathname,paid:paid.querySelector('strong').textContent,paidNote:paid.querySelector('small').textContent,listingOpens:click.querySelector('strong').textContent,scopeFits:scope.left>=0&&scope.right<=innerWidth,notesPresent:!!notes&&!notes.open&&notesBox.left>=0&&notesBox.right<=innerWidth,notesSummary:notes?.querySelector('summary')?.textContent,notesBounds:notes&&[notesBox.left,notesBox.right,innerWidth],receiptTitle:receipts.querySelector('h2').textContent,receiptPeriod:receipts.querySelector('header>span').textContent,receiptValues,receiptCardsFit:receiptBoxes.every(box=>box.left>=0&&box.right<=innerWidth),receiptAccountingIsSeparate:receipts.textContent.includes('Account credit applied · not cash')&&receipts.textContent.includes('Refundable security is excluded')&&!receipts.textContent.includes('£623.45'),progressTitle:progress?.querySelector('h4')?.textContent,progressNote:progress?.querySelector('p')?.textContent,stages,outcomes:Object.fromEntries(outcomes.map(label=>[label.textContent,label.previousElementSibling.textContent])),
           outcomesFit:outcomes.every(label=>{const cell=label.parentElement.getBoundingClientRect();return cell.left>=0&&cell.right<=innerWidth}),
           legacy:page.textContent.includes('Earlier browser-based estimates'),warning:page.textContent.includes('count may be incomplete'),fits:box.left>=0&&box.right<=innerWidth};
       })()`);
@@ -397,6 +397,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.doesNotMatch(csv, /"Listing open to basket"/, "The partial traffic export also omits browser sequences");
     assert.match(csv, /"Recorded search outcomes","Completed searches","2",""/);
     assert.match(csv, /"Recorded search outcomes","Searches with no results","1",""/);
+    assert.match(csv, /"Recorded search outcomes","Hidden by filters","1",""/);
+    assert.match(csv, /"Recorded search outcomes","No catalogue matches","0",""/);
+    assert.match(csv, /"Searches hidden by filters","sony fx3","1",""/);
+    assert.equal(await browser.evaluate(`document.querySelector('#insights-search-demand').parentElement.querySelector('summary')?.textContent`),"Searches hidden by filters");
+    assert.deepEqual(await browser.evaluate(`[...document.querySelector('[aria-label="Recorded search outcomes"]').querySelectorAll('dl > div')].map(row=>[row.querySelector('dt').textContent,row.querySelector('dd').textContent])`), [['Visible matches','1'],['No catalogue matches','0'],['Hidden by filters','1']]);
     assert.match(csv, /"Coverage","Paid bookings","Partial: latest 10,000 payment records only",""/);
     assert.match(csv, /"Coverage","Visitor identification","Only browsers accepting analytics consent; anonymous IDs, not people; known automation excluded",""/);
     assert.match(csv, /"Daily coverage","2026-10-25","No daily data",""/);
@@ -429,8 +434,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('[aria-label="Rental payment accounting"]')`); attempt++) await wait(50);
     assert.deepEqual(await browser.evaluate(`(() => {
       const panel=document.querySelector('[aria-label="Rental payment accounting"]');
-      return {message:panel.textContent.includes('Payment records need reconciliation.'),amounts:panel.querySelectorAll('[class*="receiptTotals"] strong').length};
-    })()`),{message:true,amounts:0},"Incomplete receipt records show a reconciliation status instead of partial money figures");
+      return {message:panel.textContent.includes('Cash totals need reconciliation'),amounts:[...panel.querySelectorAll('[class*="receiptTotals"] strong')].map(node=>node.textContent)};
+    })()`),{message:true,amounts:['—','—']},"Incomplete receipt records show a reconciliation status instead of partial money figures");
     for (const width of [320, 1280]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await browser.cmd("Page.navigate", { url: new URL("/admin?activity=complete", url).href });

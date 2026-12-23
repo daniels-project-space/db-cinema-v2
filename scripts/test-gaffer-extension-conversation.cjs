@@ -3,6 +3,12 @@ const { load, db, put, tables, setMock, putFreshSharedStock } = require("./lib/r
 putFreshSharedStock();
 
 const intent = load("shared/rentalExtensionConversation.ts");
+for (const text of ["Can I keep the kit a few more days?", "Could we hold the camera for a couple of extra days?", "Can I keep it several weeks?"]) {
+  assert.deepEqual(intent.parseRentalExtensionIntent(text), { requested: true, extraDays: null }, `An imprecise rental extension asks for an exact duration: ${text}`);
+}
+for (const text of ["Can I keep your phone a few more days?", "I don't want to keep the kit a few more days"]) {
+  assert.deepEqual(intent.parseRentalExtensionIntent(text), { requested: false, extraDays: null }, `Do not start a rental extension for unrelated or negated wording: ${text}`);
+}
 for (const [question, days] of [["Can I add a day?", 1], ["Could we add another day?", 1], ["Please add two days.", 2]]) {
   assert.deepEqual(intent.parseRentalExtensionIntent(question), { requested: true, extraDays: days }, `An additional day starts the extension workflow: ${question}`);
 }
@@ -601,8 +607,11 @@ async function ask(text) {
     "a duration revision preserves the renter's earlier exact clock");
   context.priorRenterText = undefined;
   context.priorGafferText = undefined;
+  context.booking.pendingExtension = { status: "applied", requestedReturnTime: "21:37", approvedReturnTime: "22:43" };
   const durationWithTime = await ask("Can I extend the camera by two days and return at 18:30?");
-  assert.equal(durationWithTime[0].meta?.extensionOffer?.items[0].returnTime, "18:30");
+  assert.equal(durationWithTime[0].meta?.extensionOffer?.items[0].returnTime, "18:30", "the real extension preview uses the renter's current proposed time rather than saved prior-request clocks");
+  assert.doesNotMatch(JSON.stringify(durationWithTime), /21:37|22:43/, "saved previous extension clocks do not leak into the new offer");
+  context.booking.pendingExtension = null;
   const unclearClock = await ask(originalRequest.replace("?", " at 6?"));
   assert.match(unclearClock[0].text, /exact return time/i);
   assert.equal(unclearClock[0].meta, undefined);

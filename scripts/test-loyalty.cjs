@@ -212,6 +212,16 @@ assert.equal(qualifyingRentalCount([row('a',DAY,'cs-a'),row('a2',DAY*4,'cs-a'),r
  await db.patch(account._id,{adminEncoreLevel:undefined});assert.equal((await loyaltyProgress(ctx,account)).level,3,'Automatic restores earned Encore tier');
  const large=put('accounts',{email:'large-history@example.invalid',firstCleanRentalCompletedAt:now-DAY});
  const cleanTemplate={...history[0]};delete cleanTemplate._id;delete cleanTemplate._creationTime;
+ // A shared/stale guest email on linked bookings must neither count as this
+ // renter's history nor exhaust the separate legacy guest scan.
+ put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
+ const legacyOwner=put('accounts',{email:'legacy-scan-owner@example.invalid',normalizedEmail:'legacy-scan-owner@example.invalid',emailVerifiedAt:now-DAY});
+ const legacyClean=put('bookings',{...cleanTemplate,accountId:undefined,guestEmail:legacyOwner.email,status:'returned',stripeCheckoutSessionId:'cs-legacy-scan',stripePaymentIntentId:'pi-legacy-scan'});
+ put('reviews',{source:'native',verifiedBookingId:legacyClean._id,authorAccountId:legacyOwner._id,rating:5,text:'An honest review of my clean rental.',moderationStatus:'approved'});
+ for(let index=0;index<110;index++)put('bookings',{...cleanTemplate,accountId:foreign._id,guestEmail:legacyOwner.email,status:'returned'});
+ const legacyScan=await loyaltyProgress(ctx,legacyOwner);
+ assert.equal(legacyScan.completed,1,'Foreign linked rows cannot displace the owned legacy rental at the scan ceiling');
+ assert.equal(legacyScan.level,1);
  for(let index=0;index<150;index++)put('bookings',{...cleanTemplate,accountId:large._id,guestEmail:large.email,status:'returned'});
  const readCounts={bookings:0,reviews:0};
  const boundedDb={...db,query(table){const query=db.query(table),take=query.take.bind(query),first=query.first.bind(query);query.take=async count=>{const rows=await take(count);if(table in readCounts)readCounts[table]+=rows.length;return rows;};query.first=async()=>{const row=await first();if(row&&table in readCounts)readCounts[table]++;return row;};return query;}};

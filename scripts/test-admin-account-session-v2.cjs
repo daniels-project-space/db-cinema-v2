@@ -12,7 +12,7 @@ const token = "a".repeat(64);
 const account = put("accounts", { email: "fixture@example.invalid" });
 const ctx = { db, auth: { getUserIdentity: async () => ({ tokenIdentifier: identity }) } };
 process.env.ADMIN_SESSION_SCOPES_V2 = JSON.stringify({ [identity]: ["customers:read", "customers:write"] });
-const args = { token, accountId: account._id, starred: true };
+const args = { token, accountId: account._id, starred: true, expectedRevision: 0, requestId: "12345678-1234-4234-8234-123456789012" };
 
 (async () => {
   await sessions.createSession.handler(ctx, {
@@ -24,6 +24,12 @@ const args = { token, accountId: account._id, starred: true };
   await assert.rejects(action.handler(ctx, args), /unauthorized/);
   await action.handler(ctx, { ...args, token: process.env.ADMIN_TOKEN });
   assert.equal(account.adminStarred, true);
+  assert.equal(account.adminStarRevision, 1);
+  await action.handler(ctx, { ...args, token: process.env.ADMIN_TOKEN });
+  assert.equal(account.adminStarRevision, 1, "Retrying the same request is idempotent");
+  await assert.rejects(action.handler(ctx, { ...args, token: process.env.ADMIN_TOKEN, requestId: "22345678-1234-4234-8234-123456789012" }), /changed in another session/);
+  await assert.rejects(action.handler(ctx, { ...args, token: process.env.ADMIN_TOKEN, expectedRevision: 1, requestId: "invalid" }), /Invalid star request/);
+  const successfulAuditCount = tables.get("admin_audit_log").length;
   account.adminStarred = undefined;
   process.env.ADMIN_SESSION_STARRED_V2 = "enabled";
   await assert.rejects(action.handler(ctx, args), /not ready/);
@@ -48,7 +54,7 @@ const args = { token, accountId: account._id, starred: true };
   await assert.rejects(assertCustomerWriteSession(ctx, token), /unauthorized/);
   process.env.ADMIN_SESSION_SCOPES_V2 = JSON.stringify({ [identity]: ["customers:read", "customers:write"] });
   await assert.rejects(assertCustomerReadSession(ctx, token), /unauthorized/);
-  assert.equal(tables.get("admin_audit_log").length, 1);
+  assert.equal(tables.get("admin_audit_log").length, successfulAuditCount);
   await sessions.revoke.handler(ctx, { tokenDigest: hash(token) });
   await assert.rejects(assertCustomerWriteSession(ctx, token), /unauthorized/);
   assert.equal(account.adminStarred, undefined);

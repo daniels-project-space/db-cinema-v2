@@ -123,12 +123,14 @@ const { nextStagedSent, sentTriage, retrySentTriage, retrySentReplay, dismissSen
   assert.equal((await reconcileGmailSent.handler({ db }, privateArgs)).state, "triage", "foreign booking must not import");
   booking.accountId = account._id;
   const transactionalRfc="<rental-transactional@example.com>";
-  put("email_messages",{threadId:privateThread._id,bookingId:booking._id,direction:"out",sender:mailbox,recipient:account.email,subject:"Invoice",text:"Your invoice",state:"sent",providerId:"rental-email:delivery-1",gmailMessageId:"gmail-transactional",messageId:transactionalRfc,at:11});
+  put("email_messages",{threadId:privateThread._id,bookingId:booking._id,direction:"out",sender:mailbox,recipient:account.email,subject:"Invoice",text:"Your invoice",state:"sent",providerId:"rental-email:delivery-1",transport:"gmail",gmailMessageId:"gmail-transactional",messageId:transactionalRfc,at:11});
   count.count++;put("gmail_sent_staging",{mailbox,messageId:"gmail-transactional",stagedAt:Date.now()});
   const transactional={...args,gmailId:"gmail-transactional",rfcId:transactionalRfc,recipients:[account.email],subject:"Invoice",text:"Your invoice",references:[]};
   assert.equal((await reconcileGmailSent.handler({db},transactional)).state,"duplicate","late Gmail SENT replay matches the recorded transactional RFC identity");
+  count.count++;put("gmail_sent_staging",{mailbox,messageId:"gmail-transactional",stagedAt:Date.now()});
+  assert.equal((await reconcileGmailSent.handler({db},{...transactional,skippedAttachments:true})).state,"duplicate","an exact already-confirmed receipt can discard an unread attachment replay");
   count.count++;put("gmail_sent_staging",{mailbox,messageId:"gmail-rfc-collision",stagedAt:Date.now()});
-  assert.equal((await reconcileGmailSent.handler({db},{...transactional,gmailId:"gmail-rfc-collision"})).state,"triage","a different Gmail ID cannot reuse a transactional RFC identity");
+  assert.equal((await reconcileGmailSent.handler({db},{...transactional,gmailId:"gmail-rfc-collision",skippedAttachments:true})).state,"triage","a different Gmail ID cannot reuse a transactional RFC identity with an unread attachment");
   count.count++;
   put("gmail_sent_staging", { mailbox, messageId: "sent7", stagedAt: Date.now() });
   assert.equal((await reconcileGmailSent.handler({ db }, { ...privateArgs, gmailId: "sent7", rfcId: "<private-sent-2@example.com>" })).state, "imported");

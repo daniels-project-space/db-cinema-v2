@@ -15,6 +15,14 @@ const putAccount=account=>put('accounts',{...account,normalizedEmail:account.nor
  assert.equal(tables.get('account_access_links'),undefined,'unknown email never creates an account or link');
  await claims.prepareSignIn.handler(ctx,{email:' OWNER@example.invalid ',secretHash:'first'});
  const first=tables.get('account_access_links')[0];assert.equal(first.accountId,account._id);
+ assert.equal(first.recipientEmail,account.email,'the generic sign-in link records its delivery recipient');
+ const changedAccount=putAccount({email:'changed-before-signin@example.invalid',createdAt:Date.now()});
+ await claims.prepareSignIn.handler(ctx,{email:changedAccount.email,secretHash:'changed-before-signin'});
+ await db.patch(changedAccount._id,{email:'new-owner-address@example.invalid'});
+ assert.equal(await claims.signInDeliveryEligible.handler(ctx,{email:'changed-before-signin@example.invalid',secretHash:'changed-before-signin'}),false,'a changed address cannot receive an old link');
+ await assert.rejects(claims.exchange.handler(ctx,{secretHash:'changed-before-signin',sessionToken:'unsafe'}),/no longer valid/,'the old mailbox cannot sign in after an email change');
+ put('account_access_links',{accountId:changedAccount._id,secretHash:'legacy-unbound',createdAt:Date.now(),expiresAt:Date.now()+60000});
+ await assert.rejects(claims.exchange.handler(ctx,{secretHash:'legacy-unbound',sessionToken:'unsafe'}),/no longer valid/,'legacy unbound links require a fresh request');
  assert.ok(first.expiresAt-first.createdAt>=3599999&&first.expiresAt-first.createdAt<=3600000,'sign-in link remains valid for one hour');assert.equal(first.bookingId,undefined);
  await claims.prepareSignIn.handler(ctx,{email:account.email,secretHash:'second'});
  await assert.rejects(claims.exchange.handler(ctx,{secretHash:'first',sessionToken:'wrong'}),/expired/);
@@ -73,7 +81,7 @@ const putAccount=account=>put('accounts',{...account,normalizedEmail:account.nor
  assert.equal((await chat.accountForToken(ctx,'stale-pending-new-session'))._id,stalePending._id,'the verified renter can access the rental with a fresh session');
  const existingEmailGuest=putAccount({email:'existing-email-guest@example.invalid',normalizedEmail:'existing-email-guest@example.invalid',emailVerificationRequired:true});
  const existingEmailBooking=put('bookings',{accountAccessRequired:true,guestEmail:existingEmailGuest.email,guestPhone:'07700987654',billingAddress:'14 Sample Road, London SW1A 1AA',status:'pending_verification',verificationProvider:'didit',checkoutPaidAt:Date.now(),checkoutPaymentStatus:'paid',checkoutPaymentCurrency:'GBP',currency:'GBP',checkoutExpectedAmountPence:24500,checkoutPaymentAmountPence:24500,paidCheckoutRecipientEmail:existingEmailGuest.email,checkoutRecipientEmail:existingEmailGuest.email,stripeCheckoutSessionId:'cs_existing_email_guest',stripePaymentIntentId:'pi_existing_email_guest'});
- put('account_access_links',{accountId:existingEmailGuest._id,bookingId:existingEmailBooking._id,secretHash:'existing-email-guest-link',expiresAt:Date.now()+60000});
+ put('account_access_links',{recipientEmail:existingEmailGuest.email.trim().toLowerCase(),accountId:existingEmailGuest._id,bookingId:existingEmailBooking._id,secretHash:'existing-email-guest-link',expiresAt:Date.now()+60000});
  const existingEmailSession=await claims.exchange.handler(ctx,{secretHash:'existing-email-guest-link',sessionToken:'existing-email-guest-session'});
  assert.equal(existingEmailSession.bookingId,existingEmailBooking._id,'existing-email guest checkout remains linked to its rental after email proof');
  assert.equal(existingEmailBooking.accountId,existingEmailGuest._id);
@@ -82,7 +90,7 @@ const putAccount=account=>put('accounts',{...account,normalizedEmail:account.nor
  const legacyContactGuest=putAccount({email:'legacy-contact-claim@example.invalid',normalizedEmail:'legacy-contact-claim@example.invalid',emailVerificationRequired:true});
  put('customers',{email:legacyContactGuest.email,phone:'07733334444',savedAddress:'22 Legacy Claim Road, London SW1A 1AA'});
  const legacyContactClaimBooking=put('bookings',{accountAccessRequired:true,guestEmail:legacyContactGuest.email,status:'pending_verification',verificationProvider:'didit',checkoutPaidAt:Date.now(),checkoutPaymentStatus:'paid',checkoutPaymentCurrency:'GBP',currency:'GBP',checkoutExpectedAmountPence:24500,checkoutPaymentAmountPence:24500,paidCheckoutRecipientEmail:legacyContactGuest.email,checkoutRecipientEmail:legacyContactGuest.email,stripeCheckoutSessionId:'cs_legacy_contact_claim',stripePaymentIntentId:'pi_legacy_contact_claim'});
- put('account_access_links',{accountId:legacyContactGuest._id,bookingId:legacyContactClaimBooking._id,secretHash:'legacy-contact-claim-link',expiresAt:Date.now()+60000});
+ put('account_access_links',{recipientEmail:legacyContactGuest.email.trim().toLowerCase(),accountId:legacyContactGuest._id,bookingId:legacyContactClaimBooking._id,secretHash:'legacy-contact-claim-link',expiresAt:Date.now()+60000});
  await claims.exchange.handler(ctx,{secretHash:'legacy-contact-claim-link',sessionToken:'legacy-contact-claim-session'});
  assert.equal(legacyContactGuest.phone,'07733334444','Verified rental email claim recovers a matching customer phone when the legacy booking omitted contact and customerId');
  assert.equal(legacyContactGuest.address,'22 Legacy Claim Road, London SW1A 1AA','Verified rental email claim recovers a matching customer address when the legacy booking omitted contact and customerId');
@@ -94,7 +102,7 @@ const putAccount=account=>put('accounts',{...account,normalizedEmail:account.nor
    verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',diditSessionId:`didit_${suffix}`,idVerifiedAt:at-180000,
    verificationExpiresAt:at+89*86400000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup',
    lineItems:[{title:'Synthetic camera',start:at+3*86400000,end:at+4*86400000,lineTotal:100,pickupTime:'10:00'}]});
-  const link=put('account_access_links',{accountId:owner._id,bookingId:booking._id,secretHash:`verified-proof-${suffix}`,expiresAt:at+60000});
+  const link=put('account_access_links',{recipientEmail:owner.email.trim().toLowerCase(),accountId:owner._id,bookingId:booking._id,secretHash:`verified-proof-${suffix}`,expiresAt:at+60000});
   return {owner,booking,link};
  };
  const approvedBeforeEmail=makeVerifiedPaidGuest('skipped');

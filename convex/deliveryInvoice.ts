@@ -102,6 +102,28 @@ export const selectedDeliveryInvoices = internalQuery({
   },
 });
 
+// Only verified, owned receipts with a safe delivery retry may be offered to Gaffer.
+export const selectedDeliveryEmailReview = internalQuery({
+  args: staffSelection,
+  handler: async (ctx, { token, bookingId, expectedAccountId }) => {
+    if (!await hasRentalFinanceReadAccess(ctx, token)) throw Error("unauthorized");
+    const [booking, account] = await Promise.all([ctx.db.get(bookingId), ctx.db.get(expectedAccountId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    const rows = await ctx.db.query("rental_delivery_receipts").withIndex("by_booking", q => q.eq("bookingId", bookingId))
+      .order("desc").take(STAFF_DOCUMENT_LIMIT + 1);
+    if (rows.length > STAFF_DOCUMENT_LIMIT) return { state: "review" as const };
+    const reviews = rows.filter(row => row.emailState === "review");
+    if (!reviews.length) return { state: "none" as const };
+    if (reviews.length !== 1) return { state: "review" as const };
+    const receipt = reviews[0], owner = await eligible(ctx, receipt), tracked = await trackedEmail(ctx, receipt._id);
+    if (receipt.accountId !== expectedAccountId || !await recipientEligible(ctx, receipt, owner) ||
+      tracked && (tracked.bookingId !== bookingId || tracked.recipient?.trim().toLowerCase() !== receipt.recipientEmail?.trim().toLowerCase() ||
+        ["uncertain", "processing", "sent"].includes(tracked.state))) return { state: "review" as const };
+    return { state: "ready" as const, receiptId: receipt._id, reviewAt: receipt.lastAttemptAt,
+      generation: receipt.emailReviewGeneration ?? 0, number: `DBC-D-${receipt.quoteId}` };
+  },
+});
+
 export const staffDeliveryInvoiceData = query({
   args: { ...staffSelection, receiptId: v.id("rental_delivery_receipts") },
   handler: async (ctx, { token, bookingId, expectedAccountId, receiptId }) => {
@@ -197,8 +219,10 @@ export const adminReceiptReview = query({
 });
 
 export const retryReceiptEmail = mutation({
-  args: { token: v.string(), receiptId: v.id("rental_delivery_receipts") },
-  handler: async (ctx, { token, receiptId }) => {
+  args: { token: v.string(), receiptId: v.id("rental_delivery_receipts"),
+    expectedBookingId: v.optional(v.id("bookings")), expectedAccountId: v.optional(v.id("accounts")),
+    expectedReviewAt: v.optional(v.number()), expectedGeneration: v.optional(v.number()) },
+  handler: async (ctx, { token, receiptId, expectedBookingId, expectedAccountId, expectedReviewAt, expectedGeneration }) => {
     if (rentalFinanceSessionMigrationEnabled()) {
       if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
       await assertCustomerWriteSession(ctx, token);
@@ -208,6 +232,11 @@ export const retryReceiptEmail = mutation({
     } else await assertAdmin(ctx, token, "deliveryInvoice.retryReceiptEmail", { entityId: String(receiptId) });
     const receipt = await ctx.db.get(receiptId);
     if (!receipt || receipt.emailState !== "review") throw Error("This invoice is not awaiting review.");
+    if ([expectedBookingId, expectedAccountId, expectedReviewAt, expectedGeneration].some(value => value !== undefined) &&
+      (!expectedBookingId || !expectedAccountId || expectedReviewAt === undefined || expectedGeneration === undefined ||
+        receipt.bookingId !== expectedBookingId || receipt.accountId !== expectedAccountId ||
+        receipt.lastAttemptAt !== expectedReviewAt || (receipt.emailReviewGeneration ?? 0) !== expectedGeneration))
+      throw Error("The delivery invoice review changed. Check it again.");
     const owner = await eligible(ctx, receipt), tracked = await trackedEmail(ctx, receiptId);
     if (!await recipientEligible(ctx, receipt, owner)) throw Error("Check the rental and recipient before retrying.");
     if (tracked && (tracked.bookingId !== receipt.bookingId || tracked.recipient?.trim().toLowerCase() !== receipt.recipientEmail?.trim().toLowerCase()) || ["uncertain", "processing", "sent"].includes(tracked?.state)) throw Error("Check the existing email delivery before retrying.");

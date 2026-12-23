@@ -3,10 +3,10 @@ import type { RenterChatAction } from "../../shared/renterChatAction";
 function requestedHandoverTime(text: string): "pickup_time" | "return_time" | null {
   if (/\b(?:not|no|can't|cannot|couldn't|wouldn't|won't|without)\b/i.test(text)) return null;
   const change = /\b(?:change|move|reschedule|rearrange|adjust|shift|delay|bring forward|postpone)\b/i;
-  const pickup = /\b(?:pickup|pick[ -]?up)\b/i;
-  const returned = /\b(?:return|drop[ -]?off|dropping off|bring(?:ing)? (?:it|them|the kit|the gear) back)\b/i;
+  const pickup = /\b(?:pickup|pick[ -]?up|collect(?:ion)?)\b/i;
+  const returned = /\b(?:return|drop[ -]?off|dropping off|drop (?:it|them|the kit|the gear) off|bring(?:ing)? (?:it|them|the kit|the gear) back)\b/i;
   const time = /\b(?:time|hour|earlier|later|morning|afternoon|evening|noon|midnight|(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*(?:am|pm)|(?:[01]?\d|2[0-3]):[0-5]\d|at\s+(?:(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*(?:am|pm)|(?:[01]?\d|2[0-3]):[0-5]\d|(?:[01]?\d|2[0-3])\b(?!\s*(?:am|pm)\b)))\b/i;
-  const directRequest = /\b(?:can|could|may|would)\s+(?:i|we)\b.{0,60}\b(?:pick[ -]?up|return|drop[ -]?off|bring\s+(?:it|them|the kit|the gear)\s+back)\b|\b(?:i|we)(?:'d|\s+would)?\s+(?:like|want|need)\s+to\s+(?:pick[ -]?up|return|drop[ -]?off|bring\s+(?:it|them|the kit|the gear)\s+back)\b/i;
+  const directRequest = /\b(?:can|could|may|would)\s+(?:i|we)\b.{0,60}\b(?:pick[ -]?up|collect|return|drop[ -]?off|drop\s+(?:it|them|the kit|the gear)\s+off|bring\s+(?:it|them|the kit|the gear)\s+back)\b|\b(?:i|we)(?:'d|\s+would)?\s+(?:like|want|need)\s+to\s+(?:pick[ -]?up|collect|return|drop[ -]?off|drop\s+(?:it|them|the kit|the gear)\s+off|bring\s+(?:it|them|the kit|the gear)\s+back)\b/i;
   if ((!change.test(text) && !directRequest.test(text)) || !time.test(text)) return null;
   const mentionsPickup = pickup.test(text);
   const mentionsReturn = returned.test(text);
@@ -17,7 +17,9 @@ function requestedHandoverTime(text: string): "pickup_time" | "return_time" | nu
 type GafferChangeKind = "dates" | "items" | "delivery" | "extension" | "pickup_time" | "return_time";
 
 function requestedBookingChanges(text: string): GafferChangeKind[] {
-  const handover = requestedHandoverTime(text);
+  const handover = /\b(?:courier|delivery|deliver(?:ed|ing)?)\b/i.test(text)
+    ? null
+    : requestedHandoverTime(text);
   if (handover) return [handover];
 
   const requestsChange = /\b(?:change|move|reschedule|rearrange|adjust|shift|delay|bring forward|postpone|switch|replace|swap|exchange|add|remove|extend|extension|quote|price|cost|arrange|request|deliver|delivery|courier|keep|hold|offer|available|availability)\b/i;
@@ -96,6 +98,8 @@ export function eligibleGafferSuggestion(kind: unknown, context: {
   }
   if (kind === "return_time" && booking?.stage === "active") return { kind: "handover" as const, handoverKind: "return" as const };
   if (booking?.stage !== "confirmed") return null;
+  // In a delivery booking, collection can mean the courier collecting gear.
+  if (kind === "pickup_time" && booking.fulfilment !== "pickup") return null;
   if (kind === "delivery") return booking.fulfilment === "pickup" ? { kind } : null;
   if (kind === "dates" || kind === "items") return { kind };
   if (kind === "pickup_time" || kind === "return_time") return { kind: "handover" as const, handoverKind: kind === "pickup_time" ? "pickup" as const : "return" as const };

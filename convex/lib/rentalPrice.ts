@@ -164,6 +164,7 @@ function allocateDeliveryGroupFees(groups: RentalPrice["deliveryGroups"], totalN
 type LiveDeliveryQuote = FunctionReturnType<typeof api.delivery.quote>;
 
 export type RentalPriceOptions = {
+  excludeReplacementBookingId?: Id<"bookings">;
   allowIncompleteDeliveryAddress?: boolean;
   preserveLegacyDeliveryFare?: boolean;
   deliveryQuotes?: Map<string, Promise<LiveDeliveryQuote>>;
@@ -247,6 +248,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     const index = replacementIndexes[0], line = a.items[index], selection = line.componentReplacement!;
     const resolved: any = await ctx.runQuery((internal as any).componentReplacementPreview.resolveForPricing, {
       listingId: line.listingId, ...selection, start: line.start, end: line.end, quantity: line.qty,
+      ...(options.excludeReplacementBookingId ? { excludeBookingId: options.excludeReplacementBookingId } : {}),
       ...(line.pickupTime ? { pickupTime: line.pickupTime } : {}), ...(line.returnTime ? { returnTime: line.returnTime } : {}),
       otherItems: a.items.filter((_, otherIndex) => otherIndex !== index).map(item => ({ listingId: item.listingId, start: item.start, end: item.end, qty: item.qty, ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}), ...(item.returnTime ? { returnTime: item.returnTime } : {}) })),
     });
@@ -446,13 +448,15 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   const weekendSaving=benefitKind==="weekend"?primaryReduction:0;
   const loyaltySaving=benefitKind==="loyalty"?primaryReduction:0;
   const totalBeforeCredit=Math.round((subtotal+deliveryFee+sameDayFee+depositAmount-totalReduction)*100)/100;
-  const eligibleCreditPence=Math.max(0,pence(totalBeforeCredit)-pence(depositAmount));
+  // First-month subscription credit is restricted to the original rental.
+  // Allocate it before flexible account credit, which can also fund delivery.
+  const membershipCreditApplied=checkoutMembershipCredit(selected?.key,a.selectedMembership?.intro,
+    pence(Math.max(0,subtotal-totalReduction)),acct?.membershipCreditDebtPence).appliedPence/100;
+  const eligibleCreditPence=Math.max(0,pence(totalBeforeCredit)-pence(depositAmount)-pence(membershipCreditApplied));
   const refundCreditPence=Math.min(pence(refundBalance),eligibleCreditPence);
   const earnedCreditPence=Math.min(pence(existingBefore),eligibleCreditPence-refundCreditPence);
   const refundCreditApplied=refundCreditPence/100;
   const earnedCreditApplied=earnedCreditPence/100;
-  const membershipCreditApplied=checkoutMembershipCredit(selected?.key,a.selectedMembership?.intro,
-    pence(Math.max(0,subtotal-totalReduction-refundCreditApplied-earnedCreditApplied)),acct?.membershipCreditDebtPence).appliedPence/100;
   const creditApplied=Math.round((refundCreditApplied+earnedCreditApplied+membershipCreditApplied)*100)/100;
   const totalDue=Math.round((totalBeforeCredit-creditApplied)*100)/100;
   const componentReplacementPricingEvidence = replacementIndexes.length ? {

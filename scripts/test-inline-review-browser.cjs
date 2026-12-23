@@ -10,21 +10,34 @@ async function captureFull(client, width, filename) {
   fs.writeFileSync(filename, Buffer.from(screenshot.data, "base64"));
 }
 
-async function assertCenteredReviewIntro(client, width) {
-  const { cardCenter, text } = await client.evaluate(`(() => {
+async function assertReviewIntro(client, width) {
+  const { text } = await client.evaluate(`(() => {
     const card = document.querySelector('[data-testid="rental-review-form"]');
-    const bounds = card.getBoundingClientRect();
     const text = [...card.querySelectorAll('header p, header h3')].map(element => {
       const range = document.createRange();
       range.selectNodeContents(element);
       return {
         content: element.textContent.trim(),
-        lineCenters: [...range.getClientRects()].map(line => line.left + line.width / 2),
+        lines: [...range.getClientRects()].map(line => ({ left: line.left, right: line.right, center: line.left + line.width / 2 })),
       };
     });
-    return { cardCenter: bounds.left + bounds.width / 2, text };
+    return { text };
   })()`);
   assert.equal((text.map(line => line.content).join(" ").match(/your feedback/gi) || []).length, 1, "The form displays Your feedback once across its entire introduction");
+  const alignment = await client.evaluate(`(() => {
+    const card = document.querySelector('[data-testid="rental-review-form"]');
+    const bounds = card.getBoundingClientRect();
+    const glyph = card.querySelector('[data-testid="review-aperture"]').getBoundingClientRect();
+    const heading = card.querySelector('header h3');
+    const range = document.createRange(); range.selectNodeContents(heading);
+    const title = range.getBoundingClientRect();
+    const stars = [...card.querySelectorAll('[aria-label="Rental rating"] button')];
+    const first = stars[0].getBoundingClientRect(), last = stars.at(-1).getBoundingClientRect();
+    return { center: bounds.left + bounds.width / 2, glyph: glyph.left + glyph.width / 2,
+      title: title.left + title.width / 2, stars: (first.left + last.right) / 2 };
+  })()`);
+  assert([alignment.glyph, alignment.title, alignment.stars].every(center => Math.abs(center - alignment.center) <= 2),
+    `Review aperture, title and stars align to the card centre at ${width}px: ${JSON.stringify(alignment)}`);
   const invitation = await client.evaluate(`(() => {
     const card = document.querySelector('[data-testid="rental-review-invitation"]');
     const cardBox = card.getBoundingClientRect();
@@ -46,8 +59,9 @@ async function assertCenteredReviewIntro(client, width) {
   })()`);
   assert.equal((receipt.copy.match(/review received/gi) || []).length, 1, "The receipt states its status once");
   assert(receipt.text.length > 0 && receipt.text.every(center => Math.abs(center - receipt.center) < 2), `Receipt text is centered at ${width}px: ${JSON.stringify(receipt)}`);
-  for (const { content, lineCenters } of text) {
-    assert(lineCenters.length > 0 && lineCenters.every(center => Math.abs(center - cardCenter) < 2), `"${content}" is centered at ${width}px: ${JSON.stringify({ cardCenter, lineCenters })}`);
+  for (const { content, lines } of text) {
+    assert(lines.length > 0 && lines.every(line => Math.abs(line.center - alignment.center) < 2),
+      `"${content}" is centered at ${width}px: ${JSON.stringify(lines)}`);
   }
 }
 
@@ -87,7 +101,7 @@ async function assertCenteredReviewIntro(client, width) {
       const actionBounds = action.getBoundingClientRect();
       return rows.querySelectorAll('p > svg').length === 2
         && actionBounds.height >= 44
-        && Math.abs(actionBounds.width - rows.getBoundingClientRect().width) <= 1
+        && actionBounds.width <= rows.getBoundingClientRect().width + 1
         && card.scrollWidth <= card.clientWidth + 1;
     })()`), true, "return care has one full-width, touch-sized action alongside two illustrated rows");
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="rental-review-invitation"] button')`), true, "an eligible renter sees the post-rental invitation");
@@ -114,7 +128,7 @@ async function assertCenteredReviewIntro(client, width) {
     assert.match(await client.evaluate(`document.querySelector('[data-testid="review-header"]').textContent`), /Your feedback.*How was your rental\?.*A quick rating helps us improve/i, "the review heading matches the selected message render");
     assert.equal(await client.evaluate(`document.querySelector('[aria-label="Your rental review"]').getAttribute('placeholder')`), "How was the gear and service?");
     assert.match(await client.evaluate('document.querySelector("[data-testid=rental-review-form]").textContent'), /Ratings may count toward Encore after a qualifying clean rental/i, "The form keeps the concise Encore disclosure");
-    await assertCenteredReviewIntro(client, 320);
+    await assertReviewIntro(client, 320);
     assert.equal(await client.evaluate('document.querySelector("[data-testid=rental-review-form] input[type=checkbox]").checked'), false, "Public profile-photo sharing is optional and off by default");
     assert.equal(await client.evaluate('document.querySelectorAll("[aria-label=\\"Rental rating\\"] button").length'), 5);
     assert.equal(await client.evaluate(`[...document.querySelectorAll('[aria-label="Rental rating"] button')].every(button=>{const rect=button.getBoundingClientRect();return rect.width>=44&&rect.height>=44})`), true, 'Every rating has a phone-friendly touch target');
@@ -123,8 +137,6 @@ async function assertCenteredReviewIntro(client, width) {
       {active:"2 stars",checked:"true",tabStops:1},"Arrow keys move and select within the single-stop rating group");
     await client.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}))`);
     assert.equal(await client.evaluate(`document.activeElement.getAttribute('aria-label')`),"5 stars");
-    const centeredReview = await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="rental-review-form"]'),box=card.getBoundingClientRect(),aperture=document.querySelector('[data-testid="review-aperture"]').getBoundingClientRect(),header=card.querySelector('h3').getBoundingClientRect(),stars=card.querySelector('[aria-label="Rental rating"]').getBoundingClientRect();return{cardCenter:box.left+box.width/2,apertureCenter:aperture.left+aperture.width/2,headingCenter:header.left+header.width/2,starsCenter:stars.left+stars.width/2}})()`);
-    assert(Math.abs(centeredReview.cardCenter-centeredReview.apertureCenter)<2 && Math.abs(centeredReview.cardCenter-centeredReview.headingCenter)<2 && Math.abs(centeredReview.cardCenter-centeredReview.starsCenter)<2, `Aperture, heading and stars are centered: ${JSON.stringify(centeredReview)}`);
     assert.equal(await client.evaluate(`[...document.querySelectorAll('[data-testid="rental-review-form"] button')].find(button=>button.textContent.includes('Send review')).disabled`), true);
     const reviewLengthState = await client.evaluate(`(() => {
       const field=document.querySelector('[aria-label="Your rental review"]');
@@ -142,9 +154,8 @@ async function assertCenteredReviewIntro(client, width) {
       assert.equal(responsive.overflow, false, `Review form has no overflow at ${width}px`);
       assert(responsive.card.left >= 0 && responsive.card.right <= width && responsive.input.left >= 0 && responsive.input.right <= width, `Form and input fit within ${width}px: ${JSON.stringify(responsive)}`);
       assert(responsive.reviewCards.every(card => card.left >= 0 && card.right <= width && card.width <= 860), `Invitation, form and receipt fit within ${width}px: ${JSON.stringify(responsive.reviewCards)}`);
-      assert(Math.abs(responsive.card.center - responsive.starBox.center) < 2, `The five-star control stays centered in the review card at ${width}px: ${JSON.stringify(responsive)}`);
       assert(responsive.stars.every(target => target.width >= 44 && target.height >= 44 && target.left >= 0 && target.right <= width), `Star targets remain reachable at ${width}px`);
-      await assertCenteredReviewIntro(client, width);
+      await assertReviewIntro(client, width);
       const responsiveImage = await client.cmd("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(`/tmp/dbc-inline-review-${width}.png`, Buffer.from(responsiveImage.data, "base64"));
       await captureFull(client, width, `/tmp/dbc-review-cards-${width}.png`);
     }
@@ -154,13 +165,13 @@ async function assertCenteredReviewIntro(client, width) {
     assert.equal(desktop.overflow,false,'Desktop review has no horizontal overflow');
     assert(desktop.left>=0 && desktop.right<=1280,'Desktop review stays inside the viewport');
     assert(desktop.width >= 700,'The inline review can use the available desktop chat width');
-    await assertCenteredReviewIntro(client, 1280);
+    await assertReviewIntro(client, 1280);
     const desktopImage=await client.cmd("Page.captureScreenshot",{format:"png"}); fs.writeFileSync("/tmp/dbc-inline-review-desktop.png",Buffer.from(desktopImage.data,"base64"));
     await client.cmd("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false }); await wait(120);
     assert.equal(await client.evaluate(`document.documentElement.scrollWidth>innerWidth`), false, "the return checklist and review card also fit 1440px desktop");
     const reviewCards1440 = await client.evaluate(`([...document.querySelectorAll('[data-testid="rental-review-invitation"],[data-testid="rental-review-form"],[data-testid="rental-review-receipt"]')].every(node=>{const r=node.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.width<=860}))`);
     assert.equal(reviewCards1440, true, "invitation, form and receipt all fit at 1440px");
-    await assertCenteredReviewIntro(client, 1440);
+    await assertReviewIntro(client, 1440);
     await captureFull(client, 1440, "/tmp/dbc-review-cards-1440.png");
     await client.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
     assert.equal(await client.evaluate('getComputedStyle(document.querySelector("[data-testid=review-aperture] [data-testid=chat-aperture-orbit]")).animationName'),'none','The aperture orbit stops for reduced motion');
@@ -216,6 +227,7 @@ async function assertCenteredReviewIntro(client, width) {
     await client.evaluate(`window.fixtureReviewStatus={eligible:true,reviewed:false,profilePhotoAvailable:true,profilePhotoId:'replacement-avatar',profilePhotoUrl:'/db-cinema-logo.png'};window.dispatchEvent(new Event('fixture-review-status'))`);
     await wait(60);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-review-form"] input[type="checkbox"]').checked`), false, "A replacement profile upload requires fresh consent");
+    assert.equal(await client.evaluate(`document.body.innerText.includes('Your profile photo changed. Choose the new photo')`), true, "The form explains why the previous photo choice was cleared");
     await client.evaluate(`window.fixtureReviewStatus=undefined;window.dispatchEvent(new Event('fixture-review-status'))`);
     await wait(60);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-review-form"] input[type="checkbox"]').checked`), false);

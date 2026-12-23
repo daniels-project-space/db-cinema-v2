@@ -164,8 +164,10 @@ async function matchesDirectoryView(ctx: any, account: any, view: "all" | "unrea
   return false;
 }
 
+// Workspace favourites use a revision and a stable request ID so a delayed
+// response or a second administrator cannot overwrite a newer choice.
 export const setStarred = mutation({
-  args: { token: v.string(), accountId: v.id("accounts"), starred: v.boolean() },
+  args: { token: v.string(), accountId: v.id("accounts"), starred: v.boolean(), expectedRevision: v.number(), requestId: v.string() },
   handler: async (ctx, args) => {
     if (process.env.ADMIN_SESSION_STARRED_V2 === "enabled") {
       if (!adminSessionMigrationReady()) throw new Error("Admin session migration is not ready.");
@@ -174,10 +176,14 @@ export const setStarred = mutation({
     } else {
       await assertAdmin(ctx, args.token, "accountAdmin.setStarred");
     }
+    if (!Number.isSafeInteger(args.expectedRevision) || args.expectedRevision < 0 || !/^[a-f0-9-]{36}$/i.test(args.requestId)) throw Error("Invalid star request.");
     const account = await ctx.db.get(args.accountId);
     if (!account) throw Error("Account no longer exists.");
+    const revision = account.adminStarRevision ?? 0;
+    if (revision === args.expectedRevision + 1 && account.adminStarRequestId === args.requestId && (account.adminStarred === true) === args.starred) return;
+    if (revision !== args.expectedRevision) throw Error("Customer star changed in another session. Refresh and try again.");
     if ((account.adminStarred === true) !== args.starred)
-      await ctx.db.patch(account._id, { adminStarred: args.starred ? true : undefined, adminStarRevision: (account.adminStarRevision ?? 0) + 1, adminStarRequestId: undefined });
+      await ctx.db.patch(account._id, { adminStarred: args.starred ? true : undefined, adminStarRevision: revision + 1, adminStarRequestId: args.requestId });
   },
 });
 
@@ -298,7 +304,7 @@ export const directory = query({
       tier: accessTier,
       override: account.adminMembershipTier ?? "automatic", encoreOverride: account.adminEncoreLevel == null ? "automatic" : String(account.adminEncoreLevel), accessRevision: account.adminEncoreRevision ?? 0, blocked: account.blockedAt != null, restrictionClass: account.restrictionClass ?? null,
       blockedReason: account.blockedReason ?? "", blockedAt: account.blockedAt ?? null, restrictionRevision: account.restrictionRevision ?? 0, restrictionNoticeId: account.restrictionNoticeId ?? null, hasSubscription: !!account.stripeSubscriptionId,
-      earnedEncoreLevel, encoreLevel: effectiveEncore, visualTier: customerAdminVisual(account, earnedEncoreLevel ?? undefined), starred: account.adminStarred === true,
+      earnedEncoreLevel, encoreLevel: effectiveEncore, visualTier: customerAdminVisual(account, earnedEncoreLevel ?? undefined), starred: account.adminStarred === true, starRevision: account.adminStarRevision ?? 0,
       subscriptionTier: customerSubscriptionTier(account),
       verified: !!badge, verifiedUntil: badge?.expiresAt ?? null,
       avatarUrl: account.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId ? await ctx.storage.getUrl(account.avatarStorageId) : account.googleAvatarUrl ?? null,
@@ -357,7 +363,7 @@ export const searchMessages = query({
         tier, override: account.adminMembershipTier ?? "automatic", encoreOverride: account.adminEncoreLevel == null ? "automatic" : String(account.adminEncoreLevel), accessRevision: account.adminEncoreRevision ?? 0,
         blocked: account.blockedAt != null, blockedReason: account.blockedReason ?? "", blockedAt: account.blockedAt ?? null, restrictionClass: account.restrictionClass ?? null, restrictionRevision: account.restrictionRevision ?? 0, restrictionNoticeId: account.restrictionNoticeId ?? null, hasSubscription: !!account.stripeSubscriptionId,
         earnedEncoreLevel, encoreLevel: effectiveEncore, visualTier: customerAdminVisual(account, earnedEncoreLevel ?? undefined),
-        subscriptionTier, verified, verifiedUntil: badge?.expiresAt ?? null, starred: account.adminStarred === true,
+        subscriptionTier, verified, verifiedUntil: badge?.expiresAt ?? null, starred: account.adminStarred === true, starRevision: account.adminStarRevision ?? 0,
         avatarUrl: account.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId ? await ctx.storage.getUrl(account.avatarStorageId) : account.googleAvatarUrl ?? null,
         matchedMessage: emailSafeMessage(message).text.slice(0, 150),
       });

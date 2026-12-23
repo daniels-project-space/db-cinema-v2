@@ -6,6 +6,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { deliveryAddressMatchesPostcode } from "../shared/deliveryPostcode";
+import { requestedRentalDeliveryAddress } from "../shared/rentalDeliveryRequestAddress";
 import { accountForRental } from "./lib/rentalAccount";
 import { membershipRentalBenefitAccount } from "./lib/rentalBenefitAccount";
 import { accountForToken, ownedBooking, postRentalMessage } from "./lib/rentalChat";
@@ -24,6 +25,8 @@ import { approvedStripeCheckoutUrl } from "../src/lib/chatLinks";
 import { activeDeliveryPaymentUrl } from "./lib/deliveryPaymentMessage";
 import { confirmedDeliverySettlementReceipt } from "./lib/deliverySettlementReceipt";
 import { collectionQuoteStatusEligible } from "../shared/collectionQuoteEligibility";
+import { laterPickupProjection } from "./lib/laterPickupProjection";
+import { laterPickupBlocked } from "../shared/rentalHandover";
 
 const deliveryLegs = v.union(v.literal("one_way"), v.literal("round_trip"), v.literal("collection_only"));
 
@@ -37,7 +40,7 @@ export async function assertQuoteStillCurrent(ctx: any, b: any, quote: any) {
   const currentLegMatches = quote.deliveryLegs === "collection_only"
     ? b.fulfilment === "delivery" && b.deliveryLegs === "one_way" && !!quote.priorDeliveryEvidence && await paidOneWayEvidence(ctx, b, owner) === quote.priorDeliveryEvidence
     : b.fulfilment === "pickup" && !b.deliveryLegs;
-  if (!owner || owner._id !== quote.accountId || !await renterRentalActionReadyWithSource(ctx,b) || (quote.deliveryLegs === "collection_only" ? !collectionQuoteStatusEligible(b) : b.status !== "confirmed") || !currentLegMatches || hasBlockingRentalOperation(b,{ownDeliveryId:quote._id}) || !rentalDeliveryFingerprintMatches(b, quote.bookingFingerprint, quote.deliveryLegs))
+  if (!owner || owner.blockedAt != null || owner._id !== quote.accountId || !await renterRentalActionReadyWithSource(ctx,b) || (quote.deliveryLegs === "collection_only" ? !collectionQuoteStatusEligible(b) : b.status !== "confirmed") || !currentLegMatches || hasBlockingRentalOperation(b,{ownDeliveryId:quote._id}) || !rentalDeliveryFingerprintMatches(b, quote.bookingFingerprint, quote.deliveryLegs))
     throw Error("This rental changed or is no longer eligible for a delivery quote. Ask the team to prepare a fresh quote.");
   if (quote.deliveryRequestSnapshot === undefined)
     throw Error("This earlier delivery quote needs review before it can continue. Ask the team to prepare a fresh quote.");
@@ -49,7 +52,7 @@ async function latestDeliveryRequest(ctx: any, bookingId: any) {
   const rows = await ctx.db.query("rental_change_requests").withIndex("by_booking", (q: any) => q.eq("bookingId", bookingId)).order("desc").take(201);
   if (rows.length > 200) throw Error("This rental has a long request history. Review it before preparing delivery.");
   const request = rows.find((row: any) => row.kind === "delivery");
-  return request ? { _id: request._id, status: request.status ?? "pending", requestedDeliveryLegs: request.requestedDeliveryLegs,
+  return request ? { _id: request._id, accountId: request.accountId, detail: request.detail, status: request.status ?? "pending", requestedDeliveryLegs: request.requestedDeliveryLegs,
     snapshot: JSON.stringify([request._id, request.accountId, request.bookingId, request.status ?? "pending", request.requestedDeliveryLegs ?? null, request.detail, request.decisionNote ?? null, request.createdAt, request.messageId]) } : null;
 }
 
@@ -170,7 +173,13 @@ export const adminQuote = query({
     for (const quote of [active, ...openOffers].reverse()) {
       if (quote?.bookingId === bookingId && !rows.some(row => row._id === quote._id)) rows.unshift(quote);
     }
-    return { authorized: true, serverNow: now, lastClosedStatus: lastClosed?.status === "awaiting_acceptance" ? "expired" as const : lastClosed?.status, collectionQuotesEnabled: process.env.RENTAL_COLLECTION_QUOTE_ENABLED === "true", deliveryRequest: await latestDeliveryRequest(ctx, bookingId), quotes: rows.map(q => ({
+    const latestRequest = await latestDeliveryRequest(ctx, bookingId);
+    const deliveryRequest = latestRequest && owner && latestRequest.accountId === owner._id ? {
+      _id: latestRequest._id, status: latestRequest.status, requestedDeliveryLegs: latestRequest.requestedDeliveryLegs,
+      requestedAddress: latestRequest.status === "approved" && latestRequest.requestedDeliveryLegs !== "collection_only"
+        ? requestedRentalDeliveryAddress(latestRequest.detail) : undefined,
+    } : null;
+    return { authorized: true, serverNow: now, lastClosedStatus: lastClosed?.status === "awaiting_acceptance" ? "expired" as const : lastClosed?.status, collectionQuotesEnabled: process.env.RENTAL_COLLECTION_QUOTE_ENABLED === "true", deliveryRequest, quotes: rows.map(q => ({
       _id:q._id, deliveryLegs:q.deliveryLegs, amountPence:q.amountPence, baseAmountPence:q.baseAmountPence, discountPence:q.discountPence, membershipTier:q.membershipTier, status:q.status, expiresAt:q.expiresAt, checkoutExpiresAt:q.checkoutExpiresAt, acceptedAt:q.acceptedAt, paidAt:q.paidAt,
       recoveryNeeded: deliveryPaymentNeedsReview(q) || !!q.checkoutParams && (q.status === "creating_checkout" && !q.checkoutSessionId || q.status === "checkout_open" && !q.paymentUrl),
       paymentCheckAvailable: !!q.acceptedAt && !!q.checkoutParams && !!q.checkoutExpiresAt,
@@ -285,7 +294,11 @@ export const customerQuote = query({
     const quote = await ctx.db.get(id);
     if (!quote || quote.accountId !== account._id || (bookingId && quote.bookingId !== bookingId)) return null;
     const booking = await ownedBooking(ctx, account, quote.bookingId);
-    const actionReady = await renterRentalActionReadyWithSource(ctx, booking);
+    // Historical quote text can contain a signed, exact meeting point. A
+    // partially collected rental needs the same remaining-pickup fence as
+    // the chat and handover views before returning that text to the renter.
+    const actionReady = await renterRentalActionReadyWithSource(ctx, booking) &&
+      !laterPickupBlocked(await laterPickupProjection(ctx, booking));
     const paidReceiptMissing = quote.status === "paid" && !await confirmedDeliverySettlementReceipt(ctx, quote);
     if (quote.status === "paid" && (!actionReady || booking.fulfilment !== "delivery" || booking.deliveryQuoteId !== quote._id)) {
       return { id: quote._id, status: "paid" as const, historical: true as const, ...(paidReceiptMissing ? { paymentReviewRequired: true } : {}), serverNow: Date.now() };
@@ -387,6 +400,8 @@ export const prepareQuote = internalMutation({
     if (!await renterRentalActionReadyWithSource(ctx,booking) || (collectionOnly ? !collectionQuoteStatusEligible(booking) : booking.status !== "confirmed") || (collectionOnly ? bookingFulfilment !== "delivery" || booking.deliveryLegs !== "one_way" : bookingFulfilment !== "pickup" || booking.deliveryLegs) || hasBlockingRentalOperation(booking))
       throw Error("Only a paid, verified, confirmed rental with pickup selected can receive a delivery quote.");
     const latestRequest = await latestDeliveryRequest(ctx, booking._id);
+    if (latestRequest && latestRequest.accountId !== account._id)
+      throw Error("The renter’s delivery request does not match this rental. Review it before quoting.");
     if ((latestRequest?.snapshot ?? null) !== a.expectedDeliveryRequestSnapshot)
       throw Error("The renter's delivery request changed while the price was being calculated. Review it and create a fresh quote.");
     if ((collectionOnly && !latestRequest) || latestRequest && (latestRequest.status !== "approved" || latestRequest.requestedDeliveryLegs !== a.deliveryLegs))

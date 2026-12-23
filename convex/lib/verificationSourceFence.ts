@@ -1,6 +1,7 @@
 import { reuseSourceSessionMatches } from "./verificationSourceIdentity";
 import { LATER_HANDOVER_REVERIFICATION_READY, ROTATED_SOURCE_AUTH_READY } from "../../shared/laterHandoverRollout";
 import { verificationCoversPickups, verificationValidUntil } from "../../shared/verificationPickupValidity";
+import { diditProviderStatusAllowsApproval } from "../../shared/renterRentalActionGate";
 import { verificationDocumentMetadataMatches } from "./verificationDocumentCopy";
 import { rentalOwnedByAccount } from "./rentalAccount";
 import { SOURCE_LEVEL_FENCE_READY } from "../../shared/verificationSourceRollout";
@@ -23,7 +24,9 @@ export async function promotedChainContains(ctx:any,source:any,record:any):Promi
 }
 
 export async function resolveRotatedVerificationSource(ctx:any,booking:any,source:any,options?:{identityHistory?:boolean}):Promise<any|null>{
+  if(SOURCE_LEVEL_FENCE_READY && source?.verificationReuseRevocation)return null;
   const history=options?.identityHistory===true;
+  if(!history && (!diditProviderStatusAllowsApproval(booking?.diditProviderStatus) || !diditProviderStatusAllowsApproval(source?.diditProviderStatus)))return null;
   const bookingApproved=booking?.idVerifyStatus==="verified" || history && booking?.idVerifyStatus==="requires_input" && booking.verificationNote==="Your verification expired. Complete a new check before handover.";
   const sourceApproved=source?.idVerifyStatus==="verified" || history && source?.idVerifyStatus==="requires_input" && source.verificationNote==="Your verification expired. Complete a new check before handover.";
   if(!LATER_HANDOVER_REVERIFICATION_READY || !ROTATED_SOURCE_AUTH_READY || !booking || !source || booking.diditProviderPendingRevision!=null || booking.verificationFreshRequired || !bookingApproved || booking.idVerificationSource!=="reused_didit" || booking.verificationProvider!=="didit" || !["identity","selfie","address"].every(key=>booking.verificationChecks?.[key]==="approved") || booking.verificationReusedFrom!==source._id || booking.accountId!==source.accountId || !booking.accountId || typeof booking.verificationReusedSourceSessionId!=="string" || booking.verificationReusedSourceSessionId===source.diditSessionId || !source.diditLaterHandoverSourceId || source.diditProviderPendingRevision!=null || source.verificationProvider!=="didit" || source.idVerificationSource!=="didit" || source.verificationReuseBlockedSessionId===booking.verificationReusedSourceSessionId || !sourceApproved || !history && (!verificationCoversPickups(booking) || (verificationValidUntil(booking)??0)<=Date.now()))return null;
@@ -52,7 +55,7 @@ async function ledgerSourceReady(ctx:any,source:any):Promise<boolean>{
 }
 
 export async function verificationSourceReady(ctx:any,booking:any):Promise<boolean>{
-  if(!booking||booking.diditProviderPendingRevision!=null)return false;
+  if(!booking||booking.diditProviderPendingRevision!=null||!diditProviderStatusAllowsApproval(booking.diditProviderStatus))return false;
   if(!booking.verificationReusedFrom){
     if(SOURCE_LEVEL_FENCE_READY && booking.accountAccessRequired===true){const account=booking.accountId&&await ctx.db.get(booking.accountId);if(!account || !await rentalOwnedByAccount(ctx,booking,account))return false;}
     return booking.idVerificationSource!=="reused_didit" && await ledgerSourceReady(ctx,booking);
@@ -60,6 +63,10 @@ export async function verificationSourceReady(ctx:any,booking:any):Promise<boole
   if(booking.idVerificationSource!=="reused_didit"||booking.verificationProvider!=="didit"||booking.verificationFreshRequired)return false;
   if(booking.verificationReusedFrom===booking._id)return false;
   const source=await ctx.db.get(booking.verificationReusedFrom);
+  if(source && !diditProviderStatusAllowsApproval(source.diditProviderStatus))return false;
+  // An admitted source revocation stays authoritative until its dependent
+  // rentals have been reconciled, even if the provider approves again.
+  if(source?.verificationReuseRevocation)return false;
   if(source && !reuseSourceSessionMatches(booking,source))return !!await resolveRotatedVerificationSource(ctx,booking,source);
   if(SOURCE_LEVEL_FENCE_READY){const account=booking.accountId&&await ctx.db.get(booking.accountId);if(!account || !await rentalOwnedByAccount(ctx,booking,account) || !await rentalOwnedByAccount(ctx,source,account))return false;}
   return !!source&&source.diditProviderPendingRevision==null&&source.accountId!=null&&source.accountId===booking.accountId&&

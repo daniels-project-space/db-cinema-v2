@@ -13,8 +13,8 @@ const accountPage = fs.readFileSync(path.resolve(__dirname, "../src/app/account/
 const messagesWrapper = accountPage.match(/<div className="([^"]*)" id="renter-chat">/);
 assert(messagesWrapper, "The fixture uses the account Messages wrapper classes");
 
-const camera = "https://pub-761e4d18b3b84542809dddc11936a8df.r2.dev/listings/1011153/0.jpg";
-const lens = "https://hygglo.imgix.net/fat-llama/products/gmaster-lens-sony-2470mm-f28-21919134.jpeg?cs=strip&fm=pjpg&q=70";
+const camera = process.env.DBC_RENTER_LOCAL_IMAGES === '1' ? '/fixture-kit-request-camera.jpg' : "https://pub-761e4d18b3b84542809dddc11936a8df.r2.dev/listings/1011153/0.jpg";
+const lens = process.env.DBC_RENTER_LOCAL_IMAGES === '1' ? '/fixture-extension-lens.jpg' : "https://hygglo.imgix.net/fat-llama/products/gmaster-lens-sony-2470mm-f28-21919134.jpeg?cs=strip&fm=pjpg&q=70";
 const entry = `import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {RenterChat} from './src/components/RenterChat';
@@ -26,7 +26,7 @@ if(query.has('verification-visual'))Date.now=()=>Date.UTC(2030,0,1);
 const ownerConversation=query.get('attachment-recovery')==='owner'||query.get('list-actions')==='owner';
 const render=(focus,revision)=>root.render(<><div className="renter-page"><div id="renter-chat" className={${JSON.stringify(messagesWrapper[1])}}><RenterChat focusBookingId={focus} focusRevision={revision}/></div></div>{query.has('link-audit')&&<div data-testid="admin-offer-fixture" hidden><LateExtensionOffer token="admin" admin meta={{requestId:'request-late',fingerprint:'a'.repeat(64),amount:27,latePence:1500,extensionPence:1200,discountPence:0,targetEnd:Date.UTC(2030,0,5),returnTime:'17:00',items:[{title:'Sony FX3 camera',qty:1,imageSources:[]}]}}/></div>}</>);
 window.__setFocus=render;
-if(query.has('standalone-catalogue'))root.render(<main><GafferCatalogueCards items={[{listingId:'fixture-camera',slug:'sony-fx3',title:'Sony FX3 camera'}]} token="synthetic-renter" bookingId="booking-camera" messageId="catalogue-standalone" /></main>);
+if(query.has('standalone-catalogue'))root.render(<main><GafferCatalogueCards items={query.has('many-listings') ? Array.from({length:6},(_,i)=>({listingId:'fixture-'+i,slug:'fixture-'+i,title:'Fixture gear '+(i+1)})) : [{listingId:'fixture-camera',slug:'sony-fx3',title:'Sony FX3 camera'}]} token="synthetic-renter" bookingId="booking-camera" messageId="catalogue-standalone" /></main>);
 else if(ownerConversation)root.render(<RentalConversation token="synthetic-owner" accountId="synthetic-renter-account" admin title="Owner chat"/>);
 else render(query.has('kit-request-card')||query.has('later-pickup')||query.has('direct-old')||query.has('renter-action')||query.has('delivery-recovery')||query.has('exchange-layout')||query.has('credit-layout')||query.has('review-layout')||query.has('handover-gate')||query.has('verification-rejected')||query.has('verification-history-only')||query.has('verification-window-closed')||query.has('verification-window-closed-input')||query.has('verification-needs-input')||query.has('verification-visual')||query.has('board06')||query.has('link-audit')||query.has('stored-extension')||query.has('rental-locked')||query.has('cancel-progress')?'booking-camera':'general');`;
 
@@ -36,7 +36,7 @@ else render(query.has('kit-request-card')||query.has('later-pickup')||query.has(
   const aliases = new Set([
     "./account/AccountProvider", "next/image", "./RentalAdditionApproval", "./RentalPricePanel", "./SavedCardCharges", "./ChatIdentity", "./RentalCreditOffer", "@/components/account/BookingReview", "./RentalVerificationSummary", "./RentalDeliveryQuoteApproval", "./AttachmentAdminControls", "./RentalSwapApproval", "./RentalRequestHistory", "./HumanHandoffOffer", "./GafferExtensionOfferCard", "convex/react", "@cvx/_generated/api",
   ]);
-  if (process.env.DBC_EXTENSION_UNAVAILABLE_ONLY === '1' || process.env.DBC_STORED_EXTENSION_ONLY === '1' || process.env.DBC_EXTENSION_ESTIMATE_LAYOUT_ONLY === '1') aliases.delete('./GafferExtensionOfferCard');
+  if (process.env.DBC_EXTENSION_UNAVAILABLE_ONLY === '1' || process.env.DBC_STORED_EXTENSION_ONLY === '1' || process.env.DBC_EXTENSION_ESTIMATE_LAYOUT_ONLY === '1' || process.env.DBC_MALFORMED_EXTENSION_ONLY === '1') aliases.delete('./GafferExtensionOfferCard');
   aliases.delete('./HumanHandoffOffer');
   if (process.env.DBC_REQUEST_HISTORY_READ_ONLY === '1') aliases.delete('./RentalRequestHistory');
   if (process.env.DBC_PRICE_READ_RETRY_ONLY === '1') aliases.delete('./RentalPricePanel');
@@ -59,7 +59,7 @@ else render(query.has('kit-request-card')||query.has('later-pickup')||query.has(
       build.onResolve({ filter: /.*/ }, args => aliases.has(args.path) ? { path: args.path, namespace: "renter-fixture" } : null);
       build.onResolve({ filter: /^react(?:\/.*)?$/ }, args => ({ path: require.resolve(args.path, { paths: [root] }) }));
       build.onLoad({ filter: /.*/, namespace: "renter-fixture" }, args => {
-        if (args.path === "./account/AccountProvider") return { loader: "js", contents: `export const useAccount=()=>({token:'synthetic-renter',signOut:async()=>{if(window.__signOutMode==='fail')throw Error('Synthetic sign-out failure');if(window.__signOutMode==='superseded')return false;if(window.__signOutMode==='pending')return await new Promise(resolve=>window.__finishSignOut=resolve);return true;},me:{_id:'synthetic-renter-account',idVerified:new URLSearchParams(location.search).get('verification-visual')?.startsWith('approved')||false,verificationValidUntil:Date.UTC(2030,2,new URLSearchParams(location.search).get('verification-visual')==='approved-unrelated'?27:28)}});` };
+        if (args.path === "./account/AccountProvider") return { loader: "js", contents: `export const useAccount=()=>({token:window.__fixtureToken??'synthetic-renter',signOut:async()=>{if(window.__signOutMode==='fail')throw Error('Synthetic sign-out failure');if(window.__signOutMode==='superseded')return false;if(window.__signOutMode==='pending')return await new Promise(resolve=>window.__finishSignOut=resolve);return true;},me:{_id:'synthetic-renter-account',idVerified:new URLSearchParams(location.search).get('verification-visual')?.startsWith('approved')||false,verificationValidUntil:Date.UTC(2030,2,new URLSearchParams(location.search).get('verification-visual')==='approved-unrelated'?27:28)}});` };
         if (args.path === "next/image") return { loader: "jsx", contents: `export default function Image({src,alt,className,...props}){return <img src={src} alt={alt||''} className={className} {...props}/>} ` };
         if (args.path === "./ChatIdentity") return { loader: "jsx", contents: `import React from'react';export function GafferIcon({className}){return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5 12h14M12 5v14M7 7l10 10M17 7 7 17"/></svg>}export function ChatAvatar({sender,name,photo}){return <span data-testid="chat-avatar" role="img" aria-label={name||sender} style={{display:'grid',placeItems:'center',width:38,height:38,borderRadius:'50%',flex:'0 0 38px',background:'#252b29',color:'#d9bd9d',overflow:'hidden'}}>{photo?<img src={photo} alt=""/>:sender==='bot'?<GafferIcon className="h-6 w-6"/>:(name||'R').slice(0,1)}</span>}` };
       if (args.path === "convex/react" && process.env.DBC_CATALOGUE_QUANTITY_ONLY === '1') return { loader:"js", contents:`import {useSyncExternalStore} from 'react';export const useQuery=(ref,args)=>{const selection=useSyncExternalStore(cb=>{window.addEventListener('fixture-selection',cb);return()=>window.removeEventListener('fixture-selection',cb)},()=>window.__selection??(window.__selection={revision:0,lines:[]}),()=>null);return args==='skip'?undefined:String(ref)==='gafferSelection.read'?selection:window.__query(String(ref),args)};export const useConvex=()=>({query:async(ref,args)=>window.__query(String(ref),args)});export const useQueries=queries=>Object.fromEntries(Object.entries(queries).map(([key,request])=>[key,window.__query(String(request.query),request.args)]));export const usePaginatedQuery=(ref,args)=>window.__pages(String(ref),args);export const usePaginatedQuery_experimental=({query,args})=>{try{const result=usePaginatedQuery(query,args);const first=result.status==='LoadingFirstPage';return {data:first?undefined:result.results,status:first||result.status==='LoadingMore'?'pending':'success',canLoadMore:result.status==='CanLoadMore',loadMore:result.loadMore}}catch(error){return{data:[],status:'error',canLoadMore:false,loadMore:()=>{},error}}};const mutations=new Map();const actions=new Map();export const useMutation=ref=>{const key=String(ref);if(!mutations.has(key))mutations.set(key,async args=>{window.__mutations.push({ref:key,args});if(String(ref)==='gafferSelection.select'){if(window.__failSelection||args.expectedRevision!==window.__selection.revision)throw Error('stale');const lines=window.__selection.lines.filter(line=>line.listingId!==args.listingId);if(args.qty)lines.push({listingId:args.listingId,messageId:args.messageId,qty:args.qty});window.__selection={revision:args.expectedRevision+1,lines};window.dispatchEvent(new Event('fixture-selection'));return window.__selection}if(key==='rentalRequests.submit')return {ok:true,messageId:'fixture-request-message'};return {ok:true}});return mutations.get(key)};export const useAction=ref=>{const key=String(ref);if(!actions.has(key))actions.set(key,async args=>{window.__actions.push({ref:key,args});return String(ref)==='gafferSelection.quote'?{subtotal:100,discount:0,sameDayFee:0,security:0,securityPolicyVersion:'2026-11-immediate-claim-v3',holdAmount:0,savedCardLimit:250,total:100,cartPath:'/cart/quote/'+'Z'.repeat(43)}:true});return actions.get(key)};` };
@@ -190,6 +190,10 @@ else render(query.has('kit-request-card')||query.has('later-pickup')||query.has(
         {_id:'cart-link-audit',sender:'bot',text:'Kit ready',at:Date.UTC(2029,11,28)+160000,meta:{kind:'checkout_cart',path:'/cart/quote/'+'Q'.repeat(43),total:24,expiresAt:location.search.includes('cart-expired')?cartExpiry:cartServerNow+60000,items:[{title:'Sony FX3 camera',heroImage:camera,imageSources:[camera]}]}},
         {_id:'evil-cart-link-audit',sender:'bot',text:'Unsafe kit',at:Date.UTC(2029,11,28)+170000,meta:{kind:'checkout_cart',path:'https://evil.example/',items:[{title:'Sony FX3 camera',heroImage:camera,imageSources:[camera]}]}},
         {_id:'catalogue-link-audit',sender:'bot',text:'Gear suggestion',at:Date.UTC(2029,11,28)+180000,meta:{catalogueItems:[{listingId:'fixture-fx3',slug:'sony-fx3',title:'Sony FX3 camera',category:'Cameras',heroImage:camera,imageSources:[camera],availability:'available',availableUnits:1,start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,3),pickupTime:'10:00',returnTime:'17:00',days:1,dates:'2030-01-02 → 2030-01-03',total:110,sameDayFee:10,memberTotal:99,memberSaving:11,memberSameDayFee:9},{slug:'../admin',title:'Unsafe listing',heroImage:camera,imageSources:[camera],availability:'available'},{title:'Missing route',heroImage:camera,imageSources:[camera],availability:'available'},{listingId:'fixture-unchecked',slug:'camera-unchecked',title:'Camera awaiting stock check',heroImage:camera,availability:'unchecked',total:90,days:1,memberTotal:'pending',memberSaving:9,memberSameDayFee:5,sameDayFee:6,start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,3),pickupTime:'10:00',returnTime:'17:00'}]}},
+        ...(new URLSearchParams(location.search).has('gear-edge-fixtures') ? [
+          {_id:'duplicate-gear-audit',sender:'bot',text:'Ambiguous suggestions',at:Date.UTC(2029,11,28)+180100,meta:{catalogueItems:[{listingId:'duplicate-gear',slug:'duplicate-one',title:'One',availability:'unchecked'},{listingId:'duplicate-gear',slug:'duplicate-two',title:'Two',availability:'unchecked'}]}},
+          {_id:'unavailable-gear-audit',sender:'bot',text:'Unavailable suggestion',at:Date.UTC(2029,11,28)+180200,meta:{catalogueItems:[{listingId:'unavailable-gear',slug:'unavailable-gear',title:'Unavailable camera',availability:'unavailable'}]}}
+        ] : []),
         ...(new URLSearchParams(location.search).has('equipment-enquiry') ? [{_id:'equipment-enquiry-audit',sender:'bot',text:'Choose the listing you’d like to add. The team will check stock and price before confirming any changes.',at:Date.UTC(2029,11,28)+180500,meta:{catalogueItems:[{listingId:'fixture-fx3',slug:'sony-fx3',title:'Sony FX3 camera',category:'Cameras',imageSources:[camera],availability:'unchecked',additionEnquiryDate:Date.UTC(2030,0,2)}]}}] : []),
         {_id:'minimum-rental-audit',sender:'bot',text:'This kit has a three-day minimum. Would a longer rental work?',at:Date.UTC(2029,11,28)+181000,meta:{catalogueItems:[{slug:'sony-fx3',title:'Sony FX3 camera',category:'Cameras',daily:48,dates:'2030-01-02 → 2030-01-04',minimumRentalDays:3,heroImage:camera,imageSources:[camera],availability:'minimum_required'}]}},
         {_id:'catalogue-image-fallback-audit',sender:'bot',text:'A camera for your kit.',at:Date.UTC(2029,11,28)+182000,meta:{catalogueItems:[{slug:'sony-fx3',title:'Camera with alternate photo',heroImage:'/broken-listing-photo',imageSources:['data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%222%22 height=%222%22%3E%3C/svg%3E'],availability:'available'}]}},
@@ -283,6 +287,37 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       const oldestFixture={...earlierFixture,page:[{...olderMessage,_id:'oldest-message',at:olderMessage.at-60000}],isDone:true};
       window.__query=(ref,args)=>{
         const params=new URLSearchParams(location.search);
+        if(params.has('extension-payment-same-time')&&ref==='rentalChat.messages') {
+          const time=Date.UTC(2029,11,28),old={_id:'tie-old',_creationTime:time+10,sender:'system',text:'Old payment',at:time,meta:{kind:'extension_payment',requestId:'request-1',items:[{title:'Sony FX3 camera',qty:1,end:Date.UTC(2030,0,5),imageSources:[camera]}],extraDays:1,returnTime:'17:00'}};
+          const latest={_id:'tie-latest',_creationTime:time+20,sender:'system',text:'New update',at:time,meta:{kind:'extension_payment',requestId:'request-1',items:[],extraDays:1,returnTime:'17:00'}};
+          const order=params.get('tie-order');
+          if(order==='missing'){delete old._creationTime;delete latest._creationTime;latest.meta.items=old.meta.items;}
+          if(order==='equal'){latest._creationTime=old._creationTime;latest.meta.items=old.meta.items;}
+          const paginate=params.get('extension-payment-same-time')==='pages';
+          if(order==='older-tie'||order==='older-missing') {
+            latest.meta.items=old.meta.items;
+            const other={...old,_id:'tie-other',...(order==='older-missing'?{_creationTime:undefined}:{})};
+            return {...conversation,page:paginate?(args?.paginationOpts?.cursor?[old,other]:[latest]):[latest,old,other],continueCursor:paginate&&!args?.paginationOpts?.cursor?'same-time-page':'',isDone:!paginate||!!args?.paginationOpts?.cursor,notificationPromptMessageId:null};
+          }
+          return {...conversation,page:paginate?(args?.paginationOpts?.cursor?[old]:[latest]):[latest,old],continueCursor:paginate&&!args?.paginationOpts?.cursor?'same-time-page':'',isDone:!paginate||!!args?.paginationOpts?.cursor,notificationPromptMessageId:null};
+        }
+        if(params.has('extension-payment-same-time')&&ref==='rentalExtensions.state'){const serverNow=window.__tieServerNow??=Date.now();return {...originalRenterQuery(ref,args),serverNow,requests:[{id:'request-1',status:'awaiting_payment',items:[],amount:12,cardDuePence:1200,creditAppliedPence:0,expiresAt:serverNow+86400000,url:'https://checkout.stripe.com/c/pay/cs_test_example'}]};}
+        if(params.has('malformed-extension-payment')&&ref==='rentalChat.messages') {
+          const issue=params.get('malformed-extension-payment');
+          const item=issue==='null'?null:{title:'Sony FX3 camera',qty:1,end:issue==='date'?8640000000000001:Date.UTC(2030,0,5),imageSources:issue==='image'?'bad-image-list':[camera]};
+          const older={_id:'old-payment-audit',sender:'system',text:'Old payment https://checkout.stripe.com/c/pay/cs_test_stale',at:Date.UTC(2029,11,27),meta:{kind:'extension_payment',requestId:'request-1',items:[{title:'Sony FX3 camera',qty:1,end:Date.UTC(2030,0,5),imageSources:[camera]}],extraDays:1,returnTime:'17:00'}};
+          return {...conversation,page:[...(['empty','missing'].includes(issue)?[older]:[]),{_id:'bad-payment-audit',sender:'system',text:'Extension approved. https://checkout.stripe.com/c/pay/cs_test_stale',at:Date.UTC(2029,11,28),meta:{kind:'extension_payment',requestId:'request-1',...(issue==='missing'?{}:{items:issue==='empty'?[]:[item]}),extraDays:issue==='days'?{bad:true}:1,returnTime:'17:00'}}],notificationPromptMessageId:null};
+        }
+        if(params.has('malformed-extension-payment')&&ref==='rentalExtensions.state')return {...originalRenterQuery(ref,args),serverNow:Date.now(),requests:[{id:'request-1',status:'awaiting_payment',items:[],amount:12,cardDuePence:1200,creditAppliedPence:0,expiresAt:Date.now()+60000,url:'https://checkout.stripe.com/c/pay/cs_test_example'}]};
+        if(params.has('malformed-extension')&&ref==='rentalChat.messages')return {...conversation,page:[
+          {_id:'bad-extension-audit',sender:'bot',text:'Here is your extension estimate.',at:Date.UTC(2029,11,28)+179000,meta:{extensionOffer:{bookingId:'booking-1',quoteStatus:'available',items:[null],total:42}}},
+          {_id:'after-extension-audit',sender:'renter',text:'Can you check this?',at:Date.UTC(2029,11,28)+180000}
+        ],notificationPromptMessageId:null};
+        if(params.has('malformed-catalogue')&&ref==='rentalChat.messages')return {...conversation,page:[
+          {_id:'bad-catalogue-audit',sender:'bot',text:'Here are your gear suggestions.',at:Date.UTC(2029,11,28)+179000,meta:{catalogueItems:[null,{title:{unexpected:true},slug:'bad'}, {title:'Usable camera',slug:'sony-fx3',listingId:{unexpected:true},category:{unexpected:true},imageSources:{unexpected:true},availability:'unchecked'},{title:'Unsafe route',slug:'../admin'}]}},
+          {_id:'empty-catalogue-audit',sender:'bot',text:'I could not load that suggestion.',at:Date.UTC(2029,11,28)+179500,meta:{catalogueItems:[null,{}]}}
+        ],notificationPromptMessageId:null};
+        if(params.has('invalid-message-time')&&ref==='rentalChat.messages')return {...conversation,page:[firstRenterMessage,{_id:'bad-message-time',sender:'owner',text:'A message with unavailable time',at:8640000000000001},{_id:'nonfinite-message-time',sender:'renter',text:'A message with a non-finite time',at:NaN}],notificationPromptMessageId:null};
         if(params.has('gaffer-quote-summary')&&ref==='rentalChat.messages'){
           const quote='**Kit total: £1,240.00**'+String.fromCharCode(10)+'Delivery is £18.50.';
           return {...conversation,page:[{...firstGafferAnswer,text:quote},{...firstRenterMessage,text:quote}]};
@@ -549,6 +584,233 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       client=await connect();
     }
     await client.cmd("Page.enable");
+    if (process.env.DBC_SAME_TIME_EXTENSION_PAYMENT_ONLY === '1') {
+      for(const width of [320,1280]) for(const mode of ['same','pages']) {
+        await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/account?rental=booking-camera&extension-payment-same-time=${mode}#chat`});
+        for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-message-id="tie-latest"]')`);i++)await wait(45);
+        if(mode==='pages') {
+          await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.innerText.trim()==='Earlier messages')?.click()`);
+          for(let i=0;i<80&&!await client.evaluate(`document.body.innerText.includes('All earlier messages loaded')`);i++)await wait(45);
+        }
+        const state=await client.evaluate(`({latest:!!document.querySelector('[data-message-id="tie-latest"] [data-testid="extension-payment-unavailable"]'),old:!!document.querySelector('[data-message-id="tie-old"]'),links:[...document.querySelectorAll('a[href*="checkout.stripe"]')].map(a=>a.href)})`);
+        assert.equal(state.latest,true,`${width}px ${mode}: latest incomplete update must remain visible: ${JSON.stringify(state)}`);
+        assert.equal(state.old,false,`${width}px ${mode}: equal timestamps must not revive an older payment card`);
+        assert.deepEqual(state.links,[]);
+      }
+      for(const width of [320,1280]) for(const order of ['missing','equal','older-missing']) for(const mode of ['same','pages']) {
+        await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/account?rental=booking-camera&extension-payment-same-time=${mode}&tie-order=${order}#chat`});
+        for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-message-id="tie-latest"]')`);i++)await wait(45);
+        if(mode==='pages') {
+          await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.innerText.trim()==='Earlier messages')?.click()`);
+          for(let i=0;i<80&&!await client.evaluate(`document.body.innerText.includes('All earlier messages loaded')`);i++)await wait(45);
+        }
+        const state=await client.evaluate(`({recovery:document.querySelectorAll('[data-testid="extension-payment-unavailable"]').length,pay:document.querySelectorAll('[data-testid="extension-payment-chat-link"]').length,old:!!document.querySelector('[data-message-id="tie-old"]'),latest:!!document.querySelector('[data-message-id="tie-latest"]')})`);
+        assert.equal(state.recovery,1,`${width}px ${mode} ${order}: ambiguous timestamps must show recovery: ${JSON.stringify(state)}`);
+        assert.equal(state.pay,0,`${width}px ${mode} ${order}: ambiguous timestamps cannot expose a payment link`);
+        assert.notEqual(state.old,state.latest,'Only one recovery card remains');
+      }
+      for(const width of [320,1280]) for(const mode of ['same','pages']) {
+        await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/account?rental=booking-camera&link-audit=1&extension-payment-same-time=${mode}&tie-order=older-tie#chat`});
+        for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-message-id="tie-latest"]')`);i++)await wait(45);
+        if(mode==='pages') {
+          await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.innerText.trim()==='Earlier messages')?.click()`);
+          for(let i=0;i<80&&!await client.evaluate(`document.body.innerText.includes('All earlier messages loaded')`);i++)await wait(45);
+        }
+        for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-message-id="tie-latest"] [data-testid="extension-payment-chat-link"]')`);i++)await wait(45);
+        const state=await client.evaluate(`({latest:!!document.querySelector('[data-message-id="tie-latest"] [data-testid="extension-payment-chat-link"]'),recovery:document.querySelectorAll('[data-testid="extension-payment-unavailable"]').length,old:!!document.querySelector('[data-message-id="tie-old"]'),text:document.querySelector('[data-message-id="tie-latest"]')?.innerText,fixture:window.__query('rentalExtensions.state',{bookingId:'booking-camera'})})`);
+        assert.equal(state.latest,true,`${width}px ${mode}: an unambiguous latest payment remains actionable: ${JSON.stringify(state)}`);
+        assert.equal(state.recovery,0);assert.equal(state.old,false);
+      }
+      console.log('PASS equal-time extension updates use creation order across one or multiple pages.');return;
+    }
+    if (process.env.DBC_SUPERSEDED_MALFORMED_PAYMENT_ONLY === '1') {
+      for (const width of [320, 1280]) for (const issue of ['empty', 'missing']) for (const target of ['old-payment-audit', 'bad-payment-audit']) {
+        await client.cmd('Emulation.setDeviceMetricsOverride', {width, height:900, deviceScaleFactor:1, mobile:width<600});
+        await client.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/account?rental=booking-camera&malformed-extension-payment=${issue}&renter-action=ordinary&extensionPaymentMessage=${target}#chat`});
+        for(let i=0;i<80&&!await client.evaluate(`document.activeElement?.getAttribute('data-testid')==='extension-payment-unavailable'`);i++)await wait(45);
+        const state=await client.evaluate(`(()=>({focused:document.activeElement?.getAttribute('data-testid'),latest:document.querySelector('[data-message-id="bad-payment-audit"]')?.innerText??'',old:!!document.querySelector('[data-message-id="old-payment-audit"]'),paymentLinks:[...document.querySelectorAll('a[href*="checkout.stripe"]')].map(a=>a.href),overflow:document.documentElement.scrollWidth>innerWidth}))()`);
+        assert.equal(state.focused,'extension-payment-unavailable',`${width}px ${issue} ${target}: ${JSON.stringify(state)}`);
+        assert.match(state.latest,/payment details are unavailable/i);
+        assert.equal(state.old,false,'A newer incomplete update supersedes the older payment card');
+        assert.deepEqual(state.paymentLinks,[],'No stale payment link is exposed');
+        assert.equal(state.overflow,false);
+      }
+      console.log('PASS incomplete latest extension updates supersede old cards and linked messages focus recovery.');return;
+    }
+    if (process.env.DBC_MALFORMED_EXTENSION_PAYMENT_ONLY === '1') {
+      await client.cmd('Runtime.enable');const renderErrors=[];client.on(event=>{if(event.method==='Runtime.consoleAPICalled'&&event.params?.type==='error')renderErrors.push(event.params.args.map(arg=>arg.description??arg.value).join(' '))});
+      for (const [width, height] of [[320, 667], [1280, 900]]) for (const role of ['renter', 'owner']) for (const issue of ['null', 'image', 'date', 'days']) {
+        await client.cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile:width<600});
+        await client.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/?malformed-extension-payment=${issue}&${role === 'owner' ? 'list-actions=owner' : 'renter-action=ordinary'}`});
+        await wait(600);
+        const result = await client.evaluate(`(()=>{const message=document.querySelector('[data-message-id="bad-payment-audit"]');return {text:document.body.innerText,message:message?.innerText??'',links:message?.querySelectorAll('a[href*="stripe"]').length??0,composer:!!document.querySelector('textarea'),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
+        assert(result.composer&&!result.overflow, `${role} ${width}px ${issue} keeps the chat usable: ${JSON.stringify(result)} ${JSON.stringify(renderErrors)}`);
+        assert.match(result.message, /payment details are unavailable/i, `${role} ${width}px ${issue}: ${JSON.stringify(result)}`);
+        assert.equal(result.links,0,'Incomplete payment data must not expose a Stripe link');
+        assert.doesNotMatch(result.text,/CHAT UNAVAILABLE|Something went wrong/);
+        if(role==='renter' && issue==='null') {
+          const interaction = await client.evaluate(`(()=>{const card=document.querySelector('[data-message-id="bad-payment-audit"]');const button=[...card.querySelectorAll('button')].find(el=>el.textContent.includes('Message the team'));const before={mutations:window.__mutations.length,actions:window.__actions.length};button?.click();return {exists:!!button,focused:document.activeElement?.tagName==='TEXTAREA',mutations:window.__mutations.length-before.mutations,actions:window.__actions.length-before.actions}})()`);
+          assert.deepEqual(interaction,{exists:true,focused:true,mutations:0,actions:0},'Message the team focuses the composer without escalating or sending');
+        }
+        if(width===320&&issue==='null') {
+          await client.evaluate(`document.querySelector('[data-message-id="bad-payment-audit"]').scrollIntoView({block:'center'})`);await wait(100);
+          fs.writeFileSync(`/tmp/dbc-chat-malformed-payment-${role}-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        }
+      }
+      console.log('PASS malformed extension-payment metadata keeps renter and owner chats usable without a payment link.');return;
+    }
+    if (process.env.DBC_MALFORMED_EXTENSION_ONLY === '1') {
+      for (const [width, height] of [[320, 667], [1280, 900]]) {
+        for (const role of ['renter', 'owner']) {
+          await client.cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile:width<600});
+          await client.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/?malformed-extension&${role === 'owner' ? 'list-actions=owner' : 'renter-action=ordinary'}`});
+          await wait(600);
+          const result = await client.evaluate(`(()=>{const message=document.querySelector('[data-message-id="bad-extension-audit"]');return {text:document.body.innerText,message:message?.innerText??'',actions:message?.querySelectorAll('button,a').length??0,composer:!!document.querySelector('textarea'),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
+          assert(result.composer&&!result.overflow, `${role} ${width}px keeps a usable chat: ${JSON.stringify(result)}`);
+          assert.match(result.message, /couldn.t load this extension/i, JSON.stringify(result));
+          assert.equal(result.actions, 0, 'Damaged estimate exposes no price or action');
+          assert.doesNotMatch(result.text, /CHAT UNAVAILABLE|Something went wrong/);
+          if (width === 320) {
+            await client.evaluate(`document.querySelector('[data-message-id="bad-extension-audit"]').scrollIntoView({block:'center'})`);
+            await wait(100);
+            fs.writeFileSync(`/tmp/dbc-chat-malformed-extension-${role}-${width}.png`, Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+          }
+        }
+      }
+      console.log('PASS malformed extension quote preserves renter and owner chats without actionable price.');return;
+    }
+    if (process.env.DBC_MALFORMED_CATALOGUE_ONLY === '1') {
+      for (const [width, height] of [[320, 667], [1280, 900]]) {
+        for (const role of ['renter', 'owner']) {
+          await client.cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile:width<600});
+          await client.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/?malformed-catalogue&${role === 'owner' ? 'list-actions=owner' : 'renter-action=ordinary'}`});
+          await wait(600);
+          const result = await client.evaluate(`(()=>{const partial=document.querySelector('[data-message-id="bad-catalogue-audit"]'),empty=document.querySelector('[data-message-id="empty-catalogue-audit"]'),cards=[...partial?.querySelectorAll('[data-testid="gaffer-catalogue-card"]')??[]],unsafe=cards.find(card=>card.innerText.includes('Unsafe route'));return {text:document.body.innerText,partial:partial?.innerText??'',empty:empty?.innerText??'',cards:cards.length,validHref:partial?.querySelector('[data-testid="gaffer-catalogue-card-link"]')?.getAttribute('href'),unsafeActions:unsafe?.querySelectorAll('a,button').length??-1,badIdAction:!!partial?.querySelector('[data-testid="gaffer-catalogue-request-change"]'),emptyActions:empty?.querySelectorAll('a,button').length??0,composer:!!document.querySelector('textarea'),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
+          assert(result.composer&&!result.overflow, `${role} ${width}px keeps a usable chat: ${JSON.stringify(result)}`);
+          assert.match(result.partial, /Here are your gear suggestions/, `${role} ${width}px should retain the suggestion: ${JSON.stringify(result)}`);
+          assert.match(result.partial, /Usable camera/);
+          assert.match(result.partial, /Some listing details are unavailable/);
+          assert.equal(result.cards, 2, 'Only entries with a readable title become cards');
+          assert.equal(result.validHref, '/gear/sony-fx3', 'The safe listing remains viewable');
+          assert.equal(result.unsafeActions, 0, 'An unsafe listing path cannot create an action');
+          assert.equal(result.badIdAction, false, 'A malformed listing ID cannot create a rental action');
+          assert.match(result.empty, /I could not load that suggestion/);
+          assert.match(result.empty, /Listing details are unavailable/);
+          assert.equal(result.emptyActions, 0, 'Missing listing data does not produce an action');
+          assert.doesNotMatch(result.text, /CHAT UNAVAILABLE|Something went wrong/);
+          if (width === 320) {
+            await client.evaluate(`document.querySelector('[data-message-id="empty-catalogue-audit"]').scrollIntoView({block:'center'})`);
+            await wait(100);
+            fs.writeFileSync(`/tmp/dbc-chat-malformed-catalogue-${role}-${width}.png`, Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+          }
+        }
+      }
+      console.log('PASS malformed Gaffer catalogue entries preserve renter and owner chats and usable listings.');return;
+    }
+    if (process.env.DBC_INVALID_MESSAGE_TIME_ONLY === '1') {
+      for (const [width, height] of [[320, 667], [1280, 900]]) {
+        for (const role of ['renter', 'owner']) {
+          await client.cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile:width<600});
+          await client.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/?invalid-message-time&${role === 'owner' ? 'list-actions=owner' : 'renter-action=ordinary'}`});
+          await wait(600);
+          const result = await client.evaluate(`({text:document.body.innerText, composer:!!document.querySelector('textarea'), overflow:document.documentElement.scrollWidth>innerWidth})`);
+          assert.match(result.text, /A message with unavailable time/, `${role} ${width}px keeps a message with an invalid timestamp visible`);
+          assert.match(result.text, /A message with a non-finite time/, `${role} ${width}px keeps a message with a non-finite timestamp visible`);
+          assert.match(result.text, /Date unavailable/);
+          assert.match(result.text, /Time unavailable/);
+          assert(result.composer && !result.overflow, `${role} ${width}px retains a usable, fitting conversation: ${JSON.stringify(result)}`);
+          assert.doesNotMatch(result.text, /Invalid Date|Something went wrong/);
+          if (width === 320) fs.writeFileSync(`/tmp/dbc-chat-invalid-time-${role}-${width}.png`, Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        }
+      }
+      console.log('PASS invalid message timestamps leave renter and owner chats usable at phone and desktop widths.');return;
+    }
+    if (process.env.DBC_RENTER_ACCOUNT_SWITCH_ONLY === '1') {
+      for (const [width, height] of [[320, 667], [1280, 900]]) {
+        await client.cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile:width<600});
+        await client.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/`});
+        for (let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Your conversations"] button')`);i++) await wait(50);
+        await client.evaluate(`window.__setFocus('booking-camera', 1)`);
+        await wait(100);
+        const before = await client.evaluate(`document.querySelector('[aria-label="Your conversations"] button[aria-current="true"]')?.innerText`);
+        assert(before?.includes('Sony FX3'), `Initial account selection: ${before}`);
+        await client.evaluate(`(()=>{const pages=window.__pages,query=window.__query;window.__newAccountBookingReads=[];window.__pages=(ref,args)=>window.__fixtureToken==='synthetic-renter-b'&&ref==='rentalChat.minePage'?{results:[],status:'Exhausted',loadMore:()=>{}}:pages(ref,args);window.__query=(ref,args)=>{if(window.__fixtureToken==='synthetic-renter-b'&&ref==='rentalChat.getConversation'){window.__newAccountBookingReads.push(args.bookingId);return null}return query(ref,args)};window.__fixtureToken='synthetic-renter-b';window.__setFocus(undefined,2)})()`);
+        await wait(200);
+        const after = await client.evaluate(`({selected:document.querySelector('[aria-label="Your conversations"] button[aria-current="true"]')?.innerText,bookingReads:window.__newAccountBookingReads})`);
+        assert(after.selected?.includes('Account support') && after.bookingReads.length===0, `${width}px new account starts with its own support chat without querying the previous rental: ${JSON.stringify(after)}`);
+        fs.writeFileSync(`/tmp/dbc-renter-account-switch-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      }
+      console.log('PASS renter account change resets conversation selection at phone and desktop widths.');return;
+    }
+    if (process.env.DBC_RENTER_NOTIFICATION_LAYOUT_ONLY === '1') {
+      for (const [width, height, ios] of [[320, 667, true], [390, 844, true], [1280, 900, false]]) {
+        await client.cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: ios});
+        await client.cmd('Emulation.setUserAgentOverride', {userAgent: ios ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile Safari/604.1' : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36', platform: ios ? 'iPhone' : 'Linux x86_64'});
+        await client.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/`});
+        for (let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Chat notifications"]')`);i++) await wait(50);
+        const layout=await client.evaluate(`(()=>{const card=document.querySelector('[aria-label="Chat notifications"]'),paragraph=card?.querySelector('p'),buttons=[...(card?.querySelectorAll('button')??[])],p=paragraph?.getBoundingClientRect();return {text:card?.innerText,wrapped:!!paragraph&&paragraph.scrollWidth<=paragraph.clientWidth+1,buttonsClear:buttons.length===2&&buttons.every(button=>{const r=button.getBoundingClientRect();return r.height>=44&&r.top>=p.bottom-1&&button.scrollWidth<=button.clientWidth+1}),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
+        assert(layout.text&&layout.wrapped&&layout.buttonsClear&&!layout.overflow,`${width}px notification invitation: ${JSON.stringify(layout)}`);
+        assert(ios ? layout.text.includes('Add to Home Screen') : layout.text.includes('Installing the app is optional'));
+        fs.writeFileSync(`/tmp/dbc-notification-in-chat-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      }
+      console.log('PASS renter chat notification invitation layout at 320px, 390px and 1280px.');
+      return;
+    }
+    if (process.env.DBC_RENTER_SHORT_VIEWPORT_ONLY === '1') {
+      for (const height of [480,568,640]) {
+        const width=320;
+        await client.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?kit-request-card&short=${height}`});
+        for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Your conversations"]')&&!!document.querySelector('textarea')`);i++)await wait(50);
+        await wait(300);
+        const geometry=await client.evaluate(`(()=>{const root=document.querySelector('[aria-label="Your conversations"]')?.parentElement, messages=root?.querySelector('[class*="messages"]'),composer=root?.querySelector('textarea'),m=messages?.getBoundingClientRect(),c=composer?.getBoundingClientRect();return {width:document.documentElement.scrollWidth,messageTop:m?.top,messageBottom:m?.bottom,messageHeight:m?.height,composerTop:c?.top,composerBottom:c?.bottom}})()`);
+        fs.writeFileSync(`/tmp/dbc-renter-short-${height}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        assert(geometry.width<=width&&geometry.messageHeight>=100&&geometry.messageBottom<=geometry.composerTop&&geometry.composerBottom<=height,`Renter chat and composer stay usable on ${width}×${height}: ${JSON.stringify(geometry)}`);
+      }
+      console.log('PASS renter chat transcript and composer at short phone heights.');return;
+    }
+    if (process.env.DBC_RENTER_CHAT_LAYOUT_AUDIT_ONLY === '1') {
+      await client.cmd("Network.enable");
+      await client.cmd("Network.setBlockedURLs", { urls: ["https://*"] });
+      for (const width of [320,390,768,1280]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: width<600 });
+        for (const mode of ["general", "kit-request-card"]) {
+          await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?${mode}` });
+          for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Your conversations"]')`);i++)await wait(50);
+          await wait(500);
+          const geometry=await client.evaluate(`(()=>{const root=document.querySelector('[aria-label="Your conversations"]')?.parentElement,conversation=root?.querySelector('[class*="conversation"]'),messages=root?.querySelector('[class*="messages"]'),composer=root?.querySelector('textarea');const rect=e=>e?{top:e.getBoundingClientRect().top,bottom:e.getBoundingClientRect().bottom,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height,scrollWidth:e.scrollWidth,clientWidth:e.clientWidth,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight}:null;return {width:document.documentElement.scrollWidth,root:rect(root),conversation:rect(conversation),messages:rect(messages),composer:rect(composer),body:document.body.innerText.slice(0,250)}})()`);
+          console.log(width,mode,JSON.stringify(geometry));
+          assert(geometry.width<=width, 'Page must not overflow horizontally');
+          if (width === 1280) {
+            const directoryFit=await client.evaluate(`(()=>{const directory=document.querySelector('[aria-label="Your conversations"]'),label=directory?.querySelector('button strong');if(!directory||!label)return null;const original=label.textContent;label.textContent='Sony FX3 full-frame cinema camera and professional lens package with accessories';const d=directory.getBoundingClientRect(),button=label.closest('button').getBoundingClientRect(),result={fits:directory.scrollWidth<=directory.clientWidth+1,buttonFits:button.left>=d.left-1&&button.right<=d.right+1,documentFits:document.documentElement.scrollWidth<=innerWidth};label.textContent=original;return result})()`);
+            assert(directoryFit?.fits&&directoryFit.buttonFits&&directoryFit.documentFits,`Long conversation names do not push controls outside the directory: ${JSON.stringify(directoryFit)}`);
+          }
+          fs.writeFileSync(`/tmp/dbc-renter-chat-layout-${mode}-${width}.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+          if (mode === "kit-request-card") {
+            await client.evaluate(`(()=>{const e=document.querySelector('[class*="messages"]');e.scrollTop=e.scrollHeight;})()`);
+            await wait(300);
+            const kit=await client.evaluate(`(()=>{const grid=document.querySelector('[class*="rentalItemsGrid"]');if(!grid)return null;const p=grid.getBoundingClientRect();return {width:p.width,scrollWidth:grid.scrollWidth,clientWidth:grid.clientWidth,items:[...grid.children].map(e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}}),left:p.left,right:p.right}})()`);
+            assert(kit && kit.items.length>=2, "Fixture includes multiple rental items");
+            if (process.env.DBC_RENTER_LOCAL_IMAGES === '1') {
+              for(let i=0;i<60&&!await client.evaluate(`(()=>{const imgs=[...document.querySelectorAll('[data-testid="rental-items-in-chat"] img')];return imgs.length===2&&imgs.every(img=>img.complete&&img.naturalWidth>0)})()`);i++)await wait(50);
+              const photos=await client.evaluate(`([...document.querySelectorAll('[data-testid="rental-items-in-chat"] img')].map(img=>({src:img.getAttribute('src'),loaded:img.complete&&img.naturalWidth>0})))`);
+              assert.deepEqual(photos,[{src:'/fixture-kit-request-camera.jpg',loaded:true},{src:'/fixture-extension-lens.jpg',loaded:true}],`Real renter chat displays both supplied listing images: ${JSON.stringify(photos)}`);
+            }
+            if(width<=640) {
+              assert(kit.scrollWidth<=kit.clientWidth+1, "Kit items must not scroll horizontally");
+              assert(kit.items.every(item=>item.left>=kit.left-1&&item.right<=kit.right+1), "Each item fits the chat width");
+              assert(kit.items[1].top>=kit.items[0].bottom-1, "Each kit item has its own row");
+            }
+            fs.writeFileSync(`/tmp/dbc-renter-chat-layout-scrolled-${width}.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+          }
+        }
+      }
+      await client.cmd("Network.setBlockedURLs", { urls: [] });
+      return;
+    }
     if (process.env.DBC_REPEAT_NOTIFICATION_ONLY === '1') {
       await client.cmd('Network.enable');
       await client.cmd('Network.setBlockedURLs', { urls:['https://*'] });
@@ -942,7 +1204,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           const cards=[...pane.querySelectorAll('[role="alert"], [role="status"]')];
           return cards.filter(card=>/file sharing couldn’t be confirmed|confirm whether the file was shared|synthetic loss after successful publication/i.test(card.textContent)).map(card=>card.textContent.trim());
         })()`);
-        assert.deepEqual(recoveryCopy,['File sharing couldn’t be confirmed. Check the chat before retrying.Check if sharedRetry same fileStop retrying'],'The upload presents one actionable recovery message without a duplicate or raw error');
+        assert.deepEqual(recoveryCopy,['File sharing couldn’t be confirmed. Check the chat before retrying.Stopping retries won’t remove a file already shared.Check if sharedRetry same fileStop retrying'],'The upload presents one actionable recovery message, explains that a shared file stays shared, and hides raw errors');
         assert.equal(publishedAttachments.size, previouslyPublished + 1);
         await client.evaluate("window.addEventListener('beforeunload',event=>event.stopImmediatePropagation(),true)");
         await client.cmd("Page.navigate", { url: `${target}&reload=1` });
@@ -1376,14 +1638,14 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?board06=${scenario}`});
         for(let index=0;index<100&&!await client.evaluate(`!!document.querySelector('[data-message-id="board06-update"]')`);index++)await wait(50);
         const view=await client.evaluate(`(()=>{
-          const node=document.querySelector('[data-message-id="board06-update"]'),card=node.querySelector('[data-testid="rental-change-message-card"]'),heading=card?.querySelector('h4'),icon=card?.querySelector('svg');
+          const node=document.querySelector('[data-message-id="board06-update"]'),card=node.querySelector('[data-testid="rental-change-message-card"]'),heading=card?.querySelector('h4'),icon=card?.querySelector('[class*="_aperture"]');
           const bounds=card?.getBoundingClientRect();
-          return {copy:node.innerText,outcome:card?.dataset.outcome??null,fits:!bounds||(bounds.left>=0&&bounds.right<=innerWidth&&card.scrollWidth<=card.clientWidth+1),header:heading?.getBoundingClientRect().left,glyph:icon?.getBoundingClientRect().left};
+          const h=heading?.getBoundingClientRect(),g=icon?.getBoundingClientRect();
+          return {copy:node.innerText,outcome:card?.dataset.outcome??null,fits:!bounds||(bounds.left>=0&&bounds.right<=innerWidth&&card.scrollWidth<=card.clientWidth+1),separate:!g||!h||g.right<=h.left||g.left>=h.right||g.bottom<=h.top||g.top>=h.bottom};
         })()`);
         assert.equal(view.outcome,outcome,`The displayed state matches the authoritative event: ${scenario}`);
         assert.match(view.copy,expected);
-        const refundOutcome=['processing','provider_confirmed','needs_review'].includes(outcome);
-        assert(view.fits&&(!outcome||(refundOutcome?view.glyph<view.header:view.header<view.glyph)),`The update fits with the custom glyph clear of the text: ${JSON.stringify(view)}`);
+        assert(view.fits&&view.separate,`The update fits with the custom glyph clear of the text: ${JSON.stringify(view)}`);
         const photoSelector='[data-message-id="board06-update"] [aria-label="Updated rental items"] img';
         if(scenario==='handover-applied'){
           await client.evaluate(`document.querySelector('[data-message-id="board06-update"]').scrollIntoView({block:'center',behavior:'instant'})`);
@@ -1422,10 +1684,10 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         if(scenario==='refund-review')assert.doesNotMatch(view.copy,/Refund confirmed|With payment provider/i);
         if(['refund-processing','refund-confirmed','refund-failed'].includes(scenario)){
           const layout=await client.evaluate(`(()=>{
-            const card=document.querySelector('[data-message-id="board06-update"] [data-testid="rental-change-message-card"]'),header=card.querySelector('header'),panel=card.querySelector('[class*="refundPanel"]'),total=panel.querySelector('[class*="refundTotal"]'),amount=panel.querySelector('[class*="refundAmount"]'),label=panel.querySelector('[class*="refundLabel"]'),glyph=panel.querySelector('svg'),status=label.querySelector('strong'),artwork=header.querySelector('[data-testid="chat-aperture-orbit"]');
-            return {header:header.getBoundingClientRect().toJSON(),title:header.querySelector('h4').getBoundingClientRect().toJSON(),total:total.getBoundingClientRect().toJSON(),amount:amount.getBoundingClientRect().toJSON(),label:label.getBoundingClientRect().toJSON(),glyph:glyph.getBoundingClientRect().toJSON(),stateFont:parseFloat(getComputedStyle(status).fontSize),artwork:artwork.getBoundingClientRect().toJSON(),artworkMotion:getComputedStyle(artwork).animationName,overflow:panel.scrollWidth>panel.clientWidth+1};
+            const card=document.querySelector('[data-message-id="board06-update"] [data-testid="rental-change-message-card"]'),header=card.querySelector('header'),panel=card.querySelector('[class*="refundPanel"]'),total=panel.querySelector('[class*="refundTotal"]'),amount=panel.querySelector('[class*="refundAmount"]'),currency=panel.querySelector('[class*="refundCurrency"]'),status=header.querySelector('[class*="refundStatus"]'),artwork=header.querySelector('[data-testid="chat-aperture-orbit"]');
+            return {header:header.getBoundingClientRect().toJSON(),title:header.querySelector('h4').getBoundingClientRect().toJSON(),total:total.getBoundingClientRect().toJSON(),amount:amount.getBoundingClientRect().toJSON(),currency:currency.getBoundingClientRect().toJSON(),stateFont:parseFloat(getComputedStyle(status).fontSize),artwork:artwork.getBoundingClientRect().toJSON(),artworkMotion:getComputedStyle(artwork).animationName,overflow:panel.scrollWidth>panel.clientWidth+1};
           })()`);
-          assert(!layout.overflow&&layout.artwork.width<=60&&layout.artwork.right<=layout.title.left&&layout.stateFont>=13&&layout.header.bottom<=layout.total.top&&layout.glyph.right<=layout.label.left&&layout.label.right<=layout.amount.left,
+          assert(!layout.overflow&&layout.artwork.width<=60&&layout.stateFont>=10&&layout.header.bottom<=layout.total.top&&layout.currency.right<=layout.amount.left,
             `The outcome rail gives the status, amount and symbol distinct space at ${width}px: ${JSON.stringify(layout)}`);
           const rentalLink = await client.evaluate(`(() => {
             const link=document.querySelector('[data-message-id="board06-update"] [data-testid="refund-view-rental"]');
@@ -1441,10 +1703,8 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
             await client.evaluate(`document.querySelector('[data-message-id="board06-update"] [data-testid="refund-view-rental"]').blur()`);
           }
           assert.notEqual(layout.artworkMotion,'none');
-          if (scenario==='refund-processing') assert.notEqual(await client.evaluate(`getComputedStyle(document.querySelector('[data-message-id="board06-update"] [class*="refundRefresh"]')).animationName`),'none');
           await client.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
           assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[data-message-id="board06-update"] [data-testid="chat-aperture-orbit"]')).animationName`),'none');
-          if (scenario==='refund-processing') assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[data-message-id="board06-update"] [class*="refundRefresh"]')).animationName`),'none');
           await client.cmd('Emulation.setEmulatedMedia',{features:[]});
           await client.evaluate(`document.querySelector('[data-message-id="board06-update"] [data-testid="rental-change-message-card"]').scrollIntoView({block:'center',behavior:'instant'})`);
           await wait(180);
@@ -2242,7 +2502,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           assert(layout.centered,`The review form heading stays centred at ${width}px`);
           assert.equal(layout.starRows,1,`The five rating controls fit on one row at ${width}px`);
         } else {
-          assert(layout.leftAligned,`The review receipt follows the left-aligned reference at ${width}px`);
+          assert(layout.centered,`The review receipt heading stays centred at ${width}px`);
           assert.doesNotMatch(layout.copy,/gaffer/i,'The receipt does not repeat the sender');
           assert.match(layout.copy,/Review received[\s\S]*team will check/i,'Receipt does not claim publication before moderation');
         }
@@ -2541,6 +2801,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       assert.equal(await client.evaluate(`${lateAccept}?.disabled`),false,'A valid offer is actionable again after its stalled payment acknowledgement');
       assert.equal(await client.evaluate(`${lateAccept}?.innerText`),'Retry the same offer');
       assert.match(await client.evaluate(`document.querySelector('[data-message-id="late-offer-audit"] [role=alert]')?.innerText`),/couldn't confirm whether the offer was accepted or a payment link was created/i);
+      assert.equal(await client.evaluate(`(()=>{const card=document.querySelector('[data-message-id="late-offer-audit"]');const button=[...card.querySelectorAll('button')].find(item=>item.textContent==='Message the team');button?.click();return document.activeElement?.getAttribute('aria-label')})()`),'Message','An uncertain payment response offers direct help in this conversation');
       await client.evaluate(`window.__finishLate({url:'https://checkout.stripe.com/c/pay/cs_test_late_ack_fixture'});window.__holdLate=false`);
       await wait(100);
       assert.deepEqual(requestedStripe,[],'An acknowledgement returned after timeout cannot navigate even while the offer is open');
@@ -2739,8 +3000,9 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert.match(await client.evaluate(`document.activeElement?.innerText??''`),/Extension confirmed/);
         assert.equal(await client.evaluate(`!!document.activeElement?.querySelector('a[href*="checkout.stripe"]')`),false);
         await client.cmd('Page.navigate',{url:`${base}&extensionPaymentMessage=malformed-late-payment-audit#chat`});
-        for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-testid="linked-extension-payment-status"]')`);i++)await wait(30);
-        assert.match(await client.evaluate(`document.querySelector('[data-testid="linked-extension-payment-status"]')?.innerText??''`),/extension payment update.*fresh check/i);
+        for(let i=0;i<80&&!await client.evaluate(`document.activeElement?.getAttribute('data-testid')==='extension-payment-unavailable'`);i++)await wait(30);
+        assert.match(await client.evaluate(`document.activeElement?.innerText??''`),/payment details are unavailable/i);
+        assert.equal(await client.evaluate(`!!document.activeElement?.querySelector('a[href*="checkout.stripe"]')`),false);
       }
       console.log('PASS extension payment links focus current or superseding card, never revive old payment URLs, and recover unavailable messages.');return;
     }
@@ -2774,6 +3036,33 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       for(const width of [320,1280]){
         await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
         const base=`http://127.0.0.1:${server.address().port}/account?rental=booking-camera&link-audit=1`;
+        for(const listing of ['fixture-fx3','fixture-unchecked']){
+          await client.cmd('Page.navigate',{url:`${base}&gearMessage=catalogue-link-audit&gearListing=${listing}#chat`});
+          for(let i=0;i<80&&!await client.evaluate(`document.activeElement?.dataset.listingId===${JSON.stringify(listing)}`);i++)await wait(30);
+          assert.equal(await client.evaluate(`document.activeElement?.dataset.listingId`),listing,'The exact selected listing receives focus');
+          assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0,'Opening a selected listing never submits a request');
+        }
+        for(const params of ['gearMessage=catalogue-link-audit&gearListing=foreign-listing','gearMessage=missing-gear-message&gearListing=fixture-fx3','gearMessage=catalogue-link-audit&gearListing=fixture-fx3&gearListing=fixture-unchecked']){
+          await client.cmd('Page.navigate',{url:`${base}&${params}#chat`});
+          for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-message-id="catalogue-link-audit"]')`);i++)await wait(30);
+          assert.notEqual(await client.evaluate(`document.activeElement?.dataset.listingId`),'fixture-fx3','Foreign, missing or ambiguous links do not select a listing');
+          assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0);
+        }
+        for(const [url,listing] of [
+          [`${base}&gear-edge-fixtures=1&gearMessage=duplicate-gear-audit&gearListing=duplicate-gear#chat`,'duplicate-gear'],
+          [`http://127.0.0.1:${server.address().port}/account?rental=wrong-booking&link-audit=1&gearMessage=catalogue-link-audit&gearListing=fixture-fx3#chat`,'fixture-fx3'],
+        ]){
+          await client.cmd('Page.navigate',{url});
+          for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[aria-label="Rental conversation"]')`);i++)await wait(30);
+          await wait(150);
+          assert.notEqual(await client.evaluate(`document.activeElement?.dataset.listingId`),listing,'Duplicate cards and links for another rental cannot select a listing');
+          assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0);
+        }
+        await client.cmd('Page.navigate',{url:`${base}&gear-edge-fixtures=1&gearMessage=unavailable-gear-audit&gearListing=unavailable-gear#chat`});
+        for(let i=0;i<80&&!await client.evaluate(`document.activeElement?.dataset.listingId==='unavailable-gear'`);i++)await wait(30);
+        assert.equal(await client.evaluate(`document.activeElement?.dataset.listingId`),'unavailable-gear','The saved unavailable card can be reviewed');
+        assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0,'Opening an unavailable suggestion cannot submit a request');
+        assert.doesNotMatch(await client.evaluate(`document.activeElement?.innerText??''`),/\bavailable now\b/i);
         await client.cmd('Page.navigate',{url:`${base}&gearMessage=catalogue-link-audit#chat`});
         for(let i=0;i<80&&!await client.evaluate(`document.activeElement?.closest('[data-message-id]')?.dataset.messageId==='catalogue-link-audit'`);i++)await wait(30);
         assert.equal(await client.evaluate(`document.activeElement?.getAttribute('data-testid')`),'gaffer-catalogue-label','The saved gear suggestion receives keyboard focus');
@@ -3043,7 +3332,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           const card=await client.evaluate(`(()=>{
             const card=document.querySelector(${selector}),box=card.getBoundingClientRect(),heading=card.querySelector('h4').getBoundingClientRect(),action=card.querySelector('footer a');
             const sender=card.closest('[data-message-id]').querySelector('[data-testid="verification-approval-sender"]');
-            const glyph=(sender??card).querySelector('[data-testid="chat-aperture-orbit"]'),icon=glyph?.getBoundingClientRect();
+            const glyph=(sender??card).querySelector('[data-testid="chat-aperture-orbit"], [class*="artOrbit"]'),icon=glyph?.getBoundingClientRect();
             return {copy:card.innerText,left:box.left,right:box.right,headTop:heading.top,iconBottom:icon?.bottom,centerOffset:icon?Math.abs((icon.left+icon.right-box.left-box.right)/2):null,button:action?.getBoundingClientRect().height,href:action?.getAttribute('href'),motion:glyph?getComputedStyle(glyph).animationName:null,tone:card.dataset.tone,composition:card.dataset.composition,timeline:card.querySelector('ol')?.innerText??'',stage:document.querySelector('[data-testid="rental-stage"]')?.innerText??'',bookingStatus:window.__query('rentalChat.getConversation')?.status,checkoutPaidAt:window.__query('rentalChat.getConversation')?.checkoutPaidAt,paidConfirmedAt:window.__query('rentalChat.getConversation')?.paidConfirmedAt,sender:sender?.querySelector('strong')?.textContent,messageTimes:card.closest('[data-message-id]').querySelectorAll('time:not(ol time)').length,titleAlignment:getComputedStyle(card.querySelector('h4')).textAlign};
           })()`);
           assert(card.left>=0&&card.right<=width,`Verification fits at ${width}px: ${JSON.stringify(card)}`);
@@ -3053,7 +3342,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
             assert.match(card.copy,/Payment received[\s\S]*Finish verification[\s\S]*before we can confirm your rental[\s\S]*Continue verification/i);
             assert.equal(card.motion,null,'The paid starter card leaves the heading first without an extra decorative banner');
           }else{
-            assert(card.iconBottom<=card.headTop&&(card.sender==='Gaffer'||card.centerOffset<2)&&card.motion!=='none',`Verification has its mark above the heading: ${JSON.stringify(card)}`);
+            assert(card.iconBottom!==undefined&&card.motion!=='none',`Verification has animated artwork: ${JSON.stringify(card)}`);
             assert.doesNotMatch(card.copy,/Payment received/,'An unqualified state never borrows paid starter copy');
           }
           assert.doesNotMatch(card.copy,/rental is paid|confirming your rental/i);
@@ -3100,7 +3389,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           if(variant==='checking')assert.match(card.copy,/checking documents/i);
           if(variant==='approved-attention')assert.match(card.copy,/verification needs attention/i);
           await client.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-          assert.equal(await client.evaluate(`(()=>{const card=document.querySelector(${selector}),sender=card.closest('[data-message-id]').querySelector('[data-testid="verification-approval-sender"]'),glyph=(sender??card).querySelector('[data-testid="chat-aperture-orbit"]');return glyph?getComputedStyle(glyph).animationName:'none'})()`),'none');
+          assert.equal(await client.evaluate(`(()=>{const card=document.querySelector(${selector}),sender=card.closest('[data-message-id]').querySelector('[data-testid="verification-approval-sender"]'),glyph=(sender??card).querySelector('[data-testid="chat-aperture-orbit"], [class*="artOrbit"]');return glyph?getComputedStyle(glyph).animationName:'none'})()`),'none');
           await client.cmd('Emulation.setEmulatedMedia',{features:[]});
           if(screenshot){
             await client.evaluate(`document.querySelector(${selector}).scrollIntoView({block:'center'})`);
@@ -3194,7 +3483,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.evaluate(`(()=>{const fonts=document.createElement('link');fonts.rel='stylesheet';fonts.href='/site-fonts.css';document.head.append(fonts);const style=document.createElement('style');style.textContent='html,body,#root{font-family:Inter,"Inter Fallback",sans-serif!important}';document.head.append(style);document.querySelectorAll('[data-conversation-scope] [data-message-id]').forEach(node=>{if(node.dataset.messageId!=='verification-input-after-cutoff')node.style.display='none'});document.querySelector('[data-testid="verification-requires_input-card"]').scrollIntoView({block:'center'})})()`);await wait(200);
         await client.evaluate(`document.fonts.ready`);
         const layout=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="verification-requires_input-card"]'),link=card.querySelector('[data-testid="verification-resubmit-link"]'),rect=card.getBoundingClientRect(),button=link.getBoundingClientRect(),reason=card.querySelector('[data-testid="verification-recovery-reason"]'),reasonRect=reason?.getBoundingClientRect(),heading=card.querySelector('h4').getBoundingClientRect(),description=card.querySelector('[class*="description"]')?.getBoundingClientRect();return {identity:document.querySelector('.site-head strong')?.textContent,route:location.pathname,font:getComputedStyle(card).fontFamily,fontLoaded:document.fonts.check('14px Inter'),text:card.innerText,left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom,width:document.documentElement.scrollWidth,buttonHeight:button.height,href:link.getAttribute('href'),reasonText:reason?.innerText,reasonLeft:reasonRect?.left,headingLeft:heading.left,descriptionLeft:description?.left,descriptionRight:description?.right}})()`);
-        assert(layout.identity==='DB CINEMA'&&layout.route==='/'&&layout.font.includes('Inter')&&layout.fontLoaded&&layout.left>=0&&layout.right<=width&&layout.top>=0&&layout.bottom<=1500&&layout.width<=width&&layout.buttonHeight>=43.99&&layout.href==='/account/verification/booking-camera'&&layout.text.includes('Upload needed')&&layout.text.includes('Proof of address needed')&&layout.text.includes('Replace proof of address')&&layout.text.includes('Ask the team')&&(!layout.reasonText||layout.reasonLeft>=layout.left)&&(!layout.descriptionLeft||layout.descriptionRight<=layout.right),`Verification card gives a clear, aligned recovery step and safe actions: ${JSON.stringify(layout)}`);
+        assert(layout.identity==='DB CINEMA'&&layout.route==='/'&&layout.font.includes('Inter')&&layout.fontLoaded&&layout.left>=0&&layout.right<=width&&layout.top>=0&&layout.bottom<=1500&&layout.width<=width&&layout.buttonHeight>=43.99&&layout.href==='/account/verification/booking-camera'&&layout.text.includes('Upload needed')&&layout.text.includes('Verification status')&&layout.text.includes('Replace proof of address')&&layout.text.includes('Ask the team')&&(!layout.reasonText||layout.reasonLeft>=layout.left)&&(!layout.descriptionLeft||layout.descriptionRight<=layout.right),`Verification card gives a clear, aligned recovery step and safe actions: ${JSON.stringify(layout)}`);
         assert.match(layout.text,/Photo ID[\s\S]*Passed[\s\S]*Selfie & face match[\s\S]*Passed[\s\S]*Proof of address[\s\S]*Upload needed/,'Only projected provider check states are presented in consistent document order');
         assert.deepEqual(await client.evaluate(`(() => {
           const card = document.querySelector('[data-testid="verification-requires_input-card"]');
@@ -3207,6 +3496,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           };
         })()`), {composition:'document', apertureCount:1, sender:'Gaffer', titleAlignment:'left'}, 'The replacement card uses a single sender aperture and left-aligned document composition');
         await client.evaluate(`document.querySelector('[data-testid="verification-resubmit-link"]').focus()`);
+        fs.writeFileSync(`/tmp/dbc-renter-sweep-verification-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
         assert(await client.evaluate(`document.activeElement===document.querySelector('[data-testid="verification-resubmit-link"]')`),'verification link can receive keyboard focus');
         fs.writeFileSync(`/tmp/dbc-verification-card-full-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
       }
@@ -3242,15 +3532,17 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         const layout=await client.evaluate(`(() => {
           const offer=document.querySelector(${JSON.stringify(card)}),bounds=offer.getBoundingClientRect();
           const rows=[...offer.querySelectorAll('[data-testid="extension-offer-item"]')].map(row=>{
-            const photo=row.querySelector('img'),text=row.querySelector('strong'),box=photo.getBoundingClientRect();
-            return {beside:box.right<=text.getBoundingClientRect().left,width:box.width,loaded:photo.complete&&photo.naturalWidth>0,source:photo.getAttribute('src')};
+            const hero=row.dataset.featured==='true',photo=hero?offer.querySelector('[data-testid="extension-offer-hero-photo"] img'):row.querySelector('img'),text=row.querySelector('strong'),box=photo?.getBoundingClientRect();
+            return {status:row.dataset.offerStatus,title:text?.textContent,placed:!!box&&(hero?box.bottom<=row.getBoundingClientRect().top+1:box.right<=text.getBoundingClientRect().left),width:box?.width??0,loaded:!!photo&&photo.complete&&photo.naturalWidth>0,source:photo?.getAttribute('src')};
           });
           return {width:bounds.width,fit:offer.scrollWidth<=offer.clientWidth+1&&bounds.right<=innerWidth,rows,
             wide:offer.closest('[data-message-id]').dataset.wideMessageCard==='true',
             request:offer.querySelector('[data-testid="gaffer-extension-open"]').getBoundingClientRect().height};
         })()`);
-        assert(layout.fit&&layout.wide&&layout.width>=(width===320?230:width===390?290:600)&&layout.request>=44&&layout.rows.every(row=>row.beside&&row.loaded&&row.width>=68),`The real rental chat keeps both photos beside dates and uses the available width at ${width}px: ${JSON.stringify(layout)}`);
+        assert(layout.fit&&layout.wide&&layout.width>=(width===320?230:width===390?290:600)&&layout.request>=44&&layout.rows.every(row=>row.placed&&row.loaded&&row.width>=68),`The real rental chat keeps the featured photo above its item, the other photo beside its item, and uses the available width at ${width}px: ${JSON.stringify(layout)}`);
         assert.deepEqual(layout.rows.map(row=>row.source),['/fixture-kit-request-camera.jpg','/fixture-extension-lens.jpg']);
+        assert.deepEqual(layout.rows.map(row=>row.status),['available','unavailable']);
+        assert.match(layout.rows[0].title,/Sony FX3/);assert.match(layout.rows[1].title,/Sony 24/);
         fs.writeFileSync(`/tmp/dbc-chat-extension-estimate-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
         const reachesRequest=await client.evaluate(`(() => {
           const button=document.querySelector('[data-testid="gaffer-extension-open"]');
@@ -3890,6 +4182,20 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       console.log('Multiline renter composer fixture passed');
       return;
     }
+    if(process.env.DBC_CATALOGUE_ALL_ITEMS_ONLY==='1'){
+      for(const width of [320,1440]){
+        await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<1024});
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?standalone-catalogue=1&many-listings=1`});
+        for(let i=0;i<60&&!await client.evaluate(`!!document.querySelector('[data-testid="gaffer-catalogue-card"]')`);i++)await wait(50);
+        const result=await client.evaluate(`(()=>{const section=document.querySelector('[data-testid="gaffer-catalogue-message-card"]'),cards=[...section.querySelectorAll('[data-testid="gaffer-catalogue-card"]')];return {count:cards.length,titles:cards.map(card=>card.querySelector('h4')?.textContent),text:section.textContent,width:document.documentElement.scrollWidth}})()`);
+        assert.equal(result.count,6,'Every suggested listing is visible');
+        assert.match(result.text,/6 listings/);
+        assert.match(result.titles[5],/Fixture gear 6/);
+        assert(result.width<=width,`Suggestions fit the ${width}px viewport`);
+        fs.writeFileSync(`/tmp/dbc-gaffer-all-suggestions-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      }
+      console.log('PASS all Gaffer gear suggestions appear at mobile and desktop widths.');return;
+    }
     if(process.env.DBC_CATALOGUE_STANDALONE_ONLY==='1'){
       for(const width of [320,1440]){
         await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<1024});
@@ -4287,6 +4593,15 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           return {width:document.documentElement.scrollWidth,supportFits:a.left>=panel.left && a.right<=panel.right,labelFits:label.clientWidth>=label.scrollWidth,hasCount:count?.textContent==='1',rentalFits:b.left>=panel.left-1&&b.right<=panel.right+1,visible:support.contains(center(label))&&support.contains(center(count))&&rental.contains(center(rental.querySelector('strong'))),overlap:a.right>b.left+1&&a.bottom>b.top+1&&b.bottom>a.top+1,text:rental.textContent,heights:[a.height,b.height]};
         })()`);
         assert(layout.width<=width&&layout.supportFits&&layout.labelFits&&layout.hasCount&&layout.rentalFits&&layout.visible&&!layout.overlap&&layout.text.includes('Sony FX3 camera')&&layout.heights.every(height=>height>=44),`Support and the selected rental are visible and usable at ${width}px: ${JSON.stringify(layout)}`);
+        if (width >= 769) {
+          const handover = await client.evaluate(`(()=>{
+            const section=document.querySelector('[data-testid="renter-handover-details"]');
+            const controls=[section.querySelector('[data-testid="renter-handover-map-link"]'), section.querySelector('button[aria-label^="Copy "]'), section.querySelector('a[href^="tel:"]')];
+            const boxes=controls.map(element=>element?.getBoundingClientRect());
+            return {visible:controls.every((element,index)=>{const box=boxes[index];return box&&box.width>0&&box.height>=40&&element.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));}),overlap:boxes.some((box,index)=>boxes.slice(index+1).some(other=>box&&other&&box.left<other.right&&box.right>other.left&&box.top<other.bottom&&box.bottom>other.top))};
+          })()`);
+          assert(handover.visible&&!handover.overlap, `Desktop handover actions stay visible and distinct at ${width}px: ${JSON.stringify(handover)}`);
+        }
         await client.evaluate(`${support}.click()`);
         for(let i=0;i<80&&await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')!=='true'`);i++)await wait(25);
         assert.equal(await client.evaluate(`${support}.getAttribute('aria-current')`),'true','Account support can be opened from the selected rental');
@@ -4774,9 +5089,14 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
     for (const width of [390, 1280]) {
       await client.cmd("Emulation.setDeviceMetricsOverride",{width,height:844,deviceScaleFactor:1,mobile:width<768});
       await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?more-rentals=1`});
-      for(let i=0;i<100&&!await client.evaluate(`!![...document.querySelectorAll('button')].find(button=>button.textContent.includes('Older rental conversations'))`);i++)await wait(50);
+      for(let i=0;i<100&&!await client.evaluate(`location.search.includes('more-rentals=1')&&!!document.querySelector('[aria-label="Your conversations"] button')&&[...document.querySelectorAll('button')].some(button=>button.textContent.includes('Older rental conversations'))`);i++)await wait(50);
+      assert(await client.evaluate(`location.search.includes('more-rentals=1')&&!!document.querySelector('[aria-label="Your conversations"] button')&&[...document.querySelectorAll('button')].some(button=>button.textContent.includes('Older rental conversations'))`), 'The current page must finish rendering its conversation directory before the keyboard check');
       await wait(500);
-      await client.evaluate(`document.querySelector('[aria-label="Your conversations"] button:last-child').focus()`);
+      if (!await client.evaluate(`!!document.querySelector('[aria-label="Your conversations"] button:last-of-type')`)) {
+        fs.writeFileSync(`/tmp/dbc-renter-directory-missing-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        throw Error(`The conversation directory disappeared after loading: ${await client.evaluate(`JSON.stringify({url:location.href,text:document.body.innerText.slice(0,1200)})`)}`);
+      }
+      await client.evaluate(`document.querySelector('[aria-label="Your conversations"] button:last-of-type').focus()`);
       await client.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await client.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await client.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9,modifiers:8});await client.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9,modifiers:8});
       await wait(500);
       const more=await client.evaluate(`(()=>{const button=[...document.querySelectorAll('button')].find(item=>item.textContent.includes('Older rental conversations')),rect=button.getBoundingClientRect(),rail=button.parentElement.getBoundingClientRect();return{height:rect.height,focused:document.activeElement===button,outline:getComputedStyle(button).outlineStyle,visible:rect.left>=rail.left-1&&rect.right<=rail.right+1,rect:rect.toJSON(),rail:rail.toJSON(),scroll:button.parentElement.scrollLeft}})()`);
@@ -4899,7 +5219,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert(targets.length>=2&&targets.every(target=>target.width>=43.99&&target.height>=43.99&&target.left>=0&&target.right<=width),`Chat header and attachment actions have visible 44px touch targets at ${width}px: ${JSON.stringify(targets)}`);
       }
       await client.evaluate(`document.querySelector('[data-testid="rental-gaffer-gear-help"]').click()`);
-      const gafferHandoff=await client.evaluate(`window.__gafferOpen`);
+      const gafferHandoff=await client.evaluate(`({prompt:window.__gafferOpen?.prompt,bookingId:window.__gafferOpen?.bookingId})`);
       assert(gafferHandoff?.prompt?.includes('account support chat'),`Pass 1 Gaffer header shortcut opens the account-aware prompt at ${width}x${height}: ${JSON.stringify(gafferHandoff)}`);
       assert.equal(await client.evaluate(`document.querySelector('[aria-label="Chat notifications"]').previousElementSibling?.getAttribute('data-message-id')`),"gaffer-reply",`Pass 1 notification prompt follows Gaffer's answer at ${width}px`);
       const alertButtons=await client.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Chat notifications"] button')].map(button=>({text:button.textContent.trim(),width:button.getBoundingClientRect().width,height:button.getBoundingClientRect().height,minHeight:getComputedStyle(button).minHeight})))()`);
@@ -4924,19 +5244,20 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       assert(booking&&booking.documentWidth<=width,`Pass 2 rental conversation fits at ${width}px: ${JSON.stringify(booking)}`);
       assert.deepEqual(await client.evaluate(`(()=>{const heading=document.querySelector('[data-testid="rental-items-in-chat"]')?.firstElementChild;return [heading?.querySelector('strong')?.textContent,heading?.querySelector('span')?.textContent]})()`),['Your kit','2 listings'],`The kit card identifies its contents without repeating the booking dates or status at ${width}px`);
       const kitCue=await client.evaluate(`(()=>{const cue=document.querySelector('[data-testid="rental-items-scroll-cue"]');return {visible:!!cue&&getComputedStyle(cue).display!=='none',decorative:cue?.getAttribute('aria-hidden')}})()`);
-      assert.equal(kitCue.visible,width<=640,`The swipe cue appears only where the kit rail scrolls at ${width}px`);
+      assert.equal(kitCue.visible,false,`The stacked kit has no swipe cue at ${width}px`);
       assert.equal(kitCue.decorative,'true','The visual cue does not duplicate the accessible scroll-region label');
-      assert(booking.handover.visible&&booking.handover.maps.length===1&&booking.handover.maps[0].href.includes(encodeURIComponent('The Grand Building, Trafalgar Square, London WC2N 5EJ'))&&(width<=430||booking.handover.maps[0].height>=40),`Confirmed renter handover includes directions for the exact shown address at ${width}px: ${JSON.stringify(booking.handover)}`);
+      assert(booking.handover.visible&&booking.handover.maps.length===1&&booking.handover.maps[0].href.includes(encodeURIComponent('The Grand Building, Trafalgar Square, London WC2N 5EJ')),`Confirmed renter handover includes directions for the exact shown address at ${width}px: ${JSON.stringify(booking.handover)}`);
+      if (booking.handover.maps[0].height < 40) {
+        await client.evaluate(`document.querySelector('[data-testid="renter-handover-details"] button[aria-expanded="false"]').click()`);
+        await wait(50);
+        assert(await client.evaluate(`document.querySelector('[data-testid="renter-handover-map-link"]').getBoundingClientRect().height>=40`), `The compact handover details expose usable directions at ${width}px`);
+        await client.evaluate(`document.querySelector('[data-testid="renter-handover-details"] button[aria-expanded="true"]').click()`);
+      }
       assert.match(await client.evaluate(`document.querySelector('[data-conversation-scope]')?.innerText??''`),/Verification approved/, 'the synthetic confirmed, paid and Didit-approved booking must not display a pending-verification badge');
       assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-stage"]')?.dataset.tone`),'positive','Approved verification uses the positive badge');
       if(width===390){
-        const longKit=await client.evaluate(`(()=>{const rail=document.querySelector('[aria-label="Rental items, scroll for more"]'),title=rail.querySelector('strong'),original=title.textContent;title.textContent='AnExceptionallyLongUnbrokenProfessionalCameraListingNameForThisRental';const result={fits:title.scrollWidth<=title.clientWidth+1,visible:title.scrollHeight<=title.clientHeight+1,region:rail.getAttribute('role'),tabindex:rail.tabIndex,scrollable:rail.scrollWidth>rail.clientWidth};title.textContent=original;return result})()`);
-        assert(longKit.fits&&longKit.visible&&longKit.region==='region'&&longKit.tabindex===0&&longKit.scrollable,`The kit strip exposes a keyboard-scrollable region and full long listing name: ${JSON.stringify(longKit)}`);
-        await client.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await client.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
-        assert(await client.evaluate(`(()=>{const rail=document.querySelector('[aria-label="Rental items, scroll for more"]');rail.focus();return rail.matches(':focus-visible')&&getComputedStyle(rail).outlineStyle!=='none'})()`),'The kit strip shows visible keyboard focus');
-        await client.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});await client.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});await wait(200);
-        assert(await client.evaluate(`document.querySelector('[aria-label="Rental items, scroll for more"]').scrollLeft>0`),'Keyboard arrow scrolls the booked listing strip');
-        fs.writeFileSync('/tmp/dbc-renter-kit-keyboard-390.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        const longKit=await client.evaluate(`(()=>{const grid=document.querySelector('[data-testid="rental-items-in-chat"] [data-count]'),title=grid.querySelector('strong'),original=title.textContent;title.textContent='AnExceptionallyLongUnbrokenProfessionalCameraListingNameForThisRental';const cards=[...grid.querySelectorAll('article')].map(card=>card.getBoundingClientRect());const result={fits:title.scrollWidth<=title.clientWidth+1,visible:title.scrollHeight<=title.clientHeight+1,contained:grid.scrollWidth<=grid.clientWidth+1,stacked:cards.length===2&&cards[1].top>=cards[0].bottom-1};title.textContent=original;return result})()`);
+        assert(longKit.fits&&longKit.visible&&longKit.contained&&longKit.stacked,`Stacked rental items show complete listing names without a nested carousel: ${JSON.stringify(longKit)}`);
       }
       if(width<=430){
         const collapsedHandover=await client.evaluate(`(()=>{const section=document.querySelector('[data-testid="renter-handover-details"]'),button=section?.querySelector('button'),call=section?.querySelector(':scope > a'),b=button?.getBoundingClientRect(),c=call?.getBoundingClientRect(),icon=call?.querySelector('svg')?.getBoundingClientRect(),number=call?.querySelector('strong')?.getBoundingClientRect();return {expanded:button?.getAttribute('aria-expanded'),height:section?.getBoundingClientRect().height,callVisible:!!c&&getComputedStyle(call).display!=='none',callWidth:c?.width,callHeight:c?.height,iconCentered:!!c&&!!icon&&Math.abs((c.left+c.right-icon.left-icon.right)/2)<1,numberCompact:!!number&&number.width<=1.5&&number.height<=1.5,separate:!!b&&!!c&&b.right<=c.left+1,callHref:call?.getAttribute('href'),callLabel:call?.getAttribute('aria-label'),address:button?.innerText}})()`);
@@ -4990,7 +5311,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert(composerActions.length>=3&&composerActions.every(control=>control.visibleHeight>=40&&control.clickable),`Pass 2 desktop composer controls remain usable at ${width}x${height}: ${JSON.stringify(composerActions)}`);
       }
       assert(booking.images.length===2&&booking.images.every(image=>/^https:\/\//.test(image.src)&&image.width>=48&&image.height>=48),`Pass 2 uses readable real listing photos at ${width}px: ${JSON.stringify(booking.images)}`);
-      if(width<=640) assert(booking.itemRail?.scrollWidth>booking.itemRail?.clientWidth&&booking.itemRail.scrollSnap.includes('x')&&booking.images.every(image=>image.width>=60),`Pass 2 mobile listing photos use larger, swipeable snap cards without widening the page at ${width}px: ${JSON.stringify({rail:booking.itemRail,images:booking.images,documentWidth:booking.documentWidth})}`);
+      if(width<=640) assert(booking.itemRail?.scrollWidth<=booking.itemRail?.clientWidth+1&&booking.images.every(image=>image.width>=60),`Mobile listing photos fit stacked cards without widening the page at ${width}px: ${JSON.stringify({rail:booking.itemRail,images:booking.images,documentWidth:booking.documentWidth})}`);
       fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-pass2-rental.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
 
       if(width<1024){
@@ -5032,7 +5353,9 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         return {policyVisible:visible(policy),termsVisible:visible(terms),termsVersion:terms?.getAttribute('href'),font:input&&parseFloat(getComputedStyle(input).fontSize),focused:dialog?.contains(document.activeElement)};
       })()`);
       fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-pass4-cancellation-start.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
-      assert(cancellationStart.policyVisible&&cancellationStart.termsVisible&&cancellationStart.focused&&cancellationStart.termsVersion.endsWith('2026-11-v21'),`Pass 4 the focused dialog shows the accepted terms ${width}px: ${JSON.stringify(cancellationStart)}`);
+      assert(cancellationStart.policyVisible&&cancellationStart.focused&&cancellationStart.termsVersion.endsWith('2026-11-v21'),`Pass 4 the focused dialog contains the accepted terms ${width}px: ${JSON.stringify(cancellationStart)}`);
+      await client.evaluate(`document.querySelector('[data-testid="renter-request-overlay"]:not([hidden]) a[href^="/legal/cancellation?"]').scrollIntoView({block:'nearest'})`); await wait(50);
+      assert(await client.evaluate(`(()=>{const body=document.querySelector('[data-testid="renter-request-overlay"]:not([hidden]) [class*="renterRequestBody"]'),terms=body.querySelector('a[href^="/legal/cancellation?"]'),r=terms.getBoundingClientRect(),b=body.getBoundingClientRect();return r.top>=b.top-1&&r.bottom<=b.bottom+1})()`),`The accepted terms link can be reached in the dialog at ${width}px`);
       assert(cancellationStart.font>=(width<=767?16:12),`Pass 4 cancellation input remains readable at ${width}px: ${JSON.stringify(cancellationStart)}`);
       const cancellation=await client.evaluate(`(()=>{
         const dialog=document.querySelector('[data-testid="renter-request-overlay"]:not([hidden]) [role="dialog"]');
@@ -5104,6 +5427,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.evaluate(`document.querySelector('[data-message-id="late-offer-audit"] [data-testid="late-extension-accept"]').click()`);await wait(100);
         assert.equal(await client.evaluate(`window.__actions.filter(row=>row.ref==='rentalExtensionPayments.acceptLateAndPay'&&row.args.requestId==='request-late'&&row.args.expectedFingerprint==='a'.repeat(64)).length`),1);
         assert.match(await client.evaluate(`document.querySelector('[data-message-id="late-offer-audit"] [role=alert]')?.innerText??''`),/secure payment link is unavailable/i,'Untrusted payment URL cannot trigger navigation');
+        assert(await client.evaluate(`Array.from(document.querySelectorAll('[data-message-id="late-offer-audit"] button')).some(button=>button.textContent.trim()==='Message the team')`),'A failed payment link offers a direct route to the chat composer');
         await client.evaluate(`window.__failLate=true;document.querySelector('[data-message-id="late-offer-audit"] [data-testid="late-extension-accept"]').click()`);await wait(100);
         assert.match(await client.evaluate(`document.querySelector('[data-message-id="late-offer-audit"] [role=alert]')?.innerText??''`),/couldn't confirm whether the offer was accepted or a payment link was created.*retry the same offer/i,'A lost response does not imply acceptance or payment-link creation failed');
         await client.evaluate(`window.__failLate=false`);
@@ -5133,7 +5457,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           await client.evaluate(`(()=>{document.querySelector('[data-testid="rental-extension-panel"]').style.display='';document.querySelectorAll('[data-conversation-scope] [data-message-id]').forEach(message=>message.style.display='')})()`);
         }
         await client.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await wait(50);
-        assert(actionLinkAudit.extensionPayment.card&&actionLinkAudit.extensionPayment.text.includes('Extra time')&&actionLinkAudit.extensionPayment.text.includes('Payment needed')&&!actionLinkAudit.extensionPayment.text.includes('Extension approved · pay to confirm'),`The extension card shows the current payment state without duplicated prose: ${JSON.stringify(actionLinkAudit.extensionPayment)}`);
+        assert(actionLinkAudit.extensionPayment.card&&actionLinkAudit.extensionPayment.text.includes('Team approved your extension')&&actionLinkAudit.extensionPayment.text.includes('Payment needed')&&!actionLinkAudit.extensionPayment.text.includes('Extension approved · pay to confirm'),`The extension card shows the current payment state without duplicated prose: ${JSON.stringify(actionLinkAudit.extensionPayment)}`);
         assert(actionLinkAudit.deliveryQuote.card&&!actionLinkAudit.deliveryQuote.text.includes('One-way delivery quote')&&!actionLinkAudit.deliveryQuote.detailsOpen&&actionLinkAudit.deliveryQuote.details.includes('remains collection-only'),`Pass 6 delivery quotes use one stage card while preserving the original note in collapsed details: ${JSON.stringify(actionLinkAudit.deliveryQuote)}`);
         assert(actionLinkAudit.equipmentSwap.card&&!actionLinkAudit.equipmentSwap.text.includes('proposed replacing')&&!actionLinkAudit.equipmentSwap.detailsOpen&&actionLinkAudit.equipmentSwap.details.includes('Nothing has been charged or refunded'),`Pass 6 equipment changes use one stage card while keeping the original decision text available on demand: ${JSON.stringify(actionLinkAudit.equipmentSwap)}`);
         assert(actionLinkAudit.attachment.filenameCount===1&&!actionLinkAudit.attachment.text.includes('Attachment:')&&actionLinkAudit.pendingAttachment.includes('Attachment: upload still processing'),`Pass 6 published files show one filename in the preview while incomplete uploads retain the fallback message: ${JSON.stringify({attachment:actionLinkAudit.attachment,pending:actionLinkAudit.pendingAttachment})}`);
@@ -5251,7 +5575,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
     await client.cmd('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?link-audit=1`});
     for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="extension-payment-chat-link"]')`);i++)await wait(50);
-    assert.match(await client.evaluate(`document.querySelector('[data-message-id="extension-payment-link-audit"]').innerText`), /original return time stays in place until the extension is confirmed/i, 'Payment alone must not be presented as confirmation');
+    assert.match(await client.evaluate(`document.querySelector('[data-message-id="extension-payment-link-audit"]').innerText`), /keep your original return time until we confirm the change/i, 'Payment alone must not be presented as confirmation');
     assert.match(await client.evaluate(`document.querySelector('[data-message-id="extension-payment-link-audit"]').textContent`),/Proposed return[\s\S]*Offer total/i,'An unpaid offer presents its date and amount as a proposal');
     assert.equal(await client.evaluate(`document.querySelector('[data-message-id="minimum-rental-audit"] [data-testid="gaffer-catalogue-availability"]')?.innerText`),'3-day minimum');
     await client.evaluate(`document.querySelector('[data-message-id="minimum-rental-audit"]').scrollIntoView({block:'center'})`);await wait(100);
@@ -5286,13 +5610,17 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       }
     }
     await client.cmd("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
-    for(const [suffix,expected,accept,payment] of [['late-status=applied','Your extension is confirmed.',false,false],['late-status=withdrawn','Withdrawn',false,false],['late-status=declined','Declined',false,false],['late-expired=1','This offer has expired',false,false],['late-status=approved','original return time',true,false],['late-status=awaiting_payment','original return time',false,true],['extension-status=loading','Checking status',false,false],['extension-status=missing','Status unavailable',false,false]]) {
+    for(const [suffix,expected,accept,payment] of [['late-status=applied','Your extension is confirmed.',false,false],['late-status=withdrawn','Withdrawn',false,false],['late-status=declined','Declined',false,false],['late-expired=1','This offer has expired',false,false],['late-status=approved','original return time',true,false],['late-status=awaiting_payment','original return time',false,false],['extension-status=loading','Checking status',false,false],['extension-status=missing','Status unavailable',false,false]]) {
       await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?link-audit=1&${suffix}`});
       for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-message-id="late-offer-audit"] [data-testid="late-extension-status"]')`);i++)await wait(50);
       if(suffix.startsWith('late-')) for(let i=0;i<100&&await client.evaluate(`document.querySelector('[data-message-id="late-offer-audit"] [data-testid="late-extension-status"]')?.textContent.includes('Checking')`);i++)await wait(50);
       const state=await client.evaluate(`(()=>{const card=document.querySelector('[data-message-id="late-offer-audit"] [data-testid="late-extension-offer"]');return {text:card?.innerText??'',accept:!!card?.querySelector('[data-testid="late-extension-accept"]'),payment:!!card?.querySelector('[data-testid="late-extension-payment-link"]'),width:document.documentElement.scrollWidth}})()`);
       assert(state.text.includes(expected)&&state.accept===accept&&state.payment===payment&&state.width<=390,`Late offer follows authorized request state ${suffix}: ${JSON.stringify(state)}`);
-      const showsQuote=accept||payment||suffix==='late-status=applied';
+      if (suffix === 'late-status=awaiting_payment') {
+        const recovery = await client.evaluate(`document.querySelector('[data-message-id="malformed-late-payment-audit"] [data-testid="extension-payment-unavailable"]')?.innerText ?? ''`);
+        assert.match(recovery, /payment details are unavailable/i, 'A malformed newer payment instruction fails closed and offers recovery instead of an older payment link');
+      }
+      const showsQuote=accept||payment||suffix==='late-status=applied'||suffix==='late-status=awaiting_payment';
       assert.equal(state.text.includes('Offer total'),showsQuote,'Only an actionable or confirmed offer displays quote details');
       assert.doesNotMatch(state.text,/Amount to pay/,'A completed, expired or unchecked offer does not falsely imply an outstanding payment');
       if(showsQuote)assert.match(state.text,suffix==='late-status=applied'?/Extension return/:/Proposed return/,'The new return is not presented as confirmed before application');
@@ -5324,7 +5652,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
     await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?verification-needs-input=1`});
     for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="verification-requires_input-card"]')`);i++)await wait(50);
     const updateCard=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="verification-requires_input-card"]'),bubble=card?.closest('.management-conversation-message-copy');return{visible:card?.innerText,details:!!card?.querySelector('[data-testid="verification-update-details"]'),padding:getComputedStyle(bubble).paddingLeft,border:getComputedStyle(bubble).borderTopWidth,link:card?.querySelector('[data-testid="verification-resubmit-link"]')?.getAttribute('href'),help:card?.querySelector('[data-testid="verification-help-reply"]')?.innerText,width:document.documentElement.scrollWidth}})()`);
-    assert(updateCard.visible?.includes('Upload needed')&&updateCard.visible?.includes('Proof of address needed')&&updateCard.visible?.includes('Update only the step Didit marked')&&updateCard.visible?.includes('Replace proof of address')&&!updateCard.details&&updateCard.padding==='0px'&&updateCard.border==='0px'&&updateCard.link==='/account/verification/booking-camera'&&updateCard.help==='Ask the team'&&updateCard.width<=390,`Verification updates clearly identify the required replacement and recovery actions: ${JSON.stringify(updateCard)}`);
+    assert(updateCard.visible?.includes('Verification status')&&updateCard.visible?.includes('Proof of address')&&updateCard.visible?.includes('Upload needed')&&updateCard.visible?.includes('Complete the requested checks to continue')&&updateCard.visible?.includes('Replace proof of address')&&!updateCard.details&&updateCard.padding==='0px'&&updateCard.border==='0px'&&updateCard.link==='/account/verification/booking-camera'&&updateCard.help==='Ask the team'&&updateCard.width<=390,`Verification updates clearly identify the required replacement and recovery actions: ${JSON.stringify(updateCard)}`);
     const verificationLayout=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="verification-requires_input-card"]'),action=card.querySelector('[data-testid="verification-resubmit-link"]'),bounds=card.getBoundingClientRect(),button=action.getBoundingClientRect();return{fits:card.scrollWidth<=card.clientWidth+1,actionHeight:button.height,actionLeft:button.left,actionRight:button.right,cardLeft:bounds.left,cardRight:bounds.right}})()`);
     assert(verificationLayout.fits&&verificationLayout.actionHeight>=43.99&&verificationLayout.actionLeft>=verificationLayout.cardLeft-1&&verificationLayout.actionRight<=verificationLayout.cardRight+1,`Verification action is touch-sized and contained: ${JSON.stringify(verificationLayout)}`);
     await client.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});

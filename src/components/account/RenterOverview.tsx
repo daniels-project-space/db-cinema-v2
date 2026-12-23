@@ -91,7 +91,7 @@ export function RenterOverview({bookings,token,historyLoading,unreadMessages,onO
                       </div>) : <span className={styles.archiveItemTitle}>Rental kit</span>}
                     </div>
                     <div className={styles.archiveActions}>
-                      {isGrouped && <span className={styles.archiveReference}>{reference}</span>}
+                      <span className={styles.archiveReference}>{reference}</span>
                       <button type="button" className={styles.archiveRental} aria-label={`Open chat about ${equipment}`} onClick={() => onOpenChat(booking._id)}><small>{isGrouped ? "Chat" : "Open rental chat →"}</small></button>
                       {isGrouped && <>
                         <Link className={styles.archiveAction} href={`/account?rental=${encodeURIComponent(booking._id)}&view=rental#rentals`} aria-label={`View details for rental ${reference}`}>Details</Link>

@@ -49,16 +49,33 @@ export function LoopingBannerVideo({
     const viewport = window.matchMedia("(max-width: 767px)");
     let visible = false;
     let canPlayRetryRegistered = false;
+    let retryTimer: number | null = null;
+    let retryCount = 0;
+    const clearPlaybackRetry = () => {
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = null;
+    };
     const playbackStarted = () => {
+      clearPlaybackRetry();
+      retryCount = 0;
       if (!visible || document.hidden || motion.matches) {
         video.pause();
       }
+    };
+    const retryPlayback = () => {
+      if (!visible || document.hidden || motion.matches || retryTimer !== null || retryCount >= 3) return;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (visible && !document.hidden && !motion.matches) playVisibleVideo();
+      }, [300, 900, 2000][retryCount++]);
     };
     const retryAfterCanPlay = () => {
       canPlayRetryRegistered = false;
       if (!visible || document.hidden || !video.paused || motion.matches) return;
       const generation = ++sourceGeneration.current;
-      void video.play().then(() => { if (sourceGeneration.current === generation) playbackStarted(); }).catch(() => {});
+      void video.play().then(() => { if (sourceGeneration.current === generation) playbackStarted(); }).catch(() => {
+        if (sourceGeneration.current === generation) retryPlayback();
+      });
     };
     const playVisibleVideo = () => {
       video.muted = true;
@@ -75,9 +92,9 @@ export function LoopingBannerVideo({
       }
       const generation = ++sourceGeneration.current;
       void video.play().then(() => { if (sourceGeneration.current === generation) playbackStarted(); }).catch(() => {
-        // The native poster stays visible if autoplay is blocked. There is no
-        // manual-play prompt; playback retries automatically when the source
-        // becomes ready or the banner becomes visible again.
+        // A ready source can still reject autoplay transiently. Retry a
+        // bounded number of times while visible, keeping the poster underneath.
+        if (sourceGeneration.current === generation) retryPlayback();
       });
     };
     const sync = () => {
@@ -86,6 +103,8 @@ export function LoopingBannerVideo({
         playVisibleVideo();
       } else {
         sourceGeneration.current++;
+        clearPlaybackRetry();
+        retryCount = 0;
         video.autoplay = false;
         video.pause();
       }
@@ -99,6 +118,7 @@ export function LoopingBannerVideo({
       if (!switchToWebmAfterMediaError(video, mp4, webm)) return;
       failedMp4Sources.current.add(mp4);
       sourceGeneration.current++;
+      clearPlaybackRetry();
       video.removeEventListener("canplay", retryAfterCanPlay);
       canPlayRetryRegistered = false;
       if (visible && !document.hidden && !motion.matches) playVisibleVideo();
@@ -112,6 +132,7 @@ export function LoopingBannerVideo({
     document.addEventListener("visibilitychange", sync);
     return () => {
       sourceGeneration.current++;
+      clearPlaybackRetry();
       observer.disconnect();
       video.removeEventListener("canplay", retryAfterCanPlay);
       video.removeEventListener("playing", playbackStarted);

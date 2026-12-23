@@ -125,4 +125,15 @@ assert.equal(gate.acceptPart({ type: 'start', event_id: 505, response_id: 'curre
 assert.equal(gate.acceptPart({ type: 'stop', event_id: 504, response_id: 'current' }, true), false,
   'Even a matching response ID cannot finish the current stream before its start');
 assert.equal(gate.acceptPart({ type: 'delta', event_id: 506, response_id: 'current', text: 'Still checking.' }, true), true);
+gate.reset();
+assert.equal(gate.noteCallerTurn({event_id: 600}), true);
+assert.equal(gate.acceptPart({type: 'start', response_id: 'new-without-event-id'}, true), true);
+assert.equal(gate.canPlayAudio({event_id: 599}), false,
+  'Delayed anonymous audio cannot cross the caller boundary when the new start omits its event ID');
+assert.equal(gate.canPlayAudio({event_id: 600}), true, 'Audio at the current caller boundary is allowed');
+assert.equal(gate.interrupt({event_id: 605, response_id: 'new-without-event-id'}), true);
+assert.equal(gate.acceptPart({type: 'start', response_id: 'next-without-event-id'}, true), true);
+assert.equal(gate.canPlayAudio({event_id: 604}), false,
+  'Delayed audio cannot cross an interruption boundary when the new start omits its event ID');
+assert.equal(gate.canPlayAudio({event_id: 605}), true);
 console.log('Gaffer response reset regression passed');

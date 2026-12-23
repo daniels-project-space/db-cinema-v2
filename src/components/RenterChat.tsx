@@ -27,7 +27,10 @@ type RenterChatProps = {
 };
 
 export function RenterChat(props: RenterChatProps) {
-  return <ChatErrorBoundary><RenterChatContent {...props} /></ChatErrorBoundary>;
+  const { token } = useAccount();
+  // A session can change in another tab without unmounting the account page.
+  // Do not carry that account's selected thread or recovery state into the next one.
+  return <ChatErrorBoundary key={token ? `session:${token}` : "signed-out"}><RenterChatContent {...props} /></ChatErrorBoundary>;
 }
 
 function RentalChatAccountRecovery({ bookingId, signOut, openSupport }: {
@@ -151,12 +154,14 @@ function RenterChatContent({ focusBookingId, focusRevision }: RenterChatProps) {
       );
       const panel = sidebar.current;
       if (button && panel && window.innerWidth < 1024) {
-        const clearance = parseFloat(window.getComputedStyle(button).scrollMarginInlineStart) || 0;
+        const panelBounds = panel.getBoundingClientRect();
+        const buttonBounds = button.getBoundingClientRect();
+        // Keep the entire selected conversation visible. The support shortcut
+        // scrolls with the directory so it cannot cover other conversations.
+        const left = buttonBounds.left < panelBounds.left ? buttonBounds.left - panelBounds.left - 10
+          : buttonBounds.right > panelBounds.right ? buttonBounds.right - panelBounds.right + 10 : 0;
         panel.scrollTo({
-          left: button === supportControl.current ? 0 :
-            panel.scrollLeft +
-            button.getBoundingClientRect().left -
-            panel.getBoundingClientRect().left - clearance,
+          left: panel.scrollLeft + left,
           behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
         });
       }
@@ -197,11 +202,10 @@ function RenterChatContent({ focusBookingId, focusRevision }: RenterChatProps) {
   const retryingBooking = hasBookingSelection && !!readAttempt && direct === undefined && !conversationReadFailed;
   function revealKeyboardFocusedThread(button: HTMLButtonElement) {
     const panel = sidebar.current;
-    const support = supportControl.current;
-    if (!panel || !support || !button.matches(":focus-visible") || window.innerWidth >= 1024) return;
+    if (!panel || !button.matches(":focus-visible") || window.innerWidth >= 1024) return;
     const panelBounds = panel.getBoundingClientRect();
     const buttonBounds = button.getBoundingClientRect();
-    const visibleLeft = Math.max(panelBounds.left, support.getBoundingClientRect().right) + 8;
+    const visibleLeft = panelBounds.left + 8;
     if (buttonBounds.left >= visibleLeft - 1 && buttonBounds.right <= panelBounds.right + 1) return;
     panel.scrollTo({ left: Math.max(0, panel.scrollLeft + buttonBounds.left - visibleLeft), behavior: "instant" });
   }
@@ -214,6 +218,10 @@ function RenterChatContent({ focusBookingId, focusRevision }: RenterChatProps) {
         <button
           ref={supportControl}
           aria-current={selected === "general" || (!conversationLoading && !selected && !focus)}
+          onFocus={event => {
+            const button = event.currentTarget;
+            requestAnimationFrame(() => { if (document.activeElement === button) revealKeyboardFocusedThread(button); });
+          }}
           onClick={() => selectConversation("general")}
           className={`${chatStyles.renterThread} ${chatStyles.renterSupportShortcut}`}
         >

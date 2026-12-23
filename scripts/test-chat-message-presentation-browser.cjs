@@ -63,6 +63,10 @@ assert.match(rentalConversation, /suppressActionUrls=\{m\.meta\?\.kind === "payl
     function App() {
       return <main className='presentation-fixture'><h1>Chat message presentation</h1><section className='sample-card' data-testid='stream-bracket'><header>Streamed answer</header><Stream text={'Your kit includes [2 cameras] and a lens.'} speed={100}/></section><section className='sample-card' data-testid='gaffer-message'><header>Gaffer</header><ChatBubble role='assistant' text={message}/></section><section className='sample-card' data-testid='gaffer-user-message'><header>Customer</header><ChatBubble role='user' text={customerMessage}/></section><RentalMessage sender='renter'/><RentalMessage sender='admin'/><article className='sample-card' data-testid='destinations'><div className='message-copy'><FormattedChatMessage text={destinationMessage} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='numbered-list'><header>Numbered steps</header><div className='message-copy'><FormattedChatMessage text={numberedMessage} tone='rental'/></div></article><article className='sample-card' data-testid='duplicate-email'><div className='message-copy'><FormattedChatMessage text={'Email dbcinemarentals@gmail.com.\\nFor help, contact dbcinemarentals@gmail.com.'} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='parenthesized-links'><div className='message-copy'><FormattedChatMessage text={'Verify (https://verify.didit.me/session/abc). More details: https://dbcinemarentals.com/gear/lens(test).'} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='admin-staff-route' style={{display:'none'}}><header>DB Cinema team · staff-authored</header><div className='message-copy'><FormattedChatMessage text={staffMessage} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label, {allowAdminNavigation: true})} tone='rental'/></div></article></main>;
     }
+    const comparison = ['| Item | Daily price |', '| --- | ---: |', '| Sony FX3 | £48.00 |', '| [View lens](/gear/sony-24-70) | £29.00 |', '| Case ' + String.fromCharCode(92) + '| padding | £5.00 |'].join(String.fromCharCode(10));
+    createRoot(document.getElementById('table-probe')).render(<><div data-testid="table-narrow" style={{width: 'min(320px, 100%)'}}><FormattedChatMessage text={comparison} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)}/></div><div data-testid="table-wide" style={{width: 'min(650px, 100%)'}}><FormattedChatMessage text={comparison} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)}/></div></>);
+    const tick = String.fromCharCode(96);
+    createRoot(document.getElementById('code-probe')).render(<FormattedChatMessage text={'Use ' + tick + '/admin' + tick + ' or ' + tick + 'https://malicious.example/path' + tick + ' for an example. [View equipment](/gear/sony-fx3)'} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)}/>);
     window.testTrimPartialLink = trimPartialLink;
     createRoot(document.getElementById('root')).render(<App/>);
     createRoot(document.getElementById('link-probe')).render(<><div data-testid='gaffer-double-slash'><ChatBubble role='assistant' text={'[Open page](https://dbcinemarentals.com//evil.example/path)'}/></div><div data-testid='rental-double-slash'><FormattedChatMessage text={'[Open page](https://dbcinemarentals.com//evil.example/path)'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></>);
@@ -78,6 +82,9 @@ assert.match(rentalConversation, /suppressActionUrls=\{m\.meta\?\.kind === "payl
       <article className='sample-card' data-testid='nested-quote-owner'><header>Admin Messages</header><div className='message-copy'><FormattedChatMessage text={nestedQuote} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label,{allowAdminNavigation:true})}/></div></article>
       <article data-testid='payment-dedupe-probe' style={{display:'none'}}><FormattedChatMessage text={paymentDedupeMessage} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='gaffer'/></article>
       <article data-testid='structured-payment-dedupe-probe' style={{display:'none'}}><FormattedChatMessage text={structuredPaymentMessage} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='rental' suppressActionUrls={['https://checkout.stripe.com/c/pay/cs_test_presentation']}/></article>
+      <article data-testid='bare-structured-payment-probe' style={{display:'none'}}><FormattedChatMessage text={'Pay at https://checkout.stripe.com/c/pay/cs_test_presentation, then reply.'} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='rental' suppressActionUrls={['https://checkout.stripe.com/c/pay/cs_test_presentation']}/></article>
+      <article data-testid='code-payment-example-probe' style={{display:'none'}}><FormattedChatMessage text={'Example: ' + tick + 'https://checkout.stripe.com/c/pay/cs_test_presentation' + tick + '\\n[Open basket](/cart)'} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='rental'/></article>
+      <article data-testid='actual-payment-and-code-probe' style={{display:'none'}}><FormattedChatMessage text={'Example: ' + tick + 'https://checkout.stripe.com/c/pay/cs_test_presentation' + tick + '\\n[Open secure payment](https://checkout.stripe.com/c/pay/cs_test_presentation)\\n[Open basket](/cart)'} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='rental'/></article>
       <article className='sample-card' data-testid='hosted-payment-probe'><ChatBubble role='assistant' text={hostedPaymentMessage}/></article>
       <article className='sample-card' data-testid='public-route-recovery'><header>Renter recovery</header><div className='message-copy'><FormattedChatMessage text={routeDiagnostics} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)} tone='rental'/></div></article>
       <article className='sample-card' data-testid='rejected-link-recovery'><header>Chat link recovery</header><div className='message-copy'><FormattedChatMessage text={'[View the kit](https://malicious.example/kit) or [Check availability](https://malicious.example/availability)'} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)}/></div></article>
@@ -111,7 +118,7 @@ assert.match(rentalConversation, /suppressActionUrls=\{m\.meta\?\.kind === "payl
       .message-copy{min-width:0;max-width:100%;overflow-wrap:anywhere;border:1px solid #ffffff17;border-radius:15px;background:#242626;padding:12px}
       .msg-left{min-width:0}.msg-left>div:last-child{min-width:0}
       @media(max-width:600px){.presentation-fixture{padding:10px;gap:10px}.sample-card{padding:10px;border-radius:14px}.message-copy{padding:10px}}
-    </style><div id="root"></div><div id="terms-probe" style="max-width:500px;margin:16px auto"></div><div id="nested-probe" class="presentation-fixture"></div><div id="link-probe" hidden></div><script src="/fixture.js"></script>`);
+    </style><div id="root"></div><div id="table-probe" style="width:100%;margin:16px auto"></div><div id="code-probe"></div><div id="terms-probe" style="max-width:500px;margin:16px auto"></div><div id="nested-probe" class="presentation-fixture"></div><div id="link-probe" hidden></div><script src="/fixture.js"></script>`);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   let client;
@@ -210,6 +217,22 @@ assert.match(rentalConversation, /suppressActionUrls=\{m\.meta\?\.kind === "payl
         const target = await client.evaluate(`(()=>{const link=document.querySelector('[data-testid="${surface}"] a');return link&&{href:link.getAttribute('href'),host:new URL(link.href).hostname}})()`);
         assert(target && target.host === 'dbcinemarentals.com' && !target.href.startsWith('//'), `${surface} never turns a same-origin double-slash path into external navigation: ${JSON.stringify(target)}`);
       }
+      const code = await client.evaluate(`(()=>{const box=document.querySelector('#code-probe');return {code:[...box.querySelectorAll('code')].map(el=>el.textContent),links:[...box.querySelectorAll('a')].map(a=>new URL(a.href).pathname)}})()`);
+      assert.deepEqual(code, {code:['/admin','https://malicious.example/path'],links:['/gear/sony-fx3']}, `Inline code remains literal at ${device.name}`);
+      const comparison = await client.evaluate(`[...document.querySelectorAll('[data-testid^="table-"]')].map(box=>({rows:box.querySelectorAll('tbody tr').length,headers:box.querySelectorAll('th[scope="col"]').length,labels:[...box.querySelectorAll('.chat-comparison-label')].map(el=>getComputedStyle(el).display),cells:[...box.querySelectorAll('td')].map(el=>getComputedStyle(el).display),text:box.innerText,links:[...box.querySelectorAll('a')].map(a=>new URL(a.href).pathname),overflow:box.scrollWidth>box.clientWidth+1}))`);
+      assert.equal(comparison.length,2);
+      for(const report of comparison) {
+        assert.equal(report.rows,3); assert.equal(report.headers,2);
+        assert(report.text.includes('£48.00') && report.text.includes('Case | padding'));
+        assert.deepEqual(report.links,['/gear/sony-24-70']); assert(!report.overflow);
+      }
+      assert(comparison[0].cells.every(display=>display==='block') && comparison[0].labels.every(display=>display==='block'), JSON.stringify(comparison[0]));
+      if (device.width >= 768) assert(comparison[1].cells.every(display=>display==='table-cell') && comparison[1].labels.every(display=>display==='none'), JSON.stringify(comparison[1]));
+      if (process.env.DBC_CHAT_TABLE_EVIDENCE && [390, 1280].includes(device.width)) {
+        await client.evaluate(`document.querySelector('[data-testid="table-${device.width === 390 ? "narrow" : "wide"}"]').scrollIntoView({block:'start',behavior:'instant'})`);
+        const screenshot = await client.cmd("Page.captureScreenshot", {format:"png"});
+        fs.writeFileSync(`${process.env.DBC_CHAT_TABLE_EVIDENCE}/dbc-chat-comparison-${device.width}.png`, Buffer.from(screenshot.data,"base64"));
+      }
       const streamedAnswer = await client.evaluate(`document.querySelector('[data-testid="stream-bracket"]').innerText`);
       assert(streamedAnswer.includes('Your kit includes [2 cameras] and a lens.'), `A completed streamed answer retains bracketed text at ${device.name}: ${streamedAnswer}`);
       const partialAnswers = await client.evaluate(`['Your kit includes [2 cameras] and a', 'Open [verification](https://verify.didit.me/sess', 'Open [verification](https://verify.didit.me/session)', 'Your kit includes [2 cam'].map(window.testTrimPartialLink)`);
@@ -232,6 +255,13 @@ assert.match(rentalConversation, /suppressActionUrls=\{m\.meta\?\.kind === "payl
         {label: 'View equipment', href: '/gear/sony-fx3'},
         {label: 'Read delivery terms', href: '/legal/delivery-disclaimer'},
       ], `A structured payment button owns its duplicate link; equipment and terms remain separately actionable at ${device.name}`);
+      const bareStructured = await client.evaluate(`(()=>{const node=document.querySelector('[data-testid="bare-structured-payment-probe"]');return {text:node.textContent,links:node.querySelectorAll('a').length}})()`);
+      assert.match(bareStructured.text, /Pay at Open secure payment, then reply\./, `Bare duplicate payment remains readable at ${device.name}`);
+      assert.equal(bareStructured.links, 0, 'The separate structured button remains the only payment action');
+      const codeExampleActions = await client.evaluate(`Array.from(document.querySelectorAll('[data-testid="code-payment-example-probe"] a'), link => new URL(link.href).pathname)`);
+      assert.deepEqual(codeExampleActions, ['/cart'], 'A payment URL shown as code must not hide the usable basket action');
+      const actualPaymentActions = await client.evaluate(`Array.from(document.querySelectorAll('[data-testid="actual-payment-and-code-probe"] a'), link => new URL(link.href).pathname)`);
+      assert.deepEqual(actualPaymentActions, ['/c/pay/cs_test_presentation'], 'A real payment action still suppresses the generic basket action');
       const hostedPayment = await client.evaluate(`[...document.querySelectorAll('[data-testid="hosted-payment-probe"] a')].map(link => ({
         path: new URL(link.href).pathname, background: getComputedStyle(link).backgroundImage,
       }))`);

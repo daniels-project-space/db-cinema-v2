@@ -109,16 +109,17 @@ const db = {
       },
       withIndex(name, fn) {
         indexName = name;
+        const indexValue = (row, key) => key.split('.').reduce((value, part) => value?.[part], row);
         const q = {
           eq(k, v) {
             rows = rows.filter((r) => k.split('.').reduce((value, part) => value?.[part], r) === v);
             return q;
           },
-          lte(k,v) { rows=rows.filter(r=>compareIndexValues(r[k],v)<=0); return q; },
-          lt(k,v) { rows=rows.filter(r=>compareIndexValues(r[k],v)<0); return q; },
-          gt(k,v) { rows=rows.filter(r=>compareIndexValues(r[k],v)>0); return q; },
+          lte(k,v) { rows=rows.filter(r=>compareIndexValues(indexValue(r,k),v)<=0); return q; },
+          lt(k,v) { rows=rows.filter(r=>compareIndexValues(indexValue(r,k),v)<0); return q; },
+          gt(k,v) { rows=rows.filter(r=>compareIndexValues(indexValue(r,k),v)>0); return q; },
           gte(k, v) {
-            rows = rows.filter((r) => compareIndexValues(r[k],v)>=0);
+            rows = rows.filter((r) => compareIndexValues(indexValue(r,k),v)>=0);
             return q;
           },
         };
@@ -139,6 +140,7 @@ const db = {
         return query;
       },
       collect: async () => rows,
+      async *[Symbol.asyncIterator]() { for (const row of rows) yield row; },
       first: async () => rows[0] ?? null,
       unique: async () => { if(rows.length>1)throw Error("not unique"); return rows[0]??null; },
       take: async (n) =>
@@ -146,10 +148,14 @@ const db = {
           .sort(
             (a, b) =>
               (descending ? -1 : 1) *
-              ((indexName === "by_status_checkout_paid_at"
+              ((indexName === "by_published_source_date"
+                ? (a.date ?? a._creationTime)
+                : indexName === "by_status_checkout_paid_at"
                 ? (a.checkoutPaidAt ?? a._creationTime)
                 : (a.at ?? a._creationTime)) -
-               (indexName === "by_status_checkout_paid_at"
+               (indexName === "by_published_source_date"
+                ? (b.date ?? b._creationTime)
+                : indexName === "by_status_checkout_paid_at"
                 ? (b.checkoutPaidAt ?? b._creationTime)
                 : (b.at ?? b._creationTime)) ||
                 (["by_booking_account_sender_at", "by_booking_sender_kind_leg_at"].includes(indexName) ? a._creationTime - b._creationTime : 0)),

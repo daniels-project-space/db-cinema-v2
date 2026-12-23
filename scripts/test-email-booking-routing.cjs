@@ -242,8 +242,11 @@ function storedThread(email, subject, extra = {}) {
     assert.equal(projectedBooking.lineItems[0].qty,null,"missing quantities are not silently replaced by one");
     assert.equal(projectedBooking.lineItems[1].pickupTime,null);assert.equal(projectedBooking.lineItems[1].returnTime,null,"explicit missing item times never become booking defaults");
     const promptFacts=load("shared/gafferBookingContext.ts").buildGafferRenterBookingFacts([projectedBooking])[0];
-    assert.match(promptFacts,/Camera \(quantity not recorded; do not guess\).*pickup 09:00; due back 18:00/);
-    assert.match(promptFacts,/Lens.*pickup time not recorded; return time not recorded/);
+    assert.match(promptFacts,/Camera \(quantity not recorded; do not guess\).*pickup 09:00; due back 18:00/, "the renter's selected booking defaults remain available");
+    assert.match(promptFacts,/Lens.*pickup time not recorded; return time not recorded/, "explicitly missing item clocks are not invented");
+    assert.match(promptFacts,/selected times, not confirmation or permission to collect/i, "unverified pickup coverage is not presented as a confirmed handover");
+    assert(!promptFacts.includes(TRAFALGAR_PICKUP_ADDRESS), "uncleared rental facts do not reveal the exact pickup address");
+    assert(!promptFacts.includes(LEO_SUPPORT_PHONE), "uncleared rental facts do not reveal the contact number");
     testBooking.lineItems[1].pickupTime = null;testBooking.pickupTime = null;
     projectedBooking = await projected("unknown-pickup");
     assert.equal(projectedBooking.verificationPickupIssue, "unknown");assert.equal(projectedBooking.handoverDetails, undefined);
@@ -446,6 +449,27 @@ function storedThread(email, subject, extra = {}) {
     secret: "fixture-inbound-secret", inboundId: additionalDetails.inboundId, humanRequested: false,
   });
   assert(updatedClaim.history.some(message => message.content === "Can I rent an FX3 next week?"), "Gaffer retains the earlier kit request when the dates arrive separately");
+  const delayedThread = storedThread("delayed-history@example.com", "Delayed Gmail history");
+  const delayedPrior = put("email_messages", {
+    threadId: delayedThread._id, direction: "in", sender: delayedThread.email,
+    text: "I need an FX3 and a 24–70 lens.", at: 1000, providerReceivedAt: 200,
+    providerId: "delayed-prior", state: "superseded",
+  });
+  const delayedCurrent = put("email_messages", {
+    threadId: delayedThread._id, direction: "in", sender: delayedThread.email,
+    text: "For Friday please.", at: 900, providerReceivedAt: 300,
+    providerId: "delayed-current", state: "received",
+  });
+  for (let i = 0; i < 110; i++) put("email_messages", {
+    threadId: delayedThread._id, direction: "out", text: `Later reply ${i}`,
+    at: 500 + i, state: "sent", providerId: `later-reply-${i}`,
+  });
+  const delayedClaim = await inbox.claimInbound.handler({ db }, {
+    secret: "fixture-inbound-secret", inboundId: delayedCurrent._id, humanRequested: false,
+  });
+  assert.equal(delayedClaim.state, "claimed");
+  assert.deepEqual(delayedClaim.history.map(message => message.content), [delayedPrior.text, delayedCurrent.text],
+    "Gaffer preserves preceding provider-time context despite delayed ingestion and excludes later turns");
   assert.equal((await inbox.claimInbound.handler({ db }, {
     secret: "fixture-inbound-secret", inboundId: firstGeneral.inboundId, humanRequested: false,
   })).state, "superseded", "The first draft cannot reply separately after the same renter supplies dates");
@@ -563,6 +587,49 @@ function storedThread(email, subject, extra = {}) {
   assert.equal(docs.get(verificationRace.inboundId).automaticReplyRegenerations, 1);
   booking.idVerifyStatus = recordedVerification;
 
+  const timeRace = await inbox.ingest.handler({ db }, emailInput(account.email, "pickup-time-context-regeneration", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "When is my pickup?" }));
+  await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: timeRace.inboundId, humanRequested: false });
+  const recordedPickupTime = booking.lineItems[0].pickupTime;
+  booking.lineItems[0].pickupTime = "12:00";
+  assert.equal((await inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: timeRace.inboundId, text: "Your pickup is at 11:00.", humanRequested: false })).state, "regenerate", "changed pickup time invalidates an unsent reply at claim");
+  booking.lineItems[0].pickupTime = recordedPickupTime;
+  const timeDispatchInbound = await inbox.ingest.handler({ db }, emailInput(account.email, "pickup-time-context-dispatch", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "What time is pickup?" }));
+  await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: timeDispatchInbound.inboundId, humanRequested: false });
+  const timeReply = await inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: timeDispatchInbound.inboundId, text: "Your pickup is at 11:00.", humanRequested: false });
+  const timeDispatch = { threadId: privateThread._id, inboundId: timeDispatchInbound.inboundId, outboundId: timeReply.outboundId, text: timeReply.text };
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, timeDispatch), true);
+  booking.lineItems[0].pickupTime = "12:00";
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, timeDispatch), false, "changed pickup time blocks dispatch");
+  booking.lineItems[0].pickupTime = recordedPickupTime;
+  booking.idVerifyStatus = "requires_input";
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, timeDispatch), false, "verification revocation blocks pickup-time dispatch");
+  booking.idVerifyStatus = recordedVerification;
+  await inbox.finishAutomaticReply.handler({ db }, { ...timeDispatch, humanRequested: false });
+  const mirroredSchedule = mirrored.at(-1);
+  assert.equal(mirroredSchedule.bookingId, booking._id);
+  assert.ok(mirroredSchedule.meta?.scheduleDisclosureV1, 'A booking-bound automatic email copy receives schedule provenance');
+  const { renterSafeMessage } = load('convex/lib/renterMessageDisclosure.ts');
+  assert.equal(renterSafeMessage(mirroredSchedule, booking, true).text, timeReply.text, 'A current cleared emailed schedule remains visible');
+  assert.doesNotMatch(JSON.stringify(renterSafeMessage(mirroredSchedule, booking, true)), /scheduleDisclosureV1/, 'The witness is never returned to the renter');
+  const oldPickup = booking.lineItems[0].pickupTime;
+  booking.lineItems[0].pickupTime = '12:00';
+  assert.doesNotMatch(JSON.stringify(renterSafeMessage(mirroredSchedule, booking, true)), /11:00|scheduleDisclosureV1/, 'A changed booking hides the old emailed schedule in chat');
+  booking.lineItems[0].pickupTime = oldPickup;
+  const pendingSchedule = renterSafeMessage(mirroredSchedule, booking, false);
+  assert.match(pendingSchedule.text, /11:00/, 'The renter keeps their own selected time while clearance is pending');
+  assert.match(pendingSchedule.text, /Check your rental status/, 'The schedule does not imply pickup can proceed');
+  assert.doesNotMatch(JSON.stringify(pendingSchedule), /scheduleDisclosureV1/, 'The internal schedule witness remains private');
+  const afterSendRace = await inbox.ingest.handler({ db }, emailInput(account.email, "pickup-after-provider-race", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "When is pickup?" }));
+  await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: afterSendRace.inboundId, humanRequested: false });
+  const afterSendReply = await inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: afterSendRace.inboundId, text: "Your pickup is at 11:00.", humanRequested: false });
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, { threadId: privateThread._id, inboundId: afterSendRace.inboundId, outboundId: afterSendReply.outboundId, text: afterSendReply.text }), true);
+  booking.lineItems[0].pickupTime = '12:00';
+  await inbox.finishAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: afterSendRace.inboundId, outboundId: afterSendReply.outboundId, text: afterSendReply.text, humanRequested: false });
+  const changedBeforeMirror = mirrored.at(-1);
+  assert.equal(changedBeforeMirror.meta?.scheduleDisclosureV1, 'unavailable', 'Original context recognizes the old clock after the booking changes');
+  assert.doesNotMatch(JSON.stringify(renterSafeMessage(changedBeforeMirror, booking, true)), /11:00|scheduleDisclosureV1/, 'An accepted email is kept but its stale chat mirror is hidden');
+  booking.lineItems[0].pickupTime = oldPickup;
+
   const retryBound = await inbox.ingest.handler({ db }, emailInput(account.email, "bounded-context-regeneration", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "Is verification complete?" }));
   for (let attempt = 0; attempt < 3; attempt++) {
     assert.equal((await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: retryBound.inboundId, humanRequested: false })).state, "claimed");
@@ -610,6 +677,15 @@ function storedThread(email, subject, extra = {}) {
   booking.status = "pending_verification";
   assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, dispatchArgs), false, "the latest booking state is rechecked immediately before provider dispatch");
   booking.status = "confirmed";
+  const setupInbound = put("email_messages", { threadId: privateThread._id, bookingId: booking._id, direction: "in", sender: account.email, text: "Can you deliver and set up?", providerId: "delivery-setup-reply", state: "processing", automaticReplyContextEvidence: "null" });
+  const setupReply = await inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: setupInbound._id, text: "We will deliver and set up the camera at your door.", humanRequested: false });
+  assert.match(setupReply.text, /transport only.*setup is not included/i, "automatic email cannot promise on-site setup");
+  assert.doesNotMatch(setupReply.text, /we will.*set up/i);
+  const setupDispatch = { threadId: privateThread._id, inboundId: setupInbound._id, outboundId: setupReply.outboundId, text: setupReply.text };
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, setupDispatch), true);
+  await db.patch(setupReply.outboundId, { text: "We will deliver and set up the camera at your door." });
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, { ...setupDispatch, text: "We will deliver and set up the camera at your door." }), false, "a stale unsafe outbox payload cannot be sent");
+  await Promise.all([setupInbound._id, setupReply.outboundId].map(id => db.delete(id)));
   await Promise.all([readyInbound._id, readyReply.outboundId].map(id => db.delete(id)));
   const gatedInbound = put("email_messages", { threadId: privateThread._id, bookingId: booking._id, direction: "in", sender: account.email, text: "Where do we meet?", providerId: "gated-handover-reply", state: "received", automaticReplyContextEvidence: "null" });
   booking.status = "pending_verification";

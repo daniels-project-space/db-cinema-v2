@@ -155,6 +155,9 @@ export async function releaseRentalCredit(ctx:any,operationType:RentalCreditOper
   await assertRentalCreditReservationOwner(ctx,reservation);
   if(reservation.state==="released"||reservation.state==="restored")return false;
   if(reservation.state==="consumed")throw Error("Consumed account credit must be restored with its refund.");
+  const account=await ctx.db.get(reservation.accountId),booking=await ctx.db.get(reservation.bookingId);
+  if(!account||!await rentalOwnedByAccount(ctx,booking,account))throw Error("The rental no longer belongs to the account holding this credit. Review the payment allocation.");
+  await assertRentalCreditAllocationSources(ctx,reservation);
   await ctx.db.patch(reservation._id,{state:"released",releasedAt:Date.now(),updatedAt:Date.now()});
   await reconcileReleasedCredit(ctx,{accountId:reservation.accountId,creditAllocations:reservation.allocations.map((allocation:any)=>({creditId:allocation.creditId,amount:allocation.amountPence/100}))});
   if(!options?.deferBookingSync)await queueRmv2Sync(ctx,reservation.bookingId,false);

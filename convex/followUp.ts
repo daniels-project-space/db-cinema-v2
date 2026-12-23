@@ -99,8 +99,8 @@ export const send = action({
 });
 
 export const sendVoice = action({
-  args: { secret:v.string(), email:v.string(), name:v.string(), summary:v.string(), subject:v.string(), requestKey:v.string() },
-  handler: async (ctx, {secret,email,name,summary,subject,requestKey}): Promise<{ok:boolean;rateLimited?:boolean;duplicate?:boolean;busy?:boolean;uncertain?:boolean;humanRequested?:boolean;rejected?:boolean}> => {
+  args: { secret:v.string(), email:v.string(), name:v.string(), summary:v.string(), subject:v.string(), requestKey:v.string(), hoursEvidence:v.optional(v.string()) },
+  handler: async (ctx, {secret,email,name,summary,subject,requestKey,hoursEvidence}): Promise<{ok:boolean;rateLimited?:boolean;duplicate?:boolean;busy?:boolean;uncertain?:boolean;humanRequested?:boolean;rejected?:boolean}> => {
     const expected=process.env.VOICE_WEBHOOK_SECRET;
     if (!expected || secret !== expected) throw Error("Unauthorized voice follow-up.");
     const to=email.trim().toLowerCase(), text=summary.trim();
@@ -109,7 +109,7 @@ export const sendVoice = action({
     const rate=await ctx.runMutation(internal.followUp._checkRate,{email:to});
     if (!rate.allowed) return {ok:false,rateLimited:true};
     return await ctx.runAction(internal.emailInbox.sendGafferFollowUp,{
-      email:to,name,subject,text,replyKey:requestKey,
+      email:to,name,subject,text,replyKey:requestKey,...(hoursEvidence !== undefined ? {hoursEvidence} : {}),
     });
   },
 });

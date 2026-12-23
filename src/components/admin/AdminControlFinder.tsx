@@ -3,15 +3,15 @@ import { useEffect, useId, useRef, useState } from "react";
 import { type AccountControl, findInteractiveAccountControls } from "./accountControlSearch";
 import styles from "./AccountAdmin.module.css";
 
-type FinderProps = {contextKey:string; notice:string; onSelect:(control:AccountControl)=>void; rentalSelected?:boolean};
+type FinderProps = {contextKey:string; notice:string; onSelect:(control:AccountControl)=>void; rentalSelected?:boolean; initialQuery?:string};
 
 export function AccountControlSearch({contextKey, ...props}: FinderProps) {
   return <ScopedAccountControlSearch key={contextKey} {...props} />;
 }
 
-function ScopedAccountControlSearch({notice, onSelect, rentalSelected = true}: Omit<FinderProps, "contextKey">) {
-  const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(false);
+function ScopedAccountControlSearch({notice, onSelect, rentalSelected = true, initialQuery = ""}: Omit<FinderProps, "contextKey">) {
+  const [query, setQuery] = useState(initialQuery);
+  const [open, setOpen] = useState(Boolean(initialQuery));
   const [activeIndex, setActiveIndex] = useState(0);
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);

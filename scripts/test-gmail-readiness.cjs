@@ -22,7 +22,16 @@ assert.equal(configuration.hasNextGmailOAuthConfiguration({ ...readyEnv, GOOGLE_
 assert.equal(configuration.hasNextGmailOAuthConfiguration({ ...readyEnv, NEXT_PUBLIC_CONVEX_URL: "javascript:alert(1)" }), false, "the Convex URL must be a secure or local HTTP URL");
 
 const responses = [];
-harness.setMock("next/server", { NextResponse: { json: (body, init = {}) => ({ body, status: init.status ?? 200, headers: new Headers(init.headers ?? {}), cookies: { set: (...args) => responses.push(args) } }) } });
+class NextResponse {
+  constructor(body, init = {}) {
+    this.body = body;
+    this.status = init.status ?? 200;
+    this.headers = new Headers(init.headers ?? {});
+    this.cookies = { set: (...args) => responses.push(args) };
+  }
+  static json(body, init) { return new NextResponse(body, init); }
+}
+harness.setMock("next/server", { NextResponse });
 let convexStatus = { authorized: true, oauthConfigured: true };
 let authValid = true;
 let queries = [];
@@ -37,7 +46,7 @@ harness.setMock("convex/browser", { ConvexHttpClient: class {
 
 const readiness = harness.load("src/app/api/admin/gmail/readiness/route.ts");
 const connect = harness.load("src/app/api/admin/gmail/connect/route.ts");
-const makeRequest = token => ({ text: async () => JSON.stringify({ token }), nextUrl: new URL("https://dbcinemarentals.com/api/admin/gmail/connect") });
+const makeRequest = token => new Request("https://dbcinemarentals.com/api/admin/gmail/connect", { method: "POST", body: JSON.stringify({ token }) });
 const originalEnv = Object.fromEntries([...Object.keys(readyEnv), "ADMIN_TOKEN", "GMAIL_INBOUND_ENABLED"].map(name => [name, process.env[name]]));
 
 (async () => {

@@ -1,4 +1,5 @@
 import { internalQuery, type QueryCtx } from "./_generated/server";
+import { renterRequestReviewSnapshot } from "./lib/rentalRequestReviewSnapshot";
 import type { Doc, Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { checkAdminToken } from "./adminAuth";
@@ -247,5 +248,39 @@ export const selectedRentalRequests = internalQuery({
         attempts: booking!.rmv2SyncAttempts ?? 0,
       },
     };
+  },
+});
+
+export const selectedRenterDecision = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), kind: v.string(), handoverKind: v.optional(v.union(v.literal("pickup"), v.literal("return"))) },
+  handler: async (ctx, args) => {
+    await assertAdminGafferRentalScope(ctx, { ...args, includeArchive: false });
+    if (!["dates", "cancel", "refund", "items", "delivery", "handover"].includes(args.kind)) return { state: "unavailable" as const };
+    const rows = await ctx.db.query("rental_change_requests").withIndex("by_booking", q => q.eq("bookingId", args.bookingId)).take(LIMIT + 1);
+    if (rows.length > LIMIT) return { state: "ambiguous" as const };
+    const matches = rows.filter(row => row.accountId === args.accountId && row.kind === args.kind && (row.status ?? "pending") === "pending" && !row.execution &&
+      (!args.handoverKind || row.requestedHandover?.kind === args.handoverKind));
+    if (matches.length !== 1) return { state: "ambiguous" as const };
+    const request = matches[0], snapshot = renterRequestReviewSnapshot(request);
+    if (snapshot.length > 20000) return { state: "unavailable" as const };
+    return { state: "ready" as const, id: request._id, snapshot, kind: request.kind, detail: (request.detail ?? "").slice(0, 1000) };
+  },
+});
+
+/** Resolve one open internal case for the selected rental without exposing case evidence. */
+export const selectedOpenCase = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), caseType: v.string() },
+  handler: async (ctx, args) => {
+    await assertAdminGafferRentalScope(ctx, { ...args, includeArchive: false });
+    if (!["damage", "loss", "theft", "insurance_follow_up"].includes(args.caseType)) return null;
+    const cases = await ctx.db.query("rental_damage_cases").withIndex("by_booking", q => q.eq("bookingId", args.bookingId)).take(LIMIT + 1);
+    if (cases.length > LIMIT) return null;
+    const matches = cases.filter(row => (!row.accountId || row.accountId === args.accountId) &&
+      row.status === "open" && (row.caseType ?? "damage") === args.caseType);
+    if (matches.length !== 1) return null;
+    const record = matches[0];
+    const updates = await ctx.db.query("rental_case_updates").withIndex("by_case", q => q.eq("caseId", record._id)).take(101);
+    return { caseId: record._id, title: record.title, version: record.lifecycleVersion ?? 0,
+      updateCount: updates.length <= 100 ? updates.length : null };
   },
 });

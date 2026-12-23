@@ -2,9 +2,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { load } = require('./lib/rentalTestHarness.cjs');
 
-const { buildAdminRentalRefundReview, adminRentalRefundReviewKey } = load('src/lib/adminRentalRefundReview.ts');
+const { buildAdminRentalRefundReview, adminRentalRefundReviewKey, rentalItemRefundHistoryBlocked } = load('src/lib/adminRentalRefundReview.ts');
 const ui = fs.readFileSync('src/components/admin/RentalOrderTools.tsx', 'utf8');
 const reviewCard = fs.readFileSync('src/components/admin/AdminRentalRefundReview.tsx', 'utf8');
+assert.equal(rentalItemRefundHistoryBlocked(false), true, 'unallocated earlier credit blocks item refunds as the server requires');
+assert.equal(rentalItemRefundHistoryBlocked(true), false, 'complete item credit history allows item refunds');
+assert.match(ui, /selectable:.*!itemRefundHistoryBlocked/, 'item selection respects the server history restriction');
 
 const whole = buildAdminRentalRefundReview({
   settlement: 'card', cardAmount: '', accountCreditAmount: '', remainingRentalCapPence: 12900,

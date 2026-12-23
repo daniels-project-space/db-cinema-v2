@@ -91,8 +91,8 @@ const ctx = {
   assert.match(mime, /In-Reply-To:\s*<original@example\.invalid>/i);
   const decoded = decodeQuotedPrintableUtf8(mime);
   assert.ok(decoded.includes(`href="https://dbcinemarentals.com/gear/${LIVE_FX3_BODY_KIT.slug}"`), 'the verified catalogue slug becomes a real email link');
-  assert.match(decoded, /<a href="https:\/\/dbcinemarentals\.com\/cart\/quote\/fixture">/i, 'basket link remains clickable in actual MIME');
-  assert.match(decoded, /<a href="https:\/\/dbcinemarentals\.com\/account\?rental=fixture-booking#chat">Continue in your rental chat<\/a>/i,
+  assert.match(decoded, /<a href="https:\/\/dbcinemarentals\.com\/cart\/quote\/fixture"(?:\s+[^>]*)?>/i, 'basket link remains clickable in actual MIME');
+  assert.match(decoded, /<a href="https:\/\/dbcinemarentals\.com\/account\?rental=fixture-booking#chat"(?:\s+[^>]*)?>Continue in your rental chat<\/a>/i,
     'the trusted rental-scoped chat action is clickable in the actual email MIME');
   assert.equal((decoded.match(/href="https:\/\/dbcinemarentals\.com\/account\?rental=fixture-booking#chat"/g) ?? []).length, 1, 'the trusted rental chat link appears once in the sent MIME');
   assert.doesNotMatch(decoded, /<a[^>]+href="https:\/\/attacker\.example|<a[^>]+href="javascript:/i,

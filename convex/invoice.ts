@@ -17,6 +17,7 @@ import { RETURN_EVIDENCE_LINK_TTL_MS, signReturnEvidenceLink } from "../shared/r
 import type { PriceAdjustmentInvoice } from "../shared/priceAdjustmentInvoice";
 import { hasBookingManualApproval } from "../shared/renterRentalActionGate";
 import { invoiceDeliveryLineItemLabel } from "../shared/rentalDeliveryQuote";
+import { readAgreementSnapshot } from "../shared/rentalAgreement";
 
 const amount = (value: number) => `£${value.toFixed(2)}`;
 const esc = (value: string) => value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -116,7 +117,8 @@ export const invoiceEmail = internalAction({
     rows.push(["Rental subtotal",amount(invoice.subtotal)]);
     if(invoice.discount>0)rows.push(["Discount",`−${amount(invoice.discount)}`]);
     if(invoice.creditApplied>0)rows.push(["Account credit applied",`−${amount(invoice.creditApplied)}`]);
-    if(invoice.deliveryFee>0)rows.push([invoiceDeliveryLineItemLabel(invoice),amount(invoice.deliveryFee)]);
+    if(invoice.deliveryFee>0)rows.push([invoiceDeliveryLineItemLabel({ ...invoice,
+      agreementSnapshot: invoice.agreementSnapshot ?? readAgreementSnapshot(b.agreementSnapshot) }),amount(invoice.deliveryFee)]);
     if((invoice.sameDayFee ?? 0)>0)rows.push(["Same-day booking fee",amount(invoice.sameDayFee)]);
     rows.push(...rentalSecurityEmailRows(invoice),["Total paid",amount(invoice.total)]);
     if(refundLine){
@@ -312,7 +314,7 @@ export const returnSettlementEmail = internalAction({
         replyTo: tracked.replyTo,
         attachments: [{ filename: `DbCinema-return-${String(bookingId).slice(-8)}.pdf`, content: pdf.toString("base64") }],
       };
-      const delivery:Awaited<ReturnType<typeof sendPinnedBusinessMail>> = tracked.transport==="gmail"?await sendPinnedBusinessMail(ctx,"gmail",mail):await sendBusinessMailTracked(mail);
+      const delivery:Awaited<ReturnType<typeof sendPinnedBusinessMail>> = tracked.transport==="gmail"?await sendPinnedBusinessMail(ctx,"gmail",mail,{bookingId,generation,statementSnapshot:context.snapshot}):await sendBusinessMailTracked(mail);
       sent = delivery.sent;
       ambiguous = delivery.ambiguous ?? false;
       const trackedResult = await ctx.runMutation(internal.emailInbox.finishReturnStatementEmail, {
@@ -402,6 +404,23 @@ export const activeExchangeAdjustmentEmail=internalAction({args:{receiptId:v.id(
   return {sent:result.sent};
 }});
 
+export const activeExchangeDowngradeEmail=internalAction({args:{receiptId:v.id("active_exchange_downgrade_adjustment_receipts")},handler:async(ctx,{receiptId})=>{
+  if(process.env.ACTIVE_EXCHANGE_DOWNGRADE_INVOICE_EMAIL_ENABLED!=="enabled")return {sent:false};
+  const secret=process.env.INVOICE_SECRET;if(!secret)throw Error("Credit note rendering is unavailable.");
+  const receipt:any=await ctx.runMutation((internal as any).activeExchangeDowngradeInvoice.claimEmail,{receiptId});
+  if(!receipt)return {sent:false};
+  const app=process.env.APP_URL??"https://dbcinemarentals.com";
+  const pdf=await fetchInvoicePdf(`${app}/api/invoice/${encodeURIComponent(String(receipt.bookingId))}?phase=active-exchange-downgrade&receiptId=${encodeURIComponent(String(receiptId))}`,secret);
+  const result=await sendRentalContextEmail(ctx,receipt.bookingId,`rental-invoice:active-exchange-downgrade-${receiptId}`,{to:receipt.recipientEmail,
+    subject:`Equipment change credit note · ${receipt.documentNumber}`,html:rentalEmail({title:"Your equipment change credit note",preview:"Your credit note is ready.",
+      url:`${app}/account?rental=${encodeURIComponent(String(receipt.bookingId))}#chat`,button:"View rental",
+      body:`<p>Your credit note is attached. It references invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>.</p><p>${esc(receipt.oldTitle)} → ${esc(receipt.newTitle)}</p><p><strong>Card refund:</strong> ${poundsFromPence(receipt.cardRefundPence)}</p><p>DB Cinema Rentals Ltd is not VAT registered.</p>`}),
+    attachments:[{filename:`${receipt.documentNumber}.pdf`,content:pdf.toString("base64")}]},receipt.accountId,
+    {downgradeAdjustment:{receiptId,claimAt:receipt.claimAt}});
+  if(result.sent)await ctx.runMutation((internal as any).activeExchangeDowngradeInvoice.markEmailSent,{receiptId,claimAt:receipt.claimAt});
+  return {sent:result.sent};
+}});
+
 export const retryReturnStatements = internalAction({
   args: {},
   handler: async (ctx) => {
@@ -419,5 +438,7 @@ export const retryReturnStatements = internalAction({
     for(const receiptId of deliveryIds)try{await ctx.runAction((internal as any).invoice.deliveryAdjustmentEmail,{receiptId});}catch(error){console.error("Delivery invoice email will retry",receiptId,error);}
     const exchangeIds:any[]=await ctx.runQuery((internal as any).activeExchangeInvoice.dueAdjustmentEmails,{});
     for(const receiptId of exchangeIds)try{await ctx.runAction((internal as any).invoice.activeExchangeAdjustmentEmail,{receiptId});}catch(error){console.error("Active exchange invoice email will retry",receiptId,error);}
+    const downgradeIds:any[]=await ctx.runQuery((internal as any).activeExchangeDowngradeInvoice.dueEmails,{});
+    for(const receiptId of downgradeIds)try{await ctx.runAction((internal as any).invoice.activeExchangeDowngradeEmail,{receiptId});}catch(error){console.error("Equipment credit note email will retry",receiptId,error);}
   },
 });

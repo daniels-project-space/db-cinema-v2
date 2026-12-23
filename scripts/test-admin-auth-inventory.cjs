@@ -5,9 +5,16 @@ const ts = require("typescript");
 const { inventory } = require("./admin-auth-inventory.cjs");
 
 const root = path.resolve(__dirname, "..");
+assert.match(fs.readFileSync(path.join(root,"convex/analytics.ts"),"utf8"),
+  /export const verifiedCashPage\s*=\s*query\([\s\S]*?if \(!checkAdminToken\(token\)\) return/,
+  "Transaction-date cash reporting must remain admin-only.");
 for (const [filename, names] of [
+  ["convex/diditWebhookInbox.ts", {dispatchDue:"internalMutation"}],
+  ["convex/verificationArchive.ts", {notifyLateInboxRetention:"internalMutation",purgeExpiredInboxPayload:"internalMutation"}],
+  ["convex/verificationRetentionReview.ts", {orphanProposalEvents:"query",reconcileOrphanProposal:"mutation"}],
   ["convex/sync.ts", {refreshCartDurationStock:"action"}],
   ["convex/availability.ts", {forCartLines:"query"}],
+  ["convex/privateVerificationPortrait.ts", {activate:"internalMutation",reconcile:"internalMutation"}],
   ["convex/bookings.ts", {completeReplacementStockTiming:"internalMutation",retryReplacementStockTiming:"internalMutation"}],
   ["convex/checkout.ts", {recoverReplacementStockTiming:"internalAction"}],
   ["convex/rentalAdditions.ts", {reconcileExpiredCheckout:"internalAction"}],
@@ -17,9 +24,16 @@ for (const [filename, names] of [
   ["convex/rentalAdditions.ts", {continueAcceptedQuote:"action"}],
   ["convex/rentalOperationPaymentReceipts.ts", {deliveryTarget:"internalQuery",extensionTarget:"internalQuery",recordDeliverySuccess:"internalMutation",recordExtensionSuccess:"internalMutation"}],
   ["convex/noHandoverEvidence.ts", {fetchObservation:"action",request:"internalQuery",ingest:"internalMutation"}],
+  ["convex/activeExchangeDowngradeApply.ts", {apply:"internalMutation"}],
+  ["convex/activeExchangeDowngradeConversion.ts", {claim:"internalMutation",expire:"internalMutation",progress:"internalQuery",run:"internalAction"}],
+  ["convex/activeExchangeDowngradeInvoice.ts", {claimEmail:"internalMutation",dueEmails:"internalQuery",emailCurrent:"internalQuery",markEmailSent:"internalMutation",adjustmentInvoiceData:"query"}],
+  ["convex/activeExchangeDowngradeProof.ts", {prepareProof:"internalAction"}],
+  ["convex/activeExchangeDowngradeStaging.ts", {read:"internalQuery",recordReceipt:"internalMutation",stage:"internalMutation"}],
   ["convex/activeExchangeApply.ts", {apply:"internalMutation"}],
-  ["convex/activeExchangeDowngrade.ts", {prepare:"internalMutation",handoverRequest:"internalQuery",recordHandover:"internalMutation",fetchHandover:"internalAction",planRefund:"internalMutation",decisionRequest:"internalQuery",recordDecision:"internalMutation",fetchDecision:"internalAction",prepareAttempt:"internalMutation",prepareAttemptWithManager:"internalAction",armAttempt:"internalMutation",armAttemptWithManager:"internalAction",managerExecutionRequest:"internalQuery",recordManagerExecution:"internalMutation",fetchManagerExecution:"internalAction",managerExecutionRecoveryRequest:"internalQuery",recoverManagerExecution:"internalAction"}],
-  ["convex/activeExchangeDowngradeState.ts", {reconciliationSnapshot:"internalQuery",recordReconciliation:"internalMutation"}],
+  ["convex/activeExchangeDowngrade.ts", {prepare:"internalMutation",handoverRequest:"internalQuery",recordHandover:"internalMutation",fetchHandover:"internalAction",planRefund:"internalMutation",decisionRequest:"internalQuery",recordDecision:"internalMutation",fetchDecision:"internalAction",prepareAttempt:"internalMutation",prepareAttemptWithManager:"internalAction",armAttempt:"internalMutation",armAttemptWithManager:"internalAction",managerExecutionRequest:"internalQuery",recordManagerExecution:"internalMutation",fetchManagerExecution:"internalAction",managerExecutionRecoveryRequest:"internalQuery",recoverManagerExecution:"internalAction",fundingAttestationSnapshot:"internalQuery",recordFundingAttestation:"internalMutation"}],
+  ["convex/activeExchangeFundingAttestation.ts", {inspect:"internalAction"}],
+  ["convex/activeExchangeDowngradeState.ts", {providerExecutionState:"internalQuery",reconciliationSnapshot:"internalQuery",recordReconciliation:"internalMutation"}],
+  ["convex/activeExchangeDowngradeProvider.ts", {execute:"internalAction"}],
   ["convex/activeExchangeDowngradeReconciliation.ts", {inspect:"internalAction",runRetry:"internalAction",readManagerStatus:"internalAction"}],
   ["convex/activeExchangeDowngradeRetry.ts", {enqueue:"internalMutation",claim:"internalMutation",finish:"internalMutation"}],
   ["convex/activeExchangeFullHandover.ts", {request:"internalQuery",ingest:"internalMutation",fetch:"internalAction"}],
@@ -78,7 +92,8 @@ for (const [filename, names] of [
   ["convex/activeExchangeSettlement.ts", {prepare:"internalMutation",conversionRequest:"internalQuery",acceptConversion:"internalMutation"}],
   ["convex/activeExchangeManagerDispatch.ts", {requestHandover:"internalMutation",lease:"internalMutation",finish:"internalMutation",run:"internalAction"}],
   ["convex/activeExchangeCheckoutState.ts", {begin:"internalMutation",mark:"internalMutation",paymentContext:"internalQuery",fenceCompensation:"internalMutation",prepareCompensationRefund:"internalMutation",recordCompensationRefund:"internalMutation",flagCompensationHandoverReview:"internalMutation",recordPaid:"internalMutation",recordTerminal:"internalMutation",bind:"internalMutation"}],
-  ["convex/activeExchangeCheckout.ts", {fenceCompensation:"internalAction",reconcileCompensationRefund:"internalAction",create:"action",verifyPaid:"internalAction",verifyTerminal:"internalAction"}],
+  ["convex/activeExchangeCheckout.ts", {fenceCompensation:"internalAction",reconcileCompensationRefund:"internalAction",create:"action",verifyPaid:"internalAction",verifyTerminal:"internalAction",recordRevenueEvidence:"internalAction"}],
+  ["convex/activeExchangeRevenueEvidence.ts", {record:"internalMutation",claim:"internalMutation",enqueue:"internalMutation"}],
   ["convex/activeExchangeConsent.ts", {offer:"query",accept:"mutation"}],
   ["convex/activeExchangeConversion.ts", {dispatch:"internalAction"}],
   ["convex/invoice.ts", {activeExchangeAdjustmentEmail:"internalAction"}],
@@ -104,6 +119,8 @@ assert.match(fs.readFileSync(path.join(root, "convex/checkoutRecovery.ts"), "utf
 const guestBasketRecoverySource = fs.readFileSync(path.join(root, "convex/checkoutRecovery.ts"), "utf8").split("export const resumeGuest = query(")[1]?.split("export const ")[0] ?? "";
 assert.match(guestBasketRecoverySource, /checkoutRecoveryGuestToken\(row\._id, row\.consentAt, row\.guestSessionId, row\.guestEmail, checkoutRecoveryLinkSecret\(\)\)[\s\S]*?if \(!equalRecoveryTokens\(args\.token, expected\)\) return null;/, "Guest basket recovery must verify its signed row-bound token before exposing saved basket data.");
 for (const [filename, names] of [
+  ["convex/lib/boundedReservationRead.ts", ["reservationScanBudget", "noteReservationScanLimit", "reservationScanExceeded", "boundedAllReservationRows", "boundedReservationRows"]],
+  ["convex/lib/swapConfirmationDetail.ts", ["swapConfirmationDetail"]],
   ["convex/lib/activeExchangeLineReservations.ts", ["planActiveExchangeLineReservations","assertExchangeStockConservation"]],
   ["convex/lib/bookability.ts", ["hasUnknownBasketInventory"]],
   ["convex/lib/noHandoverClosureFence.ts", ["assertNoHandoverClosureAllowsRentalTransition", "noHandoverClosureBlocksRentalTransition"]],
@@ -120,6 +137,7 @@ for (const [filename, names] of [
   ["convex/lib/rentalOnlyRefundEvidence.ts", ["rentalOnlyRefundEvidence"]],
   ["convex/lib/renterRentalActionGate.ts", ["assertRenterRentalActionReadyWithSource", "rentalVerificationSourceAllowed", "renterRentalActionReadyWithSource"]],
   ["convex/rentalSwapState.ts", ["assertSettlementPlan"]],
+  ["convex/lib/activeExchangeDowngradeStatus.ts", ["activeExchangeDowngradeStatus"]],
   ["convex/lib/verificationSourceFence.ts", ["verificationSourceReady"]],
   ["convex/lib/diditAccountClaimBoundary.ts", ["conflictingDiditAccountClaim"]],
   ["convex/lib/diditGuestClaimFence.ts", ["activeDiditClaimCompetes", "diditNoHandoverSourceRetired"]],
@@ -156,6 +174,13 @@ const swapFence = fs.readFileSync(path.join(root, "convex/lib/swapStockFence.ts"
 assert.match(swapFence, /export async function swapTerminalStockReleased\s*\(/, "The stock release check is a module helper, not a callable Convex endpoint.");
 const manualDecision = fs.readFileSync(path.join(root, "convex/manualBookingVerification.ts"), "utf8");
 const retentionReview = fs.readFileSync(path.join(root, "convex/verificationRetentionReview.ts"), "utf8");
+for (const [name, guard] of [["orphanProposalEvents", "adminRead"], ["reconcileOrphanProposal", "adminWrite"]]) {
+  const body = retentionReview.split(`export const ${name} = `)[1]?.split("export const ")[0] ?? "";
+  assert.match(body, new RegExp(String.raw`handler:\s*async\s*\([^)]*\)\s*=>\s*\{\s*await ${guard}\(ctx,\s*token`), `${name} must authorize before any handler work.`);
+}
+assert.match(retentionReview, /async function adminRead[\s\S]*?adminSessionMigrationReady\(\)[\s\S]*?assertAdminScopeSession\(ctx, token, "verification:read"\)[\s\S]*?checkAdminToken\(token\)/, "Verification reads require the appropriate admin authorization.");
+assert.match(retentionReview, /async function adminWrite[\s\S]*?adminSessionMigrationReady\(\)[\s\S]*?assertAdminScopeSession\(ctx, token, "verification:write"\)[\s\S]*?assertAdmin\(ctx, token, fn\)/, "Verification writes require the appropriate admin authorization.");
+
 assert.match(retentionReview, /export const recordMissingCaseClosure\s*=\s*mutation\(\{[\s\S]*?await adminWrite\(ctx, args\.token, "verificationRetentionReview\.recordMissingCaseClosure"\)/,
   "Case closure evidence writes require admin authorization.");
 const manualDecisionHandler = fs.readFileSync(path.join(root, "convex/lib/manualBookingVerification.ts"), "utf8");
@@ -254,12 +279,15 @@ for (const [filename, names, kind] of [
   ["convex/adminGafferArchive.ts", ["selectedRentalArchive"], "internalQuery"],
   ["convex/adminGafferScope.ts", ["recheck", "creditAction", "customerContact", "encoreAction", "starAction", "findCustomerByEmail", "findCustomerByBookingId"], "internalQuery"],
   ["convex/adminGafferHistory.ts", ["accountRentalHistory"], "internalQuery"],
+  ["convex/adminGafferInvoiceState.ts", ["preview"], "internalQuery"],
+  ["convex/adminGafferInvoiceState.ts", ["authorize"], "internalMutation"],
   ["convex/chat.ts", ["recoverGafferAutoResume", "recoverGafferAutoResumeThread"], "internalMutation"],
   ["convex/accounts.ts", ["_ownsRental"], "internalQuery"],
   ["convex/accountClaims.ts", ["fenceSignInDispatch", "prepareGuestRecovery"], "internalMutation"],
   ["convex/accountClaims.ts", ["signInDeliveryEligible", "signInOutbox"], "internalQuery"],
   ["convex/accountAccess.ts", ["sendSignInOutbox"], "internalAction"],
   ["convex/gmailSendAttempts.ts", ["beginDispatch", "claim", "failBeforeDispatch", "finish"], "internalMutation"],
+  ["convex/gmailSendAttempts.ts", ["businessReplyFallbackSafe"], "internalQuery"],
   ["convex/gmailConnection.ts", ["acknowledgeSyncMessage", "claimSync", "finishBackfill", "finishSync", "removeConnection", "saveBackfill", "saveSyncBatch", "stageSentMessage"], "internalMutation"],
   ["convex/gmailConnection.ts", ["getForWorker", "hasConnectedMailbox"], "internalQuery"],
   ["convex/gmailConnection.ts", ["acknowledgeSentReplay", "beginDisconnect", "clearDisconnect", "finishSentReplayPage", "parkSentReplay", "quarantineStagedSent", "recordMissingGmailMessage", "saveSentReplayPage"], "internalMutation"],
@@ -278,7 +306,8 @@ for (const [filename, names, kind] of [
   ["convex/checkoutRecovery.ts", ["_deferGuestConfirmation"], "internalMutation"],
   ["convex/checkoutRecoveryMail.ts", ["recoverGuestConfirmations"], "internalAction"],
   ["convex/securityChargeState.ts", ["byExcessInvoice", "pendingExcessInvoices", "pendingPaymentReceipts"], "internalQuery"],
-  ["convex/securityChargeState.ts", ["claimExcessInvoice", "claimExcessInvoiceEmail", "finishExcessInvoiceEmail", "finishExcessInvoiceReceipt", "markExcessInvoicePaid", "recordExcessInvoice"], "internalMutation"],
+  ["convex/securityChargeState.ts", ["claimExcessInvoice", "claimExcessInvoiceEmail", "deferExcessInvoiceEvidence", "finishExcessInvoiceEmail", "finishExcessInvoiceReceipt", "markExcessInvoicePaid", "recordExcessInvoice"], "internalMutation"],
+  ["convex/securityChargeState.ts", ["missingExcessInvoiceEvidence"], "internalQuery"],
   ["convex/securityCharges.ts", ["createExcessInvoice", "reconcileExcessInvoicePayment"], "internalAction"],
   ["convex/bookings.ts", ["depositRefundSettledContext", "unpaidCheckoutCancellationReceipt"], "internalQuery"],
   ["convex/bookings.ts", ["finalizeDepositHoldReturn", "recordDepositHoldReturnReceipt"], "internalMutation"],
@@ -363,6 +392,7 @@ for (const [filename, name, kind, auth] of [
   ["convex/deliveryInvoice.ts", "adminReceiptReview", "query", /assertCustomerReadSession\(ctx,\s*token\)[\s\S]*?!checkAdminToken\(token\)/],
   ["convex/deliveryInvoice.ts", "retryReceiptEmail", "mutation", /assertCustomerWriteSession\(ctx,\s*token\)[\s\S]*?assertAdmin\(ctx,\s*token/],
   ["convex/didit.ts", "adminResubmissionOptions", "action", /internal\.adminAccountSessionV2\.authorizeDiditReview[\s\S]*?internal\.adminAuth\.assertAdminInternal/],
+  ["convex/adminGafferScope.ts", "selectedDiditReview", "internalQuery", /await assertAdminGafferRentalScope\(ctx,\s*\{\s*\.\.\.args,\s*includeArchive:\s*true\s*\}\)/],
   ["convex/rentalChat.ts", "getSendAttempt", "query", /ownerCustomerReadAuthorized\(ctx,\s*args\.token\)[\s\S]*?accountForToken\(ctx,\s*args\.token,\s*true\)[\s\S]*?ownedBooking\(ctx,\s*account,\s*args\.bookingId\)/],
   ["convex/rentalChat.ts", "beginSendAttempt", "mutation", /await authorizeSendScope\(ctx,\s*args\)/],
   ["convex/rentalChat.ts", "reconcileScopeSendAttempt", "mutation", /await authorizeSendScope\(ctx,\s*args\)/],
@@ -399,8 +429,19 @@ for (const [filename, names] of [
     assert.match(body, /rentalOwnedByAccount\(ctx,\s*booking,\s*account\)/, `${filename}:${name} must verify rental ownership`);
   }
 }
+const downgradeInvoiceSource=fs.readFileSync(path.join(root,"convex/activeExchangeDowngradeInvoice.ts"),"utf8");
+assert.match(downgradeInvoiceSource, /export const adjustmentInvoiceData=query\([\s\S]*?process\.env\.INVOICE_SECRET[\s\S]*?key!==process\.env\.INVOICE_SECRET[\s\S]*?validNote\(ctx,note\)/,
+  "Credit notes require the invoice secret and a validated receipt.");
 const added = actual.filter(entry => !expectedSet.has(entry));
 const removed = expected.filter(entry => !actualSet.has(entry));
+const invoiceStateSource = fs.readFileSync(path.join(root, "convex/adminGafferInvoiceState.ts"), "utf8");
+assert.match(invoiceStateSource, /export const preview\s*=\s*internalQuery\([\s\S]*?hasRentalFinanceReadAccess/,
+  "Invoice preview must remain internal and require finance read access.");
+assert.match(invoiceStateSource, /export const authorize\s*=\s*internalMutation\([\s\S]*?assertRentalFinanceWriteAccess[\s\S]*?invoiceRecipient/,
+  "Invoice resend must reauthorize the finance write and recipient before dispatch.");
+assert.match(fs.readFileSync(path.join(root, "convex/adminGafferInvoice.ts"), "utf8"),
+  /export const send\s*=\s*action\([\s\S]*?args\.confirmed[\s\S]*?internal\.adminGafferInvoiceState\.authorize/,
+  "The public invoice action requires explicit confirmation and internal authorization.");
 for (const required of [
   "export convex/adminAuth.ts:verify",
   "export convex/adminAuth.ts:assertAdmin",
@@ -568,10 +609,22 @@ for (const [file, name, kind] of [
   ["historicalCheckoutRecoveryActions.ts", "recover", "internalAction"],
   ["rmv2_sync.ts", "forRmv2StockReviewFinance", "internalQuery"],
   ["rmv2_webhook.ts", "pushStockReviewFinancial", "internalAction"],
+  ["verificationReuseRevocation.ts", "processPage", "internalMutation"],
+  ["verificationReuseRevocation.ts", "recoverPage", "internalMutation"],
 ]) {
   const source = fs.readFileSync(path.join(root, "convex", file), "utf8");
   assert.match(source, new RegExp(`export const ${name}\\s*=\\s*${kind}\\(`), `${name} must remain internal-only`);
 }
+assert.match(fs.readFileSync(path.join(root, "convex/verificationReuseRevocation.ts"), "utf8"), /export async function queueReuseRevocation\(/,
+  "Verification reuse revocation can only be scheduled by an internal helper, not a public endpoint.");
+const managerHandoverSource=fs.readFileSync(path.join(root,"convex/bookings.ts"),"utf8");
+for (const name of ["managerRecordHandover","managerCancelHandover"]) assert.match(managerHandoverSource,new RegExp(`export const ${name}\\s*=\\s*fencedInternalMutation\\(`),`${name} must remain internal-only`);
+assert.match(managerHandoverSource,/!MANAGER_HANDOVER_ENABLED\s*\|\|\s*!SOURCE_LEVEL_FENCE_READY\s*\|\|\s*!MANAGER_HANDOVER_STOCK_FENCE_READY/,"New Manager handovers require all rollout and stock-authority fences.");
+assert.match(fs.readFileSync(path.join(root,"shared/managerHandoverRollout.ts"),"utf8"),/MANAGER_HANDOVER_ENABLED\s*=\s*false/,"Do not enable Manager handover before cross-system qualification.");
+assert.match(fs.readFileSync(path.join(root,"shared/managerHandoverRollout.ts"),"utf8"),/MANAGER_HANDOVER_STOCK_FENCE_READY\s*=\s*false/,"Do not enable stock authority before the cross-system lease and writers are qualified.");
+assert.match(fs.readFileSync(path.join(root,"shared/managerHandoverRollout.ts"),"utf8"),/HANDOVER_MANIFEST_CAPTURE_ENABLED\s*=\s*false/,"Do not add optional checkout mapping reads before latency and failure behavior are qualified.");
+const handoverManifestSource=fs.readFileSync(path.join(root,"convex/lib/handoverAllocationManifest.ts"),"utf8");
+for (const name of ["buildInitialHandoverAllocationManifest","initialHandoverAllocationManifestMatches"]) assert.match(handoverManifestSource,new RegExp(`export async function ${name}\\(`),`${name} must remain a server-only helper, not a public endpoint`);
 const revenueSyncSource = fs.readFileSync(path.join(root, "convex/lib/rentalRevenueSync.ts"), "utf8");
 for (const helper of ["flushRevenueEvidenceSync", "queueRevenueEvidenceSync", "scheduleStockReviewFinancial"]) {
   assert.match(revenueSyncSource, new RegExp(`export async function ${helper}\\(`), `${helper} must remain an internal helper`);

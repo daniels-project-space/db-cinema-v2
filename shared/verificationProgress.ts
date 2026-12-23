@@ -3,7 +3,7 @@ import { isSavedCardRental } from "./savedCardSecurity";
 import { dateLabel, londonRentalInstant, verificationPickupInstants } from "./rentalWindow";
 import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp, hasValidPaidConfirmationTimestamp } from "./renterRentalActionGate";
 import { verificationCoversPickups, verificationValidUntil } from "./verificationPickupValidity";
-import { customerDiditFailureNote, customerDiditRetryAvailable, DIDIT_DOCUMENT_EXPIRED, DIDIT_GENERIC_RESUBMISSION_NOTE, diditAddressMismatchNotes, needsDiditSessionRestart, projectDiditAddressMismatchNote } from "./diditFailureReason";
+import { customerDiditFailureNote, customerDiditRetryAvailable, isDiditDocumentExpiredNote, DIDIT_GENERIC_RESUBMISSION_NOTE, diditAddressMismatchNotes, needsDiditSessionRestart, projectDiditAddressMismatchNote } from "./diditFailureReason";
 export { verificationCoversPickups, verificationValidUntil } from "./verificationPickupValidity";
 export const VERIFICATION_FEATURES = ["identity", "selfie", "address"] as const;
 export function validDiditEventTimestamp(value: unknown, now = Date.now()): value is number {
@@ -273,31 +273,41 @@ export function hasVerificationDocumentConcern(checks?: { identity?: string; sel
 
 export const VERIFICATION_FRESH_CHECK_NOTE = "A new check is required before handover. Open verification to continue.";
 export const VERIFICATION_APPROVAL_EXPIRED_NOTE = "Your verification expired. Complete a new check before handover.";
+export const VERIFICATION_REUSED_APPROVAL_NOTE = "Your recent approved identity and address verification was reused for this rental.";
+
+/** An old reuse explanation is historical once the current result is no longer approved. */
+export function staleVerificationReuseNote(note?: string | null, status?: string | null, providerPending = false) {
+  return note === VERIFICATION_REUSED_APPROVAL_NOTE && (status !== "verified" || providerPending);
+}
 
 /** Internal allocation policies stay private, including notes saved before this release. */
-export function renterVerificationNote(note?: string | null, status?: string | null) {
+export function renterVerificationNote(note?: string | null, status?: string | null, providerPending = false) {
   if (!note) return null;
-  if (/^Didit requested a team review(?:\s*[:(])/i.test(note)) return "Didit has referred your verification to the team for review.";
+  if (/^Didit requested a team review(?:\s*[:(])/i.test(note))
+    return !providerPending && (status == null || status === "manual_review") ? "Didit has referred your verification to the team for review." : null;
   if (/£(?:12|15),?000|per-person (?:equipment )?limit|equipment allocation|renterPersonKey/i.test(note))
     return "Your rental needs a team review before handover. Message us for an update.";
   if (Object.values(diditAddressMismatchNotes).includes(note as typeof diditAddressMismatchNotes[keyof typeof diditAddressMismatchNotes]))
-    return projectDiditAddressMismatchNote(note, status);
-  if (customerDiditFailureNote(note)) return status == null || status === "rejected" || status === "requires_input" && note === DIDIT_DOCUMENT_EXPIRED ? note : null;
-  if (needsDiditSessionRestart(note)) return status == null || status === "requires_input" ? note : null;
-  if ([DIDIT_GENERIC_RESUBMISSION_NOTE,
-    "Your previous verification changed. Please complete a new check before handover.",
+    return providerPending ? null : projectDiditAddressMismatchNote(note, status);
+  if (customerDiditFailureNote(note)) return !providerPending && (status == null || status === "rejected" || status === "requires_input" && isDiditDocumentExpiredNote(note)) ? note : null;
+  if (needsDiditSessionRestart(note)) return !providerPending && (status == null || status === "requires_input") ? note : null;
+  if (note === DIDIT_GENERIC_RESUBMISSION_NOTE)
+    return !providerPending && (status == null || status === "requires_input") ? note : null;
+  if (note === VERIFICATION_REUSED_APPROVAL_NOTE) return staleVerificationReuseNote(note, status, providerPending) ? null : note;
+  if (["Your previous verification changed. Please complete a new check before handover.",
     "Your account details changed. Complete a new identity and address check before handover.",
-    VERIFICATION_APPROVAL_EXPIRED_NOTE,
-    "The other rental’s verification was not approved. You can complete verification separately for this rental.",
-    "Your recent approved identity and address verification was reused for this rental."].includes(note)) return note;
+    VERIFICATION_APPROVAL_EXPIRED_NOTE].includes(note))
+    return status == null || status === "required" || status === "requires_input" ? note : null;
+  if (note === "The other rental’s verification was not approved. You can complete verification separately for this rental.")
+    return status === "verified" ? null : note;
   if (status !== "verified" && (note === VERIFICATION_FRESH_CHECK_NOTE || note.startsWith("A new check is required before handover:"))) return VERIFICATION_FRESH_CHECK_NOTE;
   const review = note.match(/^Didit requested a team review of the (.+)\.$/);
   const reviewLabels = new Set(["photo ID", "selfie check", "face match", "proof of address", "screening"]);
-  if (review && (status == null || status === "manual_review") && review[1].split(" and ").every(label => reviewLabels.has(label))) return note;
+  if (review && !providerPending && (status == null || status === "manual_review") && review[1].split(" and ").every(label => reviewLabels.has(label))) return note;
   const resubmission = note.match(/^Please resubmit your (.+?)\.(?:\s+(.+))?$/);
   const labels = new Set(["photo ID", "selfie", "proof of address", "phone check", "email check", "questionnaire"]);
   const guidance = new Set(["Make sure the entire photo ID is clear and well lit.", "Make sure the entire proof of address is clear and well lit.", "Upload a recent utility bill or other accepted proof of address."]);
-  if (resubmission && (status == null || status === "requires_input") && resubmission[1].split(", ").every(label => labels.has(label)) &&
+  if (resubmission && !providerPending && (status == null || status === "requires_input") && resubmission[1].split(", ").every(label => labels.has(label)) &&
       (!resubmission[2] || resubmission[2].split(/(?<=\.)\s+/).every(sentence => guidance.has(sentence)))) return note;
   return null;
 }

@@ -9,6 +9,7 @@ import { api } from "@cvx/_generated/api";
 import { rentalDayMs as dayMs, daysInclusive } from "@/lib/dates";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
+import { checkoutTimeDurationNotice } from "../../../shared/checkoutTimeDurationNotice";
 import { TimeSlotPicker } from "../checkout/TimeSlotPicker";
 import { useCart, type CartItem } from "./CartProvider";
 import { SmartImage } from "@/components/SmartImage";
@@ -273,16 +274,16 @@ export function CartItemTimes({ item, delivery = false, deliveryLegs, initiallyE
       if (!matchesScheduledQuote(quote.items, quoteItems)) throw new Error("The updated price does not match the items in your kit. Try again.");
       if (latestPricingContext.current !== pricingContext) throw new Error("Your checkout details changed. Choose a time or retry.");
       assertCheckoutTimeMode(modeVersion, timeMode.current.version);
-      let updatedNotice = notice;
+      const durationNotice = checkoutTimeDurationNotice(cart.items.map(entry => ({
+        title: rentalTitle(entry.title), start: dayMs(entry.start), end: dayMs(entry.end),
+        pickupTime: entry.pickupTime, returnTime: entry.returnTime,
+      })), quoteItems.map(entry => ({ ...entry, title: rentalTitle(entry.title) })));
+      const updatedNotice = durationNotice ?? notice;
       if (useSharedTimes) {
         const changed = cart.items.some(entry => entry.pickupTime !== pickup || entry.returnTime !== returned);
         await cart.updateAllTimesAsync(pickup, returned, quote.items.map(line => line.total), changed ? `All items set to ${pickup} pickup and ${returned} return.` : notice, expectedBasket);
         onSharedTimeSelected?.(prefer, { pickupTime: pickup, returnTime: returned });
       } else {
-        const nextDays = rentalPricingDays(dayMs(item.start), dayMs(item.end), pickup, returned);
-        if (pickupTime && returnTime && nextDays !== billableDays) {
-          updatedNotice = `${rentalTitle(item.title)} is now ${nextDays} rental day${nextDays === 1 ? "" : "s"}. The total has been updated.`;
-        }
         await cart.updateDatesAsync(item.key, item.start, item.end, quote.items[pricedIndex].total, pickup, returned, notice, { expectedBasket });
       }
       if (updatedNotice) onNotice?.(updatedNotice);

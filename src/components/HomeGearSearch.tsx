@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useId, type KeyboardEvent } from "react";
 import Link from "next/link";
-import { useQueries, useQuery } from "convex/react";
+import { useMutation, useQueries, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { SmartImage } from "@/components/SmartImage";
 import { IconArrowRight, IconSearch } from "@/components/icons";
@@ -13,6 +13,8 @@ import { publicMarketingListingTitle } from "@/lib/publicMarketingListingTitle";
 
 import { gearSearchIntent, type SearchDepartment as Category } from "@/lib/gearSearchIntent";
 import { CategoryIcon } from "@/components/CategoryIcon";
+import { firstPartySessionId, onAnalyticsConsentChange, trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
+import { COMPLETE_SEARCH_FILTERED, COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS } from "../../shared/analyticsTraffic";
 
 type SearchResult = { mode: string; category: string | null; categories: string[]; listings: GearListing[]; failed: boolean };
 
@@ -91,6 +93,10 @@ export function HomeGearSearch({ categories, featured, initialRevision }: { cate
   const [placeholderVisible, setPlaceholderVisible] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
   const [selected, setSelected] = useState<GearListing | null>(null);
+  const track = useMutation(api.analytics.track);
+  const recordedSearch = useRef<string | null>(null);
+  const [consentRevision, setConsentRevision] = useState(0);
+  useEffect(() => onAnalyticsConsentChange(() => setConsentRevision(value => value + 1)), []);
   const query = value.trim();
 
   const selectSearch = useCallback((next: string, keyboard: boolean) => {
@@ -200,6 +206,22 @@ export function HomeGearSearch({ categories, featured, initialRevision }: { cate
   const [retainedResult, setRetainedResult] = useState<SearchResult>();
   useEffect(() => { if (result) setRetainedResult(previous => JSON.stringify(previous) === JSON.stringify(result) ? previous : result); }, [result]);
   const displayedResult = result ?? retainedResult;
+  useEffect(() => {
+    if (!query) { recordedSearch.current = null; return; }
+    // Never record placeholder, stale, timed-out or partially loaded results.
+    if (query.length < 2 || query !== settledValue || !result || result.failed || pendingSearch) return;
+    const outcome = result.listings.length ? COMPLETE_SEARCH_HIT : COMPLETE_SEARCH_MISS;
+    const key = JSON.stringify([query.toLowerCase(), outcome]);
+    if (recordedSearch.current === key) return;
+    const timer = window.setTimeout(() => {
+      if (!firstPartySessionId()) return;
+      recordedSearch.current = key;
+      void trackFirstPartyEvent(track, { type: outcome, path: query }).then(sent => {
+        if (!sent && recordedSearch.current === key) recordedSearch.current = null;
+      }).catch(() => { if (recordedSearch.current === key) recordedSearch.current = null; });
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [query, settledValue, result, pendingSearch, track, consentRevision]);
   const searching = query.length > 0;
   const loading = searching && (query !== settledValue || (query.length >= 2 && result === undefined));
   const listings = (catalogStale ? [] : featured ? searching ? query.length >= 2 && query === settledValue ? result?.listings ?? [] : [] : (liveFeatured ?? featured) : searching && (query.length < 2 || loading) ? [] : displayedResult?.listings ?? []) as GearListing[];

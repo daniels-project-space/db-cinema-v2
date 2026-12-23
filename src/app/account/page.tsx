@@ -64,7 +64,7 @@ export default function AccountPage() {
     );
   return (
     <>
-      {account.me ? <><Dashboard /><GuestChatHandoff key={account.token!} token={account.token!} email={account.me.email} /></> : <><SiteHeader /><main className="section-window mx-auto max-w-5xl px-6 py-12"><AuthForm /></main></>}
+      {account.me ? <><div id="account-cookie-consent" /><Dashboard /><GuestChatHandoff key={account.token!} token={account.token!} email={account.me.email} /></> : <><SiteHeader /><main className="section-window mx-auto max-w-5xl px-6 py-12"><div id="account-cookie-consent" /><AuthForm /></main></>}
     </>
   );
 }
@@ -235,6 +235,8 @@ function AuthForm() {
       </details>}
       <form className="mt-6 flex flex-col gap-3" onSubmit={e => { e.preventDefault(); if (!busy) void go(new FormData(e.currentTarget)); }}>
         {mode === "signup" && (
+          <label className="text-xs font-medium text-white/75" style={{ display: "grid", gap: 6 }}>
+            <span>Name</span>
           <input
             aria-label="Name"
             name="name"
@@ -244,7 +246,10 @@ function AuthForm() {
             placeholder="Name"
             className="input"
           />
+          </label>
         )}
+        <label className="text-xs font-medium text-white/75" style={{ display: "grid", gap: 6 }}>
+          <span>Email</span>
         <input
           ref={emailField}
           value={email}
@@ -268,6 +273,9 @@ function AuthForm() {
             }
           }}
         />
+        </label>
+        <label className="text-xs font-medium text-white/75" style={{ display: "grid", gap: 6 }}>
+          <span>Password</span>
         <input
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -281,6 +289,7 @@ function AuthForm() {
           required
           className="input"
         />
+        </label>
         {mode === "signup" && <label className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.025] px-3 py-3 text-xs leading-5 text-white/65">
           <input name="termsAndPrivacyAcknowledged" type="checkbox" checked={termsAndPrivacyAcknowledged && acceptedTermsVersion === termsVersion} onChange={e => { const checked=e.target.checked; setTermsAndPrivacyAcknowledged(checked); setAcceptedTermsVersion(checked ? termsVersion : null); if (checked) { setTermsNeedReacknowledgement(false); setErr(null); } }} disabled={!termsVersion} required className="mt-1 h-4 w-4 shrink-0 accent-[#c49a6c]" />
           <span>I agree to the current <Link href={termsVersion ? `/legal/terms?version=${encodeURIComponent(termsVersion)}` : "/legal/terms"} target="_blank" rel="noreferrer" className="text-accent-300 underline underline-offset-2">Terms and Conditions</Link> and acknowledge the <Link href="/legal/privacy" target="_blank" rel="noreferrer" className="text-accent-300 underline underline-offset-2">Privacy Notice</Link>.</span>
@@ -705,11 +714,11 @@ function Dashboard() {
           <div className="hud-label !text-accent-400/90">
             Your rental workspace
           </div>
-          <h1 className="truncate font-display text-xl font-bold text-white sm:text-2xl">
+          <h1 className="font-display text-xl font-bold text-white [overflow-wrap:anywhere] sm:text-2xl">
             {me.name || "My account"}
           </h1>
           <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-white/45">
-            <span className="truncate">{me.email}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{me.email}</span>
             {me.membershipActive && me.membershipTier && (
               <span className="rounded-full bg-accent-500/15 px-2 py-0.5 font-medium text-accent-300">
                 {tierByKey(me.membershipTier)?.name ?? me.membershipTier} member
@@ -745,7 +754,7 @@ function Dashboard() {
               setCreditReadRefresh({ token: account.token, at: Math.max(Date.now(), (creditRefreshAt ?? 0) + 1) });
               document.getElementById("credits")?.focus({ preventScroll: true });
             }}>Retry balance</button>}
-            <p data-testid="account-credit-summary" className="mt-2 text-xs leading-4 text-white/55">Earned credit competes with other savings. Refund credit can pay the remaining balance. Check each credit’s expiry.</p>
+            <p data-testid="account-credit-summary" className="mt-2 text-xs leading-4 text-white/55">Earned and refund credit can pay the eligible balance after savings. Check each credit’s expiry.</p>
             <a href="/account#credit-history" onClick={event => { event.preventDefault(); openCreditSection("credit-history"); }} className="mt-auto inline-flex min-h-8 items-end pt-3 text-xs text-amber-100/75 underline decoration-amber-100/25 underline-offset-4">History &amp; expiry <span aria-hidden="true" className="ml-1">↗</span></a>
           </article>
           <article className="group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-amber-100/15 bg-[radial-gradient(ellipse_at_100%_0%,rgba(235,199,158,.13),transparent_58%),linear-gradient(145deg,rgba(235,199,158,.06),rgba(18,20,20,.96)_68%)] p-3 transition hover:border-amber-100/30" aria-label={`Encore: ${encoreTierName}, ${encoreProgressLabel}, ${encoreBenefitLabel}`} data-testid="account-encore-tile">

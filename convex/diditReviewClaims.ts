@@ -52,11 +52,32 @@ export const claim = internalMutation({
 });
 
 export const release = internalMutation({
-  args: { bookingId: v.id("bookings"), requestId: v.string(), sessionId: v.string() },
+  args: { bookingId: v.id("bookings"), requestId: v.string(), sessionId: v.string(),
+    rejectedWrite: v.optional(v.object({ marker: v.string(), accountId: v.union(v.id("accounts"), v.null()),
+      email: v.string(), eventId: v.union(v.string(), v.null()), eventAt: v.union(v.number(), v.null()),
+      manualDecisionAt: v.union(v.number(), v.null()),
+      providerStatus: v.string(), localStatus: v.string() })) },
   handler: async (ctx, args) => {
     const booking: any = await ctx.db.get(args.bookingId);
-    if (booking?.diditReviewClaim?.requestId === args.requestId && booking.diditReviewClaim.sessionId === args.sessionId && !booking.diditReviewClaim.outcomeUnknown)
+    const lock = booking?.diditReviewClaim, proof = args.rejectedWrite;
+    if (!lock || lock.requestId !== args.requestId || lock.sessionId !== args.sessionId) return false;
+    // The provider action supplies this proof only after a definitive rejection
+    // and a fresh identity-bound read of the unchanged original session.
+    const unchangedRejectedWrite = !!proof && lock.outcomeUnknown && /^[a-f0-9]{32}$/.test(proof.marker) &&
+      lock.auditMarker === proof.marker && booking.diditSessionId === args.sessionId &&
+      booking.verificationProvider === "didit" && (booking.accountId ?? null) === proof.accountId &&
+      booking.guestEmail === proof.email && (booking.diditEventId ?? null) === proof.eventId &&
+      (booking.diditEventAt ?? null) === proof.eventAt && (booking.diditManualDecisionAt ?? null) === proof.manualDecisionAt &&
+      booking.idVerifyStatus === proof.localStatus &&
+      (lock.decision === "renter-resubmit" ?
+        (proof.localStatus === "rejected" && proof.providerStatus === "Declined" ||
+         proof.localStatus === "requires_input" && proof.providerStatus === "Kyc Expired") :
+        proof.localStatus === "manual_review" && proof.providerStatus === "In Review");
+    if (!lock.outcomeUnknown || unchangedRejectedWrite) {
       await ctx.db.patch(args.bookingId, { diditReviewClaim: undefined });
+      return true;
+    }
+    return false;
   },
 });
 
@@ -120,7 +141,17 @@ export const markRenterRetryUnknown = internalMutation({
       await ctx.db.patch(account._id, { activeDiditVerification: { bookingId: args.bookingId, sessionId: args.sessionId } });
       if (booking.accountAccessRequired === true) await recordGuestDiditFence(ctx, account._id, args.bookingId);
     }
-    await ctx.db.patch(args.bookingId, { diditReviewClaim: { ...lock, outcomeUnknown: true, auditMarker: args.auditMarker } });
+    // Count only attempts about to be sent to Didit. Preparation failures
+    // should not consume the renter's retry allowance.
+    const now = Date.now();
+    if (diditRenterRetryLimitUntil(booking, now) !== null)
+      throw new ConvexError({ code: "DIDIT_RETRY_LIMIT", message: DIDIT_RETRY_LIMIT_MESSAGE });
+    const windowAt = activeRenterRetryWindow(booking.diditRetryWindowAt, now) ? booking.diditRetryWindowAt : now;
+    const attempts = windowAt === booking.diditRetryWindowAt ? (booking.diditRetryAttempts ?? 0) : 0;
+    await ctx.db.patch(args.bookingId, {
+      diditReviewClaim: { ...lock, outcomeUnknown: true, auditMarker: args.auditMarker },
+      diditRetryWindowAt: windowAt, diditRetryAttempts: attempts + 1,
+    });
   },
 });
 
@@ -144,12 +175,10 @@ export const claimRenterRetry = internalMutation({
     }
     if (booking.diditReviewClaim && (booking.diditReviewClaim.outcomeUnknown || now - booking.diditReviewClaim.startedAt < 90_000))
       throw new Error("A verification update is already in progress. Please wait a moment.");
-    const windowAt = activeRenterRetryWindow(booking.diditRetryWindowAt, now) ? booking.diditRetryWindowAt : now;
-    const attempts = windowAt === booking.diditRetryWindowAt ? (booking.diditRetryAttempts ?? 0) : 0;
     if (diditRenterRetryLimitUntil(booking, now) !== null) throw new ConvexError({
       code: "DIDIT_RETRY_LIMIT",
       message: DIDIT_RETRY_LIMIT_MESSAGE,
     });
-    await ctx.db.patch(args.bookingId, { diditReviewClaim: { requestId: args.requestId, sessionId: args.sessionId, decision: "renter-resubmit", startedAt: now }, diditRetryWindowAt: windowAt, diditRetryAttempts: attempts + 1 });
+    await ctx.db.patch(args.bookingId, { diditReviewClaim: { requestId: args.requestId, sessionId: args.sessionId, decision: "renter-resubmit", startedAt: now } });
   },
 });

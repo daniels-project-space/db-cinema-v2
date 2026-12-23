@@ -460,7 +460,10 @@ export const confirmGuest = mutation({
     }
     const previousRows = await ctx.db.query("checkout_recoveries").withIndex("by_guest_email", (q) => q.eq("guestEmail", row.guestEmail!)).collect();
     for (const previous of previousRows) if (previous._id !== row._id && previous.state !== "stopped") await stopGuestRecovery(ctx, previous, now);
-    await ctx.db.patch(row._id, { state: "waiting", emailFollowupConsentAt: now, guestConfirmationLeaseUntil: undefined, guestConfirmationDueAt: undefined, updatedAt: now, dueAt: followupDueAt(now, "day_one"), followupStage: "day_one", attempts: 0, attemptStartedAt: undefined, leaseUntil: undefined });
+    // The reminder schedule starts when the mailbox is confirmed. Keep the
+    // retention deadline on that same clock, while still capping it at pickup.
+    const expiresAt = recoveryExpiry(row.lines, now);
+    await ctx.db.patch(row._id, { state: "waiting", emailFollowupConsentAt: now, guestConfirmationLeaseUntil: undefined, guestConfirmationDueAt: undefined, updatedAt: now, dueAt: followupDueAt(now, "day_one"), followupStage: "day_one", attempts: 0, attemptStartedAt: undefined, leaseUntil: undefined, expiresAt, purgeAt: expiresAt + 7 * DAY_MS });
     return { confirmed: true };
   },
 });
@@ -697,6 +700,12 @@ export const _finish = internalMutation({
   },
   handler: async (ctx, a) => {
     const r = await ctx.db.get(a.id);
+    // A provider-confirmed offer remains valid even if the renter revoked
+    // reminders or deleted the basket while the committed email was in flight.
+    // Only the internal mail worker can submit this dispatch receipt.
+    if (a.sent && !a.ambiguous && a.dispatchStartedAt !== undefined && a.stage === "week_one" && a.codeAvailable && a.email) {
+      await issueRecoveryCode(ctx, a.email, Date.now());
+    }
     if (!r || r.state !== "waiting" || r.leaseUntil !== a.leaseUntil || r.dispatchStartedAt !== a.dispatchStartedAt || r.followupStage !== a.stage || r.updatedAt !== a.updatedAt || r.emailFollowupConsentAt !== a.emailFollowupConsentAt) return;
     if (a.ambiguous) {
       await ctx.db.patch(a.id,{state:"ambiguous",followupStage:"complete",leaseUntil:undefined});
@@ -708,7 +717,7 @@ export const _finish = internalMutation({
     }
     const deliveredAt=Date.now();
     const updatedAt = r.activityDuringDispatchAt ?? r.updatedAt;
-    if (a.stage === "week_one" && a.codeAvailable && a.email)
+    if (a.dispatchStartedAt === undefined && a.stage === "week_one" && a.codeAvailable && a.email)
       await issueRecoveryCode(ctx,a.email,deliveredAt);
     if (a.stage === "day_one") {
       await ctx.db.patch(a.id,{

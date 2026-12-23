@@ -123,16 +123,17 @@ export function ReviewCarousel() {
           >
             <IconChevronLeft className="h-4 w-4" />
           </button>
-          {pages > 7 ? <span className="text-xs text-white/60" aria-label={`Review page ${visiblePage + 1} of ${pages}`}>{visiblePage + 1} / {pages}</span> : <div className="flex gap-1.5">
+          {pages > (perPage === 1 ? 3 : 7) ? <span className="text-xs text-white/60" aria-label={`Review page ${visiblePage + 1} of ${pages}`}>{visiblePage + 1} / {pages}</span> : <div className="flex">
             {Array.from({ length: pages }).map((_, i) => (
               <button
                 key={i}
                 onClick={() => change(() => i)}
                 aria-label={`Page ${i + 1}`}
-                className={`h-1.5 rounded-full transition-all duration-300 ${
+                aria-current={i === visiblePage ? "page" : undefined}
+                className="flex h-11 w-11 items-center justify-center rounded-full"
+              ><span aria-hidden="true" className={`h-1.5 rounded-full transition-all duration-300 ${
                   i === visiblePage ? "w-6 bg-accent-400" : "w-1.5 bg-white/20 hover:bg-white/40"
-                }`}
-              />
+                }`} /></button>
             ))}
           </div>}
           <button

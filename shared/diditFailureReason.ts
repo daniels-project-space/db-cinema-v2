@@ -5,6 +5,20 @@ export const DIDIT_UNREADABLE_ID = "We could not read your photo ID clearly enou
 export const DIDIT_FAILURE_SUPPORT = "We could not complete the verification. You can retry the unsuccessful steps or contact the team from your rental conversation.";
 export const DIDIT_RETRY_UNAVAILABLE = "Didit cannot offer another attempt for this decision. Message our team in your rental conversation for help.";
 export const DIDIT_DOCUMENT_EXPIRED = "Your photo ID has expired. Upload a current ID to continue verification.";
+export const DIDIT_ADDRESS_DOCUMENT_EXPIRED = "Your proof of address has expired. Upload a recent document to continue verification.";
+export const DIDIT_BOTH_DOCUMENTS_EXPIRED = "Your photo ID and proof of address have expired. Upload current documents to continue verification.";
+
+export function isDiditDocumentExpiredNote(note: unknown) {
+  return note === DIDIT_DOCUMENT_EXPIRED || note === DIDIT_ADDRESS_DOCUMENT_EXPIRED || note === DIDIT_BOTH_DOCUMENTS_EXPIRED;
+}
+
+export function diditExpiredDocumentNote(decision: any) {
+  const expired = (rows: unknown) => Array.isArray(rows) &&
+    rows.some(row => row?.status === "Expired" || row?.status === "Kyc Expired");
+  if (expired(decision?.poa_verifications))
+    return expired(decision?.id_verifications) ? DIDIT_BOTH_DOCUMENTS_EXPIRED : DIDIT_ADDRESS_DOCUMENT_EXPIRED;
+  return DIDIT_DOCUMENT_EXPIRED;
+}
 
 const diditSessionRestartNotes = {
   Expired: "The verification link expired. Start a new check before handover.",
@@ -70,7 +84,7 @@ export function customerDiditRetryAvailable(status: unknown, note: unknown) {
   return customerDiditFailureNote(note) !== null && note !== DIDIT_RETRY_UNAVAILABLE;
 }
 export function customerDiditFailureNote(note: unknown): string | null {
-  return [DIDIT_UNREADABLE_ID,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDIT_DOCUMENT_EXPIRED,DIDIT_EXPIRED_ID,DIDIT_ADDRESS_DETAILS,DIDIT_ADDRESS_EXPIRED,DIDIT_ADDRESS_UNSUPPORTED,DIDIT_ADDRESS_DATE_UNREADABLE,DIDIT_ID_NOT_VERIFIED,DIDIT_ID_PHOTO_MISSING,diditAddressMismatchNotes.rejected].includes(note as string) ? note as string : null;
+  return [DIDIT_UNREADABLE_ID,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDIT_DOCUMENT_EXPIRED,DIDIT_ADDRESS_DOCUMENT_EXPIRED,DIDIT_BOTH_DOCUMENTS_EXPIRED,DIDIT_EXPIRED_ID,DIDIT_ADDRESS_DETAILS,DIDIT_ADDRESS_EXPIRED,DIDIT_ADDRESS_UNSUPPORTED,DIDIT_ADDRESS_DATE_UNREADABLE,DIDIT_ID_NOT_VERIFIED,DIDIT_ID_PHOTO_MISSING,diditAddressMismatchNotes.rejected].includes(note as string) ? note as string : null;
 }
 export function diditFailureReason(decision: any): string {
   if (decision?.decision_trace?.decided_by !== "automatic") return DIDIT_RETRY_UNAVAILABLE;

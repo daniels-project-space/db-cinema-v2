@@ -1,0 +1,9 @@
+# Duplicate checkout refund fence rollout
+
+The fence prevents repeat refunds when Stripe's idempotency retention has elapsed. It records the exact checkout, payment and refund attempt before calling Stripe, and preserves Stripe's two-person approval flow. Historic sessions without the version marker are routed to an admin review alert; their refund history must be checked in Stripe before an operator takes action.
+
+For deployment, first release the schema, Convex functions and website code with `DUPLICATE_CHECKOUT_REFUND_FENCE_ENABLED` unset or false. Wait until all old function workers and application deployments have drained and verify that the focused regression `node scripts/test-duplicate-checkout-refund-fence.cjs` passes against fixtures. Then set the Convex deployment environment variable `DUPLICATE_CHECKOUT_REFUND_FENCE_ENABLED=true`. Only sessions created after activation carry the marker and qualify for automatic refund recovery. This flag is also the kill switch: set it to false to prevent new refund attempts while allowing read-only checks of previously recorded receipts. Never enable it while an older deployment that can directly refund duplicates is still serving requests.
+
+Before enabling in production, run a new test-mode checkout and duplicate-payment recovery including a pending approval in the appropriate Stripe test environment; verify the exact rental-only amount, one provider refund and admin review visibility. The local fixture is not proof of provider configuration. Previously created sessions remain review-only even after activation.
+
+Pending and uncertain receipts receive a scheduled check after five minutes, then hourly for up to 48 attempts. Pending Stripe approvals create a deduplicated admin notification with the validated approval link when available; failed outcomes and exhausted checks alert the team. A successful receipt hides the approval alert.

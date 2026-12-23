@@ -1,6 +1,6 @@
 "use node";
 
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import * as nodemailer from "nodemailer";
 import { v } from "convex/values";
 import type { ActionCtx } from "./_generated/server";
@@ -11,6 +11,7 @@ import { BUSINESS_GMAIL_ADDRESS, hasVerifiedBusinessGmailSenderAlias, isBusiness
 import { decryptGmailRefreshToken } from "../shared/gmailOAuth";
 import { emailHtmlToText } from "../shared/emailHtmlToText";
 import { gmailReplyContentDigest } from "../shared/gmailReplyContent";
+import type { ReturnStatementGmailEvidence } from "./lib/returnStatementGmail";
 
 type GmailMail = {
   deliveryKey: string;
@@ -71,11 +72,11 @@ async function getAccessToken(ctx: ActionCtx): Promise<string> {
 }
 
 export const send = internalAction({
-  args: { mail: mailValidator, ownerReplyId: v.optional(v.id("email_messages")) },
-  handler: async (ctx, { mail, ownerReplyId }) => sendGmail(ctx, mail, ownerReplyId ? { ownerReplyId } : undefined),
+  args: { mail: mailValidator, ownerReplyId: v.optional(v.id("email_messages")), returnStatement: v.optional(v.object({bookingId:v.id("bookings"),generation:v.number(),statementSnapshot:v.string()})) },
+  handler: async (ctx, { mail, ownerReplyId, returnStatement }) => sendGmail(ctx, mail, { ...(ownerReplyId ? { ownerReplyId } : {}), ...(returnStatement ? { returnStatement } : {}) }),
 });
 
-export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { signInLinkId?: string; verificationDeliveryId?: string; verificationGeneration?: number; verificationSecretHash?: string; ownerReplyId?: import("./_generated/dataModel").Id<"email_messages"> }) {
+export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { signInLinkId?: string; verificationDeliveryId?: string; verificationGeneration?: number; verificationSecretHash?: string; ownerReplyId?: import("./_generated/dataModel").Id<"email_messages">; returnStatement?: {bookingId:import("./_generated/dataModel").Id<"bookings">;generation:number;statementSnapshot:string} }) {
   if (process.env.GMAIL_OUTBOUND_ENABLED !== "true") return { status: "failed_before_dispatch" as const };
   if (mail.replyTo) {
     const configured = process.env.INBOUND_REPLY_ADDRESS?.trim().toLowerCase();
@@ -96,11 +97,22 @@ export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { sig
     ownerReplyKey: mail.deliveryKey,
     ownerReplyContentDigest: await gmailReplyContentDigest(mail.text?.trim() || emailHtmlToText(mail.html)),
   } : {};
+  let returnStatementEvidence: ReturnStatementGmailEvidence | undefined;
+  if (options?.returnStatement) {
+    const request = options.returnStatement, attachment = mail.attachments?.[0];
+    if (mail.deliveryKey !== `return-statement:${request.bookingId}` || mail.cc?.length || mail.privacyClass || !mail.replyTo ||
+        !mail.text || mail.attachments?.length !== 1 || !attachment || attachment.filename !== `DbCinema-return-${String(request.bookingId).slice(-8)}.pdf` ||
+        attachment.content.length > 20_000_000 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(attachment.content)) return { status: "failed_before_dispatch" as const };
+    const pdf = Buffer.from(attachment.content, "base64");
+    if (pdf.length < 5 || pdf.length > 10_000_000 || pdf.subarray(0, 5).toString() !== "%PDF-") return { status: "failed_before_dispatch" as const };
+    returnStatementEvidence = { ...request, recipientEmail: mail.to.trim().toLowerCase(), replyTo: mail.replyTo, replyDigest: createHash("sha256").update(mail.replyTo).digest("hex"),
+      textDigest: await gmailReplyContentDigest(mail.text), pdfDigest: createHash("sha256").update(pdf).digest("hex"), pdfFilename: attachment.filename, pdfSize: pdf.length };
+  }
   return await dispatchGmailOnce({
     keyDigest: digest("event", mail.deliveryKey),
     payloadDigest: digest("payload", JSON.stringify(payload)),
     owner,
-    claim: (args) => ctx.runMutation(refs.gmailSendAttempts.claim, { ...args, ...ownerReplyEvidence, ...(mail.privacyClass ? { privacyClass: mail.privacyClass } : {}), ...(options?.signInLinkId ? { signInLinkId: options.signInLinkId } : {}), ...(options?.verificationDeliveryId ? { verificationDeliveryId: options.verificationDeliveryId, verificationGeneration: options.verificationGeneration, verificationSecretHash: options.verificationSecretHash } : {}) }),
+    claim: (args) => ctx.runMutation(refs.gmailSendAttempts.claim, { ...args, ...ownerReplyEvidence, ...(returnStatementEvidence ? {returnStatement:returnStatementEvidence} : {}), ...(mail.privacyClass ? { privacyClass: mail.privacyClass } : {}), ...(options?.signInLinkId ? { signInLinkId: options.signInLinkId } : {}), ...(options?.verificationDeliveryId ? { verificationDeliveryId: options.verificationDeliveryId, verificationGeneration: options.verificationGeneration, verificationSecretHash: options.verificationSecretHash } : {}) }),
     beginDispatch: (args) => ctx.runMutation(refs.gmailSendAttempts.beginDispatch, args),
     failBeforeDispatch: (args) => ctx.runMutation(refs.gmailSendAttempts.failBeforeDispatch, args),
     finish: (args) => ctx.runMutation(refs.gmailSendAttempts.finish, args),

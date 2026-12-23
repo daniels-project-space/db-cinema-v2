@@ -1,11 +1,13 @@
+import { boundPairedClaim, pairedResidualForUnit } from "./pairedStockProjection";
 import { stockTimePrecision, stockWindow } from "./stockWindows";
 import { peak, blockedSet, overlappingIntervals, reservationNeedsInspection } from "../availability";
 import { rentalUnavailable } from "./marketingInventory";
 import { reservationOccupancy, ReservationEvidenceError } from "./reservationOccupancy";
 import { inventoryCapacity, retiredWithKnownCapacity } from "./inventoryCapacity";
 import { assertDistinctComponentAllocations, authorizeCompleteAllocationLines, createBookingAllocationReader, storedBookingComponents } from "./bookingComponentAllocation";
+import { boundedAllReservationRows, boundedReservationRows, reservationScanBudget, reservationScanExceeded, RELEVANT_RESERVATION_LIMIT, type ReservationScanBudget } from "./boundedReservationRead";
 /** Query-local cache only: all checks still use the same live database snapshot. */
-export type RentalInventoryCache = { records: Map<string, any>; reservations: Map<string, any[]>; precision?:Promise<boolean>; occupancy?:Map<string,Promise<any>> };
+export type RentalInventoryCache = { records: Map<string, any>; reservations: Map<string, any[]>; allReservations?: Map<string, any[]>; precision?:Promise<boolean>; occupancy?:Map<string,Promise<any>>; reservationBudget?:ReservationScanBudget };
 export class RentalInventoryUnavailableError extends Error {
   readonly code = "RENTAL_INVENTORY_UNAVAILABLE";
   constructor(message: string) { super(message); this.name = "RentalInventoryUnavailableError"; }
@@ -22,6 +24,7 @@ export async function assertPhysicalRentalInventory(ctx: any, demands: { invento
     return record;
   }
   const precision=cache?await(cache.precision??=stockTimePrecision(ctx)):await stockTimePrecision(ctx);
+  const scanBudget=cache?(cache.reservationBudget??=reservationScanBudget()):reservationScanBudget();
   const byUnit = new Map<string, { id: any; intervals: any[] }>();
   for (const demand of demands) {
     if (!demand.inventoryUnitId || !Number.isSafeInteger(demand.qty) || demand.qty < 1 || !Number.isSafeInteger(demand.start) || !Number.isSafeInteger(demand.end) || demand.end < demand.start)
@@ -31,6 +34,7 @@ export async function assertPhysicalRentalInventory(ctx: any, demands: { invento
     row.intervals.push({ ...stockWindow(demand, precision), qty: demand.qty });
     byUnit.set(key, row);
   }
+  const paired = excludeBookingId ? await boundPairedClaim(ctx, excludeBookingId) : null;
   for (const row of byUnit.values()) {
     const unit = await get(row.id);
     const owned = inventoryCapacity(unit);
@@ -41,22 +45,33 @@ export async function assertPhysicalRentalInventory(ctx: any, demands: { invento
         throw new RentalInventoryUnavailableError(`${unit.name ?? "An item"} is no longer available`);
       throw Error("Inventory capacity is missing, inactive or invalid");
     }
-    let reservations = cache?.reservations.get(String(row.id));
+    // Paired residual verification compares the complete mirror, including
+    // anomalous returned/cancelled mirror rows; never use the active-only cache.
+    const requireAllRows = !!paired && !!unit.rmv2ItemId;
+    if (cache && requireAllRows && !cache.allReservations) cache.allReservations = new Map();
+    const reservationCache = requireAllRows ? cache?.allReservations : cache?.reservations;
+    let reservations = reservationCache?.get(String(row.id));
     if (!reservations) {
-      reservations = await ctx.db.query("reservations").withIndex("by_unit", (q: any) => q.eq("inventoryUnitId", row.id)).collect();
-      cache?.reservations.set(String(row.id), reservations!);
+      reservations = requireAllRows ? await boundedAllReservationRows(ctx,row.id,scanBudget) : await boundedReservationRows(ctx,row.id,scanBudget);
+      reservationCache?.set(String(row.id), reservations!);
     }
     if(cache&&!cache.occupancy)cache.occupancy=new Map();
-    const occupied = await Promise.all(reservations!.filter((r: any) =>
+    const residual = paired && unit.rmv2ItemId
+      ? pairedResidualForUnit(paired.projection, paired.claim, unit.rmv2ItemId, reservations!) : null;
+    const relevant = reservations!.filter((r: any) =>
+      !(residual && r.source === "hygglo" && !r.bookingId && typeof r.externalRef === "string" &&
+        r.externalRef.startsWith(`shared:${unit.rmv2ItemId}:`)) &&
       (!excludeBookingId || r.bookingId !== excludeBookingId ||
         includeOwnAmendments && (r.extensionRequestId !== undefined || r.externalRef !== undefined)) &&
-      row.intervals.some(window => reservationNeedsInspection(r, window.start - 2 * 86400000, window.end + 2 * 86400000)))
-      .map((r: any) => {
+      row.intervals.some(window => reservationNeedsInspection(r, window.start - 2 * 86400000, window.end + 2 * 86400000)));
+    if(relevant.length>RELEVANT_RESERVATION_LIMIT)reservationScanExceeded(scanBudget,row.id,"window");
+    const occupied = await Promise.all(relevant.map((r: any) => {
         if(!cache||!r._id)return reservationOccupancy(ctx,r);
         const key=String(r._id);if(!cache.occupancy!.has(key))cache.occupancy!.set(key,reservationOccupancy(ctx,r));
         return cache.occupancy!.get(key)!;
       }));
     const existing = occupied.filter((row): row is NonNullable<typeof row> => row !== null);
+    if (residual) existing.push(...residual.map(w => ({...w,endExclusive:true})));
     if (row.intervals.some((window) => peak(overlappingIntervals([...existing, ...row.intervals],window.start,window.end,true)) > owned))
       throw new RentalCapacityConflictError(`${unit.name ?? "An item"} is already reserved for those dates`);
   }

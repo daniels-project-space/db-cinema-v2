@@ -9,7 +9,7 @@ const lensListingPhoto="/listing-photos/sony-24-70mm-lens.jpg";
 const catalogItems=[{listingId:"listing-camera",title:"Sony FX3 camera",qty:1,heroImage:cameraListingPhoto,imageSources:[cameraListingPhoto]},{listingId:"listing-lens",title:"Sony 24–70mm lens",qty:2,heroImage:lensListingPhoto,imageSources:[lensListingPhoto]},{listingId:"listing-camera",title:"Duplicate camera row",qty:1,heroImage:cameraListingPhoto,imageSources:[cameraListingPhoto]}];
 
 (async () => {
-  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {CompactRentalImages} from './src/components/admin/CompactRentalImages';import {RentalKit} from './src/components/rentals/RentalKit';const items=Array.from({length:10},(_,index)=>({listingId:'item-'+index,title:'Equipment '+index,heroImage:'/equipment-'+(index===9?0:index)+'.jpg',qty:index===1?2:1}));const fallbackItems=[{listingId:'missing',title:'Fixture camera without photo',qty:2,heroImage:'/missing-listing-photo'},... ${JSON.stringify(catalogItems)}];createRoot(document.getElementById('root')).render(<div style={{width:'min(100%,320px)',margin:'auto',padding:'12px'}}><button type="button">Fixture renter</button><CompactRentalImages items={location.search.includes('photo-fallback')?fallbackItems:items}/><section style={{marginTop:24}}><h2>Rental workspace kit</h2><RentalKit items={${JSON.stringify(catalogItems)}} allPhotos/></section></div>);`, resolveDir: process.cwd(), loader: "jsx" }, bundle: true, write: false });
+  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {CompactRentalImages} from './src/components/admin/CompactRentalImages';import {RentalKit} from './src/components/rentals/RentalKit';const items=Array.from({length:10},(_,index)=>({listingId:'item-'+index,title:'Equipment '+index,heroImage:'/equipment-'+(index===9?0:index)+'.jpg',qty:index===1?2:1}));const fallbackItems=[{listingId:'missing',title:'Fixture camera without photo',qty:2,heroImage:'/missing-listing-photo'},... ${JSON.stringify(catalogItems)}];const pending=location.search.includes('schedule-pending');const kit=${JSON.stringify(catalogItems)}.map(x=>pending?{...x,start:Date.UTC(2030,0,1),end:Date.UTC(2030,0,2),pickupTime:'09:00',returnTime:'16:00'}:x);createRoot(document.getElementById('root')).render(<div style={{width:'min(100%,320px)',margin:'auto',padding:'12px'}}><button type="button">Fixture renter</button><CompactRentalImages items={location.search.includes('photo-fallback')?fallbackItems:items}/><section style={{marginTop:24}}><h2>Rental workspace kit</h2><RentalKit items={kit} allPhotos schedulePending={pending}/></section></div>);`, resolveDir: process.cwd(), loader: "jsx" }, bundle: true, write: false });
   const items = Array.from({ length: 10 }, (_, index) => ({ listingId:`item-${index}`,title:index===0?"A deliberately long camera title to test the actual admin inbox layout":"Equipment "+index,heroImage:`/equipment-${index===9?0:index}.jpg`,qty:index===1?2:1 }));
   const rentalItems=[{listingId:"listing-camera",title:"Sony FX3 camera",qty:1,heroImage:cameraListingPhoto,imageSources:[cameraListingPhoto]},{listingId:"listing-lens",title:"Sony 24–70mm lens",qty:2,heroImage:lensListingPhoto,imageSources:[lensListingPhoto]}];
   const rental = { _id:"fixture-rental",name:"Fixture renter",guestEmail:"fixture@example.invalid",lastMessage:"Could you help with the matte box?",status:"confirmed",items:rentalItems,unreadOwner:2,updatedAt:1,start:Date.UTC(2030,0,1),end:Date.UTC(2030,0,2),total:100 };
@@ -73,6 +73,21 @@ export const useMutation=(ref)=>async(args)=>{if(ref==='adminNotifications.ackno
   try {
     let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; client = await connect(); const browserErrors=[]; client.on(event=>{if(event.method==="Runtime.exceptionThrown")browserErrors.push(event.params.exceptionDetails.exception?.description??event.params.exceptionDetails.text)}); await client.cmd("Runtime.enable"); await client.cmd("Page.enable"); await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+    if (process.env.DBC_PENDING_SCHEDULE_ONLY === "1") {
+      for (const width of [320,390,1280]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride",{width,height:800,deviceScaleFactor:1,mobile:width<768});
+        await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?schedule-pending=${width}`});
+        for(let i=0;i<80&&!await client.evaluate(`document.body.innerText.includes('Selected times · booking not confirmed')`);i++)await wait(50);
+        await client.evaluate(`document.querySelector('section details').open=true`);
+        const state=await client.evaluate(`(()=>{const section=document.querySelector('section'), label=[...section.querySelectorAll('p')].find(p=>p.textContent.includes('Selected times · booking not confirmed')),rect=label.getBoundingClientRect();return {text:section.innerText,fit:rect.left>=0&&rect.right<=innerWidth&&!((document.documentElement.scrollWidth>innerWidth)),labelHeight:rect.height}})()`);
+        assert(state.fit&&state.labelHeight>0,`The pending label stays within the ${width}px viewport`);
+        assert.match(state.text,/Selected times · booking not confirmed/);
+        assert.match(state.text,/Pickup 09:00 · Return 16:00/);
+        fs.writeFileSync(`/tmp/dbc-pending-schedule-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      }
+      console.log('PASS selected pending schedule is clearly unconfirmed, retains clocks and fits mobile/desktop.');
+      return;
+    }
     if (process.env.DBC_COMPACT_PHOTO_FALLBACK_ONLY === "1") {
       for (const [width,height] of [[320,420],[390,590],[1280,760]]) {
         await client.cmd("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:width<768});

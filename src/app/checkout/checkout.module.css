@@ -79,37 +79,66 @@
   50% { stroke-dashoffset: 4; opacity: 1; }
 }
 
-.stepGlyph {
-  width: 1.75rem;
-  height: 1.75rem;
-  flex: 0 0 1.75rem;
-  color: #d4aa80;
-  opacity: .55;
-}
-
-.stepGlyphActive {
-  opacity: .9;
-  animation: detailGlyphBreathe 3.2s ease-in-out infinite;
-}
-
-.stepGlyphActive .stepGlyphOrbit {
-  transform-origin: 16px 16px;
-  animation: detailOrbit 12s linear infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .fulfilmentChoice[aria-pressed="true"] .fulfilmentGlyph,
   .fulfilmentChoice[aria-pressed="true"] .fulfilmentGlyph::after,
   .detailGlyph,
   .glyphOrbit,
-  .glyphMark,
-  .stepGlyphActive,
-  .stepGlyphActive .stepGlyphOrbit {
+  .glyphMark {
     animation: none;
     transform: none;
   }
 }
 .checkoutMain { width: 100%; min-width: 0; max-width: 64rem; }
+/* The reference places the three numbered steps in the brand bar on desktop. */
+@media (min-width: 1120px) {
+  .checkoutHeaderLayout.checkoutHeaderLayout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+    min-height: 4rem;
+    border-bottom: 1px solid rgb(255 255 255 / 8%);
+  }
+  .checkoutBrandRow.checkoutBrandRow {
+    min-height: 4rem;
+    border-bottom: 0;
+  }
+  .checkoutHeaderProgress { flex: 0 0 14rem; min-width: 0; }
+  .checkoutHeaderProgress .checkoutProgress {
+    --progress-disc: 2rem;
+    width: 100%;
+    padding: 0;
+  }
+  .checkoutHeaderProgress .checkoutProgress li button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    justify-content: center;
+  }
+  .checkoutHeaderProgress .checkoutProgress .progressLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* Leave the focused step below the sticky brand bar and desktop progress rail. */
+.stepHeading { scroll-margin-block-start: 4.25rem; }
+/* Focus moves to the heading to announce a new step. It is not a control. */
+.stepHeading:focus { outline: none; }
+/* Duration offer actions share narrow rows with the item price. */
+.stepCard [data-testid="cart-duration-keep"] { min-width: 0; white-space: normal; }
+/* A fading panel keeps its heading position stable while the step is focused. */
+.stepEnter { animation: checkoutStepAppear .25s ease-out both; }
+@keyframes checkoutStepAppear { from { opacity: .65; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .stepEnter { animation: none; } }
+@media (min-width: 1024px) {
+  .stepHeading { scroll-margin-block-start: 5.5rem; }
+}
 .stepActions { min-width: 0; }
 .stepContinueCompact { display: none; }
 .stepCard, .orderSummary { min-width: 0; }
@@ -225,12 +254,13 @@
 @media (min-width: 1024px) {
   .checkoutMain { width: 90%; max-width: 94rem; }
   .checkoutLayout { grid-template-columns: minmax(0, 1.65fr) minmax(20rem, .9fr); gap: 1rem; }
-  .stepCard .stepTitle { font-size: clamp(2.25rem, 2.5vw, 2.65rem); line-height: 1.1; }
+  .stepCard .stepTitle { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 680; font-size: clamp(2rem, 2.2vw, 2.35rem); letter-spacing: -.015em; line-height: 1.1; }
   .stepCard .stepSubtitle { margin-top: .5rem; font-size: 1rem; line-height: 1.4; color: rgb(255 255 255 / 75%); }
   .stepCard { padding: 1.75rem; border: 1px solid rgb(234 195 157 / 36%); border-radius: 1.25rem; background: linear-gradient(135deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 1.5%)); box-shadow: inset 0 1px rgb(255 255 255 / 5%); }
 }
 @media (min-width: 1120px) {
-  .checkoutLayout { grid-template-columns: minmax(0, 1.8fr) minmax(20rem, 1fr); gap: 1.25rem; }
+  .checkoutLayout { grid-template-columns: minmax(0, 1.8fr) minmax(20rem, 1fr); gap: clamp(1.5rem, 3vw, 3rem); }
+  .stepCard .stepSubtitle { margin-top: .25rem; }
 }
 .backButton { border: 1px solid rgb(238 204 170 / 35%); border-radius: .8rem; background: rgb(255 255 255 / 4%); color: #f2e7db; font-size: .85rem; font-weight: 600; }
 .backButton:focus-visible { outline: 2px solid #eac293; outline-offset: 3px; }
@@ -500,12 +530,9 @@
 .deliveryLegPrice { text-align: right; }
 
 @media (min-width: 1024px) {
+  .fulfilmentOptions { grid-template-columns: minmax(0, 1fr); }
   .fulfilmentChoice { min-height: 3.5rem; padding-block: .55rem; }
   .deliveryLeg { min-height: 4.25rem; padding-block: .65rem; }
-}
-
-@media (min-width: 1280px) {
-  .deliveryLegOptions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 [aria-pressed="true"] > .choiceRadio {
@@ -543,13 +570,47 @@
 }
 
 .deliveryPreview {
+  container-type: inline-size;
   border: 1px solid rgb(232 190 145 / 24%);
   background: radial-gradient(ellipse at top right, rgb(176 117 70 / 13%), transparent 60%), linear-gradient(145deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 1%));
+}
+.previewHeading {
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+}
+.previewHeading > svg {
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: .4rem;
+  flex: 0 0 2.25rem;
+  color: #eac293;
+  border: 1px solid rgb(234 194 147 / 30%);
+  border-radius: .7rem;
+  background: rgb(234 194 147 / 7%);
+}
+.previewHeading .fulfilmentFarePostcode { margin: .15rem 0 0; }
+.detailsDeliveryOptions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .5rem;
+}
+.previewOptionTitle {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  color: #f3e7d9;
+  font-size: .8125rem;
+  font-weight: 650;
+}
+.previewOptionTitle svg { width: 1.1rem; height: 1.1rem; flex: 0 0 1.1rem; color: #eac293; }
+@container (min-width: 420px) {
+  .detailsDeliveryOptions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .fulfilmentFarePreview {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: .55rem .65rem;
   margin-top: 1rem;
 }
@@ -691,15 +752,28 @@
 
 @media (min-width: 1024px) {
   .checkoutProgress {
-    width: clamp(20rem, 38vw, 29rem);
-    padding-block: .65rem .3rem;
+    width: min(60vw, 42rem);
+    margin-inline: auto;
+    padding-block: .35rem .85rem;
+    --progress-disc: 2.5rem;
   }
 
-  .checkoutProgress li { font-size: .75rem; }
+  .checkoutProgress li { font-size: .875rem; }
+  .checkoutProgress li button { min-width: 4.5rem; min-height: 3rem; justify-content: center; gap: .2rem; }
+  .checkoutProgress li:not(:last-child)::after { top: calc(var(--progress-disc) / 2 - .5px); }
+  .checkoutProgress .progressLabel {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+    white-space: nowrap;
+  }
 
   .stepCard {
     padding: 1.5rem;
-    overflow: hidden;
+    overflow: clip;
     border: 1px solid rgb(233 199 165 / 30%);
     border-radius: 1.35rem;
     background:
@@ -728,17 +802,6 @@
     font-size: .9375rem;
     line-height: 1.45;
     color: rgb(255 255 255 / 68%);
-  }
-
-  .stepGlyph {
-    width: 1.45rem;
-    height: 1.45rem;
-    flex-basis: 1.45rem;
-    opacity: .38;
-  }
-
-  .stepGlyphActive {
-    opacity: .72;
   }
 
   .stepCard > button:focus-visible {
@@ -810,6 +873,74 @@
     min-height: 2.85rem;
     padding-inline: .85rem;
     background: linear-gradient(110deg, rgb(255 255 255 / 7%), rgb(255 255 255 / 2%));
+  }
+}
+
+/* Lay out the four agreements according to the form's actual width. On
+   desktop the checkout summary can leave less room than the viewport suggests. */
+.agreementPanel { container-type: inline-size; }
+.agreementDocuments {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding: .25rem .65rem;
+  border: 1px solid rgb(237 218 198 / 18%);
+  background: linear-gradient(135deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 2%));
+}
+.agreementDocuments .agreementBundleLink {
+  min-height: 2.75rem;
+  border-top: 0;
+  border: 0;
+  border-bottom: 1px solid rgb(237 218 198 / 14%);
+  border-radius: 0;
+  background: transparent;
+  padding: .55rem .5rem;
+  transform: none;
+}
+.agreementDocuments .agreementBundleLink:last-child { border-bottom-color: transparent; }
+.agreementDocuments .agreementBundleLink + .agreementBundleLink { border-top: 0; }
+@container (min-width: 460px) {
+  .agreementDocuments { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: .35rem; }
+  .agreementDocuments .agreementBundleLink:nth-child(odd) { border-right: 1px solid rgb(237 218 198 / 14%); }
+  .agreementDocuments .agreementBundleLink:nth-last-child(-n+2) { border-bottom-color: transparent; }
+}
+/* The desktop reference uses four full-width document rows. Keeping each
+   title and its external-link indicator together makes the choices easier
+   to scan than a two-column grid. */
+@media (min-width: 1024px) {
+  @container (min-width: 580px) {
+    .agreementDocuments {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0;
+      padding: .3rem .8rem;
+      overflow: hidden;
+      border: 1px solid rgb(237 218 198 / 18%);
+      background: linear-gradient(110deg, #242222, #151517);
+    }
+    .agreementDocuments .agreementBundleLink,
+    .agreementDocuments .agreementBundleLink:nth-child(odd) {
+      min-height: 3rem;
+      padding: .65rem .9rem;
+      border: 0;
+      border-bottom: 1px solid rgb(237 218 198 / 14%);
+      border-radius: 0;
+      background: transparent;
+      font-size: .9rem;
+    }
+    .agreementDocuments .agreementBundleLink:last-child { border-bottom-color: transparent; }
+    .agreementDocuments .agreementBundleLink:hover {
+      background: #302720;
+    }
+    .agreementDocuments .agreementBundleLink:focus-visible { outline-offset: -2px; }
+  }
+}
+
+/* Use the available form width for two columns, including desktop. */
+@media (min-width: 1024px) {
+  .stepCard .stepTitle {
+    font-family: var(--font-inter), system-ui, sans-serif;
+    font-weight: 680;
+    letter-spacing: -.035em;
+    font-size: clamp(2rem, 2.2vw, 2.35rem);
   }
 }
 
@@ -1010,6 +1141,7 @@
 .enquiryActions p[role="alert"] { color: #ffcdac; }
 
 @media (max-width: 639px) {
+  .checkoutMain { z-index: 20; }
   .stepCard { animation: none !important; }
   /* A backdrop filter creates a containing block for fixed descendants. Keep
      the summary's glass gradient, but let its mobile payment bar anchor to the
@@ -1058,4 +1190,40 @@
   }
   .schedulePrice [data-testid="cart-duration-preview"] > div:nth-child(3) strong { margin-top: 0; font-size: .9rem; }
   .schedulePrice [data-testid="cart-duration-preview"] > div:last-child > button { min-height: 2.75rem; padding-inline: .5rem; font-size: .75rem; }
+}
+
+/* Keep the summary in the same order as the checkout storyboard. Shared
+   dates appear once; individual dates stay on rows when schedules differ. */
+.summaryDates {
+  display: grid;
+  grid-template-columns: 1.35rem minmax(0, 1fr);
+  align-items: start;
+  gap: .55rem;
+  padding: .7rem 0;
+  border-bottom: 1px solid rgb(255 255 255 / 8%);
+  font-size: .8125rem;
+  line-height: 1.4;
+}
+.summaryDates > svg { width: 1.35rem; height: 1.35rem; color: #e9bd91; }
+.summaryDates > div { display: grid; gap: .12rem; min-width: 0; }
+.summaryDates strong, .summarySectionTitle { color: #f4e7d7; font-weight: 650; }
+.summaryDates span { color: rgb(255 255 255 / 72%); }
+.summarySectionTitle {
+  margin: .75rem 0 .25rem;
+  font-size: .875rem;
+  line-height: 1.4;
+}
+.summarySectionTitle span { color: rgb(255 255 255 / 60%); font-weight: 500; }
+.orderSummary .summaryItems > li + li { border-top-color: rgb(255 255 255 / 10%); }
+
+/* Wide screens follow the open, editorial desktop reference. */
+@media (min-width: 1120px) {
+  .checkoutProgress { width: min(32vw, 22rem); padding-block: .35rem .65rem; }
+  .checkoutProgress li { font-size: .75rem; }
+  .checkoutLayout {
+    grid-template-columns: minmax(0, 1.75fr) minmax(20rem, 1fr);
+    gap: clamp(1.5rem, 2.5vw, 2.75rem);
+  }
+  .stepCard { padding: .5rem 0 0; border: 0; background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; overflow: visible; }
+  .stepCard .stepTitle { font-family: var(--font-instrument), Georgia, "Times New Roman", serif; font-weight: 500; font-size: clamp(2.15rem, 2.65vw, 2.8rem); letter-spacing: -.015em; }
 }

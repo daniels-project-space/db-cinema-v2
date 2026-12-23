@@ -33,6 +33,14 @@ async function load(entry) {
 (async () => {
   const { ReturnSettlementReview } = await load("src/components/admin/ReturnSettlementReview.tsx");
   const { BookingTile } = await load("src/components/account/BookingTile.tsx");
+  for (const actualReturnedAt of [null, undefined, 0, 9e15]) {
+    const data = { draft: false, statement: { actualReturnedAt }, financial: { depositRefund: 0, holdRelease: 0, damageFromHold: 0, damageFromDeposit: 0, lateAssessed: 0, lateWaived: 0 }, email: {} };
+    const html = renderToStaticMarkup(React.createElement(ReturnSettlementReview, { data, busy: false, enabled: true, onReview() {} }));
+    assert.match(html, /Actual return time:<\/strong> unavailable London time/, `Invalid return time ${actualReturnedAt} should be unavailable`);
+  }
+  const validReturn = { draft: false, statement: { actualReturnedAt: Date.UTC(2026, 11, 12, 12), returnTimeEstimate: true }, financial: { depositRefund: 0, holdRelease: 0, damageFromHold: 0, damageFromDeposit: 0, lateAssessed: 0, lateWaived: 0 }, email: {} };
+  const validReturnHtml = renderToStaticMarkup(React.createElement(ReturnSettlementReview, { data: validReturn, busy: false, enabled: true, onReview() {} }));
+  assert.match(validReturnHtml, /Scheduled return time estimate:<\/strong> 12 Dec 2026, 12:00 London time/);
   const booking = { _id: "fixture", status: "returned", lineItems: [], total: 100, depositAmount: 50, depositRefunded: true, currency: "GBP", fulfilment: "pickup" };
   for (const [state, amount, label] of [["pending", 50, "Cash refund processing"], ["failed", 50, "Cash refund needs attention"], ["awaiting_approval", 50, "Cash refund awaiting approval"], ["succeeded", 50, "Cash refund confirmed by Stripe"], ["succeeded", 0, "No cash refund due"]]) {
     for (const savedCard of [false, true]) {

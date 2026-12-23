@@ -35,7 +35,7 @@ export function cancellationTimingFollowUp(messages:{sender?:string;text?:unknow
   const timing = (value:unknown) => {
     if (typeof value !== 'string') return;
     const phrase = value.trim().replace(/[?.!]+$/, '').replace(/^(?:(?:and|but)\s+)?(?:(?:what\s+if|what\s+about)\s+)?/i, '');
-    if (/^(?:yesterday|tomorrow|later|tonight|(?:this|last|next)\s+(?:week|weekend|month|year)|(?:on\s+|last\s+|next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|at\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|noon|midnight)|in\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an|a\s+few|a\s+couple\s+of|several)\s+(?:minutes?|hours?|days?|weeks?))$/i.test(phrase)) return phrase;
+    if (/^(?:yesterday|tomorrow|later|tonight|(?:this|last|next)\s+(?:week|weekend|month|year)|(?:on\s+|this\s+|last\s+|next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)|(?:on\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec))|at\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|noon|midnight)|in\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an|a\s+few|a\s+couple\s+of|several)\s+(?:minutes?|hours?|days?|weeks?))$/i.test(phrase)) return phrase;
   };
   const followUp=conversation.at(-1);
   const selectedTiming=followUp?.sender === 'renter' ? timing(followUp.text) : undefined;
@@ -124,7 +124,8 @@ export function rentalRefundStatusRecovery(message: string, booking?: {
   const paymentDestination = "(?:my|our|the) (?:bank(?: account)?|card|original payment method)";
   const arrival = "(?:reach(?:ed)?|arriv(?:e|ed) (?:in|on)|(?:show|appear)(?:ed)? (?:up )?(?:in|on)|been credited to)";
   const bankQuestion = new RegExp(`^(?:(?:has|have|when will|when should) ${refund} ${arrival} ${paymentDestination}|(?:i|we) (?:can't|cannot|don't|do not) see ${refund} (?:in|on) ${paymentDestination}|${refund} (?:isn't|is not|hasn't|has not) (?:showing|appeared) (?:up )?(?:in|on) ${paymentDestination})(?: yet)?[?.!]*$`, "i");
-  const asksAboutBank = bankQuestion.test(text);
+  const undirectedBankQuestion = new RegExp(`^(?:(?:when will|when should|has|have) ${refund} arriv(?:e|ed)|${refund} (?:has not|hasn't) arrived)(?: yet)?[?.!]*$`, "i");
+  const asksAboutBank = bankQuestion.test(text) || undirectedBankQuestion.test(text);
   const trackingQuestion = new RegExp(
     `^(?:(?:where(?:'s| is)|can (?:i|we) track|how (?:can|do) (?:i|we) track) ${refund}|is ${refund} (?:still )?pending|how much (?:has|have) been refunded for (?:my|our|the|this) (?:rental|booking))[?.!]*$`,
     "i",
@@ -207,7 +208,7 @@ export function recordedReturnForStatusQuestion(message:string, booking:{stage?:
     const date = typeof line.end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(line.end) && !Number.isNaN(Date.parse(`${line.end}T00:00:00Z`)) && new Date(`${line.end}T00:00:00Z`).toISOString().startsWith(line.end) ? line.end : null;
     const time = typeof line.returnTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.returnTime) ? line.returnTime : null;
     if (!title) return null;
-    return `${title}: ${date ?? 'return date not recorded'}${time ? ` at ${time} London time` : '; return time not recorded'}`;
+    return `${title}: ${date ?? 'return date not recorded'}${time ? ` at ${time} London time` : '; check the return time in your rental'}`;
   });
   const validLines = lines.filter((line):line is string => line !== null);
   if (!validLines.length) return "I can't confirm the scheduled return details from this rental yet.";
@@ -228,7 +229,7 @@ export function recordedPickupForStatusQuestion(message:string, booking:{stage?:
     const date = typeof line.start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(line.start) && !Number.isNaN(Date.parse(`${line.start}T00:00:00Z`)) && new Date(`${line.start}T00:00:00Z`).toISOString().startsWith(line.start) ? line.start : null;
     const time = typeof line.pickupTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.pickupTime) ? line.pickupTime : null;
     if (!title) return null;
-    return `${title}: ${date ?? 'pickup date not recorded'}${time ? ` at ${time} London time` : '; pickup time not recorded'}`;
+    return `${title}: ${date ?? 'pickup date not recorded'}${time ? ` at ${time} London time` : '; check the pickup time in your rental'}`;
   });
   const validLines = lines.filter((line):line is string => line !== null);
   if (!validLines.length) return "I can't confirm the scheduled pickup details from this rental yet.";

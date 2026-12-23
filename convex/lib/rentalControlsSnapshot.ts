@@ -52,6 +52,13 @@ export function rentalControlsSnapshot(
         refund.status,
         refund.amountPence ?? null,
         refund.lineAllocation ? [refund.lineAllocation.lineIndex, String(refund.lineAllocation.listingId), refund.lineAllocation.start, refund.lineAllocation.end, refund.lineAllocation.qty, refund.lineAllocation.paymentIntentId, refund.lineAllocation.amountPence] : null,
+        ...((refund.parts?.length || refund.refundAmbiguity || refund.refundStatusConflict || refund.retryHistory?.length) ? [{
+          parts: (refund.parts ?? []).map((part: any) => [part.paymentIntentId, part.stripeRefundId, part.amountPence, part.status, part.attemptKey ?? null])
+            .sort((a: any[], b: any[]) => String(a[0]).localeCompare(String(b[0]))),
+          ambiguity: refund.refundAmbiguity ?? null,
+          statusConflict: !!refund.refundStatusConflict,
+          retry: (refund.retryHistory ?? []).map((row: any) => [row.requestId, row.startedAt]),
+        }] : []),
       ])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   ]);

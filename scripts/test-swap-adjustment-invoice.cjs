@@ -12,7 +12,13 @@ const invoiceRouteSource = fs.readFileSync(path.join(__dirname, "../src/app/api/
 assert.match(nodeInvoiceSource, /^\s*["']use node["']/);
 assert.doesNotMatch(nodeInvoiceSource, /\binternal(?:Mutation|Query)\s*\(/);
 assert.match(invoiceMutationSource, /export const claimSwapAdjustmentEmail\s*=\s*internalMutation\(/);
-assert.match(invoiceRouteSource, /sp\.get\("phase"\) === "swap-adjustment"/);
+const adjustmentRoute = invoiceRouteSource.split('if (["swap-adjustment", "active-exchange-adjustment", "active-exchange-downgrade"]')[1]?.split('if (phase ===')[0];
+assert.ok(adjustmentRoute, "All adjustment phases share the protected route");
+assert.match(adjustmentRoute, /if \(!internalKey \|\| \x21receiptId\) return new Response\("Not found or unauthorized", \{ status: 403 \}\)/);
+assert.match(adjustmentRoute, /req\.headers\.get\("x-invoice-key"\)/);
+assert.match(adjustmentRoute, /sp\.get\("phase"\) === "active-exchange-downgrade" \? "activeExchangeDowngradeInvoice:adjustmentInvoiceData"/);
+assert.match(adjustmentRoute, /sp\.get\("phase"\) === "active-exchange-adjustment" \? "activeExchangeInvoice:adjustmentInvoiceData" : "invoiceAdjustments:swapAdjustmentInvoiceData"/);
+assert.match(adjustmentRoute, /args: \{ receiptId, bookingId: id, key: internalKey \}/);
 assert.match(invoiceRouteSource, /invoiceAdjustments:swapAdjustmentInvoiceData/);
 assert.match(invoiceRouteSource, /x-invoice-key/);
 

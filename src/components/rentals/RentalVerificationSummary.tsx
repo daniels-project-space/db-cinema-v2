@@ -487,7 +487,8 @@ function RentalVerificationSummaryForRental({ bookingId, token, admin }: { booki
   const showDiditStatusCard = admin && owner?.verificationProvider === "didit" && owner.idVerifyStatus === "manual_review" && !lateApprovalBlocked && !verificationNoticeBlocked(owner);
   const needsDiditReview = showDiditStatusCard && isActionableDiditReview(owner);
   const diditStatus = owner?.diditProviderStatus ?? "";
-  const verificationStage = retryPending ? "Verification retry being checked"
+  const reuseNeedsReview = admin && owner?.verificationReuseNeedsReview === true;
+  const verificationStage = reuseNeedsReview ? "Verification source needs checking" : retryPending ? "Verification retry being checked"
     : !admin ? paymentUnconfirmed ? "Payment needs checking" : rentalStageLabel(booking)
     : owner?.diditCreationUnknown ? "Reconcile Didit session"
     : owner?.idVerifyStatus === "manual_review" && diditStatus === "Approved" ? "Sync Didit approval"
@@ -528,9 +529,11 @@ function RentalVerificationSummaryForRental({ bookingId, token, admin }: { booki
         </div>}
       </div>}
       {lateMessage && !lateOverrideActive && <p role="status" className="mt-2 text-xs text-white/70">{lateMessage}</p>}
-      <VerificationBar booking={booking} compact={admin} />
-      <VerificationChecks checks={checksForDisplay} verificationStatus={booking.idVerifyStatus} />
-      {dateCorrectionRequired && <p role="status" className="mt-3 rounded-xl border border-amber-200/20 bg-amber-200/[.06] px-3 py-2.5 text-xs leading-relaxed text-amber-50/90">{admin ? "Didit passed. Update the rental dates in rental actions to resume confirmation." : "Didit passed, but your pickup time has passed. Message the team to arrange new dates. You don’t need to pay again."}</p>}
+      {reuseNeedsReview ? <p data-testid="verification-reuse-needs-review" role="status" className="rounded-xl border border-amber-200/20 bg-amber-200/[.06] px-3 py-2.5 text-xs leading-relaxed text-amber-50/90">The earlier verification could not be confirmed right now. Check the original Didit case, approval date and retained documents before relying on it. This may need a fresh verification; no status has been changed.</p> : <>
+        <VerificationBar booking={booking} compact={admin} />
+        <VerificationChecks checks={checksForDisplay} verificationStatus={booking.idVerifyStatus} />
+      </>}
+      {dateCorrectionRequired && <p role="status" className="mt-3 rounded-xl border border-amber-200/20 bg-amber-200/[.06] px-3 py-2.5 text-xs leading-relaxed text-amber-50/90">{admin ? "Didit passed. Update the rental dates in rental actions to resume confirmation." : "Didit passed, but your pickup time has passed. Message the team to arrange new dates. We’ll confirm any price change before you pay more."}</p>}
       {retryPending && <p role="status" className="mt-3 rounded-xl border border-amber-200/20 bg-amber-200/[.06] px-3 py-2.5 text-xs leading-relaxed text-amber-50/90">{admin ? "Didit hasn’t confirmed the renter’s retry. Check the existing case before requesting another upload." : DIDIT_RETRY_STATUS_PENDING}</p>}
       {admin && !showDiditStatusCard && !restartSessionId && owner?.verificationProvider === "didit" && diditAdminRecoveryGuidance(owner) && <p role="status" className="mt-3 rounded-xl border border-amber-200/20 bg-amber-200/[.06] px-3 py-2.5 text-xs leading-relaxed text-amber-50/90">{diditAdminRecoveryGuidance(owner)}</p>}
       {!admin && lateApprovalBlocked && <p role="status" className="mt-3 rounded-xl border border-amber-200/20 bg-amber-200/[.06] px-3 py-2.5 text-xs leading-relaxed text-amber-50/90">Didit approved your documents after this rental’s verification cutoff. This rental was not confirmed; the team can check whether it can still proceed. This does not affect future rentals.</p>}

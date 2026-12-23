@@ -18,7 +18,7 @@ function conciseDeliveryError(error?:string|null) {
   return message||error;
 }
 function AlertDetails({body,href,error}:{body?:string|null;href?:string|null;error?:string|null}) {
-  const label = href?.includes("action=manager-sync") ? "Open sync status" : href?.includes("action=stock-review") ? "Open stock review" : href?.includes("action=rental-access-email") ? "Open sign-in help" : href?.includes("refund-status") ? "Open refund status" : "Open conversation";
+  const label = href?.includes("action=record-pickup") ? "Open pickup record" : href?.includes("action=manager-sync") ? "Open sync status" : href?.includes("action=stock-review") ? "Open stock review" : href?.includes("action=rental-access-email") ? "Open sign-in help" : href?.includes("refund-status") ? "Open refund status" : "Open conversation";
   return <>{body&&<p className={styles.alertBody}>{body}</p>}{error&&<p className={styles.error}>{error}</p>}{href&&<a className={styles.managerLink} href={href}>{label} <span aria-hidden="true">↗</span></a>}</>;
 }
 type DeliveryAttempt = {

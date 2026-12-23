@@ -1,6 +1,7 @@
 import { internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
+import { expectedExchangeCustody, validExchangeHandoverTime } from "./lib/activeExchangeHandoverTime";
 import { assertSettlementPlan } from "./rentalSwapState";
 import { upgradedItemPaymentLedger } from "./lib/itemPaymentLedger";
 import { assertBookingLineIdentities, reservedBookingLineIdentities } from "./lib/bookingLineIdentity";
@@ -41,10 +42,17 @@ export const apply=internalMutation({args:{id:v.id("active_exchange_settlement_o
   const pickup=(proposal.evidence??[]).filter(row=>row.kind==="replacement_pickup"&&row.lineInstanceId===proposal.replacementLineInstanceId);
   const returned=(proposal.evidence??[]).filter(row=>row.kind==="old_return"&&row.lineInstanceId===proposal.oldLine.lineInstanceId);
   let managerEvidence:any;try{managerEvidence=JSON.parse(manager.handoverReceipt);}catch{}
-  const expectedManagerItems=new Map<string,number>();
-  for(const item of claim.reservationSnapshot){const binding=mapping.unitBindings.find(row=>row.inventoryUnitId===item.inventoryUnitId);if(binding&&item.start<=mapping.exchangeAt&&item.end>mapping.exchangeAt)expectedManagerItems.set(binding.itemId,(expectedManagerItems.get(binding.itemId)??0)+item.qty);}
+  if(process.env.ACTIVE_EXCHANGE_FULL_HANDOVER_INGEST_ENABLED==="enabled"){
+    let fullEvidence:any;try{fullEvidence=JSON.parse(operation.fullHandoverReceipt ?? "");}catch{}
+    if(!fullEvidence||fullEvidence.requestId!==mapping.managerRequestId||fullEvidence.bookingId!==String(booking._id)||
+       fullEvidence.bookingRevision!==mapping.bookingRevision||fullEvidence.quoteFingerprint!==operation.quoteSnapshot||
+       fullEvidence.replacementLineInstanceId!==proposal.replacementLineInstanceId||fullEvidence.eventId!==managerEvidence?.eventId||
+       fullEvidence.occurredAt!==managerEvidence?.occurredAt||!validExchangeHandoverTime(proposal,mapping,fullEvidence.occurredAt))
+      throw Error("Active exchange full handover needs review.");
+  }
+  const expectedManagerItems=expectedExchangeCustody(mapping,managerEvidence?.occurredAt);
   const prior=await ctx.db.query("rental_handover_receipts").withIndex("by_booking",q=>q.eq("bookingId",booking._id)).take(501);
-  if(prior.length>500||pickup.length!==1||pickup[0].quantity!==proposal.newLine.qty||pickup[0].occurredAt!==mapping.exchangeAt||!returned.length||returned.some(row=>!Number.isSafeInteger(row.quantity)||row.quantity<1||!Number.isSafeInteger(row.occurredAt)||row.occurredAt>mapping.exchangeAt||row.occurredAt<Math.min(...mapping.oldItems.map(item=>item.start)))||returned.reduce((sum,row)=>sum+row.quantity,0)!==proposal.oldLine.qty||managerEvidence?.claimRequestId!==mapping.managerRequestId||managerEvidence?.fingerprint!==manager.fingerprint||typeof managerEvidence?.eventId!=="string"||!managerEvidence.eventId||managerEvidence.occurredAt!==mapping.exchangeAt||!Array.isArray(managerEvidence.items)||managerEvidence.items.length!==expectedManagerItems.size||!expectedManagerItems.size||new Set(managerEvidence.items.map((item:any)=>item.itemId)).size!==managerEvidence.items.length||managerEvidence.items.some((item:any)=>expectedManagerItems.get(item.itemId)!==item.quantity)||handoverReceiptTotals(booking.lineItems,prior,booking)[proposal.oldLine.lineInstanceId]!==proposal.oldLine.qty)throw Error("Active exchange handover needs review.");
+  if(prior.length>500||pickup.length!==1||pickup[0].quantity!==proposal.newLine.qty||!validExchangeHandoverTime(proposal,mapping,pickup[0].occurredAt)||!returned.length||returned.some(row=>!Number.isSafeInteger(row.quantity)||row.quantity<1||!Number.isSafeInteger(row.occurredAt)||row.occurredAt>mapping.exchangeAt||row.occurredAt<Math.min(...mapping.oldItems.map(item=>item.start)))||returned.reduce((sum,row)=>sum+row.quantity,0)!==proposal.oldLine.qty||managerEvidence?.claimRequestId!==mapping.managerRequestId||managerEvidence?.fingerprint!==manager.fingerprint||typeof managerEvidence?.eventId!=="string"||!managerEvidence.eventId||managerEvidence.occurredAt!==pickup[0].occurredAt||!expectedManagerItems||!Array.isArray(managerEvidence.items)||managerEvidence.items.length!==expectedManagerItems.size||new Set(managerEvidence.items.map((item:any)=>item.itemId)).size!==managerEvidence.items.length||managerEvidence.items.some((item:any)=>expectedManagerItems.get(item.itemId)!==item.quantity)||handoverReceiptTotals(booking.lineItems,prior,booking)[proposal.oldLine.lineInstanceId]!==proposal.oldLine.qty)throw Error("Active exchange handover needs review.");
   const changedWindow=mapping.lineWindows?.[proposal.lineIndex];
   const oldItems=changedWindow?.oldItems??mapping.oldItems,changedNewItems=changedWindow?.newItems??mapping.newItems,newOld=changedNewItems.filter(row=>row.returnAt===mapping.exchangeAt),replacement=changedNewItems.filter(row=>row.start===mapping.exchangeAt);
   if(mapping.lineWindows){

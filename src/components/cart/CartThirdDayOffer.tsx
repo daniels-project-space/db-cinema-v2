@@ -21,7 +21,7 @@ import { accessoryOfferRecovery, type AccessoryOfferRecovery } from "../../../sh
 import { CheckoutAccessoryRecovery } from "../checkout/CheckoutAccessoryRecovery";
 
 type Preview = { context: string; end: string; change: -1 | 1; total: number; dailyRate: number; saving: number; extra: number | null; days: number; available: boolean; silent: boolean; expiresAt: number; otherUnconfirmedKeys: string; otherUnconfirmedTitles: string[] };
-export type AppliedDuration = { context: string; saving: number; extra: number | null };
+export type AppliedDuration = { context: string; saving: number; extra: number | null; restoreFocusIndex?: number };
 const durationDate = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 function adjustedRentalDays(item: CartItem, end: string): number | null {
@@ -57,6 +57,9 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
   const checkingDuration = useRef<object | null>(null);
   const addDayButton = useRef<HTMLButtonElement>(null);
   const removeDayButton = useRef<HTMLButtonElement>(null);
+  const applyButton = useRef<HTMLButtonElement>(null);
+  const durationControl = useRef<HTMLDivElement>(null);
+  const restoredReceipt = useRef<AppliedDuration | null>(null);
   const quoteEnabledRef = useRef(quoteEnabled);
   quoteEnabledRef.current = quoteEnabled;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -97,6 +100,12 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
     promo: cart.promo, account: pricingEmail, token: account.token,
     otherItems: cartReplacementSnapshot(cart.items.filter(other => other.key !== item.key)),
   });
+  const appliedToThisItem = !!applied && applied.context === appliedContext(item, currentTotal);
+  useEffect(() => {
+    if (!applied || applied.restoreFocusIndex === undefined || applied.restoreFocusIndex !== cart.items.findIndex(line => line.key === item.key) || !appliedToThisItem || restoredReceipt.current === applied) return;
+    restoredReceipt.current = applied;
+    if (document.activeElement === document.body) durationControl.current?.focus({ preventScroll: true });
+  }, [applied, appliedToThisItem, cart.items, item.key]);
 
   const checkDuration = useCallback(async (change: -1 | 1, confirmed?: Preview, silent = false) => {
     if (!quoteEnabledRef.current || !cart.checkoutScope || !canCompareDuration || checkingDuration.current || !Number.isFinite(currentTotal)) return;
@@ -158,9 +167,10 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
       if (confirmed && !available) {
         setPreview(nextPreview);
       } else if (confirmed && confirmed.context === context && confirmed.end === nextEnd && confirmed.change === change && confirmed.days === billableDays && confirmed.total === total && confirmed.extra === extra && confirmed.saving === saving && confirmed.otherUnconfirmedKeys === otherUnconfirmedKeys) {
+        const restoreFocus = document.activeElement === applyButton.current;
         await cart.updateDatesAsync(item.key, item.start, nextEnd, total, item.pickupTime, item.returnTime,
           `${billableDays} rental day${billableDays === 1 ? "" : "s"} · ${formatGbp(total)} updated in your basket.`, { preserveMembership: true, expectedBasket, expectedPricing, isCurrent });
-        onApplied({ context: appliedContext({ ...item, end: nextEnd, days: billableDays }, total), saving, extra });
+        onApplied({ context: appliedContext({ ...item, end: nextEnd, days: billableDays }, total), saving, extra, ...(restoreFocus ? { restoreFocusIndex: lineIndex } : {}) });
         if (isCurrent()) setPreview(null);
       } else {
         setPreview(nextPreview);
@@ -204,7 +214,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
     void checkDuration(activePreview.change, activePreview);
   }
 
-  return <div className="min-w-0" data-testid="cart-duration-control">
+  return <div ref={durationControl} tabIndex={-1} aria-label={`Rental duration for ${rentalTitle(item.title)}`} className="min-w-0 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" data-testid="cart-duration-control">
     <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
       <span className="cart-duration-price whitespace-nowrap font-display text-lg font-bold text-accent-400" data-testid="cart-item-price">{formatGbp(currentTotal)}</span>
       <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-100/20 bg-gradient-to-br from-white/[.07] to-white/[.02] p-0.5 shadow-lg shadow-black/15" aria-label={`Rental duration, ${item.days} ${item.days === 1 ? "day" : "days"}`}>
@@ -255,7 +265,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
         <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat", { detail: { prompt: `Check availability for my kit from ${item.start} to ${activePreview.end}. Suggest compatible alternatives for ${rentalTitle(item.title || "Rental item")} for those dates.` } }))} className="mt-2 min-h-11 rounded-lg border border-amber-200/25 px-3 text-xs font-medium text-amber-100 transition hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Ask Gaffer for alternatives</button>
       </div>}
       <div className={activePreview.available ? "mt-3 flex flex-wrap gap-2" : "mt-3 flex justify-end"}>
-        {activePreview.available && <button type="button" data-testid="cart-duration-apply" onClick={apply} aria-disabled={busy} className="min-h-11 min-w-32 flex-1 whitespace-nowrap rounded-xl border border-[#f9dcb4]/80 bg-gradient-to-br from-[#f2d09e] to-[#c89460] px-3.5 py-1.5 text-sm font-bold text-[#21180f] shadow-lg shadow-[#aa7039]/20 transition hover:-translate-y-px hover:from-[#f8deb4] hover:to-[#d6a572] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 motion-reduce:transform-none aria-disabled:cursor-wait aria-disabled:opacity-65">{busy ? "Checking offer…" : activePreview.days !== item.days + activePreview.change ? "Apply return date" : `Apply ${activePreview.days} ${activePreview.days === 1 ? "day" : "days"}`}</button>}
+        {activePreview.available && <button ref={applyButton} type="button" data-testid="cart-duration-apply" onClick={apply} aria-disabled={busy} className="min-h-11 min-w-32 flex-1 whitespace-nowrap rounded-xl border border-[#f9dcb4]/80 bg-gradient-to-br from-[#f2d09e] to-[#c89460] px-3.5 py-1.5 text-sm font-bold text-[#21180f] shadow-lg shadow-[#aa7039]/20 transition hover:-translate-y-px hover:from-[#f8deb4] hover:to-[#d6a572] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 motion-reduce:transform-none aria-disabled:cursor-wait aria-disabled:opacity-65">{busy ? "Checking offer…" : activePreview.days !== item.days + activePreview.change ? "Apply return date" : `Apply ${activePreview.days} ${activePreview.days === 1 ? "day" : "days"}`}</button>}
         <button type="button" data-testid="cart-duration-keep" disabled={busy} onClick={() => {
           (activePreview.change === 1 ? addDayButton : removeDayButton).current?.focus();
           setPreview(null);

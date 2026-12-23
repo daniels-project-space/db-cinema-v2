@@ -1,0 +1,626 @@
+--- a/convex/sharedStockCoordinator.ts
++++ b/convex/sharedStockCoordinator.ts
+@@ -1,11 +1,13 @@
+ import { v } from "convex/values";
+-import { internalMutation } from "./_generated/server";
++import { internalMutation, internalQuery } from "./_generated/server";
+ import type { Doc, Id } from "./_generated/dataModel";
+ import type { MutationCtx, QueryCtx } from "./_generated/server";
+ import { claimHoldsStock } from "./lib/availability";
+ import { londonStockInstant, londonStockLabel, TURNAROUND_BUFFER_MS } from "./lib/confirmed_schedule";
+ import { loadStockSources, stockOccupancyForItem } from "./lib/renter_stock";
+ import { withSourceStockInputs } from "./lib/stock_input_cache";
++import { verifyDowngradeProof, signDowngradeConversionReceipt, downgradeExecutionReceipt, verifyDowngradeConversionReceipt, signDowngradeStatus } from "./lib/activeExchangeDowngradeProof";
++import { validateActiveExchangeProposalMirror } from "./lib/activeExchangeProposalMirror";
+ 
+ const itemValidator = v.object({ itemId: v.string(), start: v.number(), returnAt: v.number(), quantity: v.number() });
+ const reasonValidator = v.union(v.literal("withdrawn_before_execution"), v.literal("abandoned_before_execution"));
+@@ -288,7 +290,7 @@
+   try {
+     const receipt = JSON.parse(claim.conversion_evidence) as ConversionReceipt;
+     if (booking.hygglo_order_id !== receipt.bookingId || !Number.isSafeInteger(booking.site_revision) || booking.site_revision! < receipt.bookingRevision) return false;
+-    if (booking.site_revision! > receipt.bookingRevision) return true;
++    if (booking.site_revision! > receipt.bookingRevision && (receipt as any).kind !== "active_exchange_downgrade_conversion") return true;
+     const expected = receipt.windows.map(row => ({ item_id: row.managerItemId ?? "", start: row.start, end: row.end, qty: row.quantity }));
+     return expected.every(row => row.item_id) && sameRows(bookingRows(booking), canonicalWindowRows(expected));
+   } catch { return false; }
+@@ -861,7 +863,7 @@
+   const boundedReason = reason.slice(0, 120);
+   for (const claim of writer.claims) {
+     if (claim.state !== "prepared" && claim.state !== "execution_started" && claim.state !== "converted" && claim.state !== "converted_safe" && claim.state !== "converted_risky") continue;
+-    if(claim.active_downgrade_fence){if(!await scopeOverlapsDowngrade(ctx,scope,claim))continue;const patch={stock_risk:true,stock_conflict:{reason:boundedReason, ...(sourceId?{source_id:sourceId.slice(0,255)}:{}),observed_at:Date.now()},updated_at:Date.now()};await ctx.db.patch(claim._id,patch);Object.assign(claim,patch);continue;}
++    if(claim.active_downgrade_fence && claim.state==="execution_started"){if(!await scopeOverlapsDowngrade(ctx,scope,claim))continue;const patch={stock_risk:true,stock_conflict:{reason:boundedReason, ...(sourceId?{source_id:sourceId.slice(0,255)}:{}),observed_at:Date.now()},updated_at:Date.now()};await ctx.db.patch(claim._id,patch);Object.assign(claim,patch);continue;}
+     if (!scopeOverlapsClaim(scope, claim)) continue;
+     let capacity: CapacityResult;
+     try { capacity = await capacityForClaim(ctx, claim, writer.claims); }
+@@ -1081,4 +1083,174 @@
+   handler: async (ctx, { request }) => await applySharedStockRequest(ctx, request as SharedStockRequest),
+ });
+ 
++// This candidate only handles a single changed line and disjoint physical
++// components. The caller must be the independently authenticated website
++// provider-verifier. All stock writers serialize on the same coordinator.
++export const convertDowngrade = internalMutation({
++  args: { requestId: v.string(), fingerprint: v.string(), proof: v.any() },
++  handler: async (ctx, args) => {
++    const proofSecret = process.env.ACTIVE_EXCHANGE_DOWNGRADE_PROOF_SECRET;
++    const receiptSecret = process.env.ACTIVE_EXCHANGE_DOWNGRADE_RECEIPT_SECRET;
++    const merchant = process.env.ACTIVE_EXCHANGE_DOWNGRADE_STRIPE_ACCOUNT_ID;
++    const mode = process.env.ACTIVE_EXCHANGE_DOWNGRADE_STRIPE_MODE;
++    if (process.env.ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_QUALIFIED !== "enabled" ||
++        !proofSecret || !receiptSecret || proofSecret === receiptSecret || !merchant ||
++        (mode !== "test" && mode !== "live")) throw Error("Downgrade conversion unavailable.");
++    const proof = await verifyDowngradeProof(args.proof, proofSecret);
++    if (proof.requestId !== args.requestId || proof.fingerprint !== args.fingerprint ||
++        proof.merchantAccountId !== merchant || proof.livemode !== (mode === "live")) throw Error("Downgrade conversion needs review.");
++    const claim = await loadClaim(ctx, args.requestId, args.fingerprint);
++    if (!claim || claim.operation !== "acquireActiveSplit" || !claim.replaces_booking_id ||
++        !claim.booking_revision || !claim.active_handover_evidence || !claim.active_downgrade_fence ||
++        !claim.active_downgrade_execution || proof.bookingId !== claim.replaces_booking_id ||
++        proof.bookingRevision !== claim.booking_revision || proof.decisionReceipt !== claim.active_downgrade_fence)
++      throw Error("Downgrade conversion needs review.");
++    const executionReceipt = downgradeExecutionReceipt(claim.request_id,claim.fingerprint,claim.active_downgrade_execution);
++    if (proof.executionReceipt !== executionReceipt ||
++        claim.active_downgrade_execution.decisionReceipt !== claim.active_downgrade_fence ||
++        claim.active_downgrade_execution.executionKey !== `active-exchange-downgrade-${claim.request_id.slice(9)}-0`)
++      throw Error("Downgrade conversion needs review.");
++    const mirror = await ctx.db.query("active_exchange_proposal_mirrors").withIndex("by_request",q=>q.eq("requestId",args.requestId)).unique();
++    if (!mirror || !mirror.handoverReceipt || mirror.handoverReceipt !== proof.handoverReceipt ||
++        mirror.bookingId !== proof.bookingId || mirror.bookingRevision !== proof.bookingRevision ||
++        mirror.quoteFingerprint !== proof.quoteFingerprint) throw Error("Downgrade conversion needs review.");
++    const decision = JSON.parse(claim.active_downgrade_fence);
++    if (decision.requestId !== proof.requestId || decision.fingerprint !== proof.fingerprint ||
++        decision.bookingId !== proof.bookingId || decision.bookingRevision !== proof.bookingRevision ||
++        decision.quoteFingerprint !== proof.quoteFingerprint || decision.handoverReceipt !== proof.handoverReceipt ||
++        decision.refundPence !== proof.amountPence || !/^sha256:[a-f0-9]{64}$/.test(decision.fundingCommitment) ||
++        claim.active_downgrade_execution.fundingVersion!==1 || claim.active_downgrade_execution.fundingCommitment!==decision.fundingCommitment) throw Error("Downgrade conversion needs review.");
++    // The Manager's physical handover and the full proposal attestation must
++    // agree on the replacement actually handed over, its time and actor.
++    let physical: any, handover: any;
++    try { physical=JSON.parse(claim.active_handover_evidence); handover=JSON.parse(mirror.handoverReceipt); }
++    catch { throw Error("Downgrade conversion needs review."); }
++    if (physical.version!==1 || physical.claimRequestId!==proof.requestId || physical.fingerprint!==proof.fingerprint ||
++        handover.version!==1 || handover.requestId!==proof.requestId || handover.bookingId!==proof.bookingId ||
++        handover.bookingRevision!==proof.bookingRevision || handover.quoteFingerprint!==proof.quoteFingerprint ||
++        physical.occurredAt!==handover.occurredAt || physical.actorIssuer!==handover.actorIssuer ||
++        physical.actorSubject!==handover.actorSubject || !Array.isArray(physical.items) || !Array.isArray(handover.items))
++      throw Error("Downgrade conversion needs review.");
++    const original = JSON.parse(claim.canonical_request) as Extract<SharedStockRequest,{operation:"acquireActiveSplit"}>;
++    if (original.operation !== "acquireActiveSplit") throw Error("Downgrade conversion needs review.");
++    const snapshot = JSON.parse(mirror.snapshot);
++    const line = snapshot.lines?.[0];
++    if (snapshot.lines?.length !== 1 || !line?.replacement?.length || !line.original?.length ||
++        line.replacement.some((row:any)=>line.original.some((old:any)=>old.itemId===row.itemId)))
++      throw Error("Downgrade conversion needs review.");
++    if (!Number.isSafeInteger(physical.occurredAt) || physical.occurredAt!==original.args.exchangeAt ||
++        line.replacement.some((row:any)=>physical.occurredAt>=row.end-TURNAROUND_BUFFER_MS) || !sameRows(
++        canonicalWindowRows(physical.items.map((row:any)=>({item_id:row.itemId,start:0,end:1,qty:row.quantity}))),
++        canonicalWindowRows(handover.items.map((row:any)=>({item_id:row.itemId,start:0,end:1,qty:row.quantity})))))
++      throw Error("Downgrade conversion needs review.");
++    const windows = toClaimItems(ctx,original.args.newItems).map(row=>({managerItemId:String(row.item_id),start:row.start,end:row.end,quantity:row.quantity}));
++    const expectedReplacement = windows.filter(row=>row.start===original.args.exchangeAt)
++      .map(row=>({itemId:row.managerItemId,start:row.start,end:row.end,quantity:row.quantity}));
++    if (!sameRows(canonicalWindowRows(expectedReplacement.map(row=>({item_id:row.itemId,start:row.start,end:row.end,qty:row.quantity}))),
++        canonicalWindowRows(line.replacement.map((row:any)=>({item_id:row.itemId,start:row.start,end:row.end,qty:row.quantity})))))
++      throw Error("Downgrade conversion needs review.");
++    const previous = claim.conversion_evidence ? JSON.parse(claim.conversion_evidence) : null;
++    const stable = {version:1,kind:"active_exchange_downgrade_conversion",requestId:claim.request_id,
++      fingerprint:claim.fingerprint,bookingId:claim.replaces_booking_id,bookingRevision:claim.booking_revision+1,
++      stockRevision:proof.stockRevision,decisionReceipt:proof.decisionReceipt,executionReceipt:proof.executionReceipt,
++      quoteFingerprint:proof.quoteFingerprint,handoverReceipt:proof.handoverReceipt,operationId:proof.operationId,
++      refundId:proof.refundId,paymentIntentId:proof.paymentIntentId,amountPence:proof.amountPence,
++      currency:proof.currency,livemode:proof.livemode,merchantAccountId:proof.merchantAccountId,windows};
++    if (previous) {
++      const {appliedAt,...priorStable} = previous;
++      if (!Number.isSafeInteger(appliedAt) || canonicalJson(priorStable)!==canonicalJson(stable) ||
++          !["converted_safe","converted_risky","converted"].includes(claim.state) || claim.conversion_stock_risk || claim.stock_risk)
++        throw Error("Downgrade conversion changed.");
++      return {receipt:claim.conversion_evidence!,signature:await signDowngradeConversionReceipt(previous,receiptSecret),replayed:true};
++    }
++    const coordinator=await ctx.db.query("shared_stock_coordinator_state").withIndex("by_key",q=>q.eq("key","authority-v1")).unique();
++    if (!coordinator || coordinator.revision!==proof.stockRevision || coordinator.degraded ||
++        claim.state!=="execution_started" || claim.stock_risk || claim.active_compensation_fence || claim.active_no_handover_evidence)
++      throw Error("Downgrade conversion needs review.");
++    await beginSharedStockWriter(ctx);
++    if (writerScopes.get(ctx as object)?.degraded) throw Error("Downgrade conversion needs review.");
++    const booking=await siteBooking(ctx,claim.replaces_booking_id);
++    if (!booking) throw Error("Downgrade conversion needs review.");
++    validateActiveExchangeProposalMirror(snapshot,booking,mirror.quoteFingerprint,mirror);
++    if (!sameRows(bookingRows(booking,claim.request_id),expectedRowsFromInput(ctx,original.args.oldItems)))
++      throw Error("Downgrade conversion needs review.");
++    const exchangeAt=original.args.exchangeAt;
++    if (line.original.some((row:any)=>row.start>=exchangeAt || row.end<=exchangeAt) ||
++        line.replacement.some((row:any)=>row.start!==exchangeAt))
++      throw Error("Downgrade conversion needs review.");
++    const expectedWindows=[
++      ...snapshot.lines.filter((other:any)=>other!==line).flatMap((other:any)=>other.original),
++      ...line.original.map((row:any)=>({...row,end:exchangeAt+TURNAROUND_BUFFER_MS})),
++      ...line.replacement,
++    ];
++    if (!sameRows(canonicalWindowRows(expectedWindows.map((row:any)=>({item_id:row.itemId,start:row.start,end:row.end,qty:row.quantity}))),
++        canonicalWindowRows(windows.map(row=>({item_id:row.managerItemId,start:row.start,end:row.end,qty:row.quantity})))))
++      throw Error("Downgrade conversion needs review.");
++    const capacity=await capacityFor(ctx,toClaimItems(ctx,original.args.newItems),{excludeBookingId:claim.replaces_booking_id,excludeRequestId:claim.request_id});
++    if (!capacity.available) throw Error("Downgrade conversion capacity changed.");
++    const receipt={...stable,appliedAt:Date.now()};
++    const serialized=canonicalJson(receipt);
++    await ctx.db.patch(claim._id,{state:"converted_safe",active_until:Math.max(...windows.map(row=>row.end)),
++      conversion_evidence:serialized,conversion_stock_risk:false,stock_risk:false,stock_conflict:undefined,updated_at:Date.now()});
++    return {receipt:serialized,signature:await signDowngradeConversionReceipt(receipt,receiptSecret),replayed:false};
++  },
++});
++
++// Read-only snapshot for the website's final application check. This does not
++// lock the other database or authorize an application after the expiry.
++export const readDowngradeConversionStatus=internalQuery({
++  args:{requestId:v.string(),fingerprint:v.string(),receipt:v.string(),signature:v.string()},
++  handler:async(ctx,args)=>{
++    const secret=process.env.ACTIVE_EXCHANGE_DOWNGRADE_RECEIPT_SECRET;
++    const merchant=process.env.ACTIVE_EXCHANGE_DOWNGRADE_STRIPE_ACCOUNT_ID;
++    const mode=process.env.ACTIVE_EXCHANGE_DOWNGRADE_STRIPE_MODE;
++    if(process.env.ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_QUALIFIED!=="enabled"||
++      process.env.ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_STATUS_ENABLED!=="enabled"||
++      !secret||!merchant||(mode!=="test"&&mode!=="live")) throw Error("Downgrade status unavailable.");
++    const receipt=await verifyDowngradeConversionReceipt(args.receipt,args.signature,secret) as any;
++    if(!receipt||receipt.version!==1||receipt.kind!=="active_exchange_downgrade_conversion"||
++      receipt.requestId!==args.requestId||receipt.fingerprint!==args.fingerprint||
++      receipt.merchantAccountId!==merchant||receipt.livemode!==(mode==="live")) throw Error("Downgrade status needs review.");
++    // capacityFor and siteBooking only read through ctx. No stock writer is
++    // started here, so the returned revision is the current snapshot revision.
++    const readCtx=ctx as unknown as MutationCtx;
++    const claim=await loadClaim(readCtx,args.requestId,args.fingerprint);
++    const coordinator=await ctx.db.query("shared_stock_coordinator_state").withIndex("by_key",q=>q.eq("key","authority-v1")).unique();
++    if(!claim||claim.operation!=="acquireActiveSplit"||claim.state!=="converted_safe"||
++      claim.conversion_evidence!==args.receipt||claim.stock_risk||claim.conversion_stock_risk||
++      claim.active_compensation_fence||claim.active_no_handover_evidence||
++      !coordinator||coordinator.degraded||!Number.isSafeInteger(coordinator.revision)||coordinator.revision<1)
++      throw Error("Downgrade status needs review.");
++    const mirror=await ctx.db.query("active_exchange_proposal_mirrors").withIndex("by_request",q=>q.eq("requestId",args.requestId)).unique();
++    if(!mirror||mirror.bookingId!==receipt.bookingId||mirror.bookingRevision+1!==receipt.bookingRevision||
++      mirror.quoteFingerprint!==receipt.quoteFingerprint||mirror.handoverReceipt!==receipt.handoverReceipt||
++      claim.active_downgrade_fence!==receipt.decisionReceipt||!claim.active_downgrade_execution||
++      downgradeExecutionReceipt(claim.request_id,claim.fingerprint,claim.active_downgrade_execution)!==receipt.executionReceipt)
++      throw Error("Downgrade status needs review.");
++    const booking=await siteBooking(readCtx,receipt.bookingId);
++    if(!booking||booking.account_slug!=="dbcinema_web"||booking.is_obsolete||booking.status!=="confirmed"||
++      booking.booking_status!=="active") throw Error("Downgrade status needs review.");
++    let bookingState:"original"|"applied";
++    if(booking.site_revision===mirror.bookingRevision){
++      validateActiveExchangeProposalMirror(JSON.parse(mirror.snapshot),booking,mirror.quoteFingerprint,mirror);
++      bookingState="original";
++    } else if(booking.site_revision===receipt.bookingRevision&&claimIsSynced(claim,booking)){
++      bookingState="applied";
++    } else throw Error("Downgrade status needs review.");
++    const proposed:ClaimItem[]=receipt.windows.map((row:any)=>{
++      const item_id=ctx.db.normalizeId("items",row.managerItemId);
++      if(!item_id||!Number.isSafeInteger(row.start)||!Number.isSafeInteger(row.end)||row.end<=row.start||
++        !Number.isSafeInteger(row.quantity)||row.quantity<1)throw Error("Downgrade status needs review.");
++      return {item_id,start:row.start,end:row.end,quantity:row.quantity};
++    });
++    const capacity=await capacityFor(readCtx,proposed,{excludeBookingId:receipt.bookingId,excludeRequestId:claim.request_id});
++    if(!capacity.available)throw Error("Downgrade status needs review.");
++    const checkedAt=Date.now();
++    const payload={version:1,kind:"active_exchange_downgrade_status",requestId:args.requestId,
++      fingerprint:args.fingerprint,conversionReceipt:args.receipt,bookingState,stockRevision:coordinator.revision,
++      checkedAt,expiresAt:checkedAt+10000};
++    return {payload,signature:await signDowngradeStatus(payload,secret)};
++  },
++});
++
+ export { applySharedStockRequest, validConversionReceipt, validCompensationEvidence };
+--- a/convex/http.ts
++++ b/convex/http.ts
+@@ -379,8 +379,8 @@
+   if(process.env.ACTIVE_EXCHANGE_DOWNGRADE_DECISION_ENABLED!=="enabled"||!secret||secret.length<32)return new Response("Unavailable",{status:503});
+   const left=new TextEncoder().encode(provided),right=new TextEncoder().encode(secret);let difference=left.length===right.length?0:1;for(let index=0;index<Math.max(left.length,right.length);index++)difference|=(left[index]??0)^(right[index]??0);
+   if(provided.length>512||difference!==0)return new Response("Unauthorized",{status:401});
+-  let body:any;try{const raw=await request.text();if(raw.length>32768)throw Error();body=JSON.parse(raw);}catch{return new Response("Invalid request",{status:400});}
+-  if(!body||Object.keys(body).sort().join(",")!=="fingerprint,intentKey,refundPence,requestId"||typeof body.requestId!=="string"||typeof body.fingerprint!=="string"||typeof body.intentKey!=="string"||!Number.isSafeInteger(body.refundPence))return new Response("Invalid request",{status:400});
++  let body:any;try{const raw=await request.text();if(new TextEncoder().encode(raw).length>65536)throw Error();body=JSON.parse(raw);}catch{return new Response("Invalid request",{status:400});}
++  if(!body||Object.keys(body).sort().join(",")!=="fingerprint,fundingCommitment,intentKey,refundPence,requestId"||typeof body.requestId!=="string"||typeof body.fingerprint!=="string"||typeof body.intentKey!=="string"||typeof body.fundingCommitment!=="string"||!/^sha256:[a-f0-9]{64}$/.test(body.fundingCommitment)||!Number.isSafeInteger(body.refundPence))return new Response("Invalid request",{status:400});
+   try{return Response.json(await ctx.runMutation((internal as any).activeExchangeProposalMirror.fenceDowngrade,body),{headers:{"Cache-Control":"no-store"}});}catch{return new Response("Not ready",{status:409});}
+ })});
+ 
+@@ -389,8 +389,8 @@
+   if(process.env.ACTIVE_EXCHANGE_DOWNGRADE_STATUS_ENABLED!=="enabled"||!secret||secret.length<32)return new Response("Unavailable",{status:503});
+   const left=new TextEncoder().encode(provided),right=new TextEncoder().encode(secret);let difference=left.length===right.length?0:1;for(let index=0;index<Math.max(left.length,right.length);index++)difference|=(left[index]??0)^(right[index]??0);
+   if(provided.length>512||difference!==0)return new Response("Unauthorized",{status:401});
+-  let body:any;try{const raw=await request.text();if(raw.length>2048)throw Error();body=JSON.parse(raw);}catch{return new Response("Invalid request",{status:400});}
+-  if(!body||Object.keys(body).sort().join(",")!=="fingerprint,requestId"||typeof body.requestId!=="string"||!/^exchange_[a-z0-9]{10,100}$/i.test(body.requestId)||typeof body.fingerprint!=="string"||body.fingerprint.length<1||body.fingerprint.length>512)return new Response("Invalid request",{status:400});
++  let body:any;try{const raw=await request.text();if(new TextEncoder().encode(raw).length>65536)throw Error();body=JSON.parse(raw);}catch{return new Response("Invalid request",{status:400});}
++  if(!body||Object.keys(body).sort().join(",")!=="fingerprint,requestId"||typeof body.requestId!=="string"||!/^exchange_[a-z0-9]{10,100}$/i.test(body.requestId)||typeof body.fingerprint!=="string"||body.fingerprint.length<1||body.fingerprint.length>16384)return new Response("Invalid request",{status:400});
+   const result=await ctx.runQuery((internal as any).activeExchangeProposalMirror.readDowngradeDecision,body);
+   return result?Response.json(result,{headers:{"Cache-Control":"no-store"}}):new Response("Not found",{status:404});
+ })});
+@@ -400,11 +400,54 @@
+   if(process.env.ACTIVE_EXCHANGE_DOWNGRADE_EXECUTION_DECISION_ENABLED!=="enabled"||!secret||secret.length<32)return new Response("Unavailable",{status:503});
+   const left=new TextEncoder().encode(provided),right=new TextEncoder().encode(secret);let difference=left.length===right.length?0:1;for(let index=0;index<Math.max(left.length,right.length);index++)difference|=(left[index]??0)^(right[index]??0);
+   if(provided.length>512||difference!==0)return new Response("Unauthorized",{status:401});
+-  let body:any;try{const raw=await request.text();if(raw.length>2048)throw Error();body=JSON.parse(raw);}catch{return new Response("Invalid request",{status:400});}
+-  if(!body||Object.keys(body).sort().join(",")!=="executionKey,fingerprint,requestId"||typeof body.requestId!=="string"||!/^exchange_[a-z0-9]{10,100}$/i.test(body.requestId)||typeof body.fingerprint!=="string"||!body.fingerprint||body.fingerprint.length>512||typeof body.executionKey!=="string"||body.executionKey.length>255)return new Response("Invalid request",{status:400});
++  let body:any;try{const raw=await request.text();if(new TextEncoder().encode(raw).length>65536)throw Error();body=JSON.parse(raw);}catch{return new Response("Invalid request",{status:400});}
++  if(!body||Object.keys(body).sort().join(",")!=="executionKey,fingerprint,requestId"||typeof body.requestId!=="string"||!/^exchange_[a-z0-9]{10,100}$/i.test(body.requestId)||typeof body.fingerprint!=="string"||!body.fingerprint||body.fingerprint.length>16384||typeof body.executionKey!=="string"||body.executionKey.length>255)return new Response("Invalid request",{status:400});
+   try{return Response.json(await ctx.runMutation((internal as any).activeExchangeProposalMirror.beginDowngradeExecution,body),{headers:{"Cache-Control":"no-store"}});}catch{return new Response("Not ready",{status:409});}
+ })});
+ 
++// Dedicated capability and signed provider proof are both required. Disabled
++// until the paired website/Manager protocol has been qualified.
++http.route({path:"/dbcinema/active-exchange-downgrade-conversion",method:"POST",handler:httpAction(async(ctx,request)=>{
++  const secret=process.env.ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_CAPABILITY, provided=request.headers.get("x-exchange-conversion-capability")??"";
++  if(process.env.ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_QUALIFIED!=="enabled"||!secret||secret.length<32)return new Response("Unavailable",{status:503});
++  if(provided.length>512||secret.length>512)return new Response("Unauthorized",{status:401});
++  const left=new TextEncoder().encode(provided),right=new TextEncoder().encode(secret);
++  let difference=left.length===right.length?0:1;for(let i=0;i<Math.max(left.length,right.length);i++)difference|=(left[i]??0)^(right[i]??0);
++  if(difference!==0)return new Response("Unauthorized",{status:401});
++  let body:any;try{const raw=await request.text();if(new TextEncoder().encode(raw).length>600000)throw Error();body=JSON.parse(raw);}catch{return new Response("Invalid request",{status:400});}
++  if(!body||Object.keys(body).sort().join(",")!=="fingerprint,proof,requestId"||typeof body.requestId!=="string"||
++    !/^exchange_[A-Za-z0-9]{10,100}$/.test(body.requestId)||typeof body.fingerprint!=="string"||!body.fingerprint||body.fingerprint.length>16384||
++    !body.proof||typeof body.proof!=="object"||Object.keys(body.proof).sort().join(",")!=="payload,signature")
++    return new Response("Invalid request",{status:400});
++  try{return Response.json(await ctx.runMutation((internal as any).sharedStockCoordinator.convertDowngrade,body),{headers:{"Cache-Control":"no-store"}});}
++  catch{return new Response("Not ready",{status:409});}
++})});
++
++// Read-only, separately authenticated status for a previously signed conversion.
++http.route({path:"/dbcinema/active-exchange-downgrade-conversion-status",method:"POST",handler:httpAction(async(ctx,request)=>{
++  const secret=process.env.ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_STATUS_CAPABILITY;
++  const provided=request.headers.get("x-exchange-conversion-status-capability")??"";
++  if(process.env.ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_QUALIFIED!=="enabled"||
++    process.env.ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_STATUS_ENABLED!=="enabled"||!secret||secret.length<32)
++    return new Response("Unavailable",{status:503});
++  if(provided.length>512||secret.length>512)return new Response("Unauthorized",{status:401});
++  const left=new TextEncoder().encode(provided),right=new TextEncoder().encode(secret);
++  let difference=left.length===right.length?0:1;
++  for(let i=0;i<Math.max(left.length,right.length);i++)difference|=(left[i]??0)^(right[i]??0);
++  if(difference!==0)return new Response("Unauthorized",{status:401});
++  let body:any;try{const raw=await request.text();if(new TextEncoder().encode(raw).length>300000)throw Error();body=JSON.parse(raw);}
++  catch{return new Response("Invalid request",{status:400});}
++  if(!body||Object.keys(body).sort().join(",")!=="fingerprint,receipt,requestId,signature"||
++    typeof body.requestId!=="string"||!/^exchange_[A-Za-z0-9]{10,100}$/.test(body.requestId)||
++    typeof body.fingerprint!=="string"||!body.fingerprint||body.fingerprint.length>16384||
++    typeof body.receipt!=="string"||body.receipt.length>200000||
++    typeof body.signature!=="string"||!/^[a-f0-9]{64}$/.test(body.signature))
++    return new Response("Invalid request",{status:400});
++  try{return Response.json(await ctx.runQuery((internal as any).sharedStockCoordinator.readDowngradeConversionStatus,body),
++    {headers:{"Cache-Control":"no-store"}});}
++  catch{return new Response("Not ready",{status:409});}
++})});
++
+ /**
+  * Private website-to-manager stock protocol. The handler is implemented now,
+  * but mutations intentionally stay closed until the website checkout and every
+@@ -457,7 +500,7 @@
+  const secret=process.env.DBCINEMA_WEBHOOK_SECRET;
+  if(!secret)return new Response("Bridge unavailable",{status:503});
+  if(request.headers.get("x-dbcinema-sync-token")!==secret)return new Response("Unauthorized",{status:401});
+- const raw=await request.text();if(raw.length>150000)return new Response("Too large",{status:413});
++ const raw=await request.text();if(new TextEncoder().encode(raw).length>600000)return new Response("Too large",{status:413});
+  try{return Response.json(await ctx.runMutation(internal.storefront_checkout_stock.receive,JSON.parse(raw)));}
+  catch{return new Response("Invalid stock snapshot",{status:422});}
+ })});
+--- a/convex/sharedStockCoordinator.test.ts
++++ b/convex/sharedStockCoordinator.test.ts
+@@ -3,13 +3,14 @@
+ import { resolve } from "node:path";
+ vi.mock("./auth", () => ({ authComponent: { registerRoutes: vi.fn() }, createAuth: vi.fn() }));
+ vi.mock("./lib/reservation_read_model", () => ({ syncReservationReadRecord: vi.fn(), disableReservationReadModel: vi.fn() }));
+-import { beginSharedStockWriter, dispatch, recordSharedStockWriterConflicts } from "./sharedStockCoordinator";
++import { beginSharedStockWriter, convertDowngrade, readDowngradeConversionStatus, dispatch, recordSharedStockWriterConflicts } from "./sharedStockCoordinator";
+ import { insertRevenueReservation } from "./lib/reservation_revenue";
+ import { insertStockInput, patchStockInput } from "./lib/stock_input_writes";
+ import schema from "./schema";
+ import http from "./http";
+ import { attestOriginalReturn, attestReplacementHandover, attestReplacementNotHandedOver } from "./activeExchangeHandover";
+ import { readObservation, recordObservation } from "./rentalNoHandover";
++import { signDowngradeProof, signDowngradeConversionReceipt, signDowngradeStatus } from "./lib/activeExchangeDowngradeProof";
+ import { validateActiveExchangeProposalMirror } from "./lib/activeExchangeProposalMirror";
+ import { persist as persistProposalMirror, fetchAccepted as fetchAcceptedProposalMirror, attestFullHandover, readFullHandover, fenceDowngrade, readDowngradeDecision, beginDowngradeExecution } from "./activeExchangeProposalMirror";
+ 
+@@ -216,7 +217,7 @@
+     try{
+       vi.stubEnv("ACTIVE_EXCHANGE_PROPOSAL_MIRROR_PERSIST_ENABLED","enabled");vi.stubEnv("ACTIVE_EXCHANGE_FULL_HANDOVER_ENABLED","enabled");await (persistProposalMirror as any)._handler(f.ctx,{mirror,expectedQuoteFingerprint:quote});await (attestFullHandover as any)._handler(f.ctx,{requestId:mirror.requestId,eventId:"event_1",occurredAt:day+3600000,confirmed:true});
+       f.tables.shared_stock_claims.push({_id:"claim",_creationTime:1,source:"website",request_id:mirror.requestId,operation:"acquireActiveSplit",fingerprint:"fingerprint",canonical_request:"fixture",claim_items:[{item_id:"item",start:day,end:day+86400000,quantity:1}],active_until:day+86400000,replaces_booking_id:"booking",booking_revision:1,state:"execution_started",active_handover_evidence:"handover",created_at:1,updated_at:1});
+-      const handler=(fenceDowngrade as any)._handler,args={requestId:mirror.requestId,fingerprint:"fingerprint",intentKey:"active-exchange-downgrade-abcdefghij",refundPence:1000};
++      const handler=(fenceDowngrade as any)._handler,args={requestId:mirror.requestId,fingerprint:"fingerprint",intentKey:"active-exchange-downgrade-abcdefghij",refundPence:1000,fundingCommitment:"sha256:"+"a".repeat(64)};
+       await expect(handler(f.ctx,args)).rejects.toThrow("unavailable");vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_DECISION_ENABLED","enabled");await expect(handler(f.ctx,{...args,refundPence:999})).rejects.toThrow("review");
+       const first=await handler(f.ctx,args);expect(first).toMatchObject({replayed:false,refundInitiated:false});expect(await handler(f.ctx,args)).toMatchObject({receipt:first.receipt,replayed:true});await expect(handler(f.ctx,{...args,intentKey:"active-exchange-downgrade-other"})).rejects.toThrow("review");
+       vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_DECISION_SECRET","fixture-secret-012345678901234567890");const endpoint:any=http.lookup('/dbcinema/active-exchange-downgrade-decision','POST')?.[0];const invoke=(capability:string)=>endpoint._handler({runMutation:async(_ref:unknown,input:any)=>handler(f.ctx,input)},new Request('https://manager.convex.site/dbcinema/active-exchange-downgrade-decision',{method:'POST',headers:{'x-exchange-decision-capability':capability},body:JSON.stringify(args)}));expect((await invoke('wrong')).status).toBe(401);expect(await (await invoke('fixture-secret-012345678901234567890')).json()).toMatchObject({receipt:first.receipt,replayed:true,refundInitiated:false});
+@@ -235,6 +236,122 @@
+       f.tables.reservations[0].site_revision=2;await expect(handler(f.ctx,args)).rejects.toThrow("review");
+     }finally{clock.mockRestore();}
+   });
++  it("converts only the exact signed successful refund and replays its immutable receipt",async()=>{
++    const oldId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",newId="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
++    const quote=JSON.stringify([null,null,null,null,{deltaPence:-1000},null]);
++    const f=fixture({reservation:siteBooking({booking_status:"active",site_item_windows:[{item_id:"item",lineInstanceId:oldId,qty:1,start:day,end:day+86400000+3600000}]})});
++    f.tables.items.push({...f.tables.items[0],_id:"lens",name_canonical:"Lens",name_input:"Lens",slug:"lens"});
++    const clock=vi.spyOn(Date,"now").mockReturnValue(day+7200000);
++    f.ctx.auth={getUserIdentity:async()=>({issuer:"urn:rental-manager:deployment-service",subject:"rental-manager-service"})};
++    const requestId="exchange_abcdefghij",fingerprint="fingerprint";
++    const mirror={version:1,requestId,bookingId:"booking",bookingRevision:1,quoteFingerprint:quote,replacementLineInstanceId:newId,lines:[{lineInstanceId:oldId,original:[{itemId:"item",start:day,end:day+86400000+3600000,quantity:1}],replacement:[{itemId:"lens",start:day+3600000,end:day+86400000+3600000,quantity:1}]}]};
++    const original={operation:"acquireActiveSplit",args:{requestId,bookingId:"booking",bookingRevision:1,exchangeAt:day+3600000,oldItems:[{itemId:"item",start:day,returnAt:day+86400000,quantity:1}],newItems:[{itemId:"item",start:day,returnAt:day+3600000,quantity:1},{itemId:"lens",start:day+3600000,returnAt:day+86400000,quantity:1}],attestationIds:[]}};
++    const secret="proof-secret-012345678901234567890123456789",receiptSecret="receipt-secret-012345678901234567890123456789";
++    try{
++      vi.stubEnv("ACTIVE_EXCHANGE_PROPOSAL_MIRROR_PERSIST_ENABLED","enabled");
++      vi.stubEnv("ACTIVE_EXCHANGE_FULL_HANDOVER_ENABLED","enabled");
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_DECISION_ENABLED","enabled");
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_EXECUTION_DECISION_ENABLED","enabled");
++      await (persistProposalMirror as any)._handler(f.ctx,{mirror,expectedQuoteFingerprint:quote});
++      await (attestFullHandover as any)._handler(f.ctx,{requestId,eventId:"event_1",occurredAt:day+3600000,confirmed:true});
++      f.tables.shared_stock_claims.push({_id:"claim",_creationTime:1,source:"website",request_id:requestId,operation:"acquireActiveSplit",fingerprint,canonical_request:JSON.stringify(original),claim_items:[{item_id:"lens",start:day+3600000,end:day+86400000+3600000,quantity:1}],active_until:day+86400000+3600000,replaces_booking_id:"booking",booking_revision:1,state:"execution_started",active_handover_evidence:JSON.stringify({version:1,claimRequestId:requestId,fingerprint,eventId:"physical_1",occurredAt:day+3600000,items:[{itemId:"lens",quantity:1}],actorIssuer:"urn:rental-manager:deployment-service",actorSubject:"rental-manager-service"}),created_at:1,updated_at:1});
++      const fence=await (fenceDowngrade as any)._handler(f.ctx,{requestId,fingerprint,intentKey:"active-exchange-downgrade-abcdefghij",refundPence:1000,fundingCommitment:"sha256:"+"a".repeat(64)});
++      const execution=await (beginDowngradeExecution as any)._handler(f.ctx,{requestId,fingerprint,executionKey:"active-exchange-downgrade-abcdefghij-0"});
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_STATUS_ENABLED","enabled");
++      const status=await (readDowngradeDecision as any)._handler(f.ctx,{requestId,fingerprint});
++      const payload={version:1 as const,kind:"active_exchange_downgrade_refund_proof" as const,requestId,fingerprint,bookingId:"booking",bookingRevision:1,stockRevision:status.stockRevision!,decisionReceipt:fence.receipt,executionReceipt:execution.executionReceipt,quoteFingerprint:quote,handoverReceipt:f.tables.active_exchange_proposal_mirrors[0].handoverReceipt,operationId:"refund-operation-1",refundId:"re_test",paymentIntentId:"pi_test",amountPence:1000,currency:"gbp" as const,livemode:false,merchantAccountId:"acct_test",issuedAt:Date.now(),expiresAt:Date.now()+60000};
++      expect(JSON.parse(fence.receipt)).toMatchObject({version:1,fundingCommitment:"sha256:"+"a".repeat(64)});
++      expect(JSON.parse(execution.executionReceipt)).toMatchObject({version:2,fundingVersion:1,fundingCommitment:"sha256:"+"a".repeat(64),decisionReceipt:fence.receipt});
++      expect(status.executionReceipt).toBe(execution.executionReceipt);
++      const proof=await signDowngradeProof(payload,secret),handler=(convertDowngrade as any)._handler;
++      const args={requestId,fingerprint,proof};
++      await expect(handler(f.ctx,args)).rejects.toThrow("unavailable");
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_QUALIFIED","enabled");
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_PROOF_SECRET",secret);
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_RECEIPT_SECRET",receiptSecret);
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_STRIPE_ACCOUNT_ID","acct_test");
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_STRIPE_MODE","test");
++      await expect(handler(f.ctx,{...args,proof:{...proof,payload:{...payload,amountPence:999}}})).rejects.toThrow("review");
++      await expect(handler(f.ctx,{...args,proof:await signDowngradeProof({...payload,amountPence:999},secret)})).rejects.toThrow("review");
++      await expect(handler(f.ctx,{...args,proof:await signDowngradeProof({...payload,stockRevision:payload.stockRevision+1},secret)})).rejects.toThrow("review");
++      const funding=f.tables.shared_stock_claims[0].active_downgrade_execution.fundingCommitment;
++      f.tables.shared_stock_claims[0].active_downgrade_execution.fundingCommitment="sha256:"+"b".repeat(64);
++      await expect(handler(f.ctx,args)).rejects.toThrow("review");
++      f.tables.shared_stock_claims[0].active_downgrade_execution.fundingCommitment=funding;
++      const physical=f.tables.shared_stock_claims[0].active_handover_evidence;
++      const full=f.tables.active_exchange_proposal_mirrors[0].handoverReceipt;
++      const fenceOriginal=f.tables.shared_stock_claims[0].active_downgrade_fence;
++      // Even matching attestations cannot extend beyond the reserved buffer.
++      const lateAt=day+2*3600000;
++      f.tables.shared_stock_claims[0].active_handover_evidence=JSON.stringify({...JSON.parse(physical),occurredAt:lateAt});
++      const alteredFull=JSON.stringify({...JSON.parse(full),occurredAt:lateAt});
++      f.tables.active_exchange_proposal_mirrors[0].handoverReceipt=alteredFull;
++      const alteredFence=JSON.stringify({...JSON.parse(fenceOriginal),handoverReceipt:alteredFull});
++      f.tables.shared_stock_claims[0].active_downgrade_fence=alteredFence;
++      const oldExecution=f.tables.shared_stock_claims[0].active_downgrade_execution;
++      const alteredExecution={...oldExecution,decisionReceipt:alteredFence};
++      f.tables.shared_stock_claims[0].active_downgrade_execution=alteredExecution;
++      const alteredExecutionReceipt=JSON.stringify({...JSON.parse(execution.executionReceipt),decisionReceipt:alteredFence});
++      await expect(handler(f.ctx,{...args,proof:await signDowngradeProof({...payload,decisionReceipt:alteredFence,executionReceipt:alteredExecutionReceipt,handoverReceipt:alteredFull},secret)})).rejects.toThrow("review");
++      f.tables.active_exchange_proposal_mirrors[0].handoverReceipt=full;
++      f.tables.shared_stock_claims[0].active_downgrade_fence=fenceOriginal;
++      f.tables.shared_stock_claims[0].active_downgrade_execution=oldExecution;
++      f.tables.shared_stock_claims[0].active_handover_evidence=JSON.stringify({...JSON.parse(physical),occurredAt:day+3600001});
++      await expect(handler(f.ctx,args)).rejects.toThrow("review");
++      f.tables.shared_stock_claims[0].active_handover_evidence=physical;
++      f.tables.shared_stock_claims[0].stock_risk=true;
++      await expect(handler(f.ctx,args)).rejects.toThrow("review");
++      delete f.tables.shared_stock_claims[0].stock_risk;
++      const endpoint:any=http.lookup("/dbcinema/active-exchange-downgrade-conversion","POST")?.[0];
++      const capability="conversion-capability-012345678901234567890";
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_CAPABILITY",capability);
++      const invoke=(token:string)=>endpoint._handler({runMutation:async(_ref:unknown,input:any)=>handler(f.ctx,input)},
++        new Request("https://manager.convex.site/dbcinema/active-exchange-downgrade-conversion",{
++          method:"POST",headers:{"x-exchange-conversion-capability":token},body:JSON.stringify(args)}));
++      expect((await invoke("wrong")).status).toBe(401);
++      const first=await handler(f.ctx,args);
++      expect(first.replayed).toBe(false);
++      expect(await (await invoke(capability)).json()).toMatchObject({receipt:first.receipt,signature:first.signature,replayed:true});
++      expect(JSON.parse(first.receipt)).toMatchObject({bookingRevision:2,amountPence:1000,refundId:"re_test",windows:[{managerItemId:"item",start:day,end:day+3600000+3600000,quantity:1},{managerItemId:"lens",start:day+3600000,end:day+86400000+3600000,quantity:1}]});
++      expect(first.signature).toBe(await signDowngradeConversionReceipt(JSON.parse(first.receipt),receiptSecret));
++      expect(await handler(f.ctx,args)).toMatchObject({receipt:first.receipt,signature:first.signature,replayed:true});
++      const statusHandler=(readDowngradeConversionStatus as any)._handler;
++      const statusArgs={requestId,fingerprint,receipt:first.receipt,signature:first.signature};
++      await expect(statusHandler(f.ctx,statusArgs)).rejects.toThrow("unavailable");
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_STATUS_ENABLED","enabled");
++      const conversionStatus=await statusHandler(f.ctx,statusArgs);
++      expect(conversionStatus.payload).toMatchObject({kind:"active_exchange_downgrade_status",bookingState:"original",conversionReceipt:first.receipt,expiresAt:Date.now()+10000});
++      expect(conversionStatus.signature).toBe(await signDowngradeStatus(conversionStatus.payload,receiptSecret));
++      await expect(statusHandler(f.ctx,{...statusArgs,signature:"0".repeat(64)})).rejects.toThrow("review");
++      f.tables.shared_stock_claims[0].stock_risk=true;
++      await expect(statusHandler(f.ctx,statusArgs)).rejects.toThrow("review");
++      delete f.tables.shared_stock_claims[0].stock_risk;
++      f.tables.items.find(row=>row._id==="lens").qty=0;
++      await expect(statusHandler(f.ctx,statusArgs)).rejects.toThrow("review");
++      f.tables.items.find(row=>row._id==="lens").qty=1;
++      const statusEndpoint:any=http.lookup("/dbcinema/active-exchange-downgrade-conversion-status","POST")?.[0];
++      const statusCapability="status-capability-012345678901234567890";
++      vi.stubEnv("ACTIVE_EXCHANGE_DOWNGRADE_CONVERSION_STATUS_CAPABILITY",statusCapability);
++      const readStatus=(token:string)=>statusEndpoint._handler({runQuery:async(_ref:unknown,input:any)=>statusHandler(f.ctx,input)},
++        new Request("https://manager.convex.site/dbcinema/active-exchange-downgrade-conversion-status",{
++          method:"POST",headers:{"x-exchange-conversion-status-capability":token},body:JSON.stringify(statusArgs)}));
++      expect((await readStatus("wrong")).status).toBe(401);
++      expect(await (await readStatus(statusCapability)).json()).toEqual(conversionStatus);
++      // A lost response can be replayed after the website mirror advances.
++      f.tables.reservations[0].site_revision=2;
++      // An unrelated revision does not mirror the replacement or release its claim.
++      expect((await f.send({operation:"acquire",args:{requestId:"unrelated-revision-competitor",
++        items:[{itemId:"lens",start:day+3600000,returnAt:day+86400000,quantity:1}]}})).status).toBe("capacity_conflict");
++      f.tables.reservations[0].site_item_windows=JSON.parse(first.receipt).windows.map((row:any)=>({
++        item_id:row.managerItemId,start:row.start,end:row.end,qty:row.quantity,endExclusive:true,stockWindowVersion:2,turnaroundBufferMinutes:60
++      }));
++      f.tables.shared_stock_coordinator_state[0].revision++;
++      expect((await statusHandler(f.ctx,statusArgs)).payload.bookingState).toBe("applied");
++      expect(await handler(f.ctx,args)).toMatchObject({receipt:first.receipt,signature:first.signature,replayed:true});
++      await expect(handler(f.ctx,{...args,proof:await signDowngradeProof({...payload,refundId:"re_other"},secret)})).rejects.toThrow("changed");
++      expect(f.tables.shared_stock_claims[0].state).toBe("converted_safe");
++    }finally{clock.mockRestore();}
++  });
+   it("fetches proposal evidence only through the dedicated disabled-by-default capability",async()=>{
+     const handler=(fetchAcceptedProposalMirror as any)._handler,ctx={runMutation:vi.fn(async(_reference:unknown,_args:any)=>({id:"mirror",replayed:false}))};
+     const proposalId="abcdefghijklmnopqrst",secret="fixture-secret-012345678901234567890";
+--- /dev/null
++++ b/convex/lib/activeExchangeDowngradeProof.ts
+@@ -0,0 +1,98 @@
++// Disabled-by-default candidate protocol. Proof is signed by the website's
++// server after independently verifying the exact successful Stripe refund.
++export type DowngradeProofPayload = {
++  version: 1; kind: "active_exchange_downgrade_refund_proof";
++  requestId: string; fingerprint: string; bookingId: string; bookingRevision: number;
++  stockRevision: number; decisionReceipt: string; executionReceipt: string;
++  quoteFingerprint: string; handoverReceipt: string; operationId: string;
++  refundId: string; paymentIntentId: string; amountPence: number;
++  currency: "gbp"; livemode: boolean; merchantAccountId: string;
++  issuedAt: number; expiresAt: number;
++};
++
++export function downgradeCanonical(value: unknown): any {
++  if (Array.isArray(value)) return value.map(downgradeCanonical);
++  if (value && typeof value === "object") return Object.fromEntries(
++    Object.keys(value).sort().map(key => [key, downgradeCanonical((value as Record<string,unknown>)[key])]),
++  );
++  return value;
++}
++const encode = (value: unknown) => JSON.stringify(downgradeCanonical(value));
++function requireProof(condition: unknown): asserts condition {
++  if (!condition) throw Error("Downgrade conversion needs review.");
++}
++function hex(bytes: ArrayBuffer) {
++  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
++}
++async function keyFor(secret: string) {
++  requireProof(typeof secret === "string" && new TextEncoder().encode(secret).length >= 32);
++  return crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
++}
++const proofDomain = "dbc-active-exchange-downgrade-proof-v1\0";
++const receiptDomain = "dbc-active-exchange-downgrade-conversion-v1\0";
++
++export function validDowngradeProofPayload(value: unknown, now = Date.now()): value is DowngradeProofPayload {
++  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
++  const p = value as DowngradeProofPayload;
++  const keys = ["version","kind","requestId","fingerprint","bookingId","bookingRevision","stockRevision","decisionReceipt",
++    "executionReceipt","quoteFingerprint","handoverReceipt","operationId","refundId","paymentIntentId","amountPence",
++    "currency","livemode","merchantAccountId","issuedAt","expiresAt"];
++  if (Object.keys(p).length !== keys.length || keys.some(k => !(k in p))) return false;
++  const positive = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0;
++  const bounded = (s: unknown, max: number) => typeof s === "string" && s.length > 0 && s.length <= max;
++  return p.version === 1 && p.kind === "active_exchange_downgrade_refund_proof" &&
++    /^exchange_[A-Za-z0-9]{10,100}$/.test(p.requestId) && bounded(p.fingerprint, 16384) &&
++    bounded(p.bookingId, 255) && positive(p.bookingRevision) && positive(p.stockRevision) &&
++    bounded(p.decisionReceipt, 131072) && bounded(p.executionReceipt, 262144) &&
++    bounded(p.quoteFingerprint, 32000) && bounded(p.handoverReceipt, 65536) &&
++    bounded(p.operationId, 255) && /^re_[A-Za-z0-9]+$/.test(p.refundId) &&
++    /^pi_[A-Za-z0-9]+$/.test(p.paymentIntentId) && positive(p.amountPence) &&
++    p.currency === "gbp" && typeof p.livemode === "boolean" && /^acct_[A-Za-z0-9]+$/.test(p.merchantAccountId) &&
++    positive(p.issuedAt) && positive(p.expiresAt) && p.expiresAt === p.issuedAt + 60000 &&
++    p.issuedAt <= now && now < p.expiresAt;
++}
++
++export async function verifyDowngradeProof(proof: {payload: unknown; signature: unknown}, secret: string, now = Date.now()) {
++  requireProof(proof && validDowngradeProofPayload(proof.payload, now) &&
++    typeof proof.signature === "string" && /^[a-f0-9]{64}$/.test(proof.signature));
++  const signature = Uint8Array.from(proof.signature.match(/../g)!, pair => parseInt(pair,16));
++  const valid = await crypto.subtle.verify("HMAC", await keyFor(secret), signature,
++    new TextEncoder().encode(proofDomain + encode(proof.payload)));
++  requireProof(valid);
++  return proof.payload;
++}
++
++export async function signDowngradeConversionReceipt(receipt: unknown, secret: string) {
++  return hex(await crypto.subtle.sign("HMAC", await keyFor(secret), new TextEncoder().encode(receiptDomain + encode(receipt))));
++}
++
++// Used by the website counterpart and isolated protocol tests only.
++export async function signDowngradeProof(payload: DowngradeProofPayload, secret: string) {
++  requireProof(validDowngradeProofPayload(payload));
++  return { payload, signature: hex(await crypto.subtle.sign("HMAC", await keyFor(secret),
++    new TextEncoder().encode(proofDomain + encode(payload)))) };
++}
++
++// Explicit field order makes the receipt stable across Convex object reads.
++export function downgradeExecutionReceipt(requestId: string, fingerprint: string, execution: {
++  executionKey: string; decisionReceipt: string; recordedAt: number; fundingVersion?: number; fundingCommitment?: string;
++}) {
++  return JSON.stringify({version:2,kind:"active_exchange_downgrade_execution",requestId,fingerprint,
++    executionKey:execution.executionKey,decisionReceipt:execution.decisionReceipt,recordedAt:execution.recordedAt,
++    fundingVersion:execution.fundingVersion,fundingCommitment:execution.fundingCommitment});
++}
++
++const statusDomain = "dbc-active-exchange-downgrade-status-v1\0";
++export async function verifyDowngradeConversionReceipt(receipt: unknown, signature: unknown, secret: string) {
++  requireProof(typeof receipt === "string" && receipt.length > 0 && receipt.length <= 200000 &&
++    typeof signature === "string" && /^[a-f0-9]{64}$/.test(signature));
++  let value: unknown;
++  try { value=JSON.parse(receipt); } catch { throw Error("Downgrade conversion needs review."); }
++  requireProof(encode(value)===receipt);
++  const bytes=Uint8Array.from(signature.match(/../g)!, pair=>parseInt(pair,16));
++  requireProof(await crypto.subtle.verify("HMAC",await keyFor(secret),bytes,new TextEncoder().encode(receiptDomain+receipt)));
++  return value;
++}
++export async function signDowngradeStatus(payload: unknown, secret: string) {
++  return hex(await crypto.subtle.sign("HMAC",await keyFor(secret),new TextEncoder().encode(statusDomain+encode(payload))));
++}
+--- a/convex/activeExchangeProposalMirror.ts
++++ b/convex/activeExchangeProposalMirror.ts
+@@ -1,3 +1,4 @@
++import { downgradeExecutionReceipt } from "./lib/activeExchangeDowngradeProof";
+ import { v } from "convex/values";
+ import { internalAction, internalMutation, internalQuery, mutation } from "./_generated/server";
+ import { internal } from "./_generated/api";
+@@ -58,9 +59,9 @@
+   return {requestId:mirror.requestId,bookingId:mirror.bookingId,bookingRevision:mirror.bookingRevision,quoteFingerprint:mirror.quoteFingerprint,receipt:mirror.handoverReceipt,paymentVerified:false as const,stockReleased:false as const};
+ }});
+ 
+-export const fenceDowngrade=internalMutation({args:{requestId:v.string(),fingerprint:v.string(),intentKey:v.string(),refundPence:v.number()},handler:async(ctx,args)=>{
++export const fenceDowngrade=internalMutation({args:{requestId:v.string(),fingerprint:v.string(),intentKey:v.string(),refundPence:v.number(),fundingCommitment:v.string()},handler:async(ctx,args)=>{
+   if(process.env.ACTIVE_EXCHANGE_DOWNGRADE_DECISION_ENABLED!=="enabled")throw Error("Downgrade decision is unavailable.");
+-  if(!/^exchange_[A-Za-z0-9]{10,100}$/.test(args.requestId)||args.intentKey!==`active-exchange-downgrade-${args.requestId.slice(9)}`||!Number.isSafeInteger(args.refundPence)||args.refundPence<=0)throw Error("Downgrade decision needs review.");
++  if(!/^exchange_[A-Za-z0-9]{10,100}$/.test(args.requestId)||args.intentKey!==`active-exchange-downgrade-${args.requestId.slice(9)}`||!Number.isSafeInteger(args.refundPence)||args.refundPence<=0||!/^sha256:[a-f0-9]{64}$/.test(args.fundingCommitment))throw Error("Downgrade decision needs review.");
+   const mirror=await ctx.db.query("active_exchange_proposal_mirrors").withIndex("by_request",q=>q.eq("requestId",args.requestId)).unique(),claim=await ctx.db.query("shared_stock_claims").withIndex("by_request",q=>q.eq("request_id",args.requestId)).unique();
+   const booking=mirror&&await ctx.db.query("reservations").withIndex("by_hygglo_order_id",q=>q.eq("hygglo_order_id",mirror.bookingId)).unique();
+   const coordinator=await ctx.db.query("shared_stock_coordinator_state").withIndex("by_key",q=>q.eq("key","authority-v1")).unique();
+@@ -68,7 +69,7 @@
+   let snapshot:any,quote:any;try{snapshot=JSON.parse(mirror.snapshot);quote=JSON.parse(mirror.quoteFingerprint);}catch{throw Error("Downgrade decision needs review.");}
+   validateActiveExchangeProposalMirror(snapshot,booking,mirror.quoteFingerprint,mirror);
+   if(!Array.isArray(quote)||quote.length!==6||quote[4]?.deltaPence!==-args.refundPence)throw Error("Downgrade decision needs review.");
+-  const receipt=JSON.stringify({version:1,kind:"active_exchange_downgrade_fence",requestId:args.requestId,fingerprint:args.fingerprint,intentKey:args.intentKey,refundPence:args.refundPence,bookingId:mirror.bookingId,bookingRevision:mirror.bookingRevision,quoteFingerprint:mirror.quoteFingerprint,handoverReceipt:mirror.handoverReceipt});
++  const receipt=JSON.stringify({version:1,kind:"active_exchange_downgrade_fence",requestId:args.requestId,fingerprint:args.fingerprint,intentKey:args.intentKey,refundPence:args.refundPence,fundingCommitment:args.fundingCommitment,bookingId:mirror.bookingId,bookingRevision:mirror.bookingRevision,quoteFingerprint:mirror.quoteFingerprint,handoverReceipt:mirror.handoverReceipt});
+   if(claim.active_downgrade_fence){if(claim.active_downgrade_fence!==receipt)throw Error("Downgrade decision changed.");return {receipt,replayed:true,refundInitiated:false as const};}
+   await ctx.db.patch(claim._id,{active_downgrade_fence:receipt,updated_at:Date.now()});return {receipt,replayed:false,refundInitiated:false as const};
+ }});
+@@ -79,14 +80,14 @@
+   const mirror=await ctx.db.query("active_exchange_proposal_mirrors").withIndex("by_request",q=>q.eq("requestId",args.requestId)).unique();
+   if(!claim?.active_downgrade_fence||claim.operation!=="acquireActiveSplit"||claim.fingerprint!==args.fingerprint||!mirror)return null;
+   let receipt:any;try{receipt=JSON.parse(claim.active_downgrade_fence);}catch{return null;}
+-  if(receipt.version!==1||receipt.kind!=="active_exchange_downgrade_fence"||receipt.requestId!==args.requestId||receipt.fingerprint!==args.fingerprint||receipt.bookingId!==mirror.bookingId||receipt.bookingRevision!==mirror.bookingRevision||receipt.quoteFingerprint!==mirror.quoteFingerprint||receipt.handoverReceipt!==mirror.handoverReceipt)return null;
++  if(receipt.version!==1||!/^sha256:[a-f0-9]{64}$/.test(receipt.fundingCommitment)||receipt.kind!=="active_exchange_downgrade_fence"||receipt.requestId!==args.requestId||receipt.fingerprint!==args.fingerprint||receipt.bookingId!==mirror.bookingId||receipt.bookingRevision!==mirror.bookingRevision||receipt.quoteFingerprint!==mirror.quoteFingerprint||receipt.handoverReceipt!==mirror.handoverReceipt)return null;
+   const booking=await ctx.db.query("reservations").withIndex("by_hygglo_order_id",q=>q.eq("hygglo_order_id",mirror.bookingId)).unique();
+   const coordinator=await ctx.db.query("shared_stock_coordinator_state").withIndex("by_key",q=>q.eq("key","authority-v1")).unique();
+   let mirrorCurrent=false;try{if(booking){validateActiveExchangeProposalMirror(JSON.parse(mirror.snapshot),booking,mirror.quoteFingerprint,mirror);mirrorCurrent=true;}}catch{}
+   const stockRevision=coordinator?.revision;
+   const execution=claim.active_downgrade_execution;
+   if(execution&&execution.decisionReceipt!==claim.active_downgrade_fence)return null;
+-  const executionReceipt=execution?JSON.stringify({version:1,kind:"active_exchange_downgrade_execution",requestId:args.requestId,fingerprint:args.fingerprint,...execution}):null;
++  const executionReceipt=execution?downgradeExecutionReceipt(args.requestId,args.fingerprint,execution):null;
+   return {receipt:claim.active_downgrade_fence,needsReview:!mirrorCurrent||typeof stockRevision!=="number"||!Number.isSafeInteger(stockRevision)||stockRevision<1||!!claim.stock_risk||!!coordinator?.degraded||claim.state!=="execution_started"||!!claim.active_compensation_fence||!!claim.active_no_handover_evidence,paymentStatus:"unknown" as const,stockRevision:stockRevision??null,executionReceipt};
+ }});
+ 
+@@ -99,14 +100,14 @@
+   const coordinator=await ctx.db.query("shared_stock_coordinator_state").withIndex("by_key",q=>q.eq("key","authority-v1")).unique();
+   if(!claim?.active_downgrade_fence||claim.operation!=="acquireActiveSplit"||claim.fingerprint!==args.fingerprint||!mirror)throw Error("Downgrade execution decision needs review.");
+   let decision:any;try{decision=JSON.parse(claim.active_downgrade_fence);}catch{throw Error("Downgrade execution decision needs review.");}
+-  if(decision.version!==1||decision.kind!=="active_exchange_downgrade_fence"||decision.requestId!==args.requestId||decision.fingerprint!==args.fingerprint||decision.intentKey!==args.executionKey.slice(0,-2)||decision.bookingId!==mirror.bookingId||decision.bookingRevision!==mirror.bookingRevision||decision.quoteFingerprint!==mirror.quoteFingerprint||decision.handoverReceipt!==mirror.handoverReceipt)throw Error("Downgrade execution decision needs review.");
++  if(!/^sha256:[a-f0-9]{64}$/.test(decision.fundingCommitment)||decision.version!==1||decision.kind!=="active_exchange_downgrade_fence"||decision.requestId!==args.requestId||decision.fingerprint!==args.fingerprint||decision.intentKey!==args.executionKey.slice(0,-2)||decision.bookingId!==mirror.bookingId||decision.bookingRevision!==mirror.bookingRevision||decision.quoteFingerprint!==mirror.quoteFingerprint||decision.handoverReceipt!==mirror.handoverReceipt)throw Error("Downgrade execution decision needs review.");
+   const booking=await ctx.db.query("reservations").withIndex("by_hygglo_order_id",q=>q.eq("hygglo_order_id",mirror.bookingId)).unique();
+   let mirrorCurrent=false;try{if(booking){validateActiveExchangeProposalMirror(JSON.parse(mirror.snapshot),booking,mirror.quoteFingerprint,mirror);mirrorCurrent=true;}}catch{}
+   const needsReview=!mirrorCurrent||!!coordinator?.degraded||claim.state!=="execution_started"||!!claim.stock_risk||!!claim.active_compensation_fence||!!claim.active_no_handover_evidence||!claim.active_handover_evidence;
+   const existing=claim.active_downgrade_execution;
+-  if(existing){if(existing.executionKey!==args.executionKey||existing.decisionReceipt!==claim.active_downgrade_fence)throw Error("Downgrade execution decision changed.");return {recorded:true,replayed:true,needsReview,providerCallAllowed:false as const,executionReceipt:JSON.stringify({version:1,kind:"active_exchange_downgrade_execution",requestId:args.requestId,fingerprint:args.fingerprint,...existing})};}
++  if(existing){if(existing.executionKey!==args.executionKey||existing.decisionReceipt!==claim.active_downgrade_fence||existing.fundingVersion!==1||existing.fundingCommitment!==decision.fundingCommitment)throw Error("Downgrade execution decision changed.");return {recorded:true,replayed:true,needsReview,providerCallAllowed:false as const,executionReceipt:downgradeExecutionReceipt(args.requestId,args.fingerprint,existing)};}
+   if(needsReview)throw Error("Downgrade execution decision needs review.");
+-  const execution={executionKey:args.executionKey,decisionReceipt:claim.active_downgrade_fence,recordedAt:Date.now()};
++  const execution={executionKey:args.executionKey,decisionReceipt:claim.active_downgrade_fence,recordedAt:Date.now(),fundingVersion:1,fundingCommitment:decision.fundingCommitment};
+   await ctx.db.patch(claim._id,{active_downgrade_execution:execution,updated_at:Date.now()});
+-  return {recorded:true,replayed:false,needsReview:false,providerCallAllowed:false as const,executionReceipt:JSON.stringify({version:1,kind:"active_exchange_downgrade_execution",requestId:args.requestId,fingerprint:args.fingerprint,...execution})};
++  return {recorded:true,replayed:false,needsReview:false,providerCallAllowed:false as const,executionReceipt:downgradeExecutionReceipt(args.requestId,args.fingerprint,execution)};
+ }});
+--- a/convex/schema.ts
++++ b/convex/schema.ts
+@@ -67,7 +67,7 @@
+     active_no_handover_event_id: v.optional(v.string()),
+     active_compensation_fence: v.optional(v.string()),
+     active_downgrade_fence: v.optional(v.string()),
+-    active_downgrade_execution: v.optional(v.object({executionKey:v.string(),decisionReceipt:v.string(),recordedAt:v.number()})),
++    active_downgrade_execution: v.optional(v.object({executionKey:v.string(),decisionReceipt:v.string(),recordedAt:v.number(),fundingVersion:v.optional(v.number()),fundingCommitment:v.optional(v.string())})),
+     execution_key: v.optional(v.string()),
+     release_reason: v.optional(v.union(v.literal("withdrawn_before_execution"), v.literal("abandoned_before_execution"))),
+     booking_release_event_id: v.optional(v.string()),

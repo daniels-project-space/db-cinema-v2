@@ -31,6 +31,9 @@ assert.deepEqual(checkoutBillingAddress('1 rue de Rivoli, Paris', '75001'), { ad
 assert.deepEqual(checkoutBillingAddress('1 rue de Rivoli, Paris, 75001', ''), { address: '1 rue de Rivoli, Paris, 75001', conflict: false });
 assert.deepEqual(checkoutBillingAddress('12 Fixture Street, New York', '12'), { address: '12 Fixture Street, New York, 12', conflict: false });
 assert.deepEqual(checkoutBillingAddress('1 rue de Rivoli, Paris, 75001', '75001'), { address: '1 rue de Rivoli, Paris, 75001', conflict: false });
+assert.deepEqual(checkoutBillingAddress('1 rue de Rivoli, Paris 75001', '75001'), { address: '1 rue de Rivoli, Paris 75001', conflict: false });
+assert.deepEqual(checkoutBillingAddress('10 Example Road, Toronto M5V 2T6', 'm5v 2t6'), { address: '10 Example Road, Toronto M5V 2T6', conflict: false });
+assert.deepEqual(checkoutBillingAddress('1 rue de Rivoli, Paris X75001', '75001'), { address: '1 rue de Rivoli, Paris X75001, 75001', conflict: false });
 const raw = storage.getItem(checkoutDraftKey('guest'));
 for (const secret of ['NEVER STORE ME', 'do-not-replay', 'do-not-store', 'quote', 'recovery']) assert(!raw.includes(secret));
 assert.equal(readCheckoutDraft(storage, 'account:second', 'current-documents', now), null);

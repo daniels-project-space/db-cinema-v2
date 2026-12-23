@@ -29,3 +29,25 @@ The ingress allowlist in `deploy/Caddyfile` is region-agnostic and uses the Conv
 On 16 December, the pinned Caddy 2.11.9 image validated the committed ingress configuration. An isolated HTTPS run with the actual scanner adapter, loopback allowlist, local certificate and simulated ClamAV verified the authenticated health probe, a digest-bound clean text scan, denial with stale signatures, rejection of unauthorized and off-route requests, and redacted access logs. The app gate, monitoring command and container probe now reject non-string scanner versions. The local run leaves live DNS, certificate renewal, Convex egress and recurring production monitoring to be verified on the deployed service.
 
 Run `scripts/test-chat-scanner-container.cjs` with `DBC_SCANNER_TEST_CONTAINER` and `DBC_CLAMD_TEST_CONTAINER` set to dedicated offline test containers named `dbc-scanner-…test`. The test checks current signatures, harmless EICAR rejection, read-only filesystems, unprivileged processes and private temporary storage. It checks PDF rejection by default. Run it again with `CHAT_SCANNER_PASSIVE_PDF=enabled` on the test scanner to verify the authenticated capability, digest-bound passive PDF acceptance and rejection of active or trailing content. Both modes passed locally with the pinned ClamAV image and the built QPDF 12.4.3 image.
+# Optional application-side outage monitor
+
+`CHAT_ATTACHMENT_SCANNER_MONITOR_ENABLED=enabled` opts in to a five-minute
+authenticated health check. It is off by default and does not enable uploads.
+Two failed checks produce one owner alert; recovery produces one notice. A
+leased check may be retried after a worker interruption, and late results are
+discarded. Alerts contain no scanner credentials or customer information.
+
+This monitor requires a running Convex deployment and working owner-alert
+delivery. It cannot detect a Convex-wide outage; use an independent external
+monitor as well before enabling production uploads. Validate scanner, alert
+delivery and rollback first. Never enable the upload gate solely because this
+monitor reports healthy.
+
+PDF capability can be unavailable while image scanning remains healthy. If
+PDF scanning is intended to be available, separately set
+`CHAT_ATTACHMENT_SCANNER_MONITOR_PDF_ENABLED=enabled` to alert after two
+healthy scanner checks without the PDF policy, with a separate recovery notice.
+Leave that switch off when PDF scanning is intentionally disabled. Check the
+PDF policy separately when qualifying PDF uploads. When changing this switch,
+allow a monitoring check to run while it is off before re-enabling it, so a
+previous pending failure streak is cleared.

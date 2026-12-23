@@ -53,6 +53,13 @@ async function main() {
   await client.mutation(ref('privateVerificationPortrait:setPreference'), { token: 'synthetic-portrait-owner', allowed: false, noticeVersion: CURRENT_PRIVACY_NOTICE_VERSION, expectedRevision: 0 });
   assert.equal((await request()).status, 403, 'Withdrawal prevents a new download');
   await client.mutation(ref('privateVerificationPortrait:setPreference'), { token: 'synthetic-portrait-owner', allowed: true, noticeVersion: CURRENT_PRIVACY_NOTICE_VERSION, expectedRevision: 1 });
+  let reactivated;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    reactivated = await client.query(ref('privateVerificationPortrait:selected'), { token: 'synthetic-admin', accountId: fixture.accountId, refresh: attempt });
+    if (reactivated) break;
+    await sleep(50);
+  }
+  assert.deepEqual(reactivated, { documentId: fixture.selfieId }, 'Consent schedules private activation');
   assert.equal((await request()).status, 200);
   await client.mutation(ref('portrait_qualify:expire'), { bookingId: fixture.bookingId });
   assert.equal((await request()).status, 403, 'Expired archive cannot supply a portrait');

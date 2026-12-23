@@ -37,6 +37,39 @@ function chatListItem(line: string | undefined) {
   } : null;
 }
 
+// Split only table delimiters outside inline code, preserving escaped pipes.
+function chatTableCells(line: string | undefined): string[] | null {
+  if (!line || !line.includes("|")) return null;
+  const cells: string[] = [];
+  let cell = "", code = false;
+  const source = line.trim();
+  for (let i = 0; i < source.length; i++) {
+    const character = source[i];
+    if (character === "\\" && source[i + 1] === "|") {
+      cell += "|";
+      i++;
+    } else if (character === "`") {
+      code = !code;
+      cell += character;
+    } else if (character === "|" && !code) {
+      cells.push(cell.trim());
+      cell = "";
+    } else cell += character;
+  }
+  cells.push(cell.trim());
+  if (source.startsWith("|")) cells.shift();
+  if (source.endsWith("|") && cells.at(-1) === "") cells.pop();
+  return cells.length >= 2 && cells.length <= 6 ? cells : null;
+}
+
+function chatTableHeader(lines: string[], index: number) {
+  const headings = chatTableCells(lines[index]);
+  const separators = chatTableCells(lines[index + 1]);
+  if (!headings || !separators || headings.length !== separators.length ||
+      headings.some(heading => !heading) || !separators.every(cell => /^:?-{3,}:?$/.test(cell))) return null;
+  return headings;
+}
+
 function isStandaloneActionLine(text: string) {
   const links = new RegExp(LINK_RE.source, LINK_RE.flags);
   if (!links.test(text)) return false;
@@ -116,8 +149,10 @@ function actionLinkLabel(link: FormattedChatLink) {
 function hasSecurePaymentAction(text: string, resolveLink?: FormattedChatLinkResolver) {
   if (!resolveLink) return false;
   const links = new RegExp(LINK_RE.source, LINK_RE.flags);
+  // Match the rendering pass: URLs in inline code are examples, not actions.
+  const linkSource = text.replace(/`[^`\n]+`/g, span => " ".repeat(span.length));
   let match: RegExpExecArray | null;
-  while ((match = links.exec(text))) {
+  while ((match = links.exec(linkSource))) {
     const markdown = match[1] !== undefined;
     const rawUrl = markdown ? match[2] : trimBareLinkPunctuation(match[3]);
     const resolved = resolveLink(rawUrl, match[1]?.trim(), markdown);
@@ -194,15 +229,20 @@ function inlineNodes(
   let match: RegExpExecArray | null;
   const links = new RegExp(LINK_RE.source, LINK_RE.flags);
 
-  const addFormattedText = (value: string, key: string) => value.split(/(\*\*[^*\n]+\*\*|\*(?!\s)[^*\n]*[^\s*]\*)/g).forEach((part, index) => {
-    output.push(part.startsWith("**") && part.endsWith("**")
+  const addFormattedText = (value: string, key: string) => value.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*(?!\s)[^*\n]*[^\s*]\*)/g).forEach((part, index) => {
+    output.push(/^`[^`\n]+`$/.test(part)
+      ? <code key={`${key}-code-${index}`} className="rounded border border-white/10 bg-black/20 px-1 py-0.5 font-mono text-[.9em] text-[#eed3a5] [overflow-wrap:anywhere]">{part.slice(1, -1)}</code>
+      : part.startsWith("**") && part.endsWith("**")
       ? <strong key={`${key}-bold-${index}`} className="font-semibold text-white">{part.slice(2, -2)}</strong>
       : /^\*(?!\s)[^*\n]*[^\s*]\*$/.test(part)
         ? <em key={`${key}-em-${index}`}>{part.slice(1, -1)}</em>
       : part);
   });
 
-  while ((match = links.exec(text))) {
+  // Preserve offsets while preventing literal code from becoming a link or
+  // an action. Only the original text is rendered.
+  const linkSource = text.replace(/`[^`\n]+`/g, span => " ".repeat(span.length));
+  while ((match = links.exec(linkSource))) {
     const at = match.index;
     if (at > cursor) addFormattedText(text.slice(cursor, at), `${keyPrefix}-${cursor}`);
     if (linkMode === "literal") {
@@ -229,7 +269,10 @@ function inlineNodes(
       // exact action only once. Other links in the message remain available.
       if (isMarkdownLink && suppliedLabel && !standaloneAction) {
         addFormattedText(suppliedLabel, `${keyPrefix}-${at}-structured-action`);
+      } else if (!standaloneAction) {
+        addFormattedText(actionLinkLabel(link), `${keyPrefix}-${at}-structured-action`);
       }
+      if (punctuation && !standaloneAction) output.push(punctuation);
       cursor = at + match[0].length;
       continue;
     }
@@ -417,6 +460,46 @@ export function FormattedChatMessage({
       continue;
     }
 
+    const tableHeadings = chatTableHeader(lines, index);
+    if (tableHeadings) {
+      const start = index;
+      const alignments = chatTableCells(lines[index + 1])!.map(separator =>
+        separator.endsWith(":") ? separator.startsWith(":") ? "center" : "right" : "left");
+      const rows: string[][] = [];
+      let end = index + 2;
+      while (end < lines.length && rows.length < 30) {
+        const cells = chatTableCells(lines[end]);
+        if (!cells || cells.length !== tableHeadings.length) break;
+        rows.push(cells);
+        end++;
+      }
+      if (rows.length) {
+        const cellNodes = (value: string, key: string) => inlineNodes(value, key, resolveLink, linkMode,
+          actionClassName, inlineClassName, seenLinks, isStandaloneActionLine(value), suppressUnapprovedActionTargets,
+          suppressGenericCheckout, suppressActionKeys, recordRejectedStandaloneLink);
+        blocks.push(<div key={`table-${start}`} className="chat-comparison-frame min-w-0 max-w-full rounded-xl border border-white/10 bg-black/15 p-2">
+          <table role="table" className="chat-comparison-table w-full table-fixed border-collapse text-left text-sm">
+            <thead role="rowgroup" className="chat-comparison-head"><tr role="row">
+              {tableHeadings.map((heading, column) => <th key={column} scope="col" style={{ textAlign: alignments[column] as "left" | "center" | "right" }} className="px-2 py-2 align-top text-xs font-semibold text-[#e7c999] [overflow-wrap:anywhere]">{heading.replace(/\*\*/g, "")}</th>)}
+            </tr></thead>
+            <tbody role="rowgroup">
+              {rows.map((row, rowIndex) => <tr role="row" key={rowIndex}>
+                {row.map((cell, column) => <td role="cell" key={column} style={{ textAlign: alignments[column] as "left" | "center" | "right" }} className="px-2 py-2 align-middle text-white/85 [overflow-wrap:anywhere]">
+                  <span aria-hidden="true" className="chat-comparison-label mb-0.5 text-[11px] font-semibold text-[#e7c999]">{tableHeadings[column].replace(/\*\*/g, "")}</span>
+                  {cellNodes(cell, `table-${start}-${rowIndex}-${column}`)}
+                </td>)}
+              </tr>)}
+            </tbody>
+          </table>
+        </div>);
+        index = end;
+        quoteList = false;
+        precedingQuoteSummary = false;
+        quoteSummaryIndex = -1;
+        continue;
+      }
+    }
+
     const heading = line.match(HEADING_RE);
     if (heading) {
       quoteList = precedingQuoteSummary && /^Kit:?$/i.test(heading[2].trim());
@@ -445,6 +528,7 @@ export function FormattedChatMessage({
     while (index < lines.length && lines[index].trim()) {
       if (chatListItem(lines[index])) break;
       if (HEADING_RE.test(lines[index])) break;
+      if (paragraph.length && chatTableHeader(lines, index)) break;
       if (paragraph.length && canShowQuote && QUOTE_TOTAL_RE.test(lines[index].trim())) break;
       paragraph.push({ text: lines[index], line: index });
       index += 1;

@@ -38,7 +38,7 @@ function rental(label) {
   const start = Date.UTC(2030, 0, 1), end = Date.UTC(2030, 0, 2);
   const oldLineInstanceId = "11111111-1111-4111-8111-111111111111";
   const line = { listingId: "replacement-body", title: "Replacement body", lineInstanceId: "22222222-2222-4222-8222-222222222222", start, end, qty: 1, lineTotal: 110 };
-  const originalId = `pi_${label}_original`, exchangeId = `pi_${label}_exchange`;
+  const originalId = `pi_${label.replace(/[^A-Za-z0-9]/g, "")}Original`, exchangeId = `pi_${label.replace(/[^A-Za-z0-9]/g, "")}Exchange`;
   const cardSources = [{ paymentIntentId: originalId, amountPence: 8000 }, { paymentIntentId: exchangeId, amountPence: 3000 }];
   const originalInvoice = Object.freeze({ number: `original-${label}`, total: 80 });
   const booking = put("bookings", {
@@ -52,7 +52,7 @@ function rental(label) {
   const oldLine = { ...line, lineInstanceId: oldLineInstanceId, title: "Original body", lineTotal: 80 };
   const proposal = put("active_exchange_proposals", { bookingId: booking._id, accountId: account._id, status: "accepted", oldLine, newLine: line, replacementLineInstanceId: line.lineInstanceId });
   const consent = put("active_exchange_settlement_consents", { proposalId: proposal._id, bookingId: booking._id, accountId: account._id, deltaPence: 3000 });
-  const payment = put("active_exchange_checkout_attempts", { bookingId: booking._id, accountId: account._id, proposalId: proposal._id, consentId: consent._id, state: "paid", settlementDecision: "apply", paymentIntentId: exchangeId, amountPence: 3000, sessionId: `cs_${label}` });
+  const payment = put("active_exchange_checkout_attempts", { bookingId: booking._id, accountId: account._id, proposalId: proposal._id, consentId: consent._id, state: "paid", settlementDecision: "apply", paymentIntentId: exchangeId, amountPence: 3000, sessionId: `cs_test_${label}` });
   const settlement = put("active_exchange_settlement_operations", { bookingId: booking._id, proposalId: proposal._id, consentId: consent._id, state: "applied", checkoutAttemptId: payment._id, paymentIntentId: exchangeId, deltaPence: 3000, restoredPence: 0, paymentSessionId: payment.sessionId, managerConversionReceipt: `conversion-${label}` });
   const receipt = put("active_exchange_adjustment_receipts", { accountId: account._id, bookingId: booking._id, proposalId: proposal._id, settlementId: settlement._id, originalInvoiceNumber: originalInvoice.number, currency: "GBP", cardChargePence: 3000, managerConversionReceipt: settlement.managerConversionReceipt });
   const metadata = { bookingId: booking._id, activeExchangeAttemptId: payment._id, activeExchangeProposalId: proposal._id, amountPence: "3000" };
@@ -67,6 +67,23 @@ function rental(label) {
   const exact = rental("captured");
   assert.deepEqual(await revenue(exact), { complete: true, cashPence: 11000, creditPence: 0 });
   assert.deepEqual(await revenue(exact), { complete: true, cashPence: 11000, creditPence: 0 }, "receipt replay cannot double-count the exchange");
+  const { bookingRentalCashLedger } = load("convex/lib/rentalRevenue.ts");
+  const evidence = load("convex/activeExchangeRevenueEvidence.ts").record;
+  const occurredAt = Math.ceil(exact.payment._creationTime / 1000) * 1000;
+  const proof = { attemptId: exact.payment._id, sessionId: exact.payment.sessionId, paymentIntentId: exact.exchangeId,
+    sourceId: "ch_exchange", transactionId: "txn_exchange", amountPence: 3000, occurredAt, livemode: false };
+  await evidence.handler(ctx, proof);
+  await evidence.handler(ctx, proof);
+  let ledger = await bookingRentalCashLedger(ctx, exact.booking);
+  assert.equal(ledger.events.find(event => event.paymentIntentId === exact.exchangeId).occurredAt, occurredAt,
+    "an applied exchange is dated by its exact provider balance transaction");
+  await assert.rejects(evidence.handler(ctx, { ...proof, amountPence: 2999 }), /needs review/);
+  const balance = tables.get("rental_provider_balance_receipts").find(row => row.transactionId === proof.transactionId);
+  balance.sessionId = "cs_test_other";
+  ledger = await bookingRentalCashLedger(ctx, exact.booking);
+  assert.equal(ledger.events.find(event => event.paymentIntentId === exact.exchangeId).occurredAt, null,
+    "another session cannot date exchange cash");
+  balance.sessionId = proof.sessionId;
   const pending = put("active_exchange_proposals", { bookingId: exact.booking._id, accountId: exact.booking.accountId, status: "accepted" });
   const pendingPayment = put("active_exchange_checkout_attempts", { bookingId: exact.booking._id, accountId: exact.booking.accountId, proposalId: pending._id, state: "paid", paymentIntentId: "pi_unapplied", sessionId: "cs_unapplied", amountPence: 5500 });
   put("active_exchange_settlement_operations", { bookingId: exact.booking._id, proposalId: pending._id, state: "prepared", paymentIntentId: "pi_unapplied", deltaPence: 5500 });

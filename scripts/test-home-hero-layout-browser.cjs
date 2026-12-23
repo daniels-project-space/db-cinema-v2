@@ -97,7 +97,7 @@ async function removeWithRetry(directory) {
     await browser.cmd("Runtime.enable");
     await browser.cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
 
-    const viewports = [[320, 640], [390, 844], [768, 900], [1024, 600], [1024, 768], [1280, 380], [1440, 900], [1440, 1920]];
+    const viewports = [[320, 640], [390, 844], [768, 600], [768, 900], [1024, 600], [1024, 768], [1280, 380], [1440, 900], [1440, 1920]];
     for (const [width, height] of viewports) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: width < 768 ? 2 : 1, mobile: width < 768 });
       const url = `http://127.0.0.1:${server.address().port}/`;
@@ -133,6 +133,7 @@ async function removeWithRetry(directory) {
 
       assert(layout.actions.width > 0 && layout.reviewText.includes("1,300+ renter reviews"), `Hero controls and the compact rating link render at ${width}×${height}: ${JSON.stringify(layout)}`);
       assert.equal(layout.horizontalOverflow, false, `The hero has no horizontal page overflow at ${width}×${height}`);
+      if (width === 768 && height === 600) assert(layout.hero.height >= width * 9 / 16 - 1, `The landscape video frame is not unnecessarily cropped at ${width}×${height}: ${JSON.stringify(layout.hero)}`);
       assert(layout.reviewScrollWidth <= layout.reviewClientWidth + 1, `The review line is not clipped at ${width}×${height}`);
       assert.equal(layout.reviewHitsMarquee, false, `The review link clears the brand strip at ${width}×${height}`);
       assert.equal(layout.actionsHitLocation, false, `Hero controls clear the location label at ${width}×${height}`);

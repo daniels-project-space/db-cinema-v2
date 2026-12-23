@@ -46,7 +46,8 @@ setMock('@/components/account/AccountProvider', { useAccount: () => ({}) });
 setMock('@/components/account/useCreditBalance', { useCreditBalance: () => undefined });
 setMock('@/components/gaffer/GafferFocus', { useGafferFocus: () => ({ focus() {}, suggest: async () => false, suggestedIds: [], focusedId: null }), scrollToId: async () => false });
 const { useGafferTools } = load('src/components/gaffer/useGafferTools.ts');
-function render() { cursor = 0; return useGafferTools().clientTools; }
+let currentHook;
+function render() { cursor = 0; currentHook = useGafferTools(); return currentHook.clientTools; }
 (async () => {
   let tools = render();
   delayed = true;
@@ -78,16 +79,39 @@ function render() { cursor = 0; return useGafferTools().clientTools; }
   availabilityResults = {camera:{ok:true}};
   lineResults = undefined;
   tools = render();
+  const emailArgs = { email: 'renter@example.invalid' };
+  const approveEmail = () => {
+    currentHook.noteAgentMessage('Shall I email Camera to renter@example.invalid?');
+    currentHook.noteCustomerMessage('Yes.');
+  };
+  assert.match(await tools.email_checkout_cart(emailArgs), /Before emailing/);
+  assert.equal(emails.length, 0, 'no email before consent');
+  currentHook.noteAgentMessage('Shall I email a different kit to renter@example.invalid?');
+  currentHook.noteCustomerMessage('Yes.');
+  assert.match(await tools.email_checkout_cart(emailArgs), /Before emailing/, 'unpresented kit cannot be approved');
+  approveEmail();
   failNextCartEmailResponse = true;
   assert.match(await tools.email_checkout_cart({ email: 'renter@example.invalid' }), /response was lost/);
   const firstShareKey = emails[0].shareKey;
   assert.match(firstShareKey, /^[A-Za-z0-9_-]{43}$/);
-  assert.match(await tools.email_checkout_cart({ email: 'renter@example.invalid' }), /was emailed/);
+  assert.match(await tools.email_checkout_cart(emailArgs), /Before emailing/);
+  approveEmail();
+  assert.match(await tools.email_checkout_cart(emailArgs), /was emailed/);
   assert.equal(emails[1].shareKey, firstShareKey, 'uncertain retries reuse the same idempotency key');
-  assert.match(await tools.email_checkout_cart({ email: 'renter@example.invalid' }), /avoided sending a duplicate/);
+  assert.match(await tools.email_checkout_cart(emailArgs), /Before emailing/);
+  approveEmail();
+  assert.match(await tools.email_checkout_cart(emailArgs), /avoided sending a duplicate/);
   assert.equal(emails.length, 2, 'a completed cart email is not sent again on a duplicate tool call');
+  assert.match(await tools.email_checkout_cart(emailArgs), /Before emailing/);
+  approveEmail();
   cart = { ...cart, items: [{ ...cart.items[0], pickupTime: '12:00' }] };
   tools = render();
+  assert.match(await tools.email_checkout_cart(emailArgs), /Before emailing/, 'changed times invalidate consent');
+  currentHook.noteAgentMessage('Shall I email Camera to other@example.invalid?');
+  currentHook.noteCustomerMessage('Yes');
+  assert.match(await tools.email_checkout_cart({ email: 'other@example.invalid' }), /Before emailing/, 'a different recipient needs its own confirmation');
+  assert.equal(emails.length, 2);
+
   await tools.setup_account({ email: 'renter@example.invalid', name: 'Test Renter', phone: '07123456789' });
   assert.equal(emails.length, 3, 'a changed basket receives a separate email link');
   assert.equal(emails[2].lines[0].pickupTime, '12:00');

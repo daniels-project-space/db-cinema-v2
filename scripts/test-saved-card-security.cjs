@@ -82,6 +82,10 @@ const actionCtx={runQuery:async(ref,args)=>{
  assert.equal(IMMEDIATE_CLAIM_LEGAL_VERSION,'2026-12-v37');
  assert.equal(allowanceCopy,consent.immediateClaimConsentText(250,'2026-12-v36'),'v37 does not change the agreed saved-card payment authority');
  const scaledUnit={...line,qty:2},scaledLimit=policy.cardLimitForPolicy(scaledPolicy,8000);
+ const pennyBasket={lineItems:[{...line,qty:3},{...line,listingId:'other-listing',qty:1}],replacementValues:[{listingId:line.listingId,unitPence:1001},{listingId:'other-listing',unitPence:1002}]};
+ assert.equal(consent.savedCardRentalValue(pennyBasket),40.05,'Replacement values accumulate in whole pennies before conversion');
+ assert.throws(()=>consent.savedCardRentalValue({...pennyBasket,lineItems:[{...line,qty:Number.MAX_SAFE_INTEGER}]}),/replacement value needs review/,'An unsafe total cannot determine a card allowance');
+ assert.throws(()=>consent.savedCardRentalValue({...pennyBasket,lineItems:[]}),/replacement value needs review/,'An empty basket cannot establish a card allowance');
  const scaledBase=rental({securityPolicyVersion:scaledPolicy,lineItems:[scaledUnit],savedCardLimit:scaledLimit,
    replacementValues:[{listingId:line.listingId,unitPence:400000}],
    savedCardConsentText:consent.immediateClaimConsentText(scaledLimit)});
@@ -90,6 +94,16 @@ const actionCtx={runQuery:async(ref,args)=>{
  scaledBase.agreementSnapshot=agreement.snapshotAgreement(scaledAgreement,scaledBase.agreementSignedAt,100,0);
  assert.equal(consent.savedCardRentalValue(scaledBase),8000,'Two £4,000 replacement-value items contribute their full value');
  assert.equal(consent.assertSavedCardConsent(scaledBase),600,'The signed booking retains the £600 allowance for an £8,000 basket');
+ const display=load('src/lib/adminSecurityDisplay.ts');
+ const signedScaled={...scaledBase,agreementSnapshot:agreement.snapshotAgreement(scaledAgreement,scaledBase.agreementSignedAt,100,0)};
+ const snapshot=JSON.parse(signedScaled.agreementSnapshot);
+ snapshot.particulars.replacementValues=[{listingId:line.listingId,unitPence:400000}];
+ signedScaled.agreementSnapshot=JSON.stringify(snapshot);
+ assert.deepEqual(display.adminSavedCardAllowanceBasis(signedScaled),{replacementValue:8000},'Admin explains the signed total, including quantity');
+ assert.equal(display.adminSavedCardAllowanceBasis({...signedScaled,savedCardLimit:200}),null,'An inconsistent limit cannot be presented as verified');
+ assert.equal(display.adminSavedCardAllowanceBasis({...signedScaled,securityPolicyVersion:policy.PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION}),null,'Historical flat limits are never relabelled as scaled');
+ const missingBasis=JSON.parse(signedScaled.agreementSnapshot);delete missingBasis.particulars.replacementValues;
+ assert.equal(display.adminSavedCardAllowanceBasis({...signedScaled,agreementSnapshot:JSON.stringify(missingBasis)}),null,'Missing signed values do not produce a guessed explanation');
  const staleFlatLimit={...scaledBase,savedCardLimit:200,savedCardConsentText:consent.immediateClaimConsentText(200)};
  staleFlatLimit.agreementSnapshot=agreement.snapshotAgreement({...scaledAgreement,savedCardLimit:200,
    savedCardConsentText:staleFlatLimit.savedCardConsentText},scaledBase.agreementSignedAt,100,0);

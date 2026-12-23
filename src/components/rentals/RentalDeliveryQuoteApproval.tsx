@@ -12,6 +12,7 @@ import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
 import { withActionDeadline } from "@/lib/withActionDeadline";
 import { SmartImage } from "@/components/SmartImage";
 import { DELIVERY_TERMS_VERSION } from "../../../shared/rentalAgreement";
+import { DELIVERY_SCOPE_NOTE } from "../../../shared/deliveryScope";
 import { postcodeFromAddress } from "../../../shared/deliveryPostcode";
 import { rentalHandoverLabel } from "../../../shared/rentalHandover";
 import { dateLabel } from "../../../shared/rentalWindow";
@@ -390,14 +391,14 @@ function RentalDeliveryQuoteForQuote({ token, quoteId, bookingId, onReply, onVie
       {canResumePayment && <button type="button" data-testid="delivery-quote-payment-link" onClick={event => { rememberDecisionFocus(event); void proceed(true); }} disabled={busy} className="mt-3 inline-flex min-h-11 items-center justify-center rounded-xl border border-sky-100/20 bg-sky-100/[.09] px-4 py-2 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-100 disabled:opacity-40">{busy ? "Checking payment…" : `Continue to secure payment · ${formatGbp(quotedCardDuePence / 100)}`}</button>}
       {quote.status === "failed" ? <p className="mt-3 text-amber-100/80">This quote made no changes to your rental. Ask the team for a fresh quote.</p> : expired && !checkingDeadline && !quote.stale && <p className="mt-3 text-amber-100/80">This quote is no longer current. Ask the rental team for a fresh quote.</p>}
       {quote.stale && !awaitingPaymentResult && <p role="status" className="mt-3 text-amber-100/80">Your rental changed. Please ask the team to check this delivery quote before paying.</p>}
-      {(reviewingPayment || awaitingPaymentResult || quote.stale || expired && !checkingDeadline) && messageTeam}
+      {(reviewingPayment || awaitingPaymentResult || quote.stale || quote.status === "failed" || expired && !checkingDeadline) && messageTeam}
       </section>
       <section aria-labelledby={termsHeadingId} data-testid="delivery-terms-review" className={quoteSurface}>
         <header className={styles.decisionHeading}>
           <span className={styles.ribbon}>Delivery policy</span>
           <h4 id={termsHeadingId} className={styles.termsHeading}>{showingAcceptance ? "Before you accept" : "Delivery terms"}</h4>
         </header>
-        <p className="mt-2 text-sm leading-relaxed text-white/80 @min-[520px]:text-base">{quote.deliveryLegs === "collection_only" ? "The courier collects packed gear." : "We deliver the gear. We do not set it up."}</p>
+        <p className="mt-2 text-sm leading-relaxed text-white/80 @min-[520px]:text-base">{quote.deliveryLegs === "collection_only" ? "The courier collects packed gear." : DELIVERY_SCOPE_NOTE}</p>
         <a data-testid="delivery-terms-link" href={`/legal/delivery-disclaimer?version=${encodeURIComponent(deliveryTermsVersion)}`} target="_blank" rel="noopener noreferrer" className={styles.termsLink}>Read full delivery terms <span aria-hidden="true">↗</span></a>
         <details className="w-full min-w-0 max-w-full border-t border-white/10">
           <summary className="min-h-11 cursor-pointer content-center rounded-lg text-xs font-medium text-white/75 marker:text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Your quote terms</summary>

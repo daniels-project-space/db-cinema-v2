@@ -82,10 +82,12 @@ type ProviderAgentSettings = {
 };
 
 const dur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-const when = (ms: number) =>
-  new Date(ms).toLocaleString("en-GB", {
-    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
-  });
+const when = (ms: number) => {
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString("en-GB", {
+    timeZone: "Europe/London", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+  }) : "Time unavailable";
+};
 
 function Tile({ label, value, accent }: { label: string; value: number | string; accent?: boolean }) {
   return (
@@ -102,6 +104,9 @@ export function AdminGafferCalls({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
   const [listToken, setListToken] = useState(token);
   const listGeneration = useRef(0);
+  const [callSearch, setCallSearch] = useState("");
+  const [callChannel, setCallChannel] = useState<"all" | Call["channel"]>("all");
+  const [callOutcome, setCallOutcome] = useState<"all" | Call["callSuccessful"]>("all");
 
   const [openId, setOpenId] = useState<string | null>(null);
   const openCallId = useRef<string | null>(null);
@@ -207,6 +212,9 @@ export function AdminGafferCalls({ token }: { token: string }) {
 
   useEffect(() => {
     openCallId.current = null;
+    setCallSearch("");
+    setCallChannel("all");
+    setCallOutcome("all");
     setOpenId(null);
     setDetail(null);
     setDetailBusy(false);
@@ -283,6 +291,14 @@ export function AdminGafferCalls({ token }: { token: string }) {
 
   const m = data!.metrics;
   const calls = data!.calls;
+  const searchWords = callSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const visibleCalls = calls.filter(call => {
+    const text = [call.title, call.summary, call.channel, call.source, call.id].filter(Boolean).join(" ").toLocaleLowerCase();
+    return (callChannel === "all" || call.channel === callChannel) &&
+      (callOutcome === "all" || call.callSuccessful === callOutcome) &&
+      searchWords.every(word => text.includes(word));
+  });
+  const filtersActive = !!searchWords.length || callChannel !== "all" || callOutcome !== "all";
 
   return (
     <section className="mt-6">
@@ -368,13 +384,38 @@ export function AdminGafferCalls({ token }: { token: string }) {
 
 
       <h2 className="mt-8 font-display text-lg font-semibold text-white/80">
-        Conversations ({calls.length})
+        Conversations ({visibleCalls.length})
       </h2>
 
+      <div className="mt-3 grid min-w-0 gap-2 rounded-xl border border-white/10 bg-white/[0.025] p-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+        <label className="grid min-w-0 gap-1 text-xs text-white/65">
+          Search loaded calls
+          <input type="search" value={callSearch} onChange={event => setCallSearch(event.target.value)} placeholder="Title, summary or call ID"
+            className="min-h-11 min-w-0 rounded-lg border border-white/15 bg-black/20 px-3 text-sm text-white/90 focus-visible:outline focus-visible:outline-accent-300" />
+        </label>
+        <label className="grid min-w-0 gap-1 text-xs text-white/65">
+          Channel
+          <select value={callChannel} onChange={event => setCallChannel(event.target.value as typeof callChannel)}
+            className="min-h-11 min-w-0 rounded-lg border border-white/15 bg-[#20211f] px-3 text-sm text-white/90">
+            <option value="all">All channels</option><option value="phone">Phone</option><option value="web">Web</option><option value="unknown">Unknown</option>
+          </select>
+        </label>
+        <label className="grid min-w-0 gap-1 text-xs text-white/65">
+          Provider outcome
+          <select value={callOutcome} onChange={event => setCallOutcome(event.target.value as typeof callOutcome)}
+            className="min-h-11 min-w-0 rounded-lg border border-white/15 bg-[#20211f] px-3 text-sm text-white/90">
+            <option value="all">All outcomes</option><option value="success">Completed</option><option value="failure">Unsuccessful</option><option value="unknown">Not reported</option>
+          </select>
+        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/55 sm:col-span-3">
+          <p role="status">Showing {visibleCalls.length} of {calls.length} loaded calls. Search covers titles and summaries.</p>
+          {filtersActive && <button type="button" onClick={() => { setCallSearch(""); setCallChannel("all"); setCallOutcome("all"); }} className="min-h-11 rounded-lg px-3 text-white/80 underline underline-offset-2">Clear filters</button>}
+        </div>
+      </div>
       <div className="mt-3 flex flex-col gap-2">
         {calls.length === 0 && <div className="text-sm text-white/30">No calls yet.</div>}
-
-        {calls.map((c) => {
+        {calls.length > 0 && visibleCalls.length === 0 && <p className="text-sm text-white/65">No loaded calls match these filters.</p>}
+        {visibleCalls.map((c) => {
           const open = openId === c.id;
           const hasCurrentDetail = open && detail?.id === c.id && detailToken === token;
           const summaryPoints = preferredCallSummaryPoints(c.summary, hasCurrentDetail ? detail.summary : undefined);

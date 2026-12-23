@@ -2,6 +2,8 @@ const assert=require('node:assert/strict');
 const harness=require('./lib/rentalTestHarness.cjs');
 const {load,db,put,tables}=harness;
 const selectedSourceRollout={SOURCE_LEVEL_FENCE_READY:false};
+const managerHandoverRollout={MANAGER_HANDOVER_ENABLED:true,MANAGER_HANDOVER_STOCK_FENCE_READY:true};
+harness.setMock('../shared/managerHandoverRollout',managerHandoverRollout);
 harness.setMock('../shared/verificationSourceRollout',selectedSourceRollout);
 harness.setMock('../../shared/verificationSourceRollout',selectedSourceRollout);
 // Keep this regression focused on the verification predicate. The real
@@ -28,6 +30,38 @@ function makeReadableArchive(booking){booking.returnedAt=Date.now()-1000;const a
 const freshCheck=put('bookings',{...next,_id:'admin-required-fresh-check',idVerifyStatus:'requires_input',verificationFreshRequired:true});
 function providerContext(runMutation,sourceSnapshot=source){return {runMutation,runQuery:async(ref,args)=>ref==='verificationArchive.reuseReadCandidate'?load('convex/verificationArchive.ts').reuseReadCandidate.handler(ctx,args):({source:sourceSnapshot}),storage:{get:async id=>{const document=(tables.get('verification_documents')??[]).find(row=>row.storageId===id);if(!document)return null;return document.kind.startsWith('identity-')?new Blob([Buffer.from([255,216,255,217])],{type:'image/jpeg'}):new Blob([Buffer.from('%PDF-1.7\nQA fixture\n%%EOF')],{type:'application/pdf'})}}};}
 (async()=>{
+ {
+  const {hasBookingDiditApproval}=load('shared/renterRentalActionGate.ts');
+  assert.equal(hasBookingDiditApproval(source,now),true,'historical approvals without a raw provider status remain supported');
+  assert.equal(hasBookingDiditApproval({...source,diditProviderStatus:'  aPpRoVeD '},now),true,'an explicit approved status is accepted case-insensitively');
+  for(const status of ['Declined','In Review','Resubmitted','Awaiting User','In Progress','Expired','Kyc Expired','Abandoned','Unrecognised',''])
+   assert.equal(hasBookingDiditApproval({...source,diditProviderStatus:status},now),false,`contradictory provider status ${JSON.stringify(status)} cannot approve handover`);
+  const {verificationSourceReady}=load('convex/lib/verificationSourceFence.ts');
+  const {rentalVerificationSourceAllowed}=load('convex/lib/renterRentalActionGate.ts');
+  const dependent={...next,idVerifyStatus:'verified',idVerificationSource:'reused_didit',idVerifiedAt:source.idVerifiedAt,verificationReusedFrom:source._id,verificationReusedSourceSessionId:source.diditSessionId,verificationChecks:source.verificationChecks};
+  assert.equal(await verificationSourceReady(ctx,dependent),true,'an intact legacy source passes the source evaluator');
+  assert.equal(await rentalVerificationSourceAllowed(ctx,dependent),true,'the default rollout accepts an intact same-account source');
+  assert.equal(await rentalVerificationSourceAllowed(ctx,{...dependent,verificationReusedSourceSessionId:undefined}),true,'an unrotated historical reuse without a copied session remains usable');
+  assert.equal(await rentalVerificationSourceAllowed(ctx,{...dependent,verificationReusedFrom:'missing-booking'}),false,'a missing source cannot authorize reuse under the default rollout');
+  assert.equal(await rentalVerificationSourceAllowed(ctx,{...dependent,verificationReusedFrom:undefined}),false,'a reused label without a source cannot authorize reuse');
+  assert.equal(await rentalVerificationSourceAllowed(ctx,{...dependent,accountId:'different-account'}),false,'a reassigned source cannot authorize reuse');
+  assert.equal(await rentalVerificationSourceAllowed(ctx,{...dependent,verificationReusedSourceSessionId:'old-session'}),false,'a rotated source cannot silently replace the saved session');
+  source.diditProviderPendingRevision=1;assert.equal(await rentalVerificationSourceAllowed(ctx,dependent),false,'pending provider evidence suspends reuse');delete source.diditProviderPendingRevision;
+  source.verificationReuseRevocation={generation:1,cursor:null,dueAt:now,attempts:0};assert.equal(await rentalVerificationSourceAllowed(ctx,dependent),false,'an unfinished revocation remains fenced after rollout rollback');delete source.verificationReuseRevocation;
+  assert.equal(await rentalVerificationSourceAllowed({db:{get:()=>{throw Error('direct approval must not read source');}}},{idVerificationSource:'didit'}),true,'a direct approval retains its existing default path');
+  source.diditProviderStatus='Declined';
+  assert.equal(await verificationSourceReady(ctx,dependent),false,'the source evaluator rejects contradictory provider evidence');
+  assert.equal(await rentalVerificationSourceAllowed(ctx,dependent),false,'contradictory source evidence cannot authorize reuse under the default rollout');
+  const deniedHandover=put('bookings',{...dependent,_id:'declined-source-handover',paidConfirmedAt:now-1});
+  await assert.rejects(bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:deniedHandover._id,status:'active'}),/Verification source needs checking before handover/,'actual admin pickup cannot bypass a declined reused source with rollout disabled');
+  assert.equal(deniedHandover.status,'confirmed');await db.delete(deniedHandover._id);
+  assert.equal((await accounts.me.handler(ctx,{token:'renter'})).idVerified,false,'contradictory source evidence cannot produce a verified badge');
+  assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:next._id}),null,'contradictory source evidence cannot provide a reusable pass');
+  assert.equal(await bookings.applyVerificationReuse.handler(ctx,{bookingId:next._id,sourceBookingId:source._id,documentExpiresAt:source.documentExpiresAt,personKey:source.renterPersonKey}),false,'the authoritative reuse write rejects the contradictory source');
+  assert.equal(await saveAccountDiditVerification(ctx,source,source.idVerifiedAt,source.documentExpiresAt,source.verificationChecks,source.renterPersonKey),false,'contradictory source evidence cannot refresh the account pass');
+  delete source.diditProviderStatus;
+  assert.equal((await accounts.me.handler(ctx,{token:'renter'})).idVerified,true,'removing contradictory test evidence restores the intact archived legacy approval');
+ }
  {
   const flag=process.env.GUEST_VERIFICATION_REUSE_ENABLED;
   const start=Math.floor(now/86400000)*86400000+10*86400000;
@@ -152,6 +186,28 @@ function providerContext(runMutation,sourceSnapshot=source){return {runMutation,
   assert.equal(legacy.idVerifiedAt,source.idVerifiedAt,'repair retains the original approval clock');assert.deepEqual(legacy.verificationChecks,source.verificationChecks,'repair copies complete source evidence');
   const flagged=put('bookings',{...next,_id:'legacy-provider-concern',idVerifyStatus:'verified',verificationChecks:{identity:'rejected'}});
   assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:flagged._id}),null,'explicit adverse checks cannot be repaired by reuse');
+  const staleReview=put('bookings',{...next,_id:'unbound-stale-review-label',idVerifyStatus:'manual_review',diditSessionId:undefined});
+  assert.ok(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:staleReview._id}),'an unbound review label with no provider evidence does not become a fabricated Didit decision');
+  await db.delete(staleReview._id);
+  const unboundApproved=put('bookings',{...next,_id:'unbound-approved-label',idVerifyStatus:'manual_review',diditSessionId:undefined,diditProviderStatus:'  Approved  '});
+  assert.ok(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:unboundApproved._id}),'an unbound approved status alone does not invent an adverse provider decision');
+  await db.delete(unboundApproved._id);
+  for (const [label, evidence] of [
+    ['unbound-adverse-document', {idVerifyStatus:'requires_input',verificationChecks:{identity:'rejected',selfie:'approved',address:'approved'}}],
+    ['unbound-review-document', {idVerifyStatus:'manual_review',verificationChecks:{identity:'approved',selfie:'review',address:'approved'}}],
+    ['unbound-fix-document', {idVerifyStatus:'required',verificationChecks:{identity:'approved',selfie:'approved',address:'requires_input'}}],
+    ['unbound-provider-review', {idVerifyStatus:'manual_review',diditEventId:'review-event',idVerificationSource:'didit'}],
+    ['unbound-provider-decline', {idVerifyStatus:'rejected',diditProviderStatus:'Declined'}],
+    ['unbound-stale-required-decline', {idVerifyStatus:'required',diditProviderStatus:'  dEcLiNeD  '}],
+    ['unbound-stale-verified-review', {idVerifyStatus:'verified',idVerifiedAt:undefined,diditProviderStatus:' in   REVIEW '}],
+    ...['Awaiting User','Resubmitted','In Progress','Not Started','Expired','Kyc Expired','Abandoned','Unrecognised'].map((status,index)=>[`unbound-provider-status-${index}`,{idVerifyStatus:'required',diditProviderStatus:status}]),
+    ['unbound-dated-decision', {idVerifyStatus:'rejected',diditDecisionAt:now-1}],
+  ]) {
+   const rental=put('bookings',{...next,_id:label,diditSessionId:undefined,...evidence});
+   assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:rental._id}),null,'explicit unresolved provider evidence cannot be replaced by an old pass just because the session is missing');
+   assert.equal(await bookings.applyVerificationReuse.handler(ctx,{bookingId:rental._id,sourceBookingId:source._id,documentExpiresAt:source.documentExpiresAt,personKey:source.renterPersonKey}),false,'the write independently refuses unresolved provider evidence');
+   await db.delete(rental._id);
+  }
   const newAccount=put('accounts',{email:'no-prior-pass@example.invalid',name:account.name,address:account.address,emailVerifiedAt:now-1000});
   const first=put('bookings',{...next,_id:'legacy-no-source',accountId:newAccount._id,guestEmail:newAccount.email,idVerifyStatus:'verified'});
   assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:first._id}),null,'a first-time account cannot skip Didit with a legacy status');
@@ -669,7 +725,7 @@ assert.equal(verificationSessionCanOpen(firstRental,now),true,'a first-time acco
  await db.patch(next._id,{status:'pending_verification',idVerifyStatus:'rejected'});
  await db.patch(next._id,{status:'confirmed',idVerifyStatus:'requires_input'});
  await assert.rejects(bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:next._id,status:'active'}),/Didit verification must be approved/);
- await db.patch(next._id,{paidConfirmedAt:now-91*86400000,idVerifyStatus:'verified',verificationProvider:'didit',idVerificationSource:'reused_didit',idVerifiedAt:now-91*86400000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:now-1});
+ await db.patch(next._id,{paidConfirmedAt:now-91*86400000,idVerifyStatus:'verified',verificationProvider:'didit',idVerificationSource:'didit',verificationReusedFrom:undefined,verificationReusedSourceSessionId:undefined,idVerifiedAt:now-91*86400000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:now-1});
  for(const invalidPaidAt of [-1, 1.5, now+86400000]) {
   await db.patch(next._id,{paidConfirmedAt:invalidPaidAt});
   await assert.rejects(bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:next._id,status:'active'}),/Payment and Didit verification must be approved before handover/,'Invalid payment confirmation timestamps cannot authorize handover');
@@ -681,6 +737,60 @@ assert.equal(verificationSessionCanOpen(firstRental,now),true,'a first-time acco
  await assert.rejects(bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:next._id,status:'active'}),/Verification must be current at handover/,'A previously confirmed rental cannot be collected after its verification expires');
  assert.equal(next.status,'confirmed');
  await db.patch(next._id,{idVerifiedAt:now,verificationExpiresAt:now+90*86400000});
+ // The Manager service must invoke the same pickup gates in one transaction.
+ // A cancellation tombstone prevents a delayed request from subsequently
+ // recording pickup; a committed receipt remains replayable after revision changes.
+ const managerItem={...next.lineItems[0],lineInstanceId:'f0000000-0000-4000-8000-000000000001',qty:1,start:now-86400000,end:now+86400000,pickupTime:'00:01',returnTime:'23:59'};
+ const managerBooking=put('bookings',{...next,_id:'manager-booking-fixture',status:'confirmed',lineItems:[managerItem],rmv2Revision:17,pickedUpAt:undefined,verificationReusedFrom:undefined,verificationReusedSourceSessionId:undefined,idVerificationSource:'didit',diditSessionId:'manager-direct-didit'});
+ const managerArgs={bookingId:managerBooking._id,requestId:'rmh_abcdefghijklmnopqrstuvwx',expectedRevision:17,items:[{lineInstanceId:'f0000000-0000-4000-8000-000000000001',quantity:1}]};
+ const disabledSourceArgs={...managerArgs,requestId:'rmh_disabledsourceabcdefghijkl'};
+ const disabledSource=await bookings.managerRecordHandover.handler(ctx,disabledSourceArgs);
+ assert.equal(disabledSource.status,'cancelled');assert.equal(disabledSource.reason,'unavailable','Source fence readiness is mandatory even when the Manager rollout is enabled');
+ selectedSourceRollout.SOURCE_LEVEL_FENCE_READY=true;
+ assert.equal((await bookings.managerRecordHandover.handler(ctx,disabledSourceArgs)).status,'cancelled','An earlier disabled result permanently prevents delayed execution');
+ const disabledAuthorityArgs={...managerArgs,requestId:'rmh_disabledauthorityabcdefghij'};
+ managerHandoverRollout.MANAGER_HANDOVER_STOCK_FENCE_READY=false;
+ assert.equal((await bookings.managerRecordHandover.handler(ctx,disabledAuthorityArgs)).status,'cancelled','Manager and source rollout alone cannot bypass unqualified stock authority');
+ managerHandoverRollout.MANAGER_HANDOVER_STOCK_FENCE_READY=true;
+ assert.equal((await bookings.managerRecordHandover.handler(ctx,disabledAuthorityArgs)).status,'cancelled','Enabling stock authority cannot revive a disabled request');
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,{...managerArgs,expectedRevision:16}),/changed/,'Manager must not hand over a stale revision');
+ await db.patch(managerBooking._id,{lineItems:[{...managerItem,start:now+86400000,end:now+2*86400000}]});
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,managerArgs),/outside the reserved rental time/,'Early handover needs a reserved schedule change');
+ await db.patch(managerBooking._id,{lineItems:[{...managerItem,start:now-3*86400000,end:now-86400000}]});
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,managerArgs),/outside the reserved rental time/,'A rental whose return has passed cannot be handed over');
+ await db.patch(managerBooking._id,{lineItems:[{...managerItem,pickupTime:null}]});
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,managerArgs),/times need review/,'Unknown clocks cannot widen the reserved window');
+ await db.patch(managerBooking._id,{lineItems:[managerItem]});
+ await db.patch(managerBooking._id,{idVerifyStatus:'requires_input'});
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,managerArgs),/Didit verification must be approved/,'Manager cannot bypass verification');
+ await db.patch(managerBooking._id,{idVerifyStatus:'verified',checkoutLocalStockStatus:'capacity_conflict'});
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,managerArgs),/stock needs review/i,'Manager cannot bypass stock review');
+ await db.patch(managerBooking._id,{checkoutLocalStockStatus:undefined});
+ await db.patch(managerBooking._id,{paidConfirmedAt:undefined});
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,managerArgs),/Payment and Didit verification must be approved/,'Manager cannot bypass paid confirmation');
+ await db.patch(managerBooking._id,{paidConfirmedAt:next.paidConfirmedAt});
+ await db.patch(managerBooking._id,{verificationReusedFrom:source._id,verificationReusedSourceSessionId:source.diditSessionId,idVerificationSource:'reused_didit'});
+ const originalSourceStatus=source.idVerifyStatus;await db.patch(source._id,{idVerifyStatus:'rejected'});
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,managerArgs),/Verification source needs checking/,'A source decline is checked at the Manager handover boundary');
+ await db.patch(source._id,{idVerifyStatus:originalSourceStatus});
+ await db.patch(managerBooking._id,{verificationReusedFrom:undefined,verificationReusedSourceSessionId:undefined,idVerificationSource:'didit'});
+ const recorded=await bookings.managerRecordHandover.handler(ctx,managerArgs);
+ assert.equal(recorded.status,'recorded');assert.equal(recorded.replayed,false);assert.equal(managerBooking.status,'active');
+ assert.equal((tables.get('rental_handover_receipts')??[]).filter(row=>row.bookingId===managerBooking._id).length,1);
+ const replayed=await bookings.managerRecordHandover.handler(ctx,managerArgs);assert.equal(replayed.status,'recorded');assert.equal(replayed.replayed,true);assert.equal(replayed.recordedAt,recorded.recordedAt);
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,{...managerArgs,items:[{lineInstanceId:'f0000000-0000-4000-8000-000000000001',quantity:2}]}),/already used/,'A request ID binds its exact quantities');
+ const cancelledBooking=put('bookings',{...managerBooking,_id:'manager-cancel-fixture',status:'confirmed',pickedUpAt:undefined,rmv2Revision:18});
+ await assert.rejects(bookings.managerRecordHandover.handler(ctx,{...managerArgs,bookingId:cancelledBooking._id}),/already used/,'A request ID cannot be rebound to another booking');
+ const cancelArgs={...managerArgs,bookingId:cancelledBooking._id,requestId:'rmh_zyxwvutsrqponmlkjihgfedc',expectedRevision:18};
+ managerHandoverRollout.MANAGER_HANDOVER_ENABLED=false;
+ const disabledStock=await bookings.managerRecordHandover.handler(ctx,cancelArgs);assert.equal(disabledStock.status,'cancelled');assert.equal(disabledStock.reason,'unavailable','Unqualified Manager stock authority fails closed with a durable tombstone');
+ assert.equal((await bookings.managerRecordHandover.handler(ctx,managerArgs)).status,'recorded','A recorded receipt remains recoverable with the rollout closed');
+ assert.equal((await bookings.managerCancelHandover.handler(ctx,cancelArgs)).status,'cancelled');
+ assert.equal((await bookings.managerRecordHandover.handler(ctx,cancelArgs)).status,'cancelled','A delayed original cannot cross the tombstone');
+ assert.equal(cancelledBooking.status,'confirmed');
+ assert.equal((await bookings.managerCancelHandover.handler(ctx,managerArgs)).status,'recorded','Cancellation after commit recovers the original receipt');
+ managerHandoverRollout.MANAGER_HANDOVER_ENABLED=true;
+ selectedSourceRollout.SOURCE_LEVEL_FENCE_READY=false;
  const firstHandoverJobs=[];
  const firstHandoverContext={...ctx,scheduler:{runAfter:async(delay,ref,args)=>firstHandoverJobs.push({delay,ref,args})}};
  const pickupWriteArgs={token:process.env.ADMIN_TOKEN,bookingId:next._id,status:'active'};
@@ -743,7 +853,7 @@ assert.equal(verificationSessionCanOpen(firstRental,now),true,'a first-time acco
  const {_id:ignoredSourceId,...sourceFields}=source;
  const selectedSource=put('bookings',{...sourceFields,status:'returned',returnedAt:now-1000,idVerifiedAt:next.idVerifiedAt,idVerifyStatus:'verified',idVerificationSource:'didit',verificationProvider:'didit',diditSessionId:'selected-source-session',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditProviderPendingRevision:undefined});
  const selectedArchive=put('verification_archives',{accountId:account._id,bookingId:selectedSource._id,sessionId:selectedSource.diditSessionId,status:'complete'});require('./lib/verificationFiles.cjs').seedVerificationFiles(put,selectedArchive);
- const originalSourceSessionId=next.verificationReusedSourceSessionId;next.verificationReusedFrom=selectedSource._id;next.verificationReusedSourceSessionId=selectedSource.diditSessionId;
+ const originalSourceSessionId=next.verificationReusedSourceSessionId;next.idVerificationSource='reused_didit';next.verificationReusedFrom=selectedSource._id;next.verificationReusedSourceSessionId=selectedSource.diditSessionId;
  earlySelection.expectedSnapshot=load('convex/lib/rentalControlsSnapshot.ts').rentalControlsSnapshot(next,[]);
  selectedSourceRollout.SOURCE_LEVEL_FENCE_READY=true;
  await bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:next._id,status:'active',handover:earlySelection});
@@ -751,7 +861,7 @@ assert.equal(verificationSessionCanOpen(firstRental,now),true,'a first-time acco
  const selectedReceipts=(tables.get('rental_handover_receipts')??[]).filter(row=>row.bookingId===next._id);
  assert.equal(selectedReceipts.length,1,'a valid selected earlier pickup is recorded exactly once despite a later uncovered line');
  await assert.rejects(bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:next._id,status:'active',handover:{requestId:'uncovered-selected-01',expectedSnapshot:earlySelection.expectedSnapshot,items:[{lineInstanceId:futureId,quantity:1}]}}),/Verification must cover the scheduled pickup/,'the later uncovered line is still blocked');
- selectedSourceRollout.SOURCE_LEVEL_FENCE_READY=false;next.verificationReusedFrom=undefined;next.verificationReusedSourceSessionId=originalSourceSessionId;await db.delete(selectedReceipts[0]._id);await db.patch(next._id,{lineItems:originalLines});
+ selectedSourceRollout.SOURCE_LEVEL_FENCE_READY=false;next.idVerificationSource='didit';next.verificationReusedFrom=undefined;next.verificationReusedSourceSessionId=originalSourceSessionId;await db.delete(selectedReceipts[0]._id);await db.patch(next._id,{lineItems:originalLines});
  next.lineItems[0].qty=2;
  const handover={requestId:'handover-request-0001',expectedSnapshot:load('convex/lib/rentalControlsSnapshot.ts').rentalControlsSnapshot(next,[]),items:[{lineInstanceId:migratedActiveIds[0],quantity:1}]};
  await assert.rejects(bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:next._id,status:'active',handover:{...handover,expectedSnapshot:'stale'}}),/rental changed/,'stale handover selections cannot be submitted');
@@ -822,7 +932,7 @@ assert.equal(verificationSessionCanOpen(firstRental,now),true,'a first-time acco
  assert.equal(legacy.rmv2Revision,7);
  assert.equal(current.idVerifyStatus,'verified');assert.equal(current.rmv2Revision,9,'Unexpired approval remains untouched');
  assert.equal(cancelled.idVerifyStatus,'verified');assert.equal(cancelled.rmv2Revision,11,'Cancelled history remains untouched');
- await db.patch(next._id,{idVerifyStatus:'verified',verificationExpiresAt:now+60000,verificationReusedFrom:source._id});account.rentalVerification=record;
+ await db.patch(next._id,{idVerifyStatus:'verified',idVerificationSource:'reused_didit',verificationExpiresAt:now+60000,verificationReusedFrom:source._id,verificationReusedSourceSessionId:source.diditSessionId});account.rentalVerification=record;
  const linkedOldEmail=put('bookings',{...next,_id:'profile-linked-old-email',accountId:account._id,guestEmail:'previous@example.invalid',idVerifyStatus:'verified',verificationReusedFrom:source._id});
  const unrelatedOwner=put('bookings',{...next,_id:'profile-foreign-owner',accountId:recycled._id,guestEmail:account.email,idVerifyStatus:'verified',verificationReusedFrom:source._id});
  const pendingProfile=put('bookings',{...next,_id:'profile-pending',accountId:account._id,status:'pending_verification',idVerifyStatus:'verified',verificationReusedFrom:source._id});
@@ -853,7 +963,7 @@ assert.equal(verificationSessionCanOpen(firstRental,now),true,'a first-time acco
  assert.equal(tables.get('messages').length,adminMessageCount,'replayed unchanged profile does not duplicate notifications');assert.equal(adminPending.rmv2Revision,adminRevision,'unchanged profile does not queue repeated manager sync');
  const pending=put('bookings',{...next,_id:'pending-stage',status:'pending_payment'});const count=tables.get('messages').length;await load('convex/lib/verificationReuse.ts').verificationUpdateMessage(ctx,pending._id,'required','verified');assert.equal(tables.get('messages').length,count,'unpaid checkout receives no document approval');
  const update=load('convex/lib/verificationReuse.ts').verificationUpdateMessage,other=put('accounts',{email:'other@example.invalid'});
- const distantPickup=put('bookings',{...next,_id:'verified-distant-pickup',status:'pending_verification',idVerifyStatus:'verified',idVerifiedAt:Date.now()-1000,lineItems:[{title:'Camera',start:Date.now()+100*86400000,end:Date.now()+101*86400000,pickupTime:'10:00',qty:1}]});
+ const distantPickup=put('bookings',{...next,_id:'verified-distant-pickup',status:'pending_verification',idVerifyStatus:'verified',idVerificationSource:'didit',verificationReusedFrom:undefined,verificationReusedSourceSessionId:undefined,idVerifiedAt:Date.now()-1000,lineItems:[{title:'Camera',start:Date.now()+100*86400000,end:Date.now()+101*86400000,pickupTime:'10:00',qty:1}]});
  await update(ctx,distantPickup._id,'processing','verified');const distantMessage=tables.get('messages').at(-1);
  assert.equal(distantMessage.meta.pickupIssue,'expires');assert.match(distantMessage.text,/expires before pickup.*not confirmed/i);assert.equal(distantMessage.meta.pickupMapUrl,undefined);assert.equal(distantMessage.meta.supportPhone,undefined);
  const missingPickup=put('bookings',{...distantPickup,_id:'verified-unknown-pickup',lineItems:[{title:'Camera',start:Date.now()+86400000,qty:1}],pickupTime:undefined});

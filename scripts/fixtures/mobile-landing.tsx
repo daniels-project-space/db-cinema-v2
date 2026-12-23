@@ -30,7 +30,7 @@ createRoot(document.getElementById("root")!).render(
   <>
     <section
       data-testid="mobile-landing-hero"
-      className="section-window relative isolate min-h-[clamp(24rem,68svh,38rem)] overflow-hidden sm:min-h-[54svh] lg:min-h-[calc(100vh-93px)]"
+      className="section-window relative isolate overflow-hidden [@media(min-width:1024px)_and_(orientation:landscape)]:min-h-[calc(100vh-93px)]"
     >
       <HeroCinematic categories={categories} rating={{ ratingValue: 4.73, reviewCountLabel: "1,300+" }} />
       <ViewfinderHUD />

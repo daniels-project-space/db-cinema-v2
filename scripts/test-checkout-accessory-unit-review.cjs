@@ -1,0 +1,28 @@
+const assert = require('node:assert/strict');
+const h = require('./lib/rentalTestHarness.cjs');
+h.setMock('./adminAccountSessionV2',{assertAdminScopeSession:async (_ctx,token,scope)=>{assert.equal(scope,'settings:write');if(token!=='owner-scoped')throw Error('unauthorized');}});
+const {reviewedAccessoryOnly,accessoryReviewReadBudget}=h.load('convex/lib/checkoutAccessoryReview.ts');
+const {review}=h.load('convex/checkoutAccessoryUnitReviews.ts');
+(async()=>{
+ const unit=h.put('inventory_units',{_id:'units-review-test',sku:'TRIPOD',name:'Tripod',active:true,rmv2ItemId:'manager-1'});
+ const listing={stockMappingStatus:'complete',components:[{inventoryUnitId:unit._id,qty:1}]};
+ const ctx={db:h.db,auth:{getUserIdentity:async()=>({tokenIdentifier:'owner-id'})}};
+ const args={token:'owner-scoped',unitId:unit._id,expectedSku:unit.sku,expectedName:unit.name,expectedRmv2ItemId:unit.rmv2ItemId,kind:'accessory',reason:'Physical item checked'};
+ const allowed=()=>reviewedAccessoryOnly(ctx,listing,accessoryReviewReadBudget());
+ assert.equal(await allowed(),false,'unreviewed unit cannot grant a discount');
+ await assert.rejects(review.handler(ctx,{...args,token:'customer'}),/unauthorized/);
+ await assert.rejects(review.handler({...ctx,auth:{getUserIdentity:async()=>null}},args),/unauthorized/);
+ await assert.rejects(review.handler(ctx,{...args,expectedSku:'other'}),/changed/);
+ await assert.rejects(review.handler(ctx,{...args,reason:' '}),/reason/);
+ await review.handler(ctx,args);
+ assert.equal(await allowed(),true,'a reviewed physical accessory remains eligible');
+ assert.equal(h.tables.get('checkout_accessory_unit_reviews').length,1,'review is audited');
+ unit.name='Renamed tripod'; assert.equal(await allowed(),false,'review is invalidated on identity change'); unit.name='Tripod';
+ unit.active=false; assert.equal(await allowed(),false,'inactive units cannot qualify'); unit.active=true;
+ listing.components.push({inventoryUnitId:unit._id,qty:1}); assert.equal(await allowed(),true,'safe split quantities remain eligible');
+ listing.components[1].qty=Number.MAX_SAFE_INTEGER; assert.equal(await allowed(),false,'overflowing aggregate quantities fail closed');
+ listing.components=[{inventoryUnitId:'missing-unit',qty:1}]; assert.equal(await allowed(),false,'missing physical mapping cannot qualify');
+ listing.components=[{inventoryUnitId:unit._id,qty:1}];
+ await assert.rejects(reviewedAccessoryOnly({db:{get:async()=>{throw Error('catalogue unavailable')}}},listing,accessoryReviewReadBudget()),/catalogue unavailable/,'read outage must not masquerade as an invalid review');
+ console.log('PASS accessory review identity, scope, audit, stale evidence and stock mapping');
+})().catch(error=>{console.error(error);process.exitCode=1});

@@ -1,4 +1,7 @@
 import { savedCardChargeLimit } from "../../../../shared/rentalSecurity";
+import { asksWhetherDbCinemaSetsUpEquipment, DELIVERY_SCOPE_NOTE } from "../../../../shared/deliveryScope";
+import { NO_HOURS_USED, safeOpeningHours } from "../../../../shared/gafferHours";
+import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "@/lib/holidayHours";
 import { combineQuotedCartLines } from "../../../../shared/quotedCartLines";
 import { existingRentalEquipmentTarget } from "../../../../shared/gafferBookingContext";
 import { accountAccessDestination } from "../../../../shared/accountAccess";
@@ -290,7 +293,7 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
     .map(line => spokenPackingReview(line.displayTitle ?? line.title, line.verifiedContents ?? []))).join(" ");
   const addOn = enquiry.recommendedAddOn;
   const recommendation = addOn
-    ? `Optional ${addOn.label}: ${equipmentOfferLabel(addOn.title)} ${addOn.fitNote} and is available for ${money(addOn.total)} for ${addOn.days} rental day${addOn.days === 1 ? "" : "s"}. It isn't included in the requested gear-hire total.`
+    ? `Optional ${addOn.label}: ${equipmentOfferLabel(addOn.title)} ${addOn.fitNote} and ${addOn.sameDayFeeApplies ? `its equipment price is ${money(addOn.total)} before the same-day fee and any eligible savings` : `is available for ${money(addOn.total)}`} for ${addOn.days} rental day${addOn.days === 1 ? "" : "s"}. It isn't included in the requested gear-hire total.`
     : "";
   const selectedIds = new Set(lines.map(line => line.listingId));
   const selectedCards = (result.cards ?? []).filter(card => selectedIds.has(String(card.item?.listingId)));
@@ -430,11 +433,20 @@ export async function POST(req: NextRequest) {
 
       /* ── Opening hours, delivery, where we are ────────────────────────── */
       case "business_info": {
+        const question = String(args.question ?? args.query ?? args.topic ?? "");
+        if (asksWhetherDbCinemaSetsUpEquipment(question)) {
+          const hoursRequested = /\b(?:opening\s+(?:hours?|times?)|business\s+hours?|(?:when|what\s+time)\b.{0,50}\b(?:open|close|closing))\b/i.test(question);
+          const setupNote = "We transport the equipment but do not set it up, assemble, install, rig or operate it. Setup is the renter’s responsibility.";
+          if (!hoursRequested) return say(setupNote);
+          const st: any = await c.query(api.settings.get, {}).catch(() => null);
+          return say(`${setupNote} ${safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null })}`);
+        }
         const st: any = await c.query(api.settings.get, {}).catch(() => null);
         const bits: string[] = [];
-        if (st?.openingHours) bits.push(`We're open ${st.openingHours}`);
+        bits.push(safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null }));
         if (st?.deliveryMaxKm) bits.push(`we deliver up to about ${st.deliveryMaxKm} kilometres across London`);
         bits.push("pickup is in Trafalgar Square and we'll confirm the exact spot when the booking's set");
+        bits.push(DELIVERY_SCOPE_NOTE);
         return say(`${bits.join(", ")}. Anything else I can help with?`);
       }
 
@@ -499,7 +511,7 @@ export async function POST(req: NextRequest) {
                 "I’ve saved your request for the team. Open your rental chat and tell us what gear you want to add. We’ll confirm stock and the price there for you to review.",
                 `[Open rental chat](https://dbcinemarentals.com${accountAccessDestination(undefined, "chat")})`,
               ].join("\n\n"),
-              cards: [], suggestions: [], booking: null, resolvedInquiry: false,
+              cards: [], suggestions: [], booking: null, resolvedInquiry: false, hoursEvidence: NO_HOURS_USED,
             } : await handleChat({
               messages: [{
                 role: "user",
@@ -545,7 +557,7 @@ export async function POST(req: NextRequest) {
             const dayKey = londonToday();
             const requestKey = createHash("sha256").update(`${email.toLowerCase()}|${kind}|${parts}|${dayKey}`).digest("hex").slice(0,24);
             const sent = await c.action(api.followUp.sendVoice, {
-              secret: secret!, email, name:nm, subject:heading, summary:reply, requestKey,
+              secret: secret!, email, name:nm, subject:heading, summary:reply, requestKey, ...(answer.hoursEvidence ? { hoursEvidence: answer.hoursEvidence } : {}),
             });
             if (sent?.ok) {
               if (equipmentTarget) {

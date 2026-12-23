@@ -1,0 +1,28 @@
+const assert = require("node:assert/strict");
+const { load, db, put, tables, setMock } = require("./lib/rentalTestHarness.cjs");
+process.env.ADMIN_TOKEN = "admin-fixture";
+for (const key of ["ADMIN_SESSION_CUSTOMER_READ_V2", "ADMIN_SESSION_RENTAL_CASES_V2", "ADMIN_SESSION_BILLING_PORTAL_V2", "ADMIN_SESSION_VERIFICATION_V2"]) delete process.env[key];
+setMock("./lib/reviewContext", { reviewContext: async () => ({}) });
+setMock("./lib/reviewEligibility", { customerReviewGate: () => null, reviewFollowUpDueAt: () => 1, reviewSettlementFingerprint: () => "ready" });
+setMock("./lib/rentalEmailQueue", { queueRentalEmail: async () => {} });
+let messages = 0;
+setMock("./lib/rentalChat", { postRentalMessage: async () => `message-${++messages}` });
+const { sendFromGaffer } = load("convex/reviewInvitations.ts");
+const account = put("accounts", { email: "renter@example.invalid" });
+const other = put("accounts", { email: "other@example.invalid" });
+const booking = put("bookings", { accountId: account._id, status: "returned", reviewEligibilityFingerprint: "ready" });
+const args = { token: "admin-fixture", accountId: account._id, bookingId: booking._id };
+(async () => {
+  await assert.rejects(sendFromGaffer.handler({ db }, { ...args, token: "renter" }), /unauthorized/);
+  await assert.rejects(sendFromGaffer.handler({ db }, { ...args, accountId: other._id }), /Conversation unavailable/);
+  process.env.ADMIN_SESSION_RENTAL_CASES_V2 = "enabled";
+  await assert.rejects(sendFromGaffer.handler({ db }, args), /migration is not ready/, "Scoped sessions cannot fall back to the legacy token");
+  delete process.env.ADMIN_SESSION_RENTAL_CASES_V2;
+  await db.patch(booking._id, { returnDecision: { sendReviewRequest: false } });
+  await assert.rejects(sendFromGaffer.handler({ db }, args), /not currently eligible/);
+  assert.equal(messages, 0, "Disabled invitations cannot be sent");
+  await db.patch(booking._id, { returnDecision: undefined });
+  assert.equal((await sendFromGaffer.handler({ db }, args)).state, "sent");
+  assert.equal((await sendFromGaffer.handler({ db }, args)).state, "sent");
+  assert.equal(messages, 1, "Retry cannot duplicate the invitation");
+})().catch(error => { console.error(error); process.exitCode = 1; });

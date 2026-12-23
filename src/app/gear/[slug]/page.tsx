@@ -7,9 +7,16 @@ import { rentalProductJsonLd } from "@/../shared/rentalProductJsonLd";
 
 export const dynamic = "force-static";
 export const dynamicParams = true;
+// Retry a temporarily unavailable catalogue after an on-demand render.
+export const revalidate = 60;
 export async function generateStaticParams() {
-  const rows = await discoveryListings();
-  return rows.map((row) => ({ slug: row.slug }));
+  try {
+    const rows = await discoveryListings();
+    return rows.map((row) => ({ slug: row.slug }));
+  } catch {
+    // Pre-rendering is optional. Unknown slugs remain available on demand.
+    return [];
+  }
 }
 
 export async function generateMetadata({

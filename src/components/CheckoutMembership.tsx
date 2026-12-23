@@ -2,7 +2,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { TIERS } from "@/lib/membership";
+import { TIERS, MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import { useAccount } from "./account/AccountProvider";
 import { SubscriptionBenefitSymbol } from "./SubscriptionBenefitSymbol";
 type Suggestion = {
@@ -80,6 +80,7 @@ export function CheckoutMembership({
     securityWaiverReason?: string;
   };
 }) {
+  const irisId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const { me } = useAccount(),
     [open, setOpen] = useState(false);
   const [celebrating, setCelebrating] = useState(false);
@@ -175,7 +176,7 @@ export function CheckoutMembership({
   const displayTier = quotedTier ?? tier ?? recommendedTier;
   const monthlyRate = membershipMonthlyMoney.format(displayTier.monthlyGbp);
   const aperture = displayTier.key === "pro" || displayTier.key === "studio";
-  const goldCheckout = !aperture && variant === "checkout";
+  const goldArtwork = !aperture;
   useEffect(() => {
     if (loading || !showMembershipCard || !card.current) return;
     if (lastCard.current && lastCard.current.tier !== displayTier.key &&
@@ -248,9 +249,24 @@ export function CheckoutMembership({
       )}
       {aperture && <div className="membership-pitch-art" aria-hidden="true">
         <span className="membership-iris-glint" />
+        <svg className="membership-iris-blades" viewBox="0 0 800 533" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+          <defs>
+            <radialGradient id={`${irisId}-fade`}>
+              <stop offset="68%" stopColor="white" />
+              <stop offset="100%" stopColor="white" stopOpacity="0" />
+            </radialGradient>
+            <mask id={`${irisId}-mask`} maskUnits="userSpaceOnUse" x="410" y="115" width="290" height="290">
+              <circle cx="555" cy="260" r="145" fill={`url(#${irisId}-fade)`} />
+            </mask>
+          </defs>
+          <image href="/images/membership-cinema-iris.webp" width="800" height="533" />
+          <g mask={`url(#${irisId}-mask)`}>
+            <image className="membership-iris-blade-rotation" href="/images/membership-cinema-iris.webp" width="800" height="533" />
+          </g>
+        </svg>
         <span className="membership-iris-dust" />
       </div>}
-      {goldCheckout && !pending && <span className="membership-gold-atmosphere" aria-hidden="true">
+      {goldArtwork && !pending && <span className="membership-gold-atmosphere" aria-hidden="true">
         <span className="membership-gold-light-cone" />
         <span className="membership-gold-particle-wake" />
         <span className="membership-gold-dust" />
@@ -297,7 +313,7 @@ export function CheckoutMembership({
           <p className="mt-3 text-[10px] text-white/45">Updating rental savings…</p>
         </div> : <>
           <div className="membership-offer-main">
-            {goldCheckout && savingsHook && <>
+            {goldArtwork && savingsHook && <>
               <span className="membership-gold-spill" aria-hidden="true" />
               <span className="membership-gold-hero-dust" aria-hidden="true" />
               <span className="membership-gold-near-field" aria-hidden="true" />
@@ -314,7 +330,7 @@ export function CheckoutMembership({
             </header>
             {savingsHook && <div className="membership-offer-saving" data-wide-amount={wholeSaving.length >= 3 || undefined} data-long-amount={wholeSaving.length >= 5 || undefined}>
               {!aperture && <span className="membership-orb-trail" aria-hidden="true" />}
-              {goldCheckout && <span className="membership-orb-particles" aria-hidden="true">
+              {goldArtwork && <span className="membership-orb-particles" aria-hidden="true">
                 <span className="membership-orb-constellation" />
                 <span className="membership-orb-diffraction" />
                 <span className="membership-orb-corona" />
@@ -406,7 +422,7 @@ export function CheckoutMembership({
             {!aperture && !confirmed && <span className="membership-offer-cta" aria-hidden="true">Add {displayTier.name} to my rental <span>→</span></span>}
             <div className="membership-offer-links">
               {variant !== "checkout" && <button type="button" data-testid="membership-benefits" onClick={() => setOpen(true)} className="membership-benefits-link">Plan benefits</button>}
-              <Link href="/legal/membership" target="_blank" className="membership-benefits-link">Subscription terms</Link>
+              <Link href={`/legal/membership?version=${MEMBERSHIP_TERMS_VERSION}`} target="_blank" className="membership-benefits-link">Subscription terms</Link>
             </div>
           </div>}
           {selected && <div className="membership-offer-selected" role="status">
@@ -496,7 +512,7 @@ export function CheckoutMembership({
                     {!current && (
                       <>
                       <p className="mt-4 text-[10px] leading-4 text-white/55">
-                        Selecting confirms the <Link href="/legal/membership" target="_blank" className="underline">membership terms</Link> and £{t.monthlyGbp}/month renewal. Cancel in account settings.
+                        Selecting confirms the <Link href={`/legal/membership?version=${MEMBERSHIP_TERMS_VERSION}`} target="_blank" className="underline">membership terms</Link> and £{t.monthlyGbp}/month renewal. Cancel in account settings.
                       </p>
                       <button
                         type="button"

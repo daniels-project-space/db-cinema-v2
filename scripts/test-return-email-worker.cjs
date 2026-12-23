@@ -51,6 +51,18 @@ const ctx = { db, scheduler:{runAfter:async()=>{}}, runMutation:async(ref,args)=
   const tasks=[];
   const localCtx={...ctx,scheduler:{runAfter:async(...args)=>tasks.push(args)}};
   const noShowAccount=put('accounts',{email:'no-show@example.invalid'});
+  const noticeAccount=put('accounts',{email:'notice@example.invalid'});
+  const noticeBooking=put('bookings',{status:'returned',accountId:noticeAccount._id,guestEmail:noticeAccount.email,returnStatement:{...statement,customerEmail:noticeAccount.email},returnStatementEmailStatus:'sending',returnStatementEmailGeneration:1,returnStatementEmailAttemptAt:Date.now()});
+  await bookings.markReturnStatementEmail.handler(localCtx,{bookingId:noticeBooking._id,generation:1,sent:false,ambiguous:false});
+  for(let generation=2;generation<=3;generation++){
+    await db.patch(noticeBooking._id,{returnStatementEmailStatus:'sending',returnStatementEmailGeneration:generation,returnStatementEmailAttemptAt:Date.now()+generation});
+    await bookings.markReturnStatementEmail.handler(localCtx,{bookingId:noticeBooking._id,generation,sent:false,ambiguous:true});
+  }
+  assert.equal((tables.get('admin_notifications')??[]).filter(n=>n.bookingId===noticeBooking._id&&n.title==='Return statement delivery uncertain').length,1,'Repeated uncertain results for one statement produce one owner alert');
+  assert.equal((tables.get('admin_notifications')??[]).filter(n=>n.bookingId===noticeBooking._id&&n.title==='Return statement email needs attention').length,1,'A definite rejection and an uncertain result remain distinct');
+  await db.patch(noticeBooking._id,{returnStatementEmailStatus:'sending',returnStatementEmailGeneration:4});
+  await bookings.markReturnStatementEmail.handler(localCtx,{bookingId:noticeBooking._id,generation:4,sent:true});
+  assert.equal((tables.get('admin_notifications')??[]).filter(n=>n.bookingId===noticeBooking._id&&n.title==='Return statement emailed').length,1,'A later accepted delivery still reports the changed outcome');
   const noShow=put('bookings',{status:'returned',accountId:noShowAccount._id,verificationProvider:'didit',idVerifyStatus:'required',checkoutPaidAt:Date.now()-5*86400000,guestEmail:noShowAccount.email,pickupTime:'10:00',returnTime:'20:00',depositAmount:0,subtotal:100,total:100,lineItems:[{title:'Camera',qty:1,start:Date.now()-4*86400000,end:Date.now()-3*86400000,lineTotal:100}]});
   await bookings.recordLateFee.handler(localCtx,{bookingId:noShow._id,actualReturnedAt:Date.now()-86400000,amount:0,breakdown:[]});
   assert.equal(noShow.returnStatementEmailStatus,'suppressed','No-show return statement stays available without scheduling an unnecessary email');
@@ -297,8 +309,13 @@ const ctx = { db, scheduler:{runAfter:async()=>{}}, runMutation:async(ref,args)=
   await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailBooking._id});assert.equal(gmailBooking.returnStatementEmailStatus,'sent');assert.equal(gmailMessages.length,1);assert.deepEqual(Buffer.from(gmailMessages[0].attachments[0].content,'base64'),pdf);
   const gmailOutbox=tables.get('email_messages').find(message=>message.providerId===`return-statement:${gmailBooking._id}`);assert.equal(gmailOutbox.transport,'gmail');assert.equal(gmailOutbox.gmailMessageId,'gmail-return');assert.equal(gmailOutbox.messageId,'<return@example.invalid>');assert.equal(gmailOutbox.providerThreadId,'gmail-thread');
   const uncertainEmail='gmail-uncertain@example.invalid',gmailUncertain=put('bookings',{status:'returned',guestEmail:uncertainEmail,returnStatement:{...statement,number:'DBC-R-GMAIL-UNCERTAIN',customerEmail:uncertainEmail}});gmailOutcome='uncertain';
-  await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailUncertain._id});assert.equal(gmailUncertain.returnStatementEmailAmbiguous,true);const gmailCount=gmailMessages.length;delete process.env.GMAIL_TRANSACTIONAL_ENABLED;
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailUncertain._id});assert.equal(gmailUncertain.returnStatementEmailAmbiguous,true);
+  const guestAlerts=(tables.get('admin_notifications')??[]).filter(n=>n.bookingId===gmailUncertain._id&&n.title==='Return statement delivery uncertain');
+  assert.equal(guestAlerts.length,1,'A guest rental also alerts the owner about an uncertain statement');
+  assert.equal(guestAlerts[0].accountId,undefined,'Guest alerts do not invent an account association');
+  const gmailCount=gmailMessages.length;delete process.env.GMAIL_TRANSACTIONAL_ENABLED;
   await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailUncertain._id});assert.equal(gmailMessages.length,gmailCount,'an uncertain Gmail return statement is never resent or switched to Resend');
+  assert.equal((tables.get('admin_notifications')??[]).filter(n=>n.bookingId===gmailUncertain._id&&n.title==='Return statement delivery uncertain').length,1,'A guest retry does not repeat the same alert');
   process.env.GMAIL_TRANSACTIONAL_ENABLED='true';gmailOutcome='failed_before_dispatch';const retryEmail='gmail-retry@example.invalid',gmailRetry=put('bookings',{status:'returned',guestEmail:retryEmail,returnStatement:{...statement,number:'DBC-R-GMAIL-RETRY',customerEmail:retryEmail}});
   await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailRetry._id});assert.equal(gmailRetry.returnStatementEmailAmbiguous,false);delete process.env.GMAIL_TRANSACTIONAL_ENABLED;gmailOutcome='accepted';const beforeRetry=gmailMessages.length;
   await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailRetry._id});assert.equal(gmailRetry.returnStatementEmailStatus,'sent');assert.equal(gmailMessages.length,beforeRetry+1,'a definite failure retries on its pinned Gmail provider after a config change');

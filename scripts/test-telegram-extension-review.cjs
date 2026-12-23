@@ -79,6 +79,18 @@ async function main(){
   await changes._changeAlert.handler(ctx,{requestId:lateStockRequest._id});
   assert.equal(duplicateSends,1,'A proven pre-send skip does not consume the request’s only send attempt');
   await harness.db.patch(lateStockBooking._id,{status:'returned'});
+  const {request:latePriceRequest,booking:latePriceBooking}=await requestedRental('review-price-race',start+50*day);
+  ctx.runQuery=async(ref,input)=>{
+    if(ref==='changes.extensionReviewBeforeSend')await harness.db.patch(listing._id,{pricing:{daily:25}});
+    return normalQuery(ref,input);
+  };
+  await changes._changeAlert.handler(ctx,{requestId:latePriceRequest._id});
+  ctx.runQuery=normalQuery;
+  assert.equal(duplicateSends,1,'A price change after creating the review token blocks Telegram transport');
+  await harness.db.patch(listing._id,{pricing:{daily:20}});
+  await changes._changeAlert.handler(ctx,{requestId:latePriceRequest._id});
+  assert.equal(duplicateSends,2,'A pre-send price change does not prevent a later current quote being sent');
+  await harness.db.patch(latePriceBooking._id,{status:'returned'});
   const rejectingFixture=await requestedRental('review-decline',start+60*day);
   await changes._changeAlert.handler(ctx,{requestId:rejectingFixture.request._id});
   const declineToken=sent.reply_markup.inline_keyboard[0][1].callback_data.split(':')[2];

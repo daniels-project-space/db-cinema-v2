@@ -2,6 +2,20 @@ import { internal } from "../_generated/api";
 import { queueOwnerNotification } from "./adminPush";
 import { reuseSourceSessionMatches } from "./verificationSourceIdentity";
 import { resolveRotatedVerificationSource } from "./verificationSourceFence";
+import { hasUniqueVerifiedRentalEmail, rentalOwnedByAccount } from "./rentalAccount";
+
+/** A legacy guest case belongs to this account only when its verified email
+ * uniquely establishes ownership under the same rules as rental access.
+ */
+export async function knownCaseRenter(ctx: any, source: any, booking: any): Promise<boolean> {
+  if (!source || !booking) return false;
+  if (String(source._id) === String(booking._id)) return true;
+  if (!booking.accountId) return false;
+  if (source.accountId) return source.accountId === booking.accountId;
+  const account = await ctx.db.get(booking.accountId);
+  return !!account && account.blockedAt == null && await hasUniqueVerifiedRentalEmail(ctx, account) &&
+    await rentalOwnedByAccount(ctx, source, account);
+}
 
 export async function verifiedCasePersonKey(ctx: any, booking: any): Promise<string | null> {
   if (!booking || !/^[a-f0-9]{64}$/.test(booking.renterPersonKey ?? "") ||

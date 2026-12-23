@@ -716,6 +716,13 @@ async function scheduledReminder(kind,id,setClock,bookingOptions={}){
   const exactFailure=await message('system',returned._id,failedMeta);
   await delivery.deliver.handler(ctx,{deliveryId:exactFailure._id});
   assert.equal(exactFailure.status,'sent','An individual failed security refund can notify even if it is only part of the full return');
+  assert.equal(sent.at(-1).payload.notice,'security_refund_failed','A failed security refund gets a specific notification');
+  assert.equal(renterPushNotice('owner',returned._id,failedMeta),'team_reply','Untrusted sender metadata cannot impersonate a security alert');
+  const legacyFailure=await message('system',returned._id,failedMeta);
+  const legacyNotice=tables.get('renter_notifications').find(row=>row._id===legacyFailure.notificationId);
+  await db.patch(legacyNotice._id,{notice:'rental_update'});
+  await delivery.deliver.handler(ctx,{deliveryId:legacyFailure._id});
+  assert.equal(sent.at(-1).payload.notice,'security_refund_failed','Legacy generic alerts use the validated failure copy');
   assert.doesNotMatch(JSON.stringify(sent.at(-1)),/re_security_fixture/,'Refund provider references remain private');
   const wrongFailure=await message('system',returned._id,{...failedMeta,refundReference:'re_another_refund'});
   await delivery.deliver.handler(ctx,{deliveryId:wrongFailure._id});
@@ -1448,6 +1455,8 @@ async function scheduledReminder(kind,id,setClock,bookingOptions={}){
   const shareKey='b'.repeat(43);
   const cartFields={shareKey,accountId:a._id,email:a.email,expiresAt:kitExpiry,lines:[{listingId:quoteListing._id}]};
   const cart=put('checkout_carts',cartFields);
+  const savedAccountEmail=a.email;
+  await db.patch(a._id,{email:savedAccountEmail.toUpperCase()});
   const meta={...actionCardMetas[1],path:`/cart/quote/${shareKey}`,expiresAt:kitExpiry};
   async function staffKit(bind=true){
    const messageId=await postRentalMessage(ctx,{accountId:a._id,sender:'owner',text:'Review your private rental kit',meta});
@@ -1458,7 +1467,7 @@ async function scheduledReminder(kind,id,setClock,bookingOptions={}){
   const oldNotice=tables.get('renter_notifications').at(-1);
   await db.patch(oldNotice._id,{notice:'support_reply'});
   await delivery.deliver.handler(ctx,{deliveryId:staffPush._id});
-  assert.equal(staffPush.status,'sent');
+  assert.equal(staffPush.status,'sent','A matching mixed-case account still receives the kit notification');
   assert.equal(sent.at(-1).payload.notice,'checkout_kit','An already queued staff kit gets the informative notice');
   assert.equal(sent.at(-1).payload.url,'/account?conversation=general#chat');
   assert.ok(!JSON.stringify(sent.at(-1)).includes(shareKey),'The lock screen never receives the quote share key');
@@ -1470,7 +1479,7 @@ async function scheduledReminder(kind,id,setClock,bookingOptions={}){
   for(const [label,change,restore] of [
    ['expired cart',()=>db.patch(cart._id,{expiresAt:0}),()=>db.patch(cart._id,{expiresAt:kitExpiry})],
    ['wrong account',()=>db.patch(cart._id,{accountId:b._id}),()=>db.patch(cart._id,{accountId:a._id})],
-   ['changed contact',()=>db.patch(cart._id,{email:b.email}),()=>db.patch(cart._id,{email:a.email})],
+   ['changed contact',()=>db.patch(cart._id,{email:b.email}),()=>db.patch(cart._id,{email:savedAccountEmail})],
    ['delisted gear',()=>db.patch(quoteListing._id,{active:false}),()=>db.patch(quoteListing._id,{active:true})],
    ['removed cart',()=>db.delete(cart._id),async()=>{}],
   ]){
@@ -1481,6 +1490,7 @@ async function scheduledReminder(kind,id,setClock,bookingOptions={}){
    await restore();
   }
   assert.equal(attempts.length,attemptsBeforeStaleKit);
+  await db.patch(a._id,{email:savedAccountEmail});
  }
  const blocked=await message();await db.patch(a._id,{blockedAt:Date.now()});await delivery.deliver.handler(ctx,{deliveryId:blocked._id});assert.equal(blocked.status,'skipped');await db.patch(a._id,{blockedAt:undefined});
  const staleVerification=await message();await db.patch(a._id,{emailVerificationRequired:true,emailVerifiedAt:Date.now()-10000});await delivery.deliver.handler(ctx,{deliveryId:staleVerification._id});assert.equal(staleVerification.status,'skipped','a pending email verification suppresses push even with an old verification timestamp');await db.patch(a._id,{emailVerificationRequired:false});

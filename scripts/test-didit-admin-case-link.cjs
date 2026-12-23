@@ -245,5 +245,15 @@ const ctx = {
   fetchStatus = 422;
   await assert.rejects(adminVerificationLink.handler(ctx, args), /Didit rejected the session read \(HTTP 422\).*Check the session and workflow.*no decision was changed/,
     "other provider read failures tell admins to inspect the bound session without mutating the rental");
+  fetchStatus = 200;
+  const providerFetch = global.fetch;
+  global.fetch = async () => new Response("{invalid JSON", { status: 200 });
+  try {
+    await assert.rejects(adminVerificationLink.handler(ctx, args), /Didit returned an unreadable session result.*no decision was changed/,
+      "malformed provider responses have a safe, actionable admin explanation");
+    await assert.rejects(refreshProgress.handler(ctx, { bookingId: booking._id, accountToken: process.env.ADMIN_TOKEN, admin: true }),
+      /Didit returned an unreadable session result.*no decision was changed/,
+      "malformed provider responses cannot reconcile or approve a rental");
+  } finally { global.fetch = providerFetch; }
   console.log("PASS Didit admin case link: authenticated, bound to the open rental/workflow, allowlisted URL only.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

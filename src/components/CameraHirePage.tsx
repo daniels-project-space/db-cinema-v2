@@ -62,6 +62,9 @@ export function CameraHirePage({ description, tips, guide, rows, offers, priceRe
   const heroArt = <>
     <div className={styles.artGrid} aria-hidden="true" />
     {hero?.image && <img className={styles.heroImage} src={hero.image} alt="" fetchPriority="high" />}
+    {hero?.image && <div className={styles.heroViewfinder} aria-hidden="true">
+      <i /><i /><i /><i />
+    </div>}
     <div className={styles.orbit} aria-hidden="true"><Aperture /></div>
   </>;
   return <main className={styles.page}>

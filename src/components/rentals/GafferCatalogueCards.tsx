@@ -74,20 +74,36 @@ function EquipmentAdditionEnquiry({ token, bookingId, messageId, listingId, date
 
 export function GafferCatalogueCards({items,messageId,token,bookingId,intro,onRequestChange,onAskGaffer}:{items:any[];messageId:string;token?:string;bookingId?:string;intro?:ReactNode;onRequestChange?:(item:{title:string;listingId:string})=>void;onAskGaffer?:(text:string)=>void}) {
   if (!Array.isArray(items) || !items.length) return null;
-  const additionEnquiry = items.every(item => Number.isSafeInteger(item?.additionEnquiryDate) && item.additionEnquiryDate > 0 && item.additionEnquiryDate % 86_400_000 === 0 && Number.isFinite(new Date(item.additionEnquiryDate).getTime()));
-  return <section data-testid="gaffer-catalogue-message-card" className={`@container mt-3 w-full max-w-[min(100%,36rem)] overflow-hidden rounded-[24px] border border-white/[.16] bg-[radial-gradient(ellipse_at_100%_0%,rgba(218,174,122,.16),transparent_55%),linear-gradient(145deg,rgba(42,43,46,.94),rgba(17,18,21,.98))] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,.16),0_16px_38px_rgba(0,0,0,.3)] backdrop-blur-2xl sm:p-4 ${items.length === 1 ? "sm:max-w-[400px]" : ""}`} aria-label="Gaffer gear suggestions">
+  // Historical chat metadata can be incomplete. Keep the conversation and
+  // any usable listings visible without creating actions for corrupt entries.
+  const validItems = items.flatMap((item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const record = item as Record<string, unknown>;
+    if (typeof record.title !== "string" || !record.title.trim()) return [];
+    return [{ ...record, title: record.title.trim(),
+      category: typeof record.category === "string" ? record.category : "Gear",
+      heroImage: typeof record.heroImage === "string" ? record.heroImage : undefined,
+      imageSources: Array.isArray(record.imageSources) ? record.imageSources.filter((source): source is string => typeof source === "string") : [],
+      listingId: typeof record.listingId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(record.listingId) ? record.listingId : undefined,
+      additionEnquiryDate: record.additionEnquiryDate,
+    }];
+  });
+  const missingItems = validItems.length !== items.length;
+  const additionEnquiry = validItems.length > 0 && validItems.every(item => typeof item.additionEnquiryDate === "number" && Number.isSafeInteger(item.additionEnquiryDate) && item.additionEnquiryDate > 0 && item.additionEnquiryDate % 86_400_000 === 0 && Number.isFinite(new Date(item.additionEnquiryDate).getTime()));
+  return <section data-testid="gaffer-catalogue-message-card" className={`@container mt-3 w-full max-w-[min(100%,36rem)] overflow-hidden rounded-[24px] border border-white/[.16] bg-[radial-gradient(ellipse_at_100%_0%,rgba(218,174,122,.16),transparent_55%),linear-gradient(145deg,rgba(42,43,46,.94),rgba(17,18,21,.98))] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,.16),0_16px_38px_rgba(0,0,0,.3)] backdrop-blur-2xl sm:p-4 ${validItems.length === 1 ? "sm:max-w-[400px]" : ""}`} aria-label="Gaffer gear suggestions">
                     <header className="flex min-w-0 items-center justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <span aria-hidden="true" className="relative grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-xl border border-[#e5bf88]/25 bg-[#dba96d]/[.06] shadow-[inset_0_1px_rgba(255,255,255,.1),0_0_15px_rgba(221,166,100,.08)]">
                           <span className="absolute left-1/2 top-1/2 origin-center -translate-x-1/2 -translate-y-1/2 scale-[.42]"><ChatAperture compact /></span>
                         </span>
-                      <span data-testid="gaffer-catalogue-label" tabIndex={-1} className="min-w-0 break-words rounded-sm text-[10px] font-semibold uppercase tracking-[.15em] text-[#e7c18e]/90 focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-amber-100">{additionEnquiry ? "Add to rental" : "Gear match"}</span>
+                      <span data-testid="gaffer-catalogue-label" tabIndex={-1} className="shrink-0 whitespace-nowrap rounded-sm text-[10px] font-semibold uppercase tracking-[.15em] text-[#e7c18e]/90 focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-amber-100">{additionEnquiry ? "Add to rental" : "Gear match"}</span>
                       </div>
-                      <span className="shrink-0 rounded-full border border-white/10 bg-white/[.035] px-2.5 py-1 text-[10px] tabular-nums text-white/60">{items.length} {items.length === 1 ? "listing" : "listings"}</span>
+                      {validItems.length > 0 && <span className="shrink-0 rounded-full border border-white/10 bg-white/[.035] px-2.5 py-1 text-[10px] tabular-nums text-white/60">{validItems.length} {validItems.length === 1 ? "listing" : "listings"}</span>}
                     </header>
-                    {intro && !additionEnquiry && <div data-testid="gaffer-catalogue-intro" className="mt-3 min-w-0 px-1 text-sm leading-relaxed text-white/85 [overflow-wrap:anywhere] [&_p]:my-0">{intro}</div>}
-                    <div className={`mt-3 grid items-start gap-3 ${items.length > 1 ? "@lg:grid-cols-2" : ""}`}>
-                    {items.slice(0, 4).map((item: any) => {
+                    {intro && (!additionEnquiry || missingItems) && <div data-testid="gaffer-catalogue-intro" className="mt-3 min-w-0 px-1 text-sm leading-relaxed text-white/85 [overflow-wrap:anywhere] [&_p]:my-0">{intro}</div>}
+                    {missingItems && <p role="status" className="mt-2 px-1 text-xs leading-snug text-white/70">{validItems.length ? "Some listing details are unavailable. Ask Gaffer to check." : "Listing details are unavailable. Ask Gaffer to check."}</p>}
+                    <div className={`mt-3 grid items-start gap-3 ${validItems.length > 1 ? "@lg:grid-cols-2" : ""}`}>
+                    {validItems.map((item: any) => {
                       const listingPath = approvedGearListingPath(item.slug);
                       const quotedDates = displayQuotedDates(item.start, item.end, item.dates);
                       const hasTimedWindow = Number.isSafeInteger(item.start) && Number.isSafeInteger(item.end)
@@ -104,7 +120,7 @@ export function GafferCatalogueCards({items,messageId,token,bookingId,intro,onRe
                       const stockVerified = gafferSelectionQuantityLimit(item) > 0;
                       const availabilityLabel = !listingPath ? "Listing unavailable" : item.availability === "minimum_check_required" ? "Period needs checking" : item.availability === "minimum_required" && Number.isSafeInteger(item.minimumRentalDays) ? `${item.minimumRentalDays}-day minimum` : stockVerified ? `${item.availableUnits} available` : item.availability === "unavailable" ? "No extra stock" : item.availability === "times_required" ? "Times needed" : item.availability === "dates_required" ? "Dates needed" : "Stock not confirmed";
                       const availabilityClass = !listingPath ? "border-white/15 bg-white/[0.06] text-white/75" : stockVerified ? "border-emerald-300/30 bg-emerald-300/10 text-emerald-100" : item.availability === "unavailable" ? "border-amber-300/30 bg-amber-300/10 text-amber-100" : "border-[#e6c397]/25 bg-[#e6c397]/[0.08] text-[#f6dfc1]";
-                      return <article key={`${messageId}-${item.slug ?? item.title}`} data-testid="gaffer-catalogue-card" className="min-w-0 overflow-hidden rounded-[22px] border border-white/[.16] bg-[radial-gradient(ellipse_at_100%_0%,rgba(218,174,122,.16),transparent_55%),linear-gradient(145deg,rgba(50,51,54,.88),rgba(20,21,24,.96))] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,.16),0_14px_32px_rgba(0,0,0,.26)] backdrop-blur-2xl transition-[border-color,box-shadow,transform] duration-300 hover:-translate-y-0.5 hover:border-[#f1d0a5]/35 hover:shadow-[inset_0_1px_0_rgba(255,255,255,.18),0_18px_38px_rgba(0,0,0,.32),0_0_22px_rgba(226,177,116,.08)] motion-reduce:transform-none motion-reduce:transition-none">
+                      return <article key={`${messageId}-${item.slug ?? item.title}`} data-testid="gaffer-catalogue-card" data-listing-id={item.listingId} tabIndex={-1} className="min-w-0 overflow-hidden rounded-[22px] border border-white/[.16] bg-[radial-gradient(ellipse_at_100%_0%,rgba(218,174,122,.16),transparent_55%),linear-gradient(145deg,rgba(50,51,54,.88),rgba(20,21,24,.96))] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,.16),0_14px_32px_rgba(0,0,0,.26)] backdrop-blur-2xl transition-[border-color,box-shadow,transform] duration-300 hover:-translate-y-0.5 hover:border-[#f1d0a5]/35 hover:shadow-[inset_0_1px_0_rgba(255,255,255,.18),0_18px_38px_rgba(0,0,0,.32),0_0_22px_rgba(226,177,116,.08)] motion-reduce:transform-none motion-reduce:transition-none">
                       <div className="grid min-w-0 grid-cols-[72px_minmax(0,1fr)] items-start gap-2.5 sm:grid-cols-[96px_minmax(0,1fr)] sm:gap-3">
                       <div className="relative overflow-hidden rounded-[14px] border border-white/[.12] bg-[radial-gradient(ellipse_at_center,rgba(216,177,125,.12),transparent_75%),#18191b] shadow-[inset_0_1px_rgba(255,255,255,.08)]">
                         <SmartImage fit="contain" src={item.heroImage ?? item.imageSources?.[0]} fallbackSources={item.imageSources} alt={`${rentalTitle(item.title)} listing photo`} className="aspect-square w-full" />
@@ -154,13 +170,13 @@ export function GafferCatalogueCards({items,messageId,token,bookingId,intro,onRe
                         bookingId={bookingId as Id<"bookings">} messageId={messageId} listingId={item.listingId} date={item.additionEnquiryDate} />}
                       {!additionEnquiry && token && bookingId && item.listingId && item.optionType !== "requested" && (onRequestChange
                         ? <button type="button" data-testid="gaffer-catalogue-request-change" className={rentalChangeActionClass} onClick={() => onRequestChange({ title: rentalTitle(item.title), listingId: item.listingId })}>Ask to change item</button>
-                        : <a data-testid="gaffer-catalogue-request-change" href={/^[a-zA-Z0-9_-]{1,128}$/.test(messageId) ? `/account?rental=${encodeURIComponent(bookingId)}&gearMessage=${encodeURIComponent(messageId)}#chat` : accountAccessDestination(bookingId, "chat")} className={rentalChangeActionClass}>Review in rental chat</a>)}
+                        : <a data-testid="gaffer-catalogue-request-change" href={/^[a-zA-Z0-9_-]{1,128}$/.test(messageId) ? `/account?rental=${encodeURIComponent(bookingId)}&gearMessage=${encodeURIComponent(messageId)}&gearListing=${encodeURIComponent(item.listingId)}#chat` : accountAccessDestination(bookingId, "chat")} className={rentalChangeActionClass}>Review in rental chat</a>)}
                       {!additionEnquiry && token && item.listingId && hasTimedWindow && <GafferSelectionControls token={token} bookingId={bookingId} messageId={messageId} item={item} />}
                       </div>
                       </div>}
                     </article>;
                     })}
                     </div>
-                    <p className="mt-2 px-1 text-xs leading-snug text-white/60">{additionEnquiry ? "For review · the team will check stock and price." : "Not reserved · final price confirmed at checkout."}</p>
+                    {validItems.length > 0 && <p className="mt-2 px-1 text-xs leading-snug text-white/60">{additionEnquiry ? "For review · the team will check stock and price." : "Not reserved · final price confirmed at checkout."}</p>}
                   </section>;
 }

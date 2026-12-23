@@ -15,7 +15,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
   const entry = `import React from 'react'; import {createRoot} from 'react-dom/client'; import {RentalWorkspace} from './src/components/admin/RentalWorkspace'; window.fixtureCalls=[]; window.chatOpened=0; const managerSync=new URLSearchParams(location.search).has("managerSync"); createRoot(document.getElementById('root')).render(<RentalWorkspace token="test-token" bookingId="booking-fixture" initialAction={managerSync?"manager-sync":undefined} onClose={()=>{}} onChat={()=>{window.chatOpened++}}/>);`;
   await esbuild.build({stdin:{contents:entry,resolveDir:root,loader:'tsx'},outfile:path.join(directory,'fixture.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},plugins:[{name:'synthetic-only',setup(build){
     build.onResolve({filter:/(_generated\/api|convex\/react|RentalKit|RentalOrderTools|DroneLicence|RentalVerificationSummary|AccountDocuments)$/},args=>({path:args.path,namespace:'fixture'}));
-    build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'tsx',resolveDir:root,contents:args.path.endsWith('_generated/api')?`const refs=new Proxy({},{get:(_,group)=>new Proxy({},{get:(_,method)=>String(group)+'.'+String(method)})});export const api=refs;`:args.path==='convex/react'?`export const useQuery=ref=>ref==='rmv2Delivery.status'?{status:'attention',attempts:12,revision:8,deliveredRevision:7}:(${JSON.stringify(booking)});export const useQueries=queries=>Object.fromEntries(Object.entries(queries).map(([key,{query}])=>[key,query==='rmv2Delivery.status'?useQuery(query):null]));export const useMutation=ref=>async args=>{window.fixtureCalls.push({ref,args})};export const useAction=useMutation;`:`export const RentalKit=()=>null,RentalOrderTools=()=>null,AdminDroneLicence=()=>null,RentalVerificationSummary=()=>null,AccountDocuments=()=>null;`}));
+    build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'tsx',resolveDir:root,contents:args.path.endsWith('_generated/api')?`const refs=new Proxy({},{get:(_,group)=>new Proxy({},{get:(_,method)=>String(group)+'.'+String(method)})});export const api=refs;`:args.path==='convex/react'?`const mode=new URLSearchParams(location.search).get('reuse');const data=${JSON.stringify(booking)};if(mode){data.idVerifyStatus=mode==='pending'?'verified':mode==='internal'?'requires_input':mode;data.diditProviderPendingRevision=mode==='pending'?1:undefined;data.verificationNote=mode==='internal'?'Internal provider review detail':'Your recent approved identity and address verification was reused for this rental.';}export const useQuery=ref=>ref==='rmv2Delivery.status'?{status:'attention',attempts:12,revision:8,deliveredRevision:7}:data;export const useQueries=queries=>Object.fromEntries(Object.entries(queries).map(([key,{query}])=>[key,query==='rmv2Delivery.status'?useQuery(query):null]));export const useMutation=ref=>async args=>{window.fixtureCalls.push({ref,args})};export const useAction=useMutation;`:`export const RentalKit=()=>null,RentalOrderTools=()=>null,AdminDroneLicence=()=>null,RentalVerificationSummary=()=>null,AccountDocuments=()=>null;`}));
   }}]});
   const cssDir=path.join(root,'.next/static/chunks');
   const css=fs.existsSync(cssDir)?fs.readdirSync(cssDir).filter(file=>file.endsWith('.css')).map(file=>fs.readFileSync(path.join(cssDir,file),'utf8')).join('\n'):'';
@@ -54,6 +54,26 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       assert.deepEqual(await client.evaluate('window.fixtureCalls'),[],'Opening the alert does not attempt another sync');
       await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Queue another sync').click()`);
       assert.deepEqual(await client.evaluate('window.fixtureCalls'),[{ref:'rmv2Delivery.retry',args:{token:'test-token',bookingId:'booking-fixture',expectedRevision:8}}],'The sync button targets only the opened rental');
+
+      const expectedStatus={requires_input:'More information needed',rejected:'Not approved',required:'Verification required',processing:'In progress',manual_review:'Needs review',pending:'Checking latest result',verified:'Marked approved',not_required:'Not required',canceled:'Session cancelled',mystery:'Status unavailable',internal:'More information needed'};
+      for (const mode of Object.keys(expectedStatus)) {
+        await client.cmd('Page.navigate',{url:origin+'/?reuse='+mode});
+        for(let attempts=0;attempts<100 && !(await client.evaluate(`!![...document.querySelectorAll('summary')].find(summary=>summary.textContent==='Verification files & controls')`));attempts++)await wait(50);
+        await client.evaluate(`[...document.querySelectorAll('summary')].find(summary=>summary.textContent==='Verification files & controls').click()`);
+        await wait(50);
+        const text=await client.evaluate('document.body.textContent');
+        const status=await client.evaluate(`[...document.querySelectorAll('h3')].find(heading=>heading.textContent.startsWith('Identity & address'))?.textContent`);
+        assert.equal(status,`Identity & address · ${expectedStatus[mode]}`,`Admin sees a clear status for ${mode}`);
+        assert.equal(text.includes('Your recent approved identity and address verification was reused for this rental.'),mode==='verified',`Admin workspace must not show a stale reuse approval for ${mode}`);
+        if(mode==='internal')assert(text.includes('Internal provider review detail'),'Other staff-only verification notes remain visible');
+        assert.deepEqual(await client.evaluate('window.fixtureCalls'),[],'Viewing the status never changes a verification decision');
+        if(mode==='requires_input'||mode==='verified'){
+          await client.evaluate(`[...document.querySelectorAll('h3')].find(heading=>heading.textContent.startsWith('Identity & address'))?.scrollIntoView({block:'center'})`);
+          await wait(50);
+          const screenshot=await client.cmd('Page.captureScreenshot',{format:'png'});
+          fs.writeFileSync(`/tmp/dbc-verification-reuse-${mode}-${device.name}.png`,Buffer.from(screenshot.data,'base64'));
+        }
+      }
 
     }
     assert.deepEqual(errors,[]);

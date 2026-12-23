@@ -45,6 +45,18 @@ async function settlementReviewRenderer() {
 }
 
 (async()=>{
+ const renderInvitation=await settlementReviewRenderer();
+ const previewDefault=await review();
+ assert.equal(previewDefault.reviewInvitation,'subject_to_eligibility');
+ assert.match(renderInvitation(previewDefault),/Requested once the return and payment checks pass/);
+ const previewDisabled=await review({sendReviewRequest:false});
+ assert.equal(previewDisabled.reviewInvitation,'disabled');
+ assert.match(renderInvitation(previewDisabled),/Disabled for this return/);
+ await db.patch(b._id,{remindedReview:true});
+ const previewAlreadyRequested=await review();
+ assert.equal(previewAlreadyRequested.reviewInvitation,'already_requested');
+ assert.match(renderInvitation(previewAlreadyRequested),/No duplicate will be sent/);
+ await db.patch(b._id,{remindedReview:undefined});
  await db.patch(b._id,{sameDayFee:10});
  const before=JSON.stringify(b);const result=await review();assert.equal(result.financial.depositRefund,40.5);assert.equal(result.financial.damageFromHold,25);assert.equal(result.financial.damageFromDeposit,0);assert.equal(result.financial.holdRelease,56);assert.equal(result.draft,true);assert.equal(result.statement.sameDayFee,10,'The draft must include the same-day fee from the issued rental invoice');assert(result.email.html.includes('same-day booking fee £10.00'),'The draft email must itemise the same-day fee');assert.equal(JSON.stringify(b),before);assert.deepEqual(events,[]);assert.equal((await db.query('rental_damage_cases').collect()).length,0);assert.equal(result.email.to,b.guestEmail);assert(result.email.html.includes('&lt;script&gt;'));assert(!result.email.html.includes('<script>'));assert(result.email.html.includes('case selected for review'));assert(!JSON.stringify(result).includes('private-invoice-fixture'));assert(!JSON.stringify(result).includes('pi_private_'));assert.equal(Buffer.from(result.pdf.base64,'base64').subarray(0,5).toString(),'%PDF-');
  const overHold=await review({damageKept:100});assert.equal(overHold.financial.damageFromHold,81);assert.equal(overHold.financial.damageFromDeposit,19);assert.equal(overHold.financial.depositRefund,21.5);

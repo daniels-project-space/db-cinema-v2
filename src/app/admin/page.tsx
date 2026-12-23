@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { isNotificationWorkerMessage } from "@/lib/isNotificationWorkerMessage";
 import { api } from "@cvx/_generated/api";
 import { SiteHeader } from "@/components/SiteHeader";
 import { ReferralCampaignAdmin } from "@/components/admin/ReferralCampaignAdmin";
@@ -22,6 +23,7 @@ import { AdminInvoiceLibrary } from "@/components/management/AdminInvoiceLibrary
 import { AdminRentalCalendar } from "@/components/management/AdminRentalCalendar";
 import { AdminInsights } from "@/components/admin/AdminInsights";
 import { AdminDashboard } from "@/components/admin/AdminDashboard";
+import { AdminGafferDirectory } from "@/components/admin/AdminGafferDirectory";
 
 function canReplyToOtherRequest(email: string, routedTo?: string | null) {
   const normalized = email.trim().toLowerCase();
@@ -39,6 +41,7 @@ export default function AdminPage() {
   const [promotionSection, setPromotionSection] = useState<"campaigns" | "fund" | "stories" | "vouchers">("campaigns");
   const [customerSection, setCustomerSection] = useState<"customers" | "invoices">("customers");
   const [accountControlFocus, setAccountControlFocus] = useState<{accountId:string; email:string; bookingId?:string; controlId:string} | null>(null);
+  const [controlGuideQuery, setControlGuideQuery] = useState("");
   const [calendarView, setCalendarView] = useState<{ initialMonth?: number } | null>(null);
   const [dashboardReviewRequested, setDashboardReviewRequested] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -83,7 +86,10 @@ export default function AdminPage() {
     };
     const fromLocation = () => { if (["#marketing", "#settings"].includes(window.location.hash)) setTab("settings"); else if (window.location.hash === "#invoices") {setCustomerSection("invoices");setTab("accounts");} else if (["#fund", "#stories", "#promotions"].includes(window.location.hash)) {setPromotionSection(window.location.hash === "#fund" ? "fund" : window.location.hash === "#stories" ? "stories" : "campaigns");setTab("promotions");} else if(window.location.hash === "#calendar") {setCalendarView({});setTab("overview");} else if(window.location.hash === "#reports") setTab("overview"); else if(window.location.hash === "#enquiries") {setFocusEmailAddress(null);setEmailNavigation(value => value + 1);setTab("inbox");} else open(window.location.href); };
     const fromPush = (event: MessageEvent) => {
-      if (event.data?.type !== "dbc:open-owner-conversation" || typeof event.data.url !== "string") return;
+      // Only the controlling notification worker may redirect the admin UI.
+      // Other tabs can send window messages with the same type and URL.
+      if (!isNotificationWorkerMessage(event.source, navigator.serviceWorker?.controller) ||
+          event.data?.type !== "dbc:open-owner-conversation" || typeof event.data.url !== "string") return;
       if (parseOwnerRentalWorkspaceUrl(event.data.url, window.location.origin)) {
         window.history.replaceState(null, "", event.data.url);
         open(event.data.url);
@@ -253,7 +259,7 @@ export default function AdminPage() {
         { key: "insights", label: "Insights", icon: "reports" },
         { key: "promotions", label: "Promotional actions", icon: "people" },
         { key: "settings", label: "Settings", icon: "settings" },
-      ]} onNavigate={key => {setDocumentsOpen(null);setAccountControlFocus(null);setTab(key as typeof tab);window.history.replaceState(null, "", window.location.pathname);}}
+      ]} onNavigate={key => {setDocumentsOpen(null);setAccountControlFocus(null);setControlGuideQuery("");setTab(key as typeof tab);window.history.replaceState(null, "", window.location.pathname);}}
 
       actions={<>{tab !== "settings" && <OwnerNotificationBell token={token} />}<a href="/admin/reviews" className="rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white/65 hover:border-[#d4a574]/40 hover:text-white/85">Renter reviews</a><button onClick={lock} className="rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white/65">Lock</button></>}>
 
@@ -262,6 +268,13 @@ export default function AdminPage() {
             <AdminDashboard token={token} unread={rentalUnread} alerts={operationalAlertCount}
               onRental={openRentalWorkspace} onRentals={() => setTab("bookings")}
               onCalendar={initialMonth => setCalendarView({initialMonth})} onMessages={() => {setDashboardReviewRequested(false);setTab("inbox");}} onReviewQueue={() => {setDashboardReviewRequested(true);setTab("inbox");}} onReports={() => setTab("insights")} onInventory={() => setTab("settings")} />
+            <AdminGafferDirectory token={token} onOpenRental={openRentalWorkspace} onOpenCustomers={query => {
+              setControlGuideQuery(query);
+              setAccountControlFocus(null);
+              setDocumentsOpen(null);
+              setCustomerSection("customers");
+              setTab("accounts");
+            }} />
             {calendarView && <section className="admin-tool-panel" aria-label="Detailed rental calendar">
               <header>
                 <h2>Rental calendar</h2>
@@ -274,9 +287,9 @@ export default function AdminPage() {
         )}
 
         {tab === "inbox" && <>
-          {legacyMigrationFailed && <div role="status" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/15 bg-amber-200/[.04] px-3 py-2 text-xs text-amber-100/75"><span>An older email could not be moved into Messages.</span><button type="button" onClick={() => { attemptedLegacyEnquiries.current.clear(); setLegacyMigrationFailed(false); setLegacyMigrationPass(value => value + 1); }} className="rounded-lg border border-amber-100/20 px-2.5 py-1.5 text-[10px] text-amber-50 hover:bg-amber-100/[.06]">Retry import</button></div>}
-          {otherRequests.length > 0 && <details className="mt-3 rounded-2xl border border-white/[.08] bg-white/[.02] p-3" data-testid="admin-other-requests">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-xs font-medium text-white/70"><span>Other requests</span><span className="rounded-full bg-white/[.07] px-2 py-0.5 text-[10px] text-white/45">{otherRequests.length}</span></summary>
+          {legacyMigrationFailed && <div role="status" data-management-notice className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/15 bg-amber-200/[.04] px-3 py-2 text-xs text-amber-100/75"><span>An older email could not be moved into Messages.</span><button type="button" onClick={() => { attemptedLegacyEnquiries.current.clear(); setLegacyMigrationFailed(false); setLegacyMigrationPass(value => value + 1); }} className="rounded-lg border border-amber-100/20 px-2.5 py-1.5 text-[10px] text-amber-50 hover:bg-amber-100/[.06]">Retry import</button></div>}
+          {otherRequests.length > 0 && <details className="group mt-3 rounded-2xl border border-white/[.08] bg-white/[.02] p-3" data-testid="admin-other-requests">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-md text-xs font-medium text-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200"><span>Other requests</span><span className="flex items-center gap-2"><span className="rounded-full bg-white/[.07] px-2 py-0.5 text-[10px] text-white/55">{otherRequests.length}</span><svg aria-hidden="true" viewBox="0 0 16 16" className="h-4 w-4 text-white/55 transition-transform group-open:rotate-180 motion-reduce:transition-none" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m4 6 4 4 4-4"/></svg></span></summary>
               <div className="mt-3 space-y-2">
                 {otherRequests.map(row => {
                   const canReply = canReplyToOtherRequest(row.email, row.routedTo);
@@ -323,6 +336,13 @@ export default function AdminPage() {
             token={token}
             bookingId={detailId}
             initialAction={rentalAction}
+            onOpenAccountDocuments={target => {
+              setAccountControlFocus(target);
+              setCustomerSection("customers");
+              setDocumentsOpen(null);
+              setDetailId(null);
+              setTab("accounts");
+            }}
             onClose={() => setDetailId(null)}
             onChat={() => {
               setEmailThreadId(null);
@@ -345,7 +365,7 @@ export default function AdminPage() {
         {tab === "promotions" && promotionSection === "campaigns" && <div className="admin-tool-panel"><ReferralCampaignAdmin token={token}/></div>}
         {tab === "accounts" && !documentsOpen && <div className="admin-section-tabs" role="group" aria-label="Customer pages"><button aria-pressed={customerSection === "customers"} onClick={() => setCustomerSection("customers")}>Customers & members</button><button aria-pressed={customerSection === "invoices"} onClick={() => setCustomerSection("invoices")}>Invoices & PDFs</button></div>}
         {tab === "accounts" && customerSection === "invoices" && <AdminInvoiceLibrary token={token}/>}
-        {tab === "accounts" && customerSection === "customers" && <AccountAdmin token={token} initialControlFocus={accountControlFocus} onDocumentsChange={setDocumentsOpen} onRental={openRentalWorkspace} onEmail={(email, bookingId) => { setEmailThreadId(null); setEmailMessageId(null); setFocusEmailAddress(email); setFocusEmailBookingId(bookingId ?? null); setEmailNavigation(value => value + 1); setConversationId(null); setRequestMessageId(null); setSupportAccountId(null); setTab("inbox"); window.history.replaceState(null, "", `${window.location.pathname}#messages`); }} onConversation={(accountId, bookingId) => { setEmailThreadId(null); setEmailMessageId(null); setFocusEmailAddress(null); setFocusEmailBookingId(null); setEmailNavigation(0); setConversationId(bookingId); setRequestMessageId(null); setSupportAccountId(bookingId ? null : accountId); setConversationNavigation(v => v + 1);setTab("inbox"); }} />}
+        {tab === "accounts" && customerSection === "customers" && <AccountAdmin token={token} initialControlFocus={accountControlFocus} initialControlQuery={controlGuideQuery} onDocumentsChange={setDocumentsOpen} onRental={openRentalWorkspace} onEmail={(email, bookingId) => { setEmailThreadId(null); setEmailMessageId(null); setFocusEmailAddress(email); setFocusEmailBookingId(bookingId ?? null); setEmailNavigation(value => value + 1); setConversationId(null); setRequestMessageId(null); setSupportAccountId(null); setTab("inbox"); window.history.replaceState(null, "", `${window.location.pathname}#messages`); }} onConversation={(accountId, bookingId) => { setEmailThreadId(null); setEmailMessageId(null); setFocusEmailAddress(null); setFocusEmailBookingId(null); setEmailNavigation(0); setConversationId(bookingId); setRequestMessageId(null); setSupportAccountId(bookingId ? null : accountId); setConversationNavigation(v => v + 1);setTab("inbox"); }} />}
 
         {tab === "promotions" && promotionSection === "stories" && <StoryPrizeAdmin token={token}/>}
 
@@ -416,6 +436,18 @@ function AdminSettings({ token }: { token: string }) {
       <h2 className="font-display text-lg font-semibold text-white/80">
         Settings
       </h2>
+      <details className="mt-4 rounded-2xl border border-white/10 bg-[#181a19] p-4">
+        <summary className="cursor-pointer text-sm font-medium text-white/85">Rental checkout readiness</summary>
+        <p className="mt-2 text-xs text-white/60">Configuration checks only. Provider delivery and stock acknowledgement require separate end-to-end verification.</p>
+        <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+          {((res as any).launchChecks ?? []).map((check: { key: string; label: string; ready: boolean }) => (
+            <li key={check.key} className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-white/[0.04] px-3 py-2 text-xs">
+              <span className="min-w-0 text-white/75">{check.label}</span>
+              <span className={check.ready ? "text-emerald-300" : "text-amber-300"}>{check.ready ? "Configured" : "Needs attention"}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
       <div className="mt-4 grid gap-5 rounded-3xl border border-white/[0.07] bg-[#141414] p-6 sm:grid-cols-2 text-sm">
         <label className="flex flex-col gap-2 text-xs text-white/50">
           Delivery margin %

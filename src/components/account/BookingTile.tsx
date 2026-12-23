@@ -129,23 +129,23 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
       <RentalAdditionApproval token={token} bookingId={booking._id}/>
 
       <div data-rental-layout={featured || undefined} className={featured ? "grid gap-6 xl:grid-cols-[minmax(0,.9fr)_minmax(0,1.1fr)]" : ""}>
-      {featured && <RentalKit items={booking.lineItems} showcase prices hideHeroTitle />}
+      {featured && <RentalKit items={booking.lineItems} showcase prices hideHeroTitle schedulePending={booking.status === "pending_payment" || booking.status === "pending_verification"} />}
       <div className="min-w-0">
-      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
-        <div>
-          {unpaidCancelled && isPending ? <StatusPill status="cancelled" /> : <StatusPill status={booking.status} booking={booking} />}
-          {featured && <h2 className="mt-4 line-clamp-2 max-w-[30ch] font-display text-lg leading-tight text-white sm:text-3xl">{rentalTitle(first?.title ?? "Your rental")}</h2>}
-          {start != null && end != null && <h3 className="mt-3 font-display text-sm font-semibold text-white/90">{fmtRange(start, end)}</h3>}
-          <p className="mt-1 text-xs text-white/40">{isHistory && start != null ? new Date(start).getUTCFullYear() : days != null ? `${days} ${days === 1 ? "day" : "days"}` : "Dates to be confirmed"}
+      <header className={featured ? "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3" : "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3"}>
+        <div className={featured ? "contents" : "min-w-0"}>
+          <div className="min-w-0">{unpaidCancelled && isPending ? <StatusPill status="cancelled" /> : <StatusPill status={booking.status} booking={booking} />}</div>
+          {featured && <h2 className="col-span-2 mt-4 max-w-[30ch] break-words font-display text-lg leading-tight text-white sm:text-3xl">{rentalTitle(first?.title ?? "Your rental")}</h2>}
+          {start != null && end != null && <h3 className={`${featured ? "col-span-2 " : ""}mt-3 font-display text-sm font-semibold text-white/90`}>{fmtRange(start, end)}</h3>}
+          <p className={`${featured ? "col-span-2 " : ""}mt-1 text-xs text-white/40`}>{isHistory && start != null ? new Date(start).getUTCFullYear() : days != null ? `${days} ${days === 1 ? "day" : "days"}` : "Dates to be confirmed"}
             {!isHistory && !isPending && start != null && <span className="ml-2 text-accent-300">{group === "active" && end != null ? `Return ${countdown(end, now)}` : countdown(start, now)}</span>}
           </p>
         </div>
-        <div className="text-right">
+        <div className={featured ? "col-start-2 row-start-1 text-right" : "text-right"}>
           <p className="font-display text-lg font-semibold text-white/90">{formatGbp(booking.total)}</p>
           <p className="mt-1 text-[10px] text-white/35">{unpaidCancelled && isPending ? "Original quote" : isPending ? "Awaiting payment" : "Rental total"}</p>
         </div>
       </header>
-      {!featured && <div className="mt-5"><RentalKit items={booking.lineItems} compact={isHistory} prices /></div>}
+      {!featured && <div className="mt-5"><RentalKit items={booking.lineItems} compact={isHistory} prices schedulePending={booking.status === "pending_payment" || booking.status === "pending_verification"} /></div>}
       {featured && <>
         {!isPending && <p className="mt-4 break-words text-xs leading-5 text-white/50">{logistics}</p>}
         {booking.status !== "no_handover_closed" && <div data-rental-progress className="mt-6 border-t border-white/10 pt-5"><BookingProgress booking={booking} detailed /></div>}

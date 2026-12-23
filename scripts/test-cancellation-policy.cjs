@@ -515,11 +515,11 @@ assert.equal((renderedV34.match(/Choose one option; refund and credit do not sta
 assert.equal((renderedV34Editorial.match(/role="progressbar"/g)||[]).length,4,'The editorial cancellation page shows a value bar for each renter window and the company guarantee');
 assert.deepEqual([...renderedV34Editorial.matchAll(/aria-valuenow="(\d+)"/g)].map(([,value])=>Number(value)),[100,100,0,100],'The editorial cancellation bars show 100%, 100%, 0%, and the 100% company refund guarantee');
 assert.equal((renderedV34Editorial.match(/Choose one; refund and credit do not stack/g)||[]).length,0,'The editorial card stays concise while full policy wording explains the non-stacking choice');
-assert.match(renderedV34Editorial,/Full refund or 100% account credit/,'The first editorial window shows the accepted refund and credit choices');
+assert.match(renderedV34Editorial,/Full refund<\/p><p[^>]*>or 100% account credit/,'The first editorial window shows the accepted refund and credit choices on separate lines');
 assert.match(renderedV34Editorial,/Full refund or 130% account credit/,'The company guarantee includes its return and credit outcomes');
-assert.match(renderedV34Editorial,/No rental refund or account credit/,'The final editorial window states the accepted no-refund/no-credit outcome');
-assert.equal((renderedV34Editorial.match(/No refund or credit/g)||[]).length,0,'The editorial page avoids a duplicate final-window label');
-assert.doesNotMatch(renderedV34Editorial,/No account credit/,'The final outcome does not repeat the no-credit meaning in a separate line');
+assert.match(renderedV34Editorial,/No refund<\/p><p[^>]*>No account credit/,'The final editorial window states the accepted no-refund/no-credit outcome on separate lines');
+assert.equal((renderedV34Editorial.match(/No refund or credit/g)||[]).length,1,'The final-window choice badge appears once');
+assert.equal((renderedV34Editorial.match(/No account credit/g)||[]).length,1,'The final outcome states the no-credit meaning once');
 assert.doesNotMatch(renderedV34,/Cash refund<\/span>/,'The guide does not imply that separate cash and credit amounts are both returned');
 assert.match(renderedV33,/7\+ days before the first item starts/);
 assert.match(renderedV33,/48 hours or more before pickup/);

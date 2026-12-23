@@ -581,12 +581,19 @@ export const checkRefundApproval=action({args:{token:v.string(),id:v.id("rental_
   throw Error("This equipment change is not awaiting a Stripe refund approval.");
 }});
 export const withdraw=action({
-  args:{token:v.string(),id:v.id("rental_item_swaps")},
+  args:{token:v.string(),id:v.id("rental_item_swaps"),expectedAccountId:v.optional(v.id("accounts")),bookingId:v.optional(v.id("bookings"))},
   handler:async(ctx,args):Promise<any>=>{
     await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:args.token,fn:"rentalSwapPayments.withdraw"});
     const context=await ctx.runQuery(internal.rentalSwapState.context,{id:args.id});
     if(!context)throw Error("Equipment proposal missing.");
     const swap=context.swap;
+    if(args.expectedAccountId||args.bookingId){
+      if(!args.expectedAccountId||!args.bookingId||swap.accountId!==args.expectedAccountId||
+        swap.bookingId!==args.bookingId||context.booking?.activeItemSwapId!==swap._id||
+        swap.status!=="awaiting_acceptance"||swap.acceptedAt!=null||swap.expiresAt<=Date.now())
+        throw Error("The selected equipment proposal changed.");
+      await ctx.runQuery(internal.adminGafferScope.recheck,{token:args.token,accountId:args.expectedAccountId,bookingId:args.bookingId,includeArchive:false});
+    }
     if(swap.refundJobId||swap.paymentIntentId)throw Error("The existing equipment settlement needs review before withdrawal.");
     let evidence:Awaited<ReturnType<typeof expiredUnpaidEvidence>>|undefined;
     if(swap.quote.deltaPence>0&&cardDuePence(swap)>0&&swap.acceptedAt){

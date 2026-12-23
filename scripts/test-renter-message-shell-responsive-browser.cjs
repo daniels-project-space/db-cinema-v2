@@ -34,9 +34,9 @@ const plugin = { name: "renter-message-shell-fixture", setup(build) {
     function Conversation({support}){return <div id="renter-chat" className="tab-in">
       <div data-testid="fixture-renter-inbox" className={chat.inbox+" "+chat.renterInbox} data-renter-support={support?"true":"false"}>
       <aside data-testid="fixture-renter-directory" aria-label="Your conversations" className={chat.directory+" "+chat.renterDirectory+" flex gap-2 overflow-x-auto lg:flex-col"}>
-        <h2>Conversations</h2><button className={chat.renterThread} aria-current="false"><span className={chat.renterThreadIcon}>G</span><span className={chat.renterThreadCopy}><strong>Account support</strong><small>Questions and help</small></span></button>
-        <button className={chat.renterThread} aria-current="false"><span className={chat.renterThreadIcon}>FX</span><span className={chat.renterThreadCopy}><strong>Sony FX3 camera</strong><small>2 Jan – 4 Jan</small></span></button>
-        <button className={chat.renterThread} aria-current="true"><span className={chat.renterThreadIcon}>L</span><span className={chat.renterThreadCopy}><strong>Sony 24–70mm lens</strong><small>3 Jan – 4 Jan</small></span></button>
+        <h2>Conversations</h2><button className={chat.renterThread+" "+chat.renterSupportShortcut} aria-current={support?"true":"false"}><span className={chat.renterThreadIcon}>G</span><span className={chat.renterThreadCopy}><strong>Account support</strong><small>Questions and help</small></span></button>
+        <button className={chat.renterThread} aria-current={!support?"true":"false"}><span className={chat.renterThreadIcon}>FX</span><span className={chat.renterThreadCopy}><strong>Sony FX3 camera</strong><small>2 Jan – 4 Jan</small></span></button>
+        <button className={chat.renterThread} aria-current="false"><span className={chat.renterThreadIcon}>L</span><span className={chat.renterThreadCopy}><strong>Sony 24–70mm lens</strong><small>3 Jan – 4 Jan</small></span></button>
         </aside>
         <section data-testid="fixture-renter-workspace" className={chat.conversation+" "+chat.workspace} aria-label="Current conversation">
           <header className={chat.header}><div className={chat.identity}><span className={chat.workspaceAvatar}>R</span><div><h3>{support?"Account support":"Sony FX3 camera"}</h3><span className={chat.supportStatus}>Gaffer available · team can join</span></div></div></header>
@@ -44,7 +44,7 @@ const plugin = { name: "renter-message-shell-fixture", setup(build) {
             <div data-testid="fixture-renter-main-content" className={chat.mainContent}>
               <div className={chat.bookingStrip}><div><h4>{support?"Account support":"Sony FX3 camera"}</h4><p>{support?"Questions and help":"2 Jan 2030 – 4 Jan 2030 · 1 listing"}</p></div><span className={chat.stage}>confirmed</span></div>
               <div data-testid="fixture-renter-messages" className={chat.messages+" management-conversation-messages"} aria-label="Rental conversation">
-                \${Array.from({length:12},(_,i)=><article className={chat.message} data-fixture-message={i}><div className="management-conversation-message-row"><span>Renter</span><div className="management-conversation-message-copy">Synthetic message {i+1}: this long history is here to verify that the conversation scrolls inside its pane without pushing the composer below the viewport.</div></div></article>)}
+                {Array.from({length:12},(_,i)=><article className={chat.message} data-fixture-message={i}><div className="management-conversation-message-row"><span>Renter</span><div className="management-conversation-message-copy">Synthetic message {i+1}: this long history is here to verify that the conversation scrolls inside its pane without pushing the composer below the viewport.</div></div></article>)}
               </div>
             </div>
             <footer className={chat.composer} data-testid="fixture-renter-composer"><form className={chat.composeForm}><textarea aria-label="Message" placeholder="Message…"/><button type="button" className={chat.sendButton}>Send</button></form></footer>

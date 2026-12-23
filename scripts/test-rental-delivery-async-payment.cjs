@@ -1,4 +1,7 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs"), path = require("node:path"), Module = require("node:module");
+const { spawnSync } = require("node:child_process");
+const ts = require("typescript");
 const { db, load, put, setMock, tables } = require("./lib/rentalTestHarness.cjs");
 setMock('../../shared/verificationSourceRollout', { SOURCE_LEVEL_FENCE_READY: true });
 
@@ -16,7 +19,9 @@ setMock("stripe", {
     }
   },
 });
+const actualRentalAccount = load("convex/lib/rentalAccount.ts");
 setMock("./lib/rentalAccount", {
+  ...actualRentalAccount,
   accountForRental: async (_ctx, booking) => tables.get("accounts").find(account => account.email === booking.guestEmail),
 });
 setMock("./lib/rentalChat", {
@@ -35,10 +40,11 @@ const delivery = load("convex/rentalDelivery.ts");
 const recoveryNotices = load("convex/rentalDeliveryRecovery.ts");
 const adminNotices = load("convex/adminNotifications.ts");
 const managerNotices = load("convex/managerNotifications.ts");
+const deliveryInvoice = load("convex/deliveryInvoice.ts");
 const { rentalDeliveryBookingFingerprint, deliveryQuoteTermsVersion, deliveryQuoteTerms } = load("shared/rentalDeliveryQuote.ts");
 const { DELIVERY_TERMS_VERSION, DELIVERY_ACCEPTANCE_TEXT } = load("shared/rentalAgreement.ts");
 const start = Math.floor(Date.now() / 86400000) * 86400000 + 2 * 86400000;
-const account = put("accounts", { email: "delayed-payment@rental.invalid", sessionToken: "renter-token" });
+const account = put("accounts", { email: "delayed-payment@rental.invalid", emailVerifiedAt: Date.now(), sessionToken: "renter-token" });
 const listing = put("listings", { title: "Cinema lens" });
 
 function makePendingQuote(requestId) {
@@ -156,6 +162,36 @@ const actionContext = {
 
 (async () => {
   const savedSession = stripeSession;
+  const restricted = makePendingQuote("restricted-after-checkout");
+  stripeSession = {
+    ...savedSession, id: restricted.quote.checkoutSessionId, status: "complete", payment_status: "paid",
+    metadata: { ...savedSession.metadata, rentalDeliveryQuoteId: restricted.quote._id, bookingId: restricted.booking._id },
+  };
+  account.blockedAt = Date.now();
+  assert.equal(await state.customerQuote.handler(stateContext, { token: account.sessionToken, id: restricted.quote._id }), null, "a restricted session cannot expose the pending delivery quote or payment URL");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(delivery.finalizePaid.handler(actionContext, { id: restricted.quote._id, sessionId: stripeSession.id }), /no longer eligible/i);
+    assert.equal(restricted.booking.fulfilment, "pickup", "paid delivery is not applied while the account is restricted");
+    assert.equal(restricted.booking.total, 100);
+    assert.equal(restricted.credit.remaining, 14, "credit remains reserved rather than spent");
+    assert.equal(restricted.reservation.state, "reserved");
+    assert.equal(restricted.quote.paymentReviewRequired, true, "captured but unapplied payment stays visible for recovery");
+  }
+  assert.equal((tables.get("admin_notifications") ?? []).filter(row => row.eventKey === `delivery-payment-unapplied:${restricted.quote._id}:${stripeSession.id}`).length, 1, "payment replay creates only one recovery alert");
+  assert.equal((tables.get("rental_delivery_receipts") ?? []).filter(row => row.quoteId === restricted.quote._id).length, 0);
+  account.blockedAt = null;
+  const recovered = await delivery.finalizePaid.handler(actionContext, { id: restricted.quote._id, sessionId: stripeSession.id });
+  assert.equal(recovered.paid, true, "the already captured payment can be applied after restriction is lifted");
+  assert.equal(restricted.booking.fulfilment, "delivery");
+  assert.equal(restricted.booking.total, 144);
+  assert.equal(restricted.credit.remaining, 0);
+  assert.equal(tables.get("rental_delivery_receipts").filter(row => row.quoteId === restricted.quote._id).length, 1);
+  assert.equal((await state.customerQuote.handler(stateContext, { token: account.sessionToken, id: restricted.quote._id })).paymentReviewRequired, false, "a confirmed receipt clears the renter's payment-review state");
+  const restrictedAlert = tables.get("admin_notifications").find(row => row.eventKey === `delivery-payment-unapplied:${restricted.quote._id}:${stripeSession.id}`);
+  assert.equal(await adminNotices.currentAdminNotification(stateContext, restrictedAlert), null, "the recovery alert is no longer active after settlement");
+  assert.equal((await delivery.finalizePaid.handler(actionContext, { id: restricted.quote._id, sessionId: stripeSession.id })).already, true, "replayed settlement cannot add or charge the delivery twice");
+  assert.equal(restricted.booking.total, 144);
+  stripeSession = savedSession;
   const expiry = makePendingQuote("checkout-return-expiry");
   stripeSession = {
     ...savedSession, id: expiry.quote.checkoutSessionId, status: "expired", payment_status: "unpaid",
@@ -311,9 +347,11 @@ const actionContext = {
   assert.ok(await adminNotices.currentAdminNotification(stateContext,duplicateAlert),"A separate paid session still needs review");
   assert.equal((await db.get(unappliedAlert._id)).read,false,"The initial failure remains in the audit");
   const settledReceipt = tables.get("rental_delivery_receipts").find(row=>row.quoteId===quote._id);
+  process.env.INVOICE_SECRET = "delivery-invoice-fixture";
   await db.delete(unappliedAlert._id);
   await db.patch(quote._id,{paymentReviewRequired:undefined});
   await db.patch(settledReceipt._id,{cardPaidPence:settledReceipt.cardPaidPence-1});
+  assert.equal(await deliveryInvoice.deliveryInvoiceData.handler(stateContext,{receiptId:settledReceipt._id,bookingId:booking._id,key:process.env.INVOICE_SECRET}),null,"Inconsistent settlement cannot issue an invoice");
   const paidCustomerArgs = {token:account.sessionToken,id:quote._id};
   assert.equal((await state.customerQuote.handler(stateContext,paidCustomerArgs)).paymentReviewRequired,true);
   assert.deepEqual(await state.gafferDeliveryQuoteStatus(stateContext,booking,account._id),{status:"review"});
@@ -326,6 +364,19 @@ const actionContext = {
   assert.equal((await state.customerQuote.handler(stateContext,paidCustomerArgs)).paymentReviewRequired,false);
   assert.deepEqual(await state.gafferDeliveryQuoteStatus(stateContext,booking,account._id),{status:"settled"});
   assert.equal((await delivery.finalizePaid.handler(actionContext,{id:quote._id,sessionId:stripeSession.id})).already,true,"A repaired receipt makes the original payment replay safely successful");
+  const invoiceData = await deliveryInvoice.deliveryInvoiceData.handler(stateContext, {receiptId:settledReceipt._id,bookingId:booking._id,key:process.env.INVOICE_SECRET});
+  assert.ok(invoiceData, "The receipt actually created by settlement can be issued as an invoice");
+  assert.equal(invoiceData.amountPence,4400);
+  assert.equal(invoiceData.cardPaidPence,3000);
+  assert.equal(invoiceData.creditAppliedPence,1400);
+  const documentPath = path.join(__dirname,"../src/lib/invoice/DeliveryAdjustmentDocument.tsx");
+  const compiled = ts.transpileModule(fs.readFileSync(documentPath,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+  const documentModule = new Module(documentPath,module); documentModule.filename=documentPath; documentModule.paths=Module._nodeModulePaths(path.dirname(documentPath)); documentModule._compile(compiled,documentPath);
+  const pdf = await require("@react-pdf/renderer").renderToBuffer(require("react").createElement(documentModule.exports.DeliveryAdjustmentDocument,{data:invoiceData}));
+  const extracted = spawnSync("pdftotext",["-","-"],{input:pdf,encoding:"utf8"});
+  assert.equal(extracted.status,0);
+  assert.ok(extracted.stdout.includes(invoiceData.documentNumber),"The generated PDF identifies the actual settled delivery receipt");
+  for (const amount of ["44.00","30.00","14.00"]) assert.ok(extracted.stdout.includes(amount),`Settlement PDF must show ${amount}`);
   assert.equal(await adminNotices.currentAdminNotification(stateContext,replayAlert),null);
   assert.equal(credit.remaining, 0, "confirmed payment consumes the reserved account credit exactly once");
   assert.equal(reservation.state, "consumed");

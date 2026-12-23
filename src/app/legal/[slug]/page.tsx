@@ -11,6 +11,7 @@ import { LEGAL_VERSION,CANCELLATION_PROTECTION_LEGAL_VERSION,SETUP_INTENT_LEGAL_
 import { LEGAL_DOCS as DOCS, LEGAL_ARCHIVE } from "../../../../shared/legalDocuments";
 import { CURRENT_PRIVACY_NOTICE, CURRENT_PRIVACY_NOTICE_VERSION, PRIVACY_NOTICE_2026_11_28 } from "../../../../shared/currentPrivacyNotice";
 import { DELIVERY_ACCEPTANCE_TEXT, DELIVERY_TERMS_VERSION } from "../../../../shared/rentalAgreement";
+import { DELIVERY_SCOPE_NOTE } from "../../../../shared/deliveryScope";
 
 export function generateStaticParams() {
   return [...new Set([...Object.keys(DOCS), "checkout", "data-processing"])].map((slug) => ({ slug }));
@@ -37,7 +38,7 @@ export default async function LegalPage({
   const currentPrivacy = slug === "privacy";
   const deliveryTerms = slug === "delivery-disclaimer" && version === DELIVERY_TERMS_VERSION;
   const doc = currentPrivacy ? CURRENT_PRIVACY_NOTICE : isPrivacyPage && version === "2026-11-28" ? PRIVACY_NOTICE_2026_11_28 : deliveryTerms
-    ? { title: "Delivery arrangements", updated: "October 2026", sections: [{ h: "Delivery", p: DELIVERY_ACCEPTANCE_TEXT }] }
+    ? { title: "Delivery arrangements", updated: "October 2026", sections: [{ h: "Delivery", p: `${DELIVERY_ACCEPTANCE_TEXT} ${DELIVERY_SCOPE_NOTE}` }] }
     : version === LEGAL_VERSION ? DOCS[slug] : LEGAL_ARCHIVE[version]?.[slug];
   if (!doc) notFound();
   const showCancellationGuide = ["cancellation", "terms"].includes(slug)

@@ -1,0 +1,15 @@
+const assert = require("node:assert/strict");
+const { load } = require("./lib/rentalTestHarness.cjs");
+const { checkoutTimeDurationNotice } = load("shared/checkoutTimeDurationNotice.ts");
+const start = Date.UTC(2030, 0, 2), end = Date.UTC(2030, 0, 3);
+const camera = { title: "Camera", start, end, pickupTime: "10:00", returnTime: "10:00" };
+const lens = { ...camera, title: "Lens" };
+assert.equal(checkoutTimeDurationNotice([camera], [camera]), null);
+assert.match(checkoutTimeDurationNotice([camera], [{ ...camera, returnTime: "11:00" }]), /Camera · 2 rental days.*Price updated/);
+assert.match(checkoutTimeDurationNotice([camera, lens], [{ ...camera, returnTime: "11:00" }, { ...lens, returnTime: "11:00" }]), /Camera · 2 rental days; Lens · 2 rental days/);
+assert.equal(checkoutTimeDurationNotice([camera, lens], [camera, { ...lens, returnTime: "11:00" }]).includes("Camera"), false);
+assert.match(checkoutTimeDurationNotice([{ ...camera, returnTime: "11:00" }], [camera]), /Camera · 1 rental day\./);
+assert.equal(checkoutTimeDurationNotice([{ ...camera, pickupTime: undefined }], [camera]), null);
+assert.match(checkoutTimeDurationNotice([{ ...camera, pickupTime: undefined }], [{ ...camera, returnTime: "11:00" }]), /2 rental days/);
+assert.equal(checkoutTimeDurationNotice([camera], [{ ...camera, returnTime: "invalid" }]), null);
+console.log("PASS checkout time duration notices: individual and shared changes, exact 24 hours, first selection and invalid inputs.");

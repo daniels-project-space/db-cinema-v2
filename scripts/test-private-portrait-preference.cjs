@@ -13,7 +13,7 @@ put("sessions", { accountId: recent._id, token: "legacy-new" });
 put("sessions", { accountId: owner._id, token: "invalid-expiry", expiresAt: NaN });
 put("sessions", { accountId: other._id, token: "other", expiresAt: now + 100000 });
 put("sessions", { accountId: recent._id, token: "new", expiresAt: now + 100000 });
-const ctx = { db };
+const ctx = { db, scheduler: { runAt: async () => {} } };
 const accept = { token: "owner", allowed: true, noticeVersion: CURRENT_PRIVACY_NOTICE_VERSION, expectedRevision: 0 };
 
 (async () => {

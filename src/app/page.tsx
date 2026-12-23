@@ -121,7 +121,7 @@ export default function Home() {
       <SiteHeader />
 
       {/* ───────────────── hero — the viewfinder ───────────────── */}
-      <section data-testid="home-hero" className="section-window relative isolate min-h-[clamp(24rem,68svh,38rem)] overflow-hidden sm:min-h-[54svh] lg:min-h-[calc(100vh-93px)]">
+      <section data-testid="home-hero" className="section-window relative isolate overflow-hidden [@media(min-width:1024px)_and_(orientation:landscape)]:min-h-[calc(100vh-93px)]">
 
         {/* cinematic film (Veo 3.1) + timed gear callouts + catchphrase/CTA */}
         <HeroCinematic rating={rating} categoryCallouts={

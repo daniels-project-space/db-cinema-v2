@@ -26,12 +26,13 @@ const tampered=[...largeChunks];tampered[0]=tampered[0].slice(0,100)+(tampered[0
 assert.throws(()=>openDiditInboxChunks(tampered,largeBinding,key));
 const rows=[];
 const chunkRows=[];
-const booking={verificationProvider:'didit',diditSessionId:'session-1'};
+const booking={_id:'booking-1',verificationProvider:'didit',diditSessionId:'session-1'};
 const db={normalizeId:(table,id)=>id==='booking-1'&&table==='bookings'?id:null,get:async id=>id==='booking-1'?booking:null,query:()=>({withIndex:(_index,fn)=>{const filters={};const builder={eq:(field,value)=>{filters[field]=value;return builder;}};fn(builder);return {take:async limit=>rows.filter(row=>Object.entries(filters).every(([field,value])=>row[field]===value)).slice(0,limit)}}}),insert:async(table,row)=>{if(table==='didit_webhook_inbox'){rows.push(row);return `inbox-${rows.length}`;}chunkRows.push(row);return `chunk-${chunkRows.length}`;}};
 (async()=>{
  const chunks=chunkDiditInboxPayload(encryptedPayload);
  assert.equal(await capture.handler({db},{...binding,chunks}),'stored');
  assert.equal(rows[0].chunkCount,chunks.length);
+ assert.equal(rows[0].sourceBookingId,'booking-1','capture retains its validated booking association');
  assert.equal(chunkRows[0].ciphertext,chunks[0]);
  assert.equal(await capture.handler({db},{...binding,chunks:chunkDiditInboxPayload(sealDiditInboxPayload(body,binding,key))}),'duplicate');
  assert.equal(chunkRows.length,chunks.length,'a duplicate must not add chunks');
@@ -52,5 +53,9 @@ const db={normalizeId:(table,id)=>id==='booking-1'&&table==='bookings'?id:null,g
  rows.length=0;
  assert.equal(await capture.handler({db},{...binding,sessionId:'wrong',chunks}),'binding_error');
  assert.equal(rows.length,0);
+ db.normalizeId=(table,id)=>table==='didit_shadow_verifications'&&id==='shadow-1'?id:null;
+ db.get=async id=>id==='shadow-1'?{_id:id,bookingId:'booking-1',sessionId:'proposal-session'}:null;
+ assert.equal(await capture.handler({db},{...binding,eventId:'proposal-event',sessionId:'proposal-session',vendorData:'dbc-proposal-shadow-1',chunks}),'stored');
+ assert.equal(rows[0].sourceBookingId,'booking-1','proposal capture persists the parent rental independently of the shadow record');
  console.log('Didit encrypted inbox intake primitives pass');
 })().catch(error=>{console.error(error);process.exitCode=1});

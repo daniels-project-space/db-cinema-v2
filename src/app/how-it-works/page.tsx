@@ -104,9 +104,9 @@ export default async function HowItWorksPage() {
                 className="absolute inset-0 h-full w-full object-cover object-center"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/5 to-black/10" aria-hidden="true" />
-              <figcaption className="absolute bottom-3 left-3 right-3 flex items-end justify-between gap-3 sm:bottom-5 sm:left-5 sm:right-5">
+              <figcaption className="absolute bottom-3 left-3 right-3 flex flex-wrap items-end justify-between gap-x-3 gap-y-1.5 sm:bottom-5 sm:left-5 sm:right-5">
                 <span className="max-w-[22ch] font-display text-sm font-medium leading-snug text-white sm:text-lg">The right tools for the story you want to tell.</span>
-                <span className="shrink-0 rounded-full border border-white/20 bg-black/35 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[.14em] text-white/85 backdrop-blur-md">DB Cinema · London</span>
+                <span className="hidden shrink-0 rounded-full border border-white/20 bg-black/35 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[.14em] text-white/85 backdrop-blur-md min-[480px]:inline-block">DB Cinema · London</span>
               </figcaption>
             </figure>
           </section>
@@ -204,7 +204,7 @@ export default async function HowItWorksPage() {
               <div className="flex items-center gap-3">
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-accent-300/15 bg-accent-300/[.07] text-accent-200"><BadgeTruck className="h-7 w-7" /></span>
                 <div className="min-w-0">
-                  <h3 className="font-display text-sm font-semibold text-white">Trafalgar Square or delivery</h3>
+                  <h3 id="collection-delivery" className="scroll-mt-24 font-display text-sm font-semibold text-white">Trafalgar Square or delivery</h3>
                   <p className="mt-0.5 text-[10px] text-white/45">Exact meeting details follow confirmation</p>
                 </div>
               </div>

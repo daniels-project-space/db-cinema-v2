@@ -7,8 +7,9 @@ import { acknowledgeOwnerNotificationPage, acknowledgeOwnerNotifications, curren
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { accountForRental, currentUncertainRentalAccessClaim, paidVerificationRecipient, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { diditBookingFailureSnapshot, diditFailureIncident, diditFailureState } from "./lib/diditReconciliationFence";
+import { DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION } from "./lib/diditInboxLimits";
 import { approvedRestrictedIdentitySource } from "./lib/restrictedIdentityMatch";
-import { verifiedCasePersonKey } from "./lib/caseIdentity";
+import { knownCaseRenter, verifiedCasePersonKey } from "./lib/caseIdentity";
 import type { Doc, Id } from "./_generated/dataModel";
 import { telegramDeliveryUncertain } from "../shared/telegramDeliverySafety";
 import { ownerAlertUrl, ownerAlertWorkspaceAction, type AdminAlertRentalAction } from "../shared/ownerConversationRoute";
@@ -21,8 +22,9 @@ import { genericEmailDeliveryUnconfirmed, OWNER_REPLY_DELIVERY_UNCONFIRMED, owne
 import { isBusinessSender } from "../shared/businessEmail";
 import { canUseGmailTransactional, valid32ByteKey } from "./gmailConnection";
 import { businessResendConfigured } from "./lib/mailer";
-import { incompleteReminderScheduleKey, reminderContext, reminderScheduleEligible } from "./rentalChatReminders";
+import { incompleteReminderScheduleKey, missingPickupRecordCurrent, reminderContext, reminderScheduleEligible } from "./rentalChatReminders";
 import { reminderDue, rentalReminderEmailScheduleCurrent, rentalTimeChangeEmailCurrent } from "./rentalEmailDelivery";
+import { verificationConfirmationScheduleChanged } from "./lib/rentalEmailQueue";
 import { extensionDecisionSnapshot } from "../shared/extensionDecisionSnapshot";
 import { confirmedPriceAdjustmentInvoice } from "./priceAdjustmentInvoice";
 import { hasValidPaidCheckoutTimestamp } from "../shared/renterRentalActionGate";
@@ -201,6 +203,9 @@ async function currentCaseIdentityNotification(ctx: QueryCtx, notification: Doc<
   if (notification.kind !== "identity_match") return true;
 
   const match = /^case-identity-match:v3:([^:]+):([^:]+):(\d+)$/.exec(notification.eventKey);
+  // Known-account case history is available on the profile. Legacy identity
+  // notices for it must not resurface during ordinary reverification.
+  if (match && notification.title === "Renter has a previous rental case") return false;
   if (match && ["Possible match to a rental case", "Renter has a previous rental case"].includes(notification.title)) {
     const bookingId = ctx.db.normalizeId("bookings", match[1]);
     const linkId = ctx.db.normalizeId("rental_case_identity_links", match[2]);
@@ -219,7 +224,9 @@ async function currentCaseIdentityNotification(ctx: QueryCtx, notification: Doc<
         link.personKey !== booking.renterPersonKey || link.revokedAt != null ||
         !Number.isSafeInteger(link.verifiedAt) || link.verifiedAt <= 0 || !["didit", "reused_didit"].includes(link.source)) return false;
     const caseRecord = await ctx.db.get(link.caseId);
-    return !!caseRecord && caseRecord.bookingId === link.bookingId && !!state?.active &&
+    const source = caseRecord?.bookingId === link.bookingId ? await ctx.db.get(link.bookingId) : null;
+    if (!source || await knownCaseRenter(ctx, source, booking)) return false;
+    return !!state?.active &&
       state.generation === generation && state.eventKey === notification.eventKey;
   }
 
@@ -785,6 +792,61 @@ async function reviewEmailAlertCurrent(ctx: QueryCtx, booking: Doc<"bookings">, 
 }
 
 export async function currentAdminNotification(ctx: QueryCtx, notification: Doc<"admin_notifications">): Promise<Doc<"admin_notifications"> | null> {
+  const scannerOutage = /^chat-scanner:(unavailable|pdf-unavailable):(\d+)$/.exec(notification.eventKey);
+  if (scannerOutage) {
+    const monitor = await ctx.db.query("chat_scanner_monitor").withIndex("by_key", q => q.eq("key", "scanner")).first();
+    const pdf = scannerOutage[1] === "pdf-unavailable";
+    if (notification.kind !== "operational_alert" || process.env.CHAT_ATTACHMENT_SCANNER_MONITOR_ENABLED !== "enabled" ||
+        (pdf && process.env.CHAT_ATTACHMENT_SCANNER_MONITOR_PDF_ENABLED !== "enabled") ||
+        !monitor || (pdf && monitor.healthy !== true) || (pdf ? monitor.pdfIncident : monitor.incident) !== Number(scannerOutage[2])) return null;
+  }
+  const scannerRecovery = /^chat-scanner:(recovered|pdf-recovered):(\d+)$/.exec(notification.eventKey);
+  if (scannerRecovery) {
+    const monitor = await ctx.db.query("chat_scanner_monitor").withIndex("by_key", q => q.eq("key", "scanner")).first();
+    const pdf = scannerRecovery[1] === "pdf-recovered";
+    if (notification.kind !== "operational_alert" || process.env.CHAT_ATTACHMENT_SCANNER_MONITOR_ENABLED !== "enabled" ||
+        (pdf && process.env.CHAT_ATTACHMENT_SCANNER_MONITOR_PDF_ENABLED !== "enabled") || !monitor || monitor.healthy !== true ||
+        (pdf && monitor.pdfHealthy !== true) || (pdf ? monitor.pdfIncident !== undefined : monitor.incident !== undefined) ||
+        (pdf ? monitor.pdfRecovered : monitor.recovered) !== Number(scannerRecovery[2])) return null;
+  }
+  if (notification.eventKey.startsWith("didit-replay-failure:")) {
+    const inboxId = ctx.db.normalizeId("didit_webhook_inbox", notification.eventKey.slice("didit-replay-failure:".length));
+    const event = inboxId ? await ctx.db.get(inboxId) : null;
+    if (!event || event.sourceBookingId !== notification.bookingId || notification.kind !== "verification_failure" ||
+        event.attempts < 3 || (event.status !== "pending" && event.status !== "processing")) return null;
+  }
+  if (notification.eventKey.startsWith("didit-replay-order:")) {
+    const inboxId = ctx.db.normalizeId("didit_webhook_inbox", notification.eventKey.slice("didit-replay-order:".length));
+    const event = inboxId ? await ctx.db.get(inboxId) : null;
+    if (!event || event.sourceBookingId !== notification.bookingId || notification.kind !== "verification_failure") return null;
+    if (event.status === "done") {
+      const active = [];
+      for (const status of ["pending", "processing", "failed"] as const) active.push(...await ctx.db.query("didit_webhook_inbox")
+        .withIndex("by_session_status", q => q.eq("sessionId", event.sessionId).eq("status", status))
+        .take(DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION + 1));
+      if (!active.some(peer => peer.eventAt === event.eventAt && peer.sourceBookingId === event.sourceBookingId)) return null;
+    } else if (event.status !== "pending" && event.status !== "processing" && event.status !== "failed") return null;
+    if (event.status !== "failed" && event.status !== "done") {
+      const peers = await ctx.db.query("didit_webhook_inbox").withIndex("by_session_time", q =>
+        q.eq("sessionId", event.sessionId).eq("eventAt", event.eventAt)).take(2);
+      const completed = await ctx.db.query("didit_webhook_inbox").withIndex("by_session_status", q =>
+        q.eq("sessionId", event.sessionId).eq("status", "done")).take(DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION + 1);
+      const failed = await ctx.db.query("didit_webhook_inbox").withIndex("by_session_status", q =>
+        q.eq("sessionId", event.sessionId).eq("status", "failed")).take(DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION + 1);
+      if (!peers.some(peer => peer._id !== event._id) && completed.length <= DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION && failed.length <= DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION &&
+          !completed.some(peer => peer.eventAt >= event.eventAt) && !failed.some(peer => peer.eventAt <= event.eventAt)) return null;
+    }
+  }
+  if(notification.eventKey.startsWith("duplicate-checkout-approval:")) {
+    const sessionId=notification.eventKey.slice("duplicate-checkout-approval:".length);
+    const rows=await ctx.db.query("duplicate_checkout_refunds").withIndex("by_session",q=>q.eq("sessionId",sessionId)).take(2);
+    if(rows.length!==1 || rows[0].bookingId!==notification.bookingId || rows[0].status!=="awaiting_approval")return null;
+  }
+  if(notification.eventKey.startsWith("duplicate-checkout-failed:")) {
+    const sessionId=notification.eventKey.slice("duplicate-checkout-failed:".length);
+    const rows=await ctx.db.query("duplicate_checkout_refunds").withIndex("by_session",q=>q.eq("sessionId",sessionId)).take(2);
+    if(rows.length!==1 || rows[0].bookingId!==notification.bookingId || rows[0].status!=="failed")return null;
+  }
   if (!await isCanonicalRmv2SyncIncidentNotification(ctx, notification) ||
       !await currentVerificationArchiveNotification(ctx, notification) ||
       !await currentStripeDisputeNotification(ctx, notification) ||
@@ -796,6 +858,29 @@ export async function currentAdminNotification(ctx: QueryCtx, notification: Doc<
   if (cancellationCreditRefund !== undefined) return cancellationCreditRefund;
   const extensionPayment = await currentExtensionPaymentAlert(ctx, notification);
   if (extensionPayment !== undefined) return extensionPayment;
+  const statementAlert = /^statement-email:([^:]+):(sent|uncertain|failed|\d+)$/.exec(notification.eventKey);
+  const statementUnknown = /^return-statement-delivery-unknown:([^:]+)$/.exec(notification.eventKey);
+  if (statementAlert || statementUnknown) {
+    const bookingId = ctx.db.normalizeId("bookings", (statementAlert ?? statementUnknown)![1]);
+    if (!bookingId || notification.bookingId !== bookingId || notification.emailThreadId) return null;
+    const booking = await ctx.db.get(bookingId);
+    if (!booking || booking.status !== "returned" || !booking.returnStatement ||
+        (notification.accountId && (await accountForRental(ctx, booking))?._id !== notification.accountId)) return null;
+    if (statementUnknown) return notification.kind === "email_failure" && booking.returnStatementEmailStatus === "delivery_unknown" && booking.returnStatementEmailAmbiguous === true ? notification : null;
+    const outcome = statementAlert![2];
+    if (outcome === "sent") return notification.kind === "email_sent" && booking.returnStatementEmailStatus === "sent" ? notification : null;
+    if (notification.kind !== "email_failure" || !["failed", "sending"].includes(booking.returnStatementEmailStatus ?? "")) return null;
+    const uncertain = booking.returnStatementEmailAmbiguous === true;
+    if (outcome === "uncertain" && !uncertain || outcome === "failed" && uncertain) return null;
+    if (/^\d+$/.test(outcome)) {
+      const current = await ctx.db.query("admin_notifications").withIndex("by_event", q =>
+        q.eq("eventKey", `statement-email:${bookingId}:${uncertain ? "uncertain" : "failed"}`)).first();
+      if (current?.bookingId === bookingId && current.kind === "email_failure") return null;
+    }
+    // Older alerts used an attempt timestamp; present their current outcome.
+    return { ...notification, title: uncertain ? "Return statement delivery uncertain" : "Return statement email needs attention",
+      body: uncertain ? "The email provider did not confirm whether it accepted the return statement; retries remain protected by the same idempotency key." : "The provider rejected the return statement email; it remains retryable." };
+  }
   if (notification.eventKey.startsWith("cancellation-receipt-mismatch:")) {
     if (notification.kind !== "checkout_failure" || !notification.bookingId || notification.accountId || notification.emailThreadId) return null;
     const jobId = ctx.db.normalizeId("rental_cancellations", notification.eventKey.slice("cancellation-receipt-mismatch:".length));
@@ -897,6 +982,14 @@ export async function currentAdminNotification(ctx: QueryCtx, notification: Doc<
         shadow[`${job}Revision`] !== (shadow.providerEventRevision ?? 0) ||
         (shadow[`${job}Attempts`] ?? 0) <= 5 ||
         shadow[`${job}DueAt`] !== undefined) return null;
+  }
+  const reuseRevocation = /^didit-reuse-revocation:([^:]+):(\d+)$/.exec(notification.eventKey);
+  if (reuseRevocation) {
+    const id = ctx.db.normalizeId("bookings", reuseRevocation[1]);
+    const source = id && await ctx.db.get(id), job = source?.verificationReuseRevocation;
+    if (notification.kind !== "verification_failure" || !source || source._id !== notification.bookingId || notification.emailThreadId ||
+        (source.accountId ?? undefined) !== (notification.accountId ?? undefined) || !job ||
+        job.generation !== Number(reuseRevocation[2]) || job.attempts <= 5 || job.dueAt !== undefined) return null;
   }
   const historicalVerification = /^historical-verification-(review|failed|projection-failed|revocation-failed|unbound):([^:]+):(\d+)(?::(true|false))?$/.exec(notification.eventKey);
   if (historicalVerification) {
@@ -1278,13 +1371,14 @@ export async function currentAdminNotification(ctx: QueryCtx, notification: Doc<
     };
     return notification;
   }
-  const extensionRecovery = /^extension-(discovery-attention|credit-expiry|credit-missing-expiry):([^:]+)(?::(\d+))?$/.exec(notification.eventKey);
+  const extensionRecovery = /^extension-(session-uncertain|discovery-attention|credit-expiry|credit-missing-expiry):([^:]+)(?::(\d+))?$/.exec(notification.eventKey);
   if (extensionRecovery) {
     const [, source, reference, generation] = extensionRecovery;
     const requestId = ctx.db.normalizeId("booking_change_requests", reference);
     const request = requestId && await ctx.db.get(requestId);
     if (notification.kind !== "checkout_failure" || !request || request.type !== "extend" ||
         request.bookingId !== notification.bookingId || request.accountId !== notification.accountId) return null;
+    if (source === "session-uncertain") return request.status === "approved" && !request.stripePaymentLinkId && request.sessionDiscoveryAttentionAt ? notification : null;
     if (source === "discovery-attention") {
       if (request.status !== "approved" || !request.ownershipInvalidatedAt || request.stripePaymentLinkId ||
           !request.invalidatedDiscoveryAttention || (request.invalidatedDiscoveryGeneration ?? 0) !== Number(generation)) return null;
@@ -1763,6 +1857,26 @@ export async function currentAdminNotification(ctx: QueryCtx, notification: Doc<
       const delivery = deliveryId && await ctx.db.get(deliveryId);
       const expectedState = rentalEmail[1] === "uncertain" ? "uncertain" : "failed";
       if (!delivery || delivery.bookingId !== notification.bookingId || delivery.state !== expectedState) return null;
+      if (delivery.kind === "verification" && expectedState === "failed") {
+        const booking = await ctx.db.get(delivery.bookingId);
+        if (!booking || (notification.accountId && (await accountForRental(ctx, booking))?._id !== notification.accountId)) return null;
+        const [latest] = await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind", q =>
+          q.eq("bookingId", delivery.bookingId).eq("kind", "verification")).order("desc").take(1);
+        // A later accepted notice for the current decision supersedes a
+        // definite failure. An uncertain send still needs investigation.
+        const account = await accountForRental(ctx, booking);
+        const recipient = (account?.email ?? (booking.accountId ? "" : booking.guestEmail ?? "")).trim().toLowerCase();
+        if (latest && latest._id !== delivery._id && latest.state === "sent" &&
+            (latest.providerMessageId || latest.gmailMessageId) &&
+            !!recipient && !!latest.confirmationRecipient && latest.confirmationRecipient.email === recipient &&
+            (latest.confirmationRecipient.accountId === null || latest.confirmationRecipient.accountId === (account?._id ?? booking.accountId ?? null)) &&
+            Number.isSafeInteger(latest.verificationRevision) && !!latest.verificationSchedule &&
+            latest.verificationRevision === booking.verificationEvidenceRevision &&
+            !verificationConfirmationScheduleChanged(booking, latest.verificationSchedule) &&
+            (latest.verificationStatus === booking.idVerifyStatus ||
+              latest.verificationStatus === "manual_approved" && booking.idVerifyStatus === "verified") &&
+            !["bounced", "suppressed", "failed", "complained", "unconfirmed"].includes(latest.providerDeliveryStatus ?? "")) return null;
+      }
       if (delivery.kind === "time_change") {
         const booking = await ctx.db.get(delivery.bookingId);
         if (!booking || (notification.accountId && (await accountForRental(ctx, booking))?._id !== notification.accountId) ||
@@ -1786,6 +1900,11 @@ export async function currentAdminNotification(ctx: QueryCtx, notification: Doc<
     }
   }
   if (notification.kind === "reminder_failure") {
+    if (notification.eventKey.startsWith("missing-pickup-record:")) {
+      const match = /^missing-pickup-record:([^:]+):(\d+)$/.exec(notification.eventKey);
+      const booking = notification.bookingId ? await ctx.db.get(notification.bookingId) : null;
+      if (!match || String(notification.bookingId) !== match[1] || !await missingPickupRecordCurrent(ctx, booking, Number(match[2]))) return null;
+    }
     if (notification.eventKey.startsWith("rental-chat-reminder-incomplete:")) {
       const booking = notification.bookingId ? await ctx.db.get(notification.bookingId) : null;
       if (await incompleteReminderScheduleKey(booking) !== notification.eventKey) return null;

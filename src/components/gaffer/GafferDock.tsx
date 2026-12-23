@@ -27,6 +27,24 @@ const EXIT_MS = 420;
 export function GafferDock() {
   const { state, speaking, secs, end, dockOpen, setDockOpen, voiceRecovery } = useGafferSession();
   const ref = useRef<HTMLDivElement>(null);
+  const endButtonRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const restoreOpener = () => {
+    const visible = (element: HTMLElement | null) => element?.isConnected && element.getClientRects().length > 0;
+    const checkoutHelp = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="checkout-gaffer-help"]')).find(visible);
+    const launcher = document.querySelector<HTMLElement>('.launcher');
+    const target = visible(openerRef.current) ? openerRef.current : checkoutHelp ?? (visible(launcher) ? launcher : null);
+    target?.focus({ preventScroll: true });
+  };
+  useEffect(() => {
+    const requestFocus = (event: Event) => {
+      const target = (event as CustomEvent<{ returnFocus?: unknown }>).detail?.returnFocus;
+      openerRef.current = target instanceof HTMLElement ? target : null;
+      requestAnimationFrame(() => endButtonRef.current?.focus({ preventScroll: true }));
+    };
+    window.addEventListener("dbc:focus-gaffer-call", requestFocus);
+    return () => window.removeEventListener("dbc:focus-gaffer-call", requestFocus);
+  }, []);
 
   const live = state === "live";
   const connecting = state === "connecting";
@@ -50,14 +68,26 @@ export function GafferDock() {
     return () => clearTimeout(t);
   }, [visible]);
 
+  useEffect(() => {
+    if (rendered && visible && openerRef.current) {
+      requestAnimationFrame(() => endButtonRef.current?.focus({ preventScroll: true }));
+    }
+  }, [rendered, visible]);
+
   // Click-away and Escape — a floating panel that traps the page is worse than
   // no panel at all.
   useEffect(() => {
     if (!dockOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setDockOpen(false);
+      if (ref.current && !ref.current.contains(e.target as Node)) { openerRef.current = null; setDockOpen(false); }
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setDockOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (ref.current?.contains(document.activeElement)) restoreOpener();
+        openerRef.current = null;
+        setDockOpen(false);
+      }
+    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -90,7 +120,12 @@ export function GafferDock() {
         {voiceRecovery || "Gaffer can show gear and fill your basket while you talk."}
       </p>
       <button
-        onClick={() => { void end(); }}
+        ref={endButtonRef}
+        onClick={() => {
+          if (ref.current?.contains(document.activeElement)) restoreOpener();
+          openerRef.current = null;
+          void end();
+        }}
         className="flex w-full items-center gap-2 border-t border-white/10 px-4 py-3 text-left text-sm font-semibold text-rose-300 transition hover:bg-rose-500/10"
       >
         <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">

@@ -41,14 +41,18 @@ import { AvatarUpload } from "@/components/account/AvatarUpload";
 import { useFreshVerification } from "@/components/account/useFreshVerification";
 import { AGREEMENTS, agreementsForSecurityPolicy, COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION } from "@/lib/legal";
 import { DELIVERY_TERMS_VERSION } from "../../../shared/rentalAgreement";
+import { DELIVERY_SCOPE_NOTE } from "../../../shared/deliveryScope";
 import { smallDamageHold, formatGbp, type Protection } from "@/lib/pricing";
 import { browserCheckoutStorage, checkoutPaymentItems, readCheckoutDraft, saveCheckoutDraft, type CheckoutDraft } from "@/lib/checkoutDraft";
 import { checkoutBillingAddress } from "@/lib/billingAddress";
 import { billingAddressHasStreetOrLocality, isCheckoutBillingPostcode } from "../../../shared/checkoutBillingPostcode";
 import { isFreshCheckoutDeliveryQuote } from "@/lib/checkoutDeliveryFreshness";
 import { CartItemTimes } from "@/components/cart/CartItemTimes";
+import { CheckoutRemoveUnavailable } from "@/components/checkout/CheckoutRemoveUnavailable";
+import { CheckoutPhotoPreview } from "@/components/checkout/CheckoutPhotoPreview";
 import { CartThirdDayOffer, type AppliedDuration } from "@/components/cart/CartThirdDayOffer";
 import { CheckoutAccessoryOffers } from "@/components/checkout/CheckoutAccessoryOffers";
+import { CheckoutStepGlyph } from "@/components/checkout/CheckoutStepGlyph";
 import { accessoryOfferRecovery, CHECKOUT_ACCESSORY_OFFER, type AccessoryOfferRecovery } from "../../../shared/checkoutAccessoryOffer";
 import { CheckoutAccessoryRecovery } from "@/components/checkout/CheckoutAccessoryRecovery";
 import { DeliveryPostcodeSelector } from "@/components/checkout/DeliveryPostcodeSelector";
@@ -71,7 +75,7 @@ import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelea
 import { validAccountEmail } from "../../../shared/accountAuth";
 import { isCheckoutPhone } from "../../../shared/checkoutPhone";
 import { displayListingTitle } from "../../../shared/verifiedRentalCopy";
-import { CheckoutSummaryItem } from "./CheckoutSummaryItem";
+import { CheckoutSummaryItem, checkoutSummaryDateRange } from "./CheckoutSummaryItem";
 import { canReuseCheckoutPhotoStage, checkoutPhotoStageExpiry, type CheckoutPhotoStage } from "@/lib/checkoutPhotoStage";
 import { CHECKOUT_AGREEMENT_GROUPS, checkoutAgreementBundleHref } from "@/lib/checkoutAgreementBundles";
 
@@ -130,20 +134,17 @@ function StepCard({
     <section
       hidden={!open}
       aria-labelledby={`checkout-step-heading-${n}`}
-      className={`${styles.stepCard} ${n === "01" ? styles.stepDetails : ""} relative min-w-0`}
+      className={`${styles.stepCard} ${styles.stepEnter} ${n === "01" ? styles.stepDetails : ""} relative min-w-0`}
       data-step={n}
-      style={{ animation: `card-in 0.55s var(--ease-out-expo) ${delay}ms both` }}
+      style={{ animationDelay: `${delay}ms` }}
     >
       <header className="relative flex w-full items-center gap-3">
         <div className="min-w-0 flex-1">
-          <h2 id={`checkout-step-heading-${n}`} data-testid={`checkout-step-heading-${n}`} tabIndex={-1} className={`${styles.stepTitle} scroll-mt-24 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-100`}>{title}</h2>
+          <h2 id={`checkout-step-heading-${n}`} data-testid={`checkout-step-heading-${n}`} tabIndex={-1} className={`${styles.stepTitle} ${styles.stepHeading}`}>{title}</h2>
           {open && sub && <p className={`${styles.stepSubtitle} mt-1 text-xs leading-relaxed`}>{sub}</p>}
         </div>
-        {headingAction}
-        <svg data-testid={`checkout-step-glyph-${n}`} className={`${styles.stepGlyph} ${open ? styles.stepGlyphActive : ""} ${n === "01" ? "hidden sm:block" : ""}`} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-          <circle className={styles.stepGlyphOrbit} cx="16" cy="16" r="14" strokeDasharray="3 6" />
-          {n === "01" ? <><circle cx="16" cy="12" r="3.4"/><path d="M9.5 23c.8-3.3 3.2-5 6.5-5s5.7 1.7 6.5 5"/></> : n === "02" ? <><path d="M8 11h11v9H8zM19 14h3l3 3v3h-6"/><circle cx="11" cy="21.5" r="1.6"/><circle cx="22" cy="21.5" r="1.6"/></> : <><path d="M10 8h12v16H10zM13 12h6M13 15h6"/><path d="m13 20 2 2 4-4"/></>}
-        </svg>
+        {headingAction ?? <CheckoutHelpButton />}
+        <CheckoutStepGlyph step={n} active={open} />
       </header>
       <div id={`checkout-step-${n}`} className="mt-2" hidden={!open}>
         {children}
@@ -153,6 +154,15 @@ function StepCard({
       </div>
     </section>
   );
+}
+
+function CheckoutHelpButton() {
+  return <button type="button" aria-label="Open Gaffer help" aria-haspopup="dialog" data-testid="checkout-gaffer-help"
+    onClick={(event) => window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat", { detail: { returnFocus: event.currentTarget } }))}
+    className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[.035] px-2.5 text-xs font-medium text-amber-100/90 transition-colors hover:border-amber-200/35 hover:bg-amber-200/[.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
+    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5a7.5 7.5 0 1 1 17-4.5Z"/><path d="M8 11h8M8 14h5"/></svg>
+    <span>Help</span>
+  </button>;
 }
 
 type EquipmentEnquiryLine = { key: string; listingId: string; title: string; start: number; end: number };
@@ -254,7 +264,7 @@ export default function CheckoutPage() {
   const [appliedDuration, setAppliedDuration] = useState<AppliedDuration | null>(null);
   const pickupClockHour = useRentalPickupClockHour();
   const rentalDay = londonDateKey(pickupClockHour);
-  const { items, subtotal, eligibleSubtotal, membership, setMembership, depositTotal, hydrated, storageRecoveryWarning, acknowledgeStorageRecovery, checkoutBasketIsCurrent, prepareVersionedBasket, executeVersionedBasket, removeManyAsync } = useCart();
+  const { items, subtotal, eligibleSubtotal, membership, setMembership, depositTotal, hydrated, storageRecoveryWarning, acknowledgeStorageRecovery, checkoutBasketIsCurrent, prepareVersionedBasket, executeVersionedBasket, removeManyAsync, checkoutScope } = useCart();
   const [clockRepairCutoff, setClockRepairCutoff] = useState(() => Date.now());
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -359,7 +369,11 @@ export default function CheckoutPage() {
         return;
       }
     }
-    document.getElementById(`checkout-step-heading-${openStep}`)?.focus();
+    const heading = document.getElementById(`checkout-step-heading-${openStep}`);
+    if (heading) {
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: "start", behavior: "instant" });
+    }
   }, [openStep]);
   const firstClockRepairKey = items.find(item => needsClockRepair(item, clockRepairCutoff))?.key;
   const firstItemNeedingTimes = items.findIndex(item => item.start < rentalDay ||
@@ -519,12 +533,28 @@ export default function CheckoutPage() {
     }
     setAddress(value);
   };
+  const billingDeliveryCandidate = checkoutBillingAddress(billingAddress, billingPostcode);
+  const billingAsDeliveryAddress = !billingDeliveryCandidate.conflict &&
+    isCheckoutBillingPostcode(billingPostcode) && billingAddressHasStreetOrLocality(billingAddress, billingPostcode)
+    ? checkoutDeliveryAddress(billingDeliveryCandidate.address, billingPostcode) : undefined;
+  const useBillingForDelivery = () => {
+    if (!billingAsDeliveryAddress || !isCheckoutBillingPostcode(billingPostcode)) return;
+    if (normalizeDeliveryPostcode(deliveryPostcode) !== normalizeDeliveryPostcode(billingPostcode)) {
+      setDq(null);
+      setAcceptedDeliveryKey(null);
+      resetRentalAcceptance();
+    }
+    setDeliveryPostcodeOverride(undefined);
+    changeDeliveryAddress(billingAsDeliveryAddress);
+    deliveryAddressField.current?.focus({ preventScroll: true });
+  };
   const deliveryAddressField = useRef<HTMLTextAreaElement>(null);
   const deliveryRequest = useRef(0);
   const canQuoteDeliveryRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const paymentSubmitting = useRef(false);
   const [setupPhoto, setSetupPhoto] = useState<File | null>(null);
+  const [checkoutPhotoRevision, setCheckoutPhotoRevision] = useState(0);
   const previousPaymentSession = useBoundCheckoutPayment(items, membership, promo.applied, hydrated ? draftScope : null);
   const existingPaymentPath = previousPaymentSession
     ? `/checkout/success?session_id=${encodeURIComponent(previousPaymentSession)}`
@@ -767,16 +797,33 @@ export default function CheckoutPage() {
   };
   const deliveryBenefitKey=JSON.stringify({proof:displayedDeliveryQuote?.ok?displayedDeliveryQuote.previewProof:null,items:priceArgs.items,token:priceArgs.token,account:account.me,email:priceArgs.customerEmail,membership:priceArgs.selectedMembership,promo:priceArgs.promoCode,protection,useAccountCredit,deliveryPricingVersion});
   const [deliveryBenefitPreview,setDeliveryBenefitPreview]=useState<{key:string;oneWay:number;roundTrip:number}|null>(null);
+  const [deliveryBenefitFailure,setDeliveryBenefitFailure]=useState<string|null>(null);
+  const [deliveryBenefitRevision,setDeliveryBenefitRevision]=useState(0);
   useEffect(()=>{
+    setDeliveryBenefitFailure(null);
     if (!draftReady || !account.token || !account.me || componentSelection || !freshDisplayedDeliveryQuote || !displayedDeliveryQuote.previewProof) {setDeliveryBenefitPreview(null);return;}
     let current=true;
     const {deliveryFee:_deliveryFee,securityCustomer:_securityCustomer,address:_address,...input}=priceArgs;
-    void getDeliveryBenefitPreview({...input,fulfilment:"delivery",deliveryPricingVersion,deliveryPostcode:normalizedQuotePostcode,previewProof:displayedDeliveryQuote.previewProof}).then(result=>{
-      if(current && Number.isFinite(result.oneWay) && result.oneWay>=0 && Number.isFinite(result.roundTrip) && result.roundTrip>=0) setDeliveryBenefitPreview({key:deliveryBenefitKey,oneWay:result.oneWay,roundTrip:result.roundTrip});
-    }).catch(()=>{if(current)setDeliveryBenefitPreview(null)});
+    void withCheckoutReadDeadline(getDeliveryBenefitPreview({...input,fulfilment:"delivery",deliveryPricingVersion,deliveryPostcode:normalizedQuotePostcode,previewProof:displayedDeliveryQuote.previewProof}),"Member delivery estimate timed out").then(result=>{
+      if (!current) return;
+      if (Number.isFinite(result.oneWay) && result.oneWay>=0 && Number.isFinite(result.roundTrip) && result.roundTrip>=0) {
+        setDeliveryBenefitPreview({key:deliveryBenefitKey,oneWay:result.oneWay,roundTrip:result.roundTrip});
+      } else {
+        setDeliveryBenefitPreview(null);
+        setDeliveryBenefitFailure(deliveryBenefitKey);
+      }
+    }).catch(()=>{if(current){setDeliveryBenefitPreview(null);setDeliveryBenefitFailure(deliveryBenefitKey)}});
     return ()=>{current=false};
-  },[deliveryBenefitKey,estimateKey,draftReady,account.token,account.me?._id,componentSelection,freshDisplayedDeliveryQuote,normalizedQuotePostcode,getDeliveryBenefitPreview]);
+  },[deliveryBenefitKey,deliveryBenefitRevision,estimateKey,draftReady,account.token,account.me?._id,componentSelection,freshDisplayedDeliveryQuote,normalizedQuotePostcode,getDeliveryBenefitPreview]);
   const currentDeliveryBenefit=deliveryBenefitPreview?.key===deliveryBenefitKey && freshDisplayedDeliveryQuote?deliveryBenefitPreview:null;
+  const deliveryBenefitsNeedRetry=deliveryBenefitFailure===deliveryBenefitKey && freshDisplayedDeliveryQuote;
+  const retryDeliveryBenefits=()=>{setDeliveryBenefitFailure(null);setDeliveryBenefitRevision(value=>value+1)};
+  const deliveryBenefitRecovery=deliveryBenefitsNeedRetry && (
+    <p role="status" className="mt-2 flex flex-wrap items-center gap-x-3 text-xs text-white/70">
+      <span>Member savings couldn’t be checked. These prices are before savings.</span>
+      <button type="button" className="min-h-11 font-medium text-[#edc7a1] underline underline-offset-4" onClick={retryDeliveryBenefits}>Retry member prices</button>
+    </p>
+  );
   const deliveryOptions = [
     { legs: "one_way", label: "One-way delivery", detail: "Return in Trafalgar Square", fee: "oneWayFee", memberFee: "oneWay" },
     { legs: "round_trip", label: "Delivery + collection", detail: "Courier both ways", fee: "roundTripFee", memberFee: "roundTrip" },
@@ -785,8 +832,8 @@ export default function CheckoutPage() {
     formatGbp(currentDeliveryBenefit?.[option.memberFee] ?? displayedDeliveryQuote.groups.reduce((total: number, group: Record<string, number>) => total + group[option.fee], 0));
   const replacementInput = selectedComponentIndex < 0 ? null : {
     items: priceArgs.items.map((item, index) => ({ ...item, ...(index === selectedComponentIndex ? { componentReplacementOptionId: componentSelection!.optionId } : {}) })),
-    token: priceArgs.token, selectedMembership: priceArgs.selectedMembership, useAccountCredit,
-    customer: { email: email.trim(), name: name.trim(), phone: phone.trim(), billingAddress: billing.address },
+    token: priceArgs.token, selectedMembership: priceArgs.selectedMembership ? {...priceArgs.selectedMembership, termsVersion: MEMBERSHIP_TERMS_VERSION} : undefined, useAccountCredit,
+    customer: { email: email.trim(), name: name.trim(), phone: phone.trim(), billingAddress: billing.address, billingPostcode: billingPostcode.trim() },
     fulfilment, deliveryLegs: priceArgs.deliveryLegs, deliveryPricingVersion: priceArgs.deliveryPricingVersion, address: priceArgs.address, deliveryPostcode: priceArgs.deliveryPostcode,
     pickupTime: effectivePickupTime, returnTime: effectiveReturnTime, promoCode: priceArgs.promoCode, protection,
   };
@@ -1003,7 +1050,7 @@ export default function CheckoutPage() {
   // Retain the last terms only for signature comparison, never to enable Pay.
   const signingQuote = checkout.enabled && (!deliveryQuoteFailed || deliveryQuoteRetryable) && (!quoteFailure || quoteFailure.retryable) &&
     quoted?.signingScope === quoteSigningScope && quoted.value.quoteProof ? quoted.value : null;
-  const signingContext = JSON.stringify({ quoteScope: quoteSigningScope, componentSelection, replacementQuote: replacementSummary && acceptedReplacement ? { id: acceptedReplacement.quote.quoteId, expiresAt: acceptedReplacement.quote.expiresAt, review: replacementSummary } : null, name, phone, billingAddress:billing.address, billingPostcode, pickupTime:effectivePickupTime, returnTime:effectiveReturnTime,
+  const signingContext = JSON.stringify({ quoteScope: quoteSigningScope, componentSelection, photoRevision: checkoutPhotoNeeded ? checkoutPhotoRevision : null, replacementQuote: replacementSummary && acceptedReplacement ? { id: acceptedReplacement.quote.quoteId, expiresAt: acceptedReplacement.quote.expiresAt, review: replacementSummary } : null, name, phone, billingAddress:billing.address, billingPostcode, pickupTime:effectivePickupTime, returnTime:effectiveReturnTime,
     deliveryAgreed: deliveryConsent, deliveryFee: signingQuote?.quotedDeliveryFee, due: signingQuote?.combinedTotalDue, quoteSemantic:signingQuote?.quoteSemantic, useAccountCredit,policy: signingQuote?.securityPolicyVersion, cancellationProtection:signingQuote?.cancellationProtectionEnabled, savedCardLimit: signingQuote?.savedCardLimit, deposit: signingQuote?.depositAmount, hold: signingQuote?.depositHoldAmount });
   const authoritativeContext = JSON.stringify([signingContext,currentQuote?.quoteProof,account.token,membership?.termsAccepted]);
   const latestAuthoritativeContext = useRef(authoritativeContext);
@@ -1057,6 +1104,9 @@ export default function CheckoutPage() {
     items: items.map(item => ({ listingId:item.listingId, start:item.start, end:item.end, pickupTime:item.pickupTime ?? null, returnTime:item.returnTime ?? null, total:item.total, deposit:item.deposit, offerType:item.offerType ?? null })),
     membership: membership ? { tier:membership.tier, intro:membership.intro } : null,
     customerType: account.me ? "account" : "guest",
+    // Photo-use consent covers the uploaded profile photo generally. The
+    // transient selection counter is not a stable legal-terms identity across
+    // reloads; signingContext and the payment guards still bind the photo.
     fulfilment,
     deliveryLegs: fulfilment === "delivery" ? deliveryLegs : null,
     deliveryFee: deliveryQuoteCurrent ? dq.fee : null,
@@ -1260,6 +1310,12 @@ export default function CheckoutPage() {
 
   async function chooseCheckoutPhoto(file: File | undefined, input: HTMLInputElement) {
     const selection = ++checkoutPhotoSelection.current;
+    setCheckoutPhotoRevision(revision => revision + 1);
+    setSignature("");
+    signatureLimit.current = null;
+    signedContext.current = null;
+    agreementRequest.current = null;
+    setRecovery(null);
     checkoutPhotoStage.current = null;
     setSetupPhoto(null);
     setCheckoutPhotoError(null);
@@ -1536,6 +1592,7 @@ export default function CheckoutPage() {
       <main className="mx-auto w-full max-w-xl px-4 py-8 sm:px-6 sm:py-12">
         <h1 className="mb-4 text-2xl font-semibold text-white">Checkout</h1>
         {account.profileReadFailed ? <AccountProfileReadRecovery onRetry={account.retryProfileRead} /> : <p role="status" className="text-sm text-white/65">Loading your account…</p>}
+        <div className="mt-6"><CheckoutHelpButton /></div>
       </main>
     </>;
   }
@@ -1544,9 +1601,10 @@ export default function CheckoutPage() {
     return (
       <>
         <SiteHeader />
-        <main className="mx-auto max-w-4xl px-6 py-24 text-center" role="status" aria-live="polite">
-          <div className="hud-label">Loading your kit</div>
-          <p className="mt-3 text-white/40">Getting checkout ready.</p>
+        <main className="mx-auto max-w-4xl px-6 py-24 text-center">
+          <div role="status" aria-live="polite"><div className="hud-label">Loading your kit</div>
+            <p className="mt-3 text-white/40">Getting checkout ready.</p></div>
+          <div className="mt-6"><CheckoutHelpButton /></div>
         </main>
       </>
     );
@@ -1559,6 +1617,7 @@ export default function CheckoutPage() {
           {storageRecoveryWarning && <div role="alert" className="mb-5 text-sm text-amber-200">Some saved items could not be restored. Please review your basket before booking. <button type="button" onClick={acknowledgeStorageRecovery} className="ml-2 underline underline-offset-4">I understand</button></div>}
           <div className="hud-label">Nothing to check out</div>
           <p className="mt-3 text-white/40">Your kit is empty.</p>
+          <div className="mt-6"><CheckoutHelpButton /></div>
           <Link href="/gear" className="btn-primary mt-6 px-7 py-3">
             Browse gear
             <IconArrowRight className="h-4 w-4" />
@@ -1598,13 +1657,8 @@ export default function CheckoutPage() {
         <div data-testid="checkout-layout" className={`${styles.checkoutLayout} mt-4 grid min-w-0 grid-cols-1 gap-8 sm:mt-1`}>
           <div className="flex flex-col gap-5">
             {/* 01 — details */}
-            <StepCard n="01" title="Details" sub="Contact and billing details." done={detailsDone} guidance={detailsGuidance} open={openStep === "01"} onContinue={() => setOpenStep("02")} backHref="/cart" delay={0}
-              headingAction={<button type="button" aria-label="Chat with Gaffer" aria-haspopup="dialog" data-testid="checkout-gaffer-help"
-                onClick={(event) => window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat", { detail: { returnFocus: event.currentTarget } }))}
-                className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[.035] px-2.5 text-xs font-medium text-amber-100/90 transition-colors hover:border-amber-200/35 hover:bg-amber-200/[.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 sm:hidden">
-                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5a7.5 7.5 0 1 1 17-4.5Z"/><path d="M8 11h8M8 14h5"/></svg>
-                <span>Chat</span>
-              </button>}
+            <StepCard n="01" title="Details" sub="Your contact, billing and account details." done={detailsDone} guidance={detailsGuidance} open={openStep === "01"} onContinue={() => setOpenStep("02")} backHref="/cart" delay={0}
+              headingAction={<CheckoutHelpButton /> }
             >
               <div className="flex flex-col gap-2">
                 <div className={styles.detailsContactRow} data-testid="checkout-contact-row">
@@ -1655,16 +1709,48 @@ export default function CheckoutPage() {
                   )}
                   {detailsDeliveryPreview && deliveryOptionPricesReady && (
                     <section data-testid="checkout-details-delivery-preview" className={`${styles.deliveryPreview} mt-3 rounded-xl p-3`} aria-labelledby="checkout-details-delivery-title">
-                      <p id="checkout-details-delivery-title" className={styles.optionalDeliveryCaption}>Delivery estimates for {formatDeliveryPostcode(quoteDeliveryPostcode)}</p>
-                      <dl className="mt-2 grid grid-cols-2 gap-2">
+                      <div className={styles.previewHeading}>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h11v10H3zM14 10h3l3 3v3h-6M1 10h5M2 13h3"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+                        <div><p id="checkout-details-delivery-title" className={styles.fulfilmentFareTitle}>Delivery options</p>
+                          <p className={styles.fulfilmentFarePostcode}>Estimate for {formatDeliveryPostcode(quoteDeliveryPostcode)}</p></div>
+                      </div>
+                      <dl className={`mt-3 ${styles.detailsDeliveryOptions}`}>
                         {deliveryOptions.map(option => (
-                          <div key={option.legs} className={`${styles.previewOption} min-w-0 rounded-xl px-3 py-2`}>
-                            <dt className="text-xs text-white/75">{option.label}</dt>
-                            <dd className="mt-1 text-sm font-bold tabular-nums text-[#f4d4af]">{previewDeliveryPrice(option)}</dd>
+                          <div key={option.legs} className={`${styles.previewOption} relative min-w-0 rounded-xl px-3 py-2`}>
+                            <dt className={styles.previewOptionTitle}>
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                {option.legs === "one_way" ? <><path d="M3 12h17m-6-6 6 6-6 6"/><path d="M3 7v10"/></> : <><path d="M3 8h16l-4-4m4 12H5l4 4M19 8v4M5 16v-4"/></>}
+                              </svg>
+                              {option.label}
+                            </dt>
+                            <dd className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                              <span className="text-sm font-bold tabular-nums text-[#f4d4af]">{previewDeliveryPrice(option)}</span>
+                              <span aria-hidden="true" className="text-[11px] font-medium text-[#edc7a1]">
+                                {fulfilment === "delivery" && deliveryLegs === option.legs && deliveryPostcodeOverride === undefined ? "Selected" : "Select option →"}
+                              </span>
+                              <button type="button" data-testid={`checkout-details-delivery-${option.legs}`}
+                                aria-pressed={fulfilment === "delivery" && deliveryLegs === option.legs && deliveryPostcodeOverride === undefined}
+                                aria-label={`Choose ${option.label}, ${previewDeliveryPrice(option)}`}
+                                className="absolute inset-0 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-amber-200/70"
+                                onClick={() => {
+                                  if (fulfilment === "delivery" && deliveryLegs === option.legs && deliveryPostcodeOverride === undefined) {
+                                    if (detailsDone) setOpenStep("02");
+                                    return;
+                                  }
+                                  setFulfilment("delivery");
+                                  setDeliveryLegs(option.legs);
+                                  setDeliveryPostcodeOverride(undefined);
+                                  setDq(null);
+                                  setAcceptedDeliveryKey(null);
+                                  resetRentalAcceptance();
+                                  if (detailsDone) setOpenStep("02");
+                                }} />
+                            </dd>
                           </div>
                         ))}
                       </dl>
-                      <p className="mt-2 text-xs text-white/65">{currentDeliveryBenefit ? "Choose delivery in Fulfilment." : "Before eligible member savings. Choose delivery in Fulfilment."}</p>
+                      <p className="mt-2 text-xs text-white/65">{currentDeliveryBenefit ? "Choose an option to continue, or keep pickup." : "Before eligible member savings. Choose an option or keep pickup."}</p>
+                      {deliveryBenefitRecovery}
                     </section>
                   )}
                   {checkoutPhotoNeeded && draftReady && <div className="mt-3 min-w-0">
@@ -1683,7 +1769,13 @@ export default function CheckoutPage() {
                       <input ref={checkoutPhotoElement} id="co-checkout-photo" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,.avif" required disabled={busy} aria-invalid={!!checkoutPhotoError} aria-describedby={checkoutPhotoError ? "co-checkout-photo-help co-checkout-photo-error" : "co-checkout-photo-help"} className={styles.photoInput} onChange={event=>void chooseCheckoutPhoto(event.currentTarget.files?.[0], event.currentTarget)} />
                     </div>
                     {checkoutPhotoPreparing && <p role="status" className="mt-2 text-xs text-white/65">Preparing your photo…</p>}
-                    {setupPhoto && !checkoutPhotoPreparing && <p role="status" className="mt-2 text-xs text-emerald-200">Photo ready</p>}
+                    {setupPhoto && !checkoutPhotoPreparing && <CheckoutPhotoPreview photo={setupPhoto} onRemove={() => {
+                      const input = checkoutPhotoElement.current;
+                      if (!input) return;
+                      input.value = "";
+                      void chooseCheckoutPhoto(undefined, input);
+                      input.focus();
+                    }} />}
                     {checkoutPhotoError && <p id="co-checkout-photo-error" role="alert" className="mt-2 text-xs text-amber-200">{checkoutPhotoError}</p>}
                   </div>}
                   {draftReady && !account.token && !account.me && (
@@ -1847,6 +1939,7 @@ export default function CheckoutPage() {
                     </button>
                   ))}
                   <p className={styles.fulfilmentFareNote}>{currentDeliveryBenefit ? "Estimated prices include your member savings." : "Estimates before eligible member savings."}</p>
+                  {deliveryBenefitRecovery}
                 </div>
               )}
               {fulfilment === "delivery" && (
@@ -1872,6 +1965,9 @@ export default function CheckoutPage() {
                       <button type="button" className="min-h-11 underline underline-offset-4" onClick={() => void quoteDelivery()}>Try again</button>
                     </div>
                   )}
+                  {billingAsDeliveryAddress && (address !== billingAsDeliveryAddress || normalizeDeliveryPostcode(deliveryPostcode) !== normalizeDeliveryPostcode(billingPostcode)) && (
+                    <button type="button" data-testid="checkout-use-billing-address" className="min-h-11 self-start text-left text-sm font-medium text-[#edc7a1] underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#edc7a1]" onClick={useBillingForDelivery}>Use billing address for delivery</button>
+                  )}
                   <DeliveryAddressLookup postcode={deliveryPostcode} value={address} onSelect={changeDeliveryAddress} />
                   <div>
                     <label htmlFor="co-delivery-address" className="mb-2 block text-xs font-medium text-white/75">Delivery address *</label>
@@ -1887,6 +1983,8 @@ export default function CheckoutPage() {
                     <label><input data-testid="checkout-delivery-terms" aria-label="I accept the delivery terms" type="checkbox" checked={deliveryConsent} disabled={!deliveryQuoteMatchesSchedule || !deliveryAddressMatches} onChange={(e) => { setDeliveryAgreed(e.target.checked); setAcceptedDeliveryKey(e.target.checked ? deliveryAcceptanceKey : null); }} />I accept the</label>
                     <span><Link href={`/legal/delivery-disclaimer?version=${encodeURIComponent(deliveryAgreementVersion ?? DELIVERY_TERMS_VERSION)}`} target="_blank" rel="noopener noreferrer" className="font-medium text-[#edc7a1] underline underline-offset-4">delivery terms</Link>.</span>
                   </div>
+                  <p className="text-xs leading-relaxed text-white/65">{DELIVERY_SCOPE_NOTE}</p>
+                  {deliveryBenefitRecovery}
                 </div>
               )}
 
@@ -1914,6 +2012,7 @@ export default function CheckoutPage() {
                   const alternativesHref=replacementIndex>=0&&!canRecover?`#checkout-alternatives-${replacementIndex}`:needsScheduleAlternatives?"#checkout-schedule-alternatives":unavailableLineIndices.length>0&&!canRecover?"#checkout-unavailable-alternatives":"/cart";
                   return <div id={`checkout-schedule-item-${item.key}`} role="group" tabIndex={-1} aria-label={item.title} className={`${styles.scheduleItem} rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100`} key={item.key}>
                     <CartItemTimes item={listingUnavailable ? { ...item, marketingOnly: true } : item} customerEmail={email} delivery={fulfilment==="delivery"} deliveryLegs={deliveryLegs} initiallyExpanded={index===firstItemNeedingTimes || index===0 && automaticSharedTimes.current} onNotice={setTimeAdjustmentNotice} onSharedTimeSelected={sharedTimeSelected} defaultTimes={defaultRentalTimes} useSharedTimes={sharedRentalTimes} commonSlots={commonTimeSlots} pickupClockHour={item.start <= rentalDay ? pickupClockHour : undefined} clockRepairCutoff={clockRepairCutoff} firstClockRepairKey={firstClockRepairKey} unavailable={!canRecover&&(commonTimeSlots?.stockStatus === "fresh" && commonTimeSlots.unavailableLineIndices?.includes(index) || stock.lineAvailability?.[index]?.ok === false)} alternativesHref={alternativesHref} quoteEnabled={checkout.enabled && !listingUnavailable}/>
+                    {checkout.enabled && !canRecover && (listingUnavailable || stock.lineAvailability?.[index]?.ok === false || commonTimeSlots?.stockStatus === "fresh" && commonTimeSlots.unavailableLineIndices?.includes(index)) && <CheckoutRemoveUnavailable itemKey={item.key} title={item.title} basket={replacementSnapshot} scope={checkoutScope} disabled={busy || !!previousPaymentSession || !!currentRecovery?.paymentUncertain} removeMany={removeManyAsync} onRemoved={() => { setUnavailableListings(null); setQuoteFailure(null); setErr(null); setAcceptedReplacement(null); setComponentSelection(null); resetRentalAcceptance(); }} />}
                     {!listingUnavailable && <div className={styles.schedulePrice}><CartThirdDayOffer item={item} applied={appliedDuration} onApplied={setAppliedDuration} currentTotal={currentQuote?.items[index]?.total ?? item.total} customerEmail={email} currentQuoteReady={!!currentQuote} quoteEnabled={checkout.enabled} deliverySelected={fulfilment === "delivery"}/></div>}
                     {replacementIndex===index&&!canRecover&&<div id={`checkout-alternatives-${index}`} data-testid="checkout-item-replacements" className="mt-3 scroll-mt-24"><ReplacementSets item={item} onReviewComponent={reviewComponent} onSourceRecovered={refreshRecoveredListing} /></div>}
                   </div>;
@@ -1950,7 +2049,7 @@ export default function CheckoutPage() {
                   </p>
                 )}
                 <label className="mt-4 flex items-start gap-2.5 text-sm leading-6 text-white/80">
-                  <input id="co-rental-agreement" data-testid="rental-agreement-checkbox" type="checkbox" checked={agreedToCurrentQuote} disabled={!agreementQuoteReady} onChange={e=>{const accepted=e.target.checked;setAgreed(accepted);agreementRequest.current=null;if(membership&&!account.me)setMembership({...membership,accountTermsAcceptedVersion:accepted?currentAccountTermsVersion:undefined,privacyNoticeAcceptedVersion:accepted?CURRENT_PRIVACY_NOTICE_VERSION:undefined});}} className={styles.agreementCheckbox}/>
+                  <input id="co-rental-agreement" data-testid="rental-agreement-checkbox" type="checkbox" checked={agreedToCurrentQuote} disabled={!agreementQuoteReady} onChange={e=>{const accepted=e.target.checked;setAgreed(accepted);agreementRequest.current=null;if(!accepted){setSignature("");signatureLimit.current=null;signedContext.current=null;setRecovery(null);}if(membership&&!account.me)setMembership({...membership,accountTermsAcceptedVersion:accepted?currentAccountTermsVersion:undefined,privacyNoticeAcceptedVersion:accepted?CURRENT_PRIVACY_NOTICE_VERSION:undefined});}} className={styles.agreementCheckbox}/>
                   <span><span data-testid="saved-card-consent-text">{componentSelection && !replacementCheckout?"Review updated security terms before confirming this kit change.":"I agree to all terms and conditions above. I have read them."}</span>{checkoutPhotoNeeded && <span data-testid="checkout-photo-consent" className="mt-1 block text-xs text-white/65">I also agree to use my uploaded photo on my profile and in chat after email verification.</span>}</span>
                 </label>
                 {membership && !account.me && <p data-testid="checkout-membership-account-consent" className="ml-7 mt-2 text-xs leading-5 text-white/55">Your agreement also records acceptance of the current account Terms and Privacy Notice for membership setup.</p>}
@@ -1985,13 +2084,20 @@ export default function CheckoutPage() {
           <aside data-testid="checkout-summary" className={`${styles.orderSummary} h-fit min-w-0 rounded-2xl p-5 lg:sticky! lg:top-24`}>
             <h2 className={styles.summaryHeading}>Order summary</h2>
             {!componentSelection && <>
-              <div className={styles.summaryFulfilment} data-testid="checkout-summary-fulfilment">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{fulfilment === "pickup" ? <><path d="M12 21s7-7.1 7-12a7 7 0 1 0-14 0c0 4.9 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></> : <><path d="M3 6h11v10H3zM14 10h3l3 3v3h-6M1 10h4M1 13h3"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></>}</svg>
-                <span>Fulfilment</span>
-                <strong>{fulfilment === "pickup" ? "Pick up in Trafalgar Square" : deliveryLegs === "one_way" ? "One-way delivery · return in Trafalgar Square" : "Delivery + collection"}</strong>
-              </div>
+              {openStep !== "03" && items.length > 0 && items.every(item => item.start === items[0].start && item.end === items[0].end) && checkoutSummaryDateRange(items[0].start, items[0].end) && <div className={styles.summaryDates} data-testid="checkout-summary-dates">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 4h3m3 0h3m-9 3h3"/></svg>
+                <div><strong>Dates</strong><span>{checkoutSummaryDateRange(items[0].start, items[0].end)}</span></div>
+              </div>}
+              {openStep !== "03" && <>
+                <div className={styles.summaryFulfilment} data-testid="checkout-summary-fulfilment">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{fulfilment === "pickup" ? <><path d="M12 21s7-7.1 7-12a7 7 0 1 0-14 0c0 4.9 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></> : <><path d="M3 6h11v10H3zM14 10h3l3 3v3h-6M1 10h4M1 13h3"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></>}</svg>
+                  <span>Fulfilment</span>
+                  <strong>{fulfilment === "pickup" ? "Pick up in Trafalgar Square" : deliveryLegs === "one_way" ? "One-way delivery · return in Trafalgar Square" : "Delivery + collection"}</strong>
+                </div>
+              </>}
               <CheckoutAccessoryOffers items={items} />
               <section aria-label="Rental price breakdown" data-testid="checkout-calculation" data-quote-current={currentQuote ? "true" : "false"} data-stock-ready={stock.ready ? "true" : "false"} className="text-sm">
+                <h3 className={styles.summarySectionTitle}>Items <span>({items.length})</span></h3>
                 <ul data-testid="checkout-itemized-subtotal" className={styles.summaryItems}>
                   {items.map((item, index) => {
                     const pricedItem = currentQuote?.items[index];
@@ -1999,6 +2105,8 @@ export default function CheckoutPage() {
                       <li key={item.key} className="min-w-0">
                         <CheckoutSummaryItem
                           item={item}
+                          sharedDates={openStep !== "03" && items.every(line => line.start === items[0].start && line.end === items[0].end) && !!checkoutSummaryDateRange(items[0].start, items[0].end)}
+                          dailyRate={openStep !== "03" && pricedItem?.dailyRate !== undefined && Number.isFinite(pricedItem.dailyRate) ? formatGbp(pricedItem.dailyRate) : undefined}
                           title={<>
                             {displayListingTitle(pricedItem?.title ?? item.title)}
                             {item.offerType === CHECKOUT_ACCESSORY_OFFER
@@ -2016,6 +2124,13 @@ export default function CheckoutPage() {
                     );
                   })}
                 </ul>
+                {openStep === "03" && <>
+                  <div className={styles.summaryFulfilment} data-testid="checkout-summary-fulfilment">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{fulfilment === "pickup" ? <><path d="M12 21s7-7.1 7-12a7 7 0 1 0-14 0c0 4.9 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></> : <><path d="M3 6h11v10H3zM14 10h3l3 3v3h-6M1 10h4M1 13h3"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></>}</svg>
+                    <span>Fulfilment</span>
+                    <strong>{fulfilment === "pickup" ? "Pick up in Trafalgar Square" : deliveryLegs === "one_way" ? "One-way delivery · return in Trafalgar Square" : "Delivery + collection"}</strong>
+                  </div>
+                </>}
                 <hr className="receipt-sep" />
                 <div className={styles.summarySubtotal}>
                   <Row label={currentQuote || checkout.enabled ? "Rental subtotal" : "Estimated rental subtotal"} value={currentQuote?.subtotal ?? subtotal} />

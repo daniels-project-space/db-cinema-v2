@@ -12,6 +12,54 @@ import { readDiditWebhookBody } from "./lib/diditWebhookBody";
 
 const http = httpRouter();
 
+const managerHandoverHeaders = {"Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff", "Content-Type":"application/json"};
+function managerHandoverResponse(status:number, body:unknown) {
+  return new Response(JSON.stringify(body),{status,headers:managerHandoverHeaders});
+}
+function managerHandoverSecretMatches(expected:string, supplied:string) {
+  if (expected.length < 32 || expected.length > 512 || supplied.length > 512) return false;
+  let different=expected.length ^ supplied.length;
+  for (let i=0;i<Math.max(expected.length,supplied.length);i++) different |= (expected.charCodeAt(i)||0) ^ (supplied.charCodeAt(i)||0);
+  return different===0;
+}
+async function readManagerHandoverBody(request:Request):Promise<string|null> {
+  const declared=request.headers.get("content-length");
+  if (declared && (!/^\d+$/.test(declared) || Number(declared)>16384)) return null;
+  if (!request.body) return "";
+  const reader=request.body.getReader(), decoder=new TextDecoder("utf-8",{fatal:true});
+  let size=0, body="";
+  try { while (true) { const chunk=await reader.read(); if (chunk.done) return body+decoder.decode(); size+=chunk.value.byteLength; if (size>16384) { void reader.cancel().catch(()=>{}); return null; } body+=decoder.decode(chunk.value,{stream:true}); } }
+  catch { void reader.cancel().catch(()=>{}); return null; } finally { reader.releaseLock(); }
+}
+function validManagerHandoverBody(value:any) {
+  return value && typeof value==="object" && !Array.isArray(value) && Object.keys(value).every(key=>["protocolVersion","bookingId","requestId","expectedRevision","items"].includes(key)) && value.protocolVersion===1 &&
+    typeof value.bookingId==="string" && value.bookingId.length>0 && value.bookingId.length<=128 && typeof value.requestId==="string" && /^rmh_[A-Za-z0-9_-]{20,96}$/.test(value.requestId) &&
+    Number.isSafeInteger(value.expectedRevision) && value.expectedRevision>0 && Array.isArray(value.items) && value.items.length>0 && value.items.length<=100 &&
+    value.items.every((item:any)=>item && typeof item==="object" && !Array.isArray(item) && Object.keys(item).length===2 && typeof item.lineInstanceId==="string" && item.lineInstanceId.length>0 && item.lineInstanceId.length<=128 && Number.isSafeInteger(item.quantity) && item.quantity>0) &&
+    new Set(value.items.map((item:any)=>item.lineInstanceId)).size===value.items.length;
+}
+function managerHandoverAction(cancel:boolean) {
+  return httpAction(async(ctx,request)=>{
+    if (!managerHandoverSecretMatches(process.env.RMV2_HANDOVER_SECRET ?? "",request.headers.get("x-dbcinema-handover-token") ?? "")) return managerHandoverResponse(403,{status:"forbidden"});
+    if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return managerHandoverResponse(415,{status:"invalid"});
+    const raw=await readManagerHandoverBody(request);
+    if (raw===null) return managerHandoverResponse(413,{status:"invalid"});
+    let value:any; try { value=JSON.parse(raw); } catch { return managerHandoverResponse(400,{status:"invalid"}); }
+    if (!validManagerHandoverBody(value)) return managerHandoverResponse(400,{status:"invalid"});
+    const input={bookingId:value.bookingId,requestId:value.requestId,expectedRevision:value.expectedRevision,items:value.items};
+    try {
+      const result=await ctx.runMutation(cancel ? (internal as any).bookings.managerCancelHandover : (internal as any).bookings.managerRecordHandover,input);
+      return managerHandoverResponse(200,result);
+    } catch {
+      // The caller must not interpret a transport or transaction failure as a
+      // permission to hand over. Retry or atomically cancel the same request.
+      return managerHandoverResponse(503,{status:"unknown",requestId:value.requestId});
+    }
+  });
+}
+http.route({path:"/dbcinema/manager-handover",method:"POST",handler:managerHandoverAction(false)});
+http.route({path:"/dbcinema/manager-handover-cancel",method:"POST",handler:managerHandoverAction(true)});
+
 for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const) {
   http.route({ pathPrefix: "/api/", method, handler: siteRequest });
 }

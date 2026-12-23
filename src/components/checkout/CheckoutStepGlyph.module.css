@@ -1,0 +1,34 @@
+.glyph {
+  display: block;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 2rem;
+  color: #edbe88;
+  opacity: .7;
+  pointer-events: none;
+}
+
+.frame { opacity: .28; }
+.orbit { transform-origin: 20px 20px; opacity: .75; }
+.trace { opacity: 0; stroke-dasharray: 24; stroke-dashoffset: 24; }
+.route { opacity: .75; }
+.active { opacity: 1; animation: checkoutGlyphBreathe 3.2s ease-in-out infinite; }
+.active .orbit { animation: checkoutGlyphOrbit 15s linear infinite; }
+.active .trace { animation: checkoutGlyphTrace 4s ease-in-out infinite; }
+.active .route { animation: checkoutGlyphRoute 2.4s linear infinite; }
+
+@keyframes checkoutGlyphOrbit { to { transform: rotate(360deg); } }
+@keyframes checkoutGlyphBreathe { 0%, 100% { opacity: .8; } 50% { opacity: 1; } }
+@keyframes checkoutGlyphTrace {
+  0%, 15% { opacity: 0; stroke-dashoffset: 24; }
+  40%, 65% { opacity: 1; stroke-dashoffset: 0; }
+  90%, 100% { opacity: 0; stroke-dashoffset: 0; }
+}
+@keyframes checkoutGlyphRoute { to { stroke-dashoffset: -10; } }
+
+@media (max-width: 639px) {
+  .glyph { width: 1.65rem; height: 1.65rem; flex-basis: 1.65rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .active, .active .orbit, .active .trace, .active .route { animation: none; }
+}

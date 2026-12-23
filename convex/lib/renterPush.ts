@@ -82,6 +82,7 @@ export function renterPushNotice(sender: string, bookingId: unknown, meta: any =
     if (meta.leg === "return") return "return_time_updated";
   }
   if (sender === "system" && kind === "security_refund_confirmed") return "security_refund_confirmed";
+  if (sender === "system" && kind === "security_refund_failed") return "security_refund_failed";
   if (sender === "system" && kind === "return_statement_ready") return "return_statement_ready";
   if (sender === "system" && kind === "rental_refund_status") return renterRefundNotice(meta) ?? "rental_update";
   if (kind === "paylink") return sender === "system" && typeof meta?.deliveryQuoteId === "string" ? "delivery_payment" : "payment_link";

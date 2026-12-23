@@ -196,3 +196,108 @@
 
   .checklist svg { width: 1.65em; height: 1.65em; }
 }
+
+/* The halfway check-in is a centered invitation, distinct from timed handovers. */
+.card[data-reminder-type="halfway"] .layout {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  text-align: center;
+  gap: clamp(.55rem, 2cqw, 1.15rem);
+  padding: clamp(18px, 4.5cqw, 40px);
+}
+.card[data-reminder-type="halfway"] .artwork {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+  border: 0;
+  padding: 0;
+}
+.card[data-reminder-type="halfway"] .artwork > span { display: none; }
+.card[data-reminder-type="halfway"] .lens {
+  width: clamp(54px, 13cqw, 112px);
+  border-radius: 24%;
+  box-shadow: 0 0 24px #f3bb7145, inset 0 1px 3px #ffdba567;
+}
+.card[data-reminder-type="halfway"] .header {
+  grid-column: 1;
+  display: grid;
+  justify-items: center;
+  width: 100%;
+}
+.card[data-reminder-type="halfway"] .eyebrow {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  color: #e8c08b;
+}
+.card[data-reminder-type="halfway"] .title { margin-block-start: .2rem; }
+.card[data-reminder-type="halfway"] .details {
+  grid-column: 1;
+  display: block;
+  max-width: 46ch;
+}
+.card[data-reminder-type="halfway"] .stageGlyph { display: none; }
+.card[data-reminder-type="halfway"] .actions { grid-column: 1; }
+
+/* Timed handovers use a compact header and a quiet orbit at the edge,
+   leaving the full width for the actual schedule and checklist. */
+.card:not([data-reminder-type="halfway"]) .layout {
+  position: relative;
+  isolation: isolate;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(.55rem, 1.6cqw, 1rem);
+}
+.card:not([data-reminder-type="halfway"]) .artwork {
+  position: absolute;
+  z-index: -1;
+  inset-inline-end: 3%;
+  inset-block-end: 4%;
+  width: auto;
+  padding: 0;
+  border: 0;
+  opacity: .27;
+  pointer-events: none;
+}
+.card:not([data-reminder-type="halfway"]) .artwork > span { display: none; }
+.card:not([data-reminder-type="halfway"]) .lens {
+  width: clamp(42px, 10cqw, 88px);
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.card:not([data-reminder-type="halfway"]) .header {
+  grid-column: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .15rem .5rem;
+}
+.card:not([data-reminder-type="halfway"]) .eyebrow {
+  grid-column: 1 / -1;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: #e8c08b;
+  font-size: clamp(.65rem, 1.8cqw, .95rem);
+}
+.card:not([data-reminder-type="halfway"]) .title {
+  margin: 0;
+  font-size: clamp(1.15rem, 3.6cqw, 2.25rem);
+}
+.timeBadge {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: start;
+  border: 1px solid #d5ab7680;
+  border-radius: 999px;
+  padding: .3em .8em;
+  color: #f7cf9f;
+  background: #d3a46915;
+  font-size: clamp(.65rem, 1.8cqw, .95rem);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.card:not([data-reminder-type="halfway"]) .details,
+.card:not([data-reminder-type="halfway"]) .actions { grid-column: 1; }

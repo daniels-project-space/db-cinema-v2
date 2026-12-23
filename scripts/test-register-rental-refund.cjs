@@ -8,7 +8,7 @@ const operations = load("convex/rentalOperations.ts");
 const checkout = load("convex/checkout.ts");
 const { rentalControlsSnapshot } = load("convex/lib/rentalControlsSnapshot.ts");
 const ctx = { db, scheduler: { runAfter: async () => {} }, runMutation: async (ref, args) => operations[ref.split(".")[1]].handler(ctx, args) };
-const booking = put("bookings", { status: "active", total: 100, depositAmount: 0, stripePaymentIntentId: "pi_fixture", lineItems: [], guestEmail: "test@example.invalid" });
+const booking = put("bookings", { status: "active", idVerificationSource: "reused_didit", verificationReusedFrom: "missing-source", total: 100, depositAmount: 0, stripePaymentIntentId: "pi_fixture", lineItems: [], guestEmail: "test@example.invalid" });
 const args = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, requestId: "refund-registration-001", amountPence: 1500, reason: "Synthetic refund reason", expectedSnapshot: rentalControlsSnapshot(booking, []) };
 
 (async () => {
@@ -35,5 +35,5 @@ const args = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, requestId
   await assert.rejects(checkout.registerRentalRefund.handler(ctx, args), /records conflict/);
   await assert.rejects(checkout.refundRental.handler(ctx, args), /records conflict/, "Execution must also reject ambiguous replay before contacting Stripe");
   assert.equal(providerCalls, 0, "Registration must not contact the payment provider");
-  console.log("PASS refund registration: authenticated, exact replay, distinct in-flight request fenced and no provider call.");
+  console.log("PASS refund registration: authenticated, source-independent, exact replay, distinct in-flight request fenced and no provider call.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

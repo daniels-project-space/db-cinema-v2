@@ -21,7 +21,7 @@ export function parseOwnerConversationUrl(input: string, origin: string) {
   } catch { return null; }
 }
 
-const rentalWorkspaceActions = ["change", "dates", "discount", "refund", "handover", "deposit-refund-status", "captured-refund-status", "manager-sync", "stock-review", "rental-access-email"] as const;
+const rentalWorkspaceActions = ["change", "dates", "discount", "refund", "handover", "record-pickup", "deposit-refund-status", "captured-refund-status", "manager-sync", "stock-review", "rental-access-email"] as const;
 export type RentalWorkspaceAction = typeof rentalWorkspaceActions[number];
 
 export function ownerRentalWorkspaceUrl(bookingId: string, action?: RentalWorkspaceAction) {
@@ -35,10 +35,11 @@ function ownerRefundWorkspaceAction(eventKey: string): "deposit-refund-status" |
   if (refund) return refund.source === "deposit" ? "deposit-refund-status" : "captured-refund-status";
 }
 
-export type AdminAlertRentalAction = Extract<RentalWorkspaceAction, "deposit-refund-status" | "captured-refund-status" | "manager-sync" | "stock-review" | "rental-access-email">;
+export type AdminAlertRentalAction = Extract<RentalWorkspaceAction, "record-pickup" | "deposit-refund-status" | "captured-refund-status" | "manager-sync" | "stock-review" | "rental-access-email">;
 
 export function ownerRentalControlLabel(action: AdminAlertRentalAction) {
   switch (action) {
+    case "record-pickup": return "Open pickup record";
     case "manager-sync": return "Open sync status";
     case "stock-review": return "Open stock review";
     case "rental-access-email": return "Open sign-in help";
@@ -50,6 +51,8 @@ export function ownerAlertWorkspaceAction(alert: { kind: string; eventKey: strin
   if (alert.kind === "deposit_refund_failure") return ownerRefundWorkspaceAction(alert.eventKey);
   if (rmv2SyncIncidentGroup(alert)) return "manager-sync";
   if (!alert.bookingId) return;
+  const pickupPrefix = `missing-pickup-record:${alert.bookingId}:`;
+  if (alert.kind === "reminder_failure" && alert.eventKey.startsWith(pickupPrefix) && /^\d+$/.test(alert.eventKey.slice(pickupPrefix.length))) return "record-pickup";
   const accessClaimAlert = /^rental-access-email-uncertain:([A-Za-z0-9_-]+):[A-Za-z0-9_-]+$/.exec(alert.eventKey);
   if (alert.kind === "email_failure" && accessClaimAlert?.[1] === alert.bookingId)
     return "rental-access-email";

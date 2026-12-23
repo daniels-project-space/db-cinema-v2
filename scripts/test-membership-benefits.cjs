@@ -11,7 +11,27 @@ const ctx = { db };
 const version = shared.MEMBERSHIP_TERMS_VERSION;
 (async () => {
   assert.deepEqual(shared.TIERS.map(t => [t.name,t.monthlyGbp,t.monthlyCredit]), [['Starter',19,20.9],['Pro',49,58.8],['Studio',99,128.7]]);
-  assert.equal(shared.MEMBERSHIP_TERMS_VERSION, '2026-11-membership-v11');
+  assert.equal(shared.MEMBERSHIP_TERMS_VERSION, '2026-12-membership-v12');
+  assert.equal(shared.PREVIOUS_MEMBERSHIP_TERMS_VERSION, '2026-11-membership-v11');
+  const termsPage = require('node:fs').readFileSync('src/app/legal/membership/page.tsx','utf8');
+  const { membershipBenefitDisclosure } = load('shared/membershipTermsDisclosure.ts');
+  const originalSections = [
+    ['Monthly credit','Weekend and delivery benefits begin after the first booking is confirmed.'],
+    ['Weekend deals','Pro and Studio offer weekend rates.'],
+    ['Delivery','Starter reduces delivery quotes.'],
+  ];
+  const currentSections = membershipBenefitDisclosure(originalSections, shared.MEMBERSHIP_TERMS_VERSION);
+  assert.match(currentSections[0][1], /active paid subscription and a clean completed rental/);
+  assert.match(currentSections[0][1], /first-month credit may still apply/);
+  assert.match(currentSections[1][1], /active paid Pro or Studio subscription and a clean completed rental/);
+  assert.match(currentSections[2][1], /clean completed rental/);
+  assert.match(currentSections[2][1], /successful paid billing period/);
+  assert.deepEqual(membershipBenefitDisclosure(originalSections, shared.PREVIOUS_MEMBERSHIP_TERMS_VERSION), originalSections,
+    'accepted historical terms do not acquire the new disclosure');
+  assert.equal(originalSections[0][1], 'Weekend and delivery benefits begin after the first booking is confirmed.',
+    'disclosure never mutates the historical source');
+  assert(termsPage.includes('Weekend and delivery benefits begin after the first booking is confirmed.'));
+  assert(termsPage.includes('requestedVersion !== PREVIOUS_MEMBERSHIP_TERMS_VERSION'), 'previous accepted version remains accessible');
   assert(shared.TIERS.every(t => !t.perks.some(perk => perk.includes('deposit waived'))), 'membership plans must not promise a waiver without checking this rental');
   assert(!shared.BENEFITS.some(benefit => /deposit waived|card hold/i.test(benefit.label)), 'the membership comparison must not repeat rental-security terms as plan benefits');
   assert(!require('node:fs').readFileSync('src/components/MembershipHero.tsx','utf8').includes('A separate card hold still protects the gear.'));

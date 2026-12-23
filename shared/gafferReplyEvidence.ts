@@ -49,7 +49,7 @@ export function gafferReplyEvidence(booking: any, pendingExtension?: any): strin
       pendingExtension.approvedReturnTime ?? null, pendingExtension.quoteItems ?? null,
       pendingExtension.adminLateTerms ?? null, pendingExtension.adminLateAcceptedAt ?? null,
       pendingExtension.expiresAt ?? null, pendingExtension.adminLateTerms || pendingExtension.status === "awaiting_payment" ? Number.isSafeInteger(pendingExtension.expiresAt) && pendingExtension.expiresAt > Date.now() : null,
-      pendingExtension.paymentReviewRequired === true] : null,
+      pendingExtension.paymentReviewRequired === true, pendingExtension.renterProposal ?? null] : null,
     provenance: bookingVerificationProvenance(booking),
     expired: bookingVerificationExpired(booking),
     handoverReady: renterRentalActionReady(booking),

@@ -974,7 +974,7 @@ export async function savedExtensionPaymentStatus(ctx: QueryCtx, booking: Doc<"b
   }
   const reviewTarget = request.status === "pending" && !lateTerms && !hasBlockingRentalOperation(booking, { ownExtensionId: request._id })
     ? await extensionReviewTarget(request) : undefined;
-  return { ...details, state: request.status, ...(reviewTarget ? { reviewTarget } : {}) };
+  return { ...details, state: request.status, ...(reviewTarget ? { reviewTarget, requestId: request._id } : {}) };
 }
 
 export const state = query({
@@ -1214,7 +1214,7 @@ export const prepare = fencedInternalMutation({
       const components = await storedBookingComponents(ctx, original, b!._id) ?? listing!.components;
       for (const comp of components) await ctx.db.insert("reservations", { bookingId: b!._id, extensionRequestId: requestId, listingId: item.listingId, ...(original.lineInstanceId ? {lineInstanceId:original.lineInstanceId} : {}), inventoryUnitId: comp.inventoryUnitId, qty: comp.qty * item.qty, start,end,endExclusive:true,turnaroundBufferMinutes:60, source: "site", status: "hold", holdExpiresAt: expiresAt });
     }
-    const patch = { approvedReturnTime: returnTime, status: "approved" as const, approvedAt: Date.now(), approvalReason: reason.trim(), expiresAt, refundCreateTrackingVersion:1 };
+    const patch = { approvedReturnTime: returnTime, status: "approved" as const, approvedAt: Date.now(), approvalReason: reason.trim(), expiresAt, refundCreateTrackingVersion:1, sessionCreateTrackingVersion:1 as const };
     const managerExtensionStock = process.env.DBCINEMA_EXTENSION_STOCK_CUTOVER_EXPERIMENTAL === "true"
       ? await extensionStockPlan(ctx, b!, { ...r, ...patch }, extendedLines(b!, q.items, returnTime)) : undefined;
     await ctx.db.patch(requestId, { ...patch, ...(managerExtensionStock ? { managerExtensionStock } : {}) });
@@ -1337,10 +1337,32 @@ async function declineReviewedExtension(ctx: any, requestId: any, reason: string
 }
 
 export const decline = mutation({
-  args: { token: v.string(), requestId: v.id("booking_change_requests"), reason: v.string(), expectedDecisionSnapshot: v.string() },
-  handler: async (ctx, { token, requestId, reason, expectedDecisionSnapshot }) => {
+  args: { token: v.string(), requestId: v.id("booking_change_requests"), reason: v.string(), expectedDecisionSnapshot: v.string(), expectedAccountId: v.optional(v.id("accounts")), bookingId: v.optional(v.id("bookings")) },
+  handler: async (ctx, { token, requestId, reason, expectedDecisionSnapshot, expectedAccountId, bookingId }) => {
     await assertAdmin(ctx, token, "rentalExtensions.decline");
+    if (expectedAccountId || bookingId) {
+      const request = await ctx.db.get(requestId);
+      if (!expectedAccountId || !bookingId || !request || request.accountId !== expectedAccountId ||
+          request.bookingId !== bookingId || request.adminLateTerms) throw Error("The selected extension request changed.");
+    }
     await declineReviewedExtension(ctx, requestId, reason, expectedDecisionSnapshot);
+  },
+});
+
+/** Gaffer supplies the reviewed digest, never an unscoped decision snapshot. */
+export const declineFromGaffer = mutation({
+  args: { token: v.string(), requestId: v.id("booking_change_requests"), accountId: v.id("accounts"),
+    bookingId: v.id("bookings"), reviewTarget: v.string(), reason: v.string() },
+  handler: async (ctx, { token, requestId, accountId, bookingId, reviewTarget, reason }) => {
+    await assertAdmin(ctx, token, "rentalExtensions.declineFromGaffer");
+    const request = await ctx.db.get(requestId);
+    const booking = await ctx.db.get(bookingId);
+    if (!request || !booking || request.accountId !== accountId || request.bookingId !== bookingId ||
+        request.adminLateTerms || request.ownershipInvalidatedAt || !await requestStillOwned(ctx, request, booking) ||
+        (booking.activeExtensionId && booking.activeExtensionId !== requestId) ||
+        !/^[a-f0-9]{64}$/.test(reviewTarget) || await extensionReviewTarget(request) !== reviewTarget)
+      throw Error("The selected extension request changed.");
+    await declineReviewedExtension(ctx, requestId, reason, extensionDecisionSnapshot(request));
   },
 });
 
@@ -1358,12 +1380,45 @@ async function release(ctx: any, r: any) {
   if (b?.activeExtensionId === r._id) await ctx.db.patch(b._id, { activeExtensionId: undefined });
 }
 
+// Persist uncertainty before crossing the provider boundary. An action can lose
+// its create response even though Stripe created a payable session.
+export const beginSessionCreate = fencedInternalMutation({
+  args: { requestId:v.id("booking_change_requests"), decisionSnapshot:v.string() },
+  handler: async (ctx, { requestId, decisionSnapshot }) => {
+    const r = await ctx.db.get(requestId);
+    if (!r || r.type !== "extend" || r.status !== "approved" || r.ownershipInvalidatedAt ||
+        r.stripePaymentLinkId || r.paymentLinkUrl || !Number.isSafeInteger(r.approvedAt) ||
+        Date.now() >= r.approvedAt! + 23 * 3600000 || extensionDecisionSnapshot(r) !== decisionSnapshot ||
+        !extensionCardDuePence(r)) throw Error("The extension changed before creating its payment. Refresh the rental.");
+    if (!r.sessionCreateAttemptAt) await ctx.db.patch(requestId, { sessionCreateAttemptAt:Date.now() });
+  },
+});
+
+export const markSessionDiscoveryUncertain = fencedInternalMutation({
+  args: { requestId:v.id("booking_change_requests"), decisionSnapshot:v.string() },
+  handler: async (ctx, { requestId, decisionSnapshot }) => {
+    const r = await ctx.db.get(requestId);
+    if (!r || r.type !== "extend" || r.status !== "approved" || r.stripePaymentLinkId || r.paymentLinkUrl ||
+        extensionDecisionSnapshot(r) !== decisionSnapshot || r.sessionDiscoveryAttentionAt) return;
+    await queueOwnerNotification(ctx, { eventKey:`extension-session-uncertain:${requestId}`, kind:"checkout_failure", accountId:r.accountId, bookingId:r.bookingId,
+      title:"Extension payment needs checking", body:"Stripe has not yet shown the payment session. Check the payment and availability before confirming the extension." });
+    await ctx.db.patch(requestId, { sessionDiscoveryAttentionAt:Date.now() });
+  },
+});
+
 export const close = fencedInternalMutation({
-  args: { requestId: v.id("booking_change_requests"), refundId: v.optional(v.string()), paymentIntentId: v.optional(v.string()), refundPending: v.optional(v.boolean()), withdrawn: v.optional(v.boolean()), expectedRefundId: v.optional(v.string()), expectedUnknownAttemptAt:v.optional(v.number()), zeroBalanceWithdrawal: v.optional(v.boolean()), refundEvidence:v.optional(v.object({refundId:v.string(),paymentIntentId:v.string(),amountPence:v.number(),currency:v.literal("gbp"),status:v.literal("succeeded")})), adminToken:v.optional(v.string()), expiredSession:v.optional(v.object({id:v.string(),amountPence:v.number()})), managerRelease: v.optional(v.any()) },
-  handler: async (ctx, { requestId, refundId, paymentIntentId, refundPending, withdrawn, expectedRefundId, expectedUnknownAttemptAt, zeroBalanceWithdrawal, refundEvidence, adminToken, expiredSession, managerRelease }) => {
+  args: { requestId: v.id("booking_change_requests"), refundId: v.optional(v.string()), paymentIntentId: v.optional(v.string()), refundPending: v.optional(v.boolean()), withdrawn: v.optional(v.boolean()), expectedRefundId: v.optional(v.string()), expectedUnknownAttemptAt:v.optional(v.number()), zeroBalanceWithdrawal: v.optional(v.boolean()), refundEvidence:v.optional(v.object({refundId:v.string(),paymentIntentId:v.string(),amountPence:v.number(),currency:v.literal("gbp"),status:v.literal("succeeded")})), adminToken:v.optional(v.string()), expiredSession:v.optional(v.object({id:v.string(),amountPence:v.number()})), noSessionSearch:v.optional(v.object({approvedAt:v.number(),decisionSnapshot:v.string()})), managerRelease: v.optional(v.any()) },
+  handler: async (ctx, { requestId, refundId, paymentIntentId, refundPending, withdrawn, expectedRefundId, expectedUnknownAttemptAt, zeroBalanceWithdrawal, refundEvidence, adminToken, expiredSession, noSessionSearch, managerRelease }) => {
     if (adminToken !== undefined) await assertRentalFinanceWriteAccess(ctx, adminToken, "rentalExtensions.confirmReplacementRefund");
     const r = await ctx.db.get(requestId);
     if (r && r.type !== "extend") throw Error("This is not an extension request.");
+    if (noSessionSearch && (!r || !["approved", "awaiting_payment"].includes(r.status) ||
+        !Number.isSafeInteger(noSessionSearch.approvedAt) || r.approvedAt !== noSessionSearch.approvedAt ||
+        Date.now() < noSessionSearch.approvedAt + 23 * 3600000 || extensionDecisionSnapshot(r) !== noSessionSearch.decisionSnapshot ||
+        r.sessionCreateTrackingVersion !== 1 || r.sessionCreateAttemptAt !== undefined ||
+        r.stripePaymentLinkId || r.paymentLinkUrl || r.paymentIntentId || r.refundId || r.refundCreateAttemptAt ||
+        expiredSession || withdrawn || refundId || refundPending || zeroBalanceWithdrawal))
+      throw Error("The extension changed during its payment search. Refresh its status before closing.");
     if (expiredSession) {
       if (!r || r.stripePaymentLinkId !== expiredSession.id || extensionCardDuePence(r) !== expiredSession.amountPence ||
           r.paymentIntentId || r.refundId || r.refundCreateAttemptAt ||
@@ -1559,6 +1614,14 @@ export const applyPaid = fencedInternalMutation({
       if (managerStock?.settlementJson) throw Error("Rental Manager extension settlement needs reconciliation.");
       return { ok: false, closed: true, bookingId: r.bookingId };
     }
+    // The account may have been restricted after checkout opened or while a
+    // Manager acknowledgement was in flight. A captured payment is not proof
+    // that the extension may be applied: leave the operation locked so the
+    // payment handler can flag it for recovery without refunding or charging
+    // the renter a second time.
+    const settlementAccount = await ctx.db.get(r.accountId);
+    if (!settlementAccount || settlementAccount.blockedAt != null)
+      throw Error("This renter's account is restricted; the paid extension needs review.");
     if (b) await assertSwapStockReconciled(ctx, b._id);
     const settlementReady = approvedZero ? r.status === "approved" : r.status === "awaiting_payment";
     if (!settlementReady || !r.approvedAt || !r.quoteItems || !r.approvedReturnTime || !isAllowedReturnTime(r.approvedReturnTime)

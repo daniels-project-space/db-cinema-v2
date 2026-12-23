@@ -5,6 +5,7 @@ import { LEGAL_VERSION } from "@/lib/legal";
 import { LEGAL_ARCHIVE, LEGAL_DOCS } from "../../../shared/legalDocuments";
 import { CURRENT_PRIVACY_NOTICE, CURRENT_PRIVACY_NOTICE_VERSION, PRIVACY_NOTICE_2026_11_28 } from "../../../shared/currentPrivacyNotice";
 import { DELIVERY_ACCEPTANCE_TEXT, DELIVERY_TERMS_VERSION } from "../../../shared/rentalAgreement";
+import { DELIVERY_SCOPE_NOTE } from "../../../shared/deliveryScope";
 import { resolveCheckoutAgreementBundle } from "@/lib/checkoutAgreementBundles";
 import { resolveVersionedCheckoutDocument } from "@/lib/legalDocumentResolve";
 
@@ -13,7 +14,7 @@ function documentFor(slug: string, version: string) {
   if (slug === "privacy" && version === CURRENT_PRIVACY_NOTICE_VERSION) return CURRENT_PRIVACY_NOTICE;
   if (slug === "privacy" && version === "2026-11-28") return PRIVACY_NOTICE_2026_11_28;
   if (slug === "delivery-disclaimer" && version === DELIVERY_TERMS_VERSION) {
-    return { title: "Delivery arrangements", updated: "October 2026", sections: [{ h: "Delivery", p: DELIVERY_ACCEPTANCE_TEXT }] };
+    return { title: "Delivery arrangements", updated: "October 2026", sections: [{ h: "Delivery", p: `${DELIVERY_ACCEPTANCE_TEXT} ${DELIVERY_SCOPE_NOTE}` }] };
   }
   if (version === LEGAL_VERSION) return LEGAL_DOCS[slug] ?? null;
   return LEGAL_ARCHIVE[version]?.[slug] ?? null;

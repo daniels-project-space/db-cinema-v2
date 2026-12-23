@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
 
 process.env.ADMIN_TOKEN = "verified-cash-fixture";
-const { verifiedCashByMonth } = load("convex/analytics.ts");
+const { verifiedCashByMonth, verifiedCashPage } = load("convex/analytics.ts");
 const { forRmv2SyncBooking } = load("convex/rmv2_sync.ts");
 const ctx = { db };
 const token = process.env.ADMIN_TOKEN;
@@ -135,7 +135,43 @@ refund(summer, "after_report_cutoff", 100, now + 3_600_000);
     ],
     undated: { receivedPence: 0, refundedPence: 0, count: 0 },
   });
+  { let cursor = null, pages = [];
+  do {
+    const page = await verifiedCashPage.handler(ctx, { token, now, paginationOpts: { cursor, numItems: 2 } });
+    pages.push(...page.page);
+    cursor = page.isDone ? null : page.continueCursor;
+  } while (cursor !== null);
+  const oldRow = pages.find(row => row.bookingAttribution?.date === '2025-05-08' && row.creditAttribution?.pence === 1000);
+  assert.deepEqual(oldRow?.bookingAttribution, { date: '2025-05-08', cashPence: 14000, creditPence: 1000 }, 'Older booking retains its attributed cash and separate credit across pages');
+  assert.deepEqual(oldRow?.creditAttribution, { date: '2025-05-08', pence: 1000 }); }
   assert.equal(JSON.stringify([...tables]), before);
+  // An old refund may only have a verified Stripe balance transaction after
+  // its webhook event is no longer available for backfill.
+  const backfilled = rental("balance_only", 5000, may);
+  original(backfilled, "balance_only", may);
+  const refundPart = { paymentIntentId: backfilled.stripePaymentIntentId, amountPence: 1000, status: "succeeded", stripeRefundId: "re_balance_only" };
+  put("rental_refunds", { bookingId: backfilled._id, status: "succeeded", amountPence: 1000, allocations: [refundPart], parts: [refundPart] });
+  put("rental_provider_balance_receipts", {
+    bookingId: backfilled._id, kind: "refund", paymentIntentId: backfilled.stripePaymentIntentId,
+    sourceId: "re_balance_only", transactionId: "txn_balance_only", occurredAt: december - 5_000,
+    amountPence: 1000, currency: "GBP", livemode: false,
+  });
+  const backfilledReport = await verifiedCashByMonth.handler(ctx, { token, now });
+  assert.equal(backfilledReport.checkedBookings, report.checkedBookings + 1);
+  assert.equal(backfilledReport.incompleteBookings, 0);
+  assert.equal(backfilledReport.months.find(row => row.at === Date.UTC(2025, 11, 1)).refundedPence, 3500);
+  assert.deepEqual(await verifiedCashPage.handler(ctx, { token: "foreign", now, paginationOpts: { numItems: 2, cursor: null } }),
+    { page: [], isDone: true, continueCursor: "" });
+  let cursor = null, all = [];
+  for (let i = 0; i < 20; i++) {
+    const page = await verifiedCashPage.handler(ctx, { token, now, paginationOpts: { numItems: 2, cursor } });
+    all.push(...page.page);
+    if (page.isDone) break;
+    cursor = page.continueCursor;
+  }
+  assert.equal(all.length, 7, "Each booking appears exactly once across pages");
+  assert.equal(all.reduce((sum, row) => sum + (row.timing?.dated.reduce((n, d) => n + d.refundedPence, 0) ?? 0), 0), 3500);
+  await assert.rejects(() => verifiedCashPage.handler(ctx, { token, now, paginationOpts: { numItems: 11, cursor: null } }));
   console.log("PASS verified monthly cash: London boundary, older refund, delivery and extension, November/December add-on, undated cash, privacy and Manager projection.");
 })().catch(error => {
   console.error(error);

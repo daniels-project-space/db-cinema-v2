@@ -37,12 +37,15 @@ function DeliveryQuoteForBooking({ token, booking }: { token: string; booking: a
   const cancelQuote = useAction(api.rentalDelivery.cancelQuote);
   const recoverQuotePayment = useAction(api.rentalDelivery.recoverQuotePayment);
   const [open, setOpen] = useState(false);
-  const [addressDraft, setAddressDraft] = useState({ bookingId: booking._id, sourceAddress: booking.address ?? "", value: booking.address ?? "" });
-  const deliveryAddress = addressDraft.bookingId === booking._id && addressDraft.sourceAddress === (booking.address ?? "") ? addressDraft.value : booking.address ?? "";
+  const [addressDraft, setAddressDraft] = useState<{ bookingId: string; sourceAddress: string; requestId?: string; value: string } | null>(null);
+  const approvedDeliveryRequest = state?.authorized && state.deliveryRequest?.status === "approved" ? state.deliveryRequest : null;
+  const requestedAddress = approvedDeliveryRequest?.requestedAddress;
+  const deliveryAddress = addressDraft !== null && addressDraft.bookingId === booking._id && addressDraft.sourceAddress === (booking.address ?? "") && addressDraft.requestId === approvedDeliveryRequest?._id
+    ? addressDraft.value : requestedAddress ?? booking.address ?? "";
   const deliveryPostcode = postcodeFromAddress(deliveryAddress);
   const addressReady = deliveryAddressMatchesPostcode(deliveryAddress, deliveryPostcode);
   const addressHintId = `delivery-quote-address-status-${booking._id}`;
-  const setDeliveryAddress = (value: string) => setAddressDraft({ bookingId: booking._id, sourceAddress: booking.address ?? "", value });
+  const setDeliveryAddress = (value: string) => setAddressDraft({ bookingId: booking._id, sourceAddress: booking.address ?? "", requestId: approvedDeliveryRequest?._id, value });
   const [deliveryLegs, setDeliveryLegs] = useState<"one_way" | "round_trip" | "collection_only">("round_trip");
   const requestRef = useRef<{ key: string; id: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,7 +53,7 @@ function DeliveryQuoteForBooking({ token, booking }: { token: string; booking: a
   const [notice, setNotice] = useState("");
   // This panel can remain mounted while the admin changes the selected rental.
   // Never carry a previous renter's delivery address into the next quote.
-  useEffect(() => { setAddressDraft({ bookingId: booking._id, sourceAddress: booking.address ?? "", value: booking.address ?? "" }); }, [booking._id, booking.address]);
+  useEffect(() => { setAddressDraft(null); }, [booking._id, booking.address]);
   useEffect(() => {
     setDeliveryLegs("round_trip");
     setOpen(false);
@@ -89,7 +92,7 @@ function DeliveryQuoteForBooking({ token, booking }: { token: string; booking: a
       const requestKey = JSON.stringify({ bookingId: String(booking._id), deliveryLegs, deliveryAddress: deliveryAddress.trim() });
       const requestId = requestRef.current?.key === requestKey ? requestRef.current.id : crypto.randomUUID();
       requestRef.current = { key: requestKey, id: requestId };
-      const result = await withActionDeadline(createQuote({ token, expectedAccountId: booking.accountId, bookingId: booking._id, expectedSourceAddress: addressDraft.bookingId === booking._id ? addressDraft.sourceAddress : booking.address ?? "", expectedBookingFingerprint: rentalDeliveryBookingFingerprint(booking), requestId, deliveryLegs, deliveryAddress }), "Delivery quote timed out");
+      const result = await withActionDeadline(createQuote({ token, expectedAccountId: booking.accountId, bookingId: booking._id, expectedSourceAddress: booking.address ?? "", expectedBookingFingerprint: rentalDeliveryBookingFingerprint(booking), requestId, deliveryLegs, deliveryAddress }), "Delivery quote timed out");
       const label = deliveryLegs === "one_way" ? "One-way delivery" : deliveryLegs === "collection_only" ? "Return collection" : "Delivery and collection";
       const amount = formatGbp(result.amountPence / 100);
       if (!["paid", "checkout_open", "creating_checkout", "awaiting_acceptance", "declined", "expired", "failed"].includes(result.status)) {

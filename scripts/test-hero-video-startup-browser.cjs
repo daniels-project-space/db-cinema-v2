@@ -75,7 +75,7 @@ async function main() {
   if (fidelityFailure) console.error(`FAIL asset fidelity: ${fidelityFailure}`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-hero-video-"));
   const entry = path.join(dir, "fixture.tsx");
-  fs.writeFileSync(entry, `import React,{useEffect,useState} from "react";import{HeroCinematic}from${JSON.stringify(path.join(root, "src/components/HeroCinematic.tsx"))};import{HeroCategoryCounts}from${JSON.stringify(path.join(root, "src/components/HeroCategoryCounts.tsx"))};export function App(){const[ready,setReady]=useState(false);useEffect(()=>{window.__deliverHeroCounts=()=>setReady(true)},[]);return <main className="relative min-h-[clamp(24rem,68svh,38rem)] overflow-hidden bg-[#08080a] sm:min-h-[54svh] lg:min-h-[calc(100vh-93px)]"><HeroCinematic categoryCallouts={ready?<HeroCategoryCounts categories={[{name:"Cameras",count:12}]}/>:null} rating={{ratingValue:4.73,reviewCountLabel:"1300+"}}/></main>}`);
+  fs.writeFileSync(entry, `import React,{useEffect,useState} from "react";import{HeroCinematic}from${JSON.stringify(path.join(root, "src/components/HeroCinematic.tsx"))};import{HeroCategoryCounts}from${JSON.stringify(path.join(root, "src/components/HeroCategoryCounts.tsx"))};export function App(){const[ready,setReady]=useState(false);useEffect(()=>{window.__deliverHeroCounts=()=>setReady(true)},[]);return <main className="relative overflow-hidden bg-[#08080a] sm:min-h-[max(54svh,min(56.25vw,75svh))] lg:min-h-[calc(100vh-93px)]"><HeroCinematic categoryCallouts={ready?<HeroCategoryCounts categories={[{name:"Cameras",count:12}]}/>:null} rating={{ratingValue:4.73,reviewCountLabel:"1300+"}}/></main>}`);
   const browserEntry = path.join(dir, "hydrate.tsx");
   fs.writeFileSync(browserEntry, `import React from "react";import{hydrateRoot}from"react-dom/client";import{App}from"./fixture";hydrateRoot(document.getElementById("root"),<App/>);`);
   const modules = {
@@ -148,7 +148,7 @@ async function main() {
         return response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema Rentals opening film</title><link rel="stylesheet" href="/site-fonts.css"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root">${markup}</div>${unsupported}${options.has("static") ? "" : '<script src="/fixture.js"></script>'}</body></html>`);
       }
       const filename = path.resolve(root, "public", `.${pathname}`);
-      if (pathname === "/intro-mobile-portrait-poster.webp" && request.headers.referer?.includes("poster-error=1")) {
+      if (pathname === "/intro-poster.jpg" && request.headers.referer?.includes("poster-error=1")) {
         response.writeHead(404).end();
         return;
       }
@@ -304,10 +304,38 @@ async function main() {
     assert.deepEqual(await browser.evaluate("window.heroRecovery.loads"), [1,0,0], "Only the failed active clip is reloaded");
     assert.deepEqual(await browser.evaluate(`window.heroRecovery.sources.map(source=>new URL(source).pathname)`), ["/intro.mp4"], "Recovery keeps the selected full-size film source");
     await browser.evaluate(`window.heroRecovery.fail(0, MediaError.MEDIA_ERR_NETWORK);window.dispatchEvent(new Event('online'))`);
+    for (let attempt=0;attempt<80&&(await browser.evaluate("window.heroRecovery.loads[0]"))<2;attempt++) await wait(50);
+    assert.deepEqual(await browser.evaluate("window.heroRecovery.loads"), [2,0,0], "A second transient network failure can recover without a page reload");
+    await browser.evaluate(`window.heroRecovery.fail(0, MediaError.MEDIA_ERR_NETWORK);window.dispatchEvent(new Event('online'))`);
+    for (let attempt=0;attempt<80&&(await browser.evaluate("window.heroRecovery.loads[0]"))<3;attempt++) await wait(50);
+    assert.deepEqual(await browser.evaluate("window.heroRecovery.loads"), [3,0,0], "The third media reload is bounded to the active shot");
+    await browser.evaluate(`window.heroRecovery.fail(0, MediaError.MEDIA_ERR_NETWORK);window.dispatchEvent(new Event('online'))`);
     await wait(850);
-    assert.deepEqual(await browser.evaluate("window.heroRecovery.loads"), [1,0,0], "Repeated terminal errors do not reload the same clip again");
-    assert.equal(await browser.evaluate(stillOnTop), true, "The fallback remains visible after the retry is used");
+    assert.deepEqual(await browser.evaluate("window.heroRecovery.loads"), [3,0,0], "Repeated terminal errors stop after the recovery budget");
+    assert.equal(await browser.evaluate(stillOnTop), true, "The fallback remains visible after the retry budget is used");
+    await browser.evaluate(`window.heroRecovery.online=false;window.dispatchEvent(new Event('offline'));window.heroRecovery.online=true;window.dispatchEvent(new Event('online'))`);
+    for (let attempt=0;attempt<80&&(await browser.evaluate("window.heroRecovery.loads[0]"))<4;attempt++) await wait(50);
+    assert.deepEqual(await browser.evaluate("window.heroRecovery.loads"), [4,0,0], "A genuine reconnection restores the recovery budget");
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`),false,"Network recovery never requires a manual Play action");
+    await browser.cmd("Page.navigate", { url: `${heroOrigin}/?decode-recovery=1` });
+    for (let attempt=0;attempt<100&&!await browser.evaluate(`document.querySelector('video')?.currentTime>0.1`);attempt++) await wait(50);
+    await browser.evaluate(`(() => {
+      const video=document.querySelector('video'), original=video.currentSrc;
+      const state=window.decodeRecovery={original,loads:0,failed:true};
+      const load=video.load.bind(video), error=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'error').get;
+      Object.defineProperty(video,'error',{configurable:true,get:()=>state.failed?{code:MediaError.MEDIA_ERR_DECODE}:error.call(video)});
+      video.load=()=>{state.loads++;state.failed=false;load();};
+      video.dispatchEvent(new Event('error'));
+    })()`);
+    for (let attempt=0;attempt<100&&!await browser.evaluate(`(() => {
+      const video=document.querySelector('video'), state=window.decodeRecovery;
+      return state?.loads===1&&video.currentSrc&&video.currentSrc!==state.original&&video.currentTime>0.1;
+    })()`);attempt++) await wait(50);
+    assert(await browser.evaluate(`(() => {
+      const video=document.querySelector('video'), state=window.decodeRecovery;
+      return state?.loads===1&&video.currentSrc!==state.original&&video.currentTime>0.1&&
+        [...video.querySelectorAll('source')].filter(source=>source.media==='not all').length===1;
+    })()`), "A decode failure automatically plays the alternate format once");
     // The following startup probe must not reuse the film we just played.
     await browser.cmd("Network.clearBrowserCache");
     await browser.cmd("Network.setCacheDisabled", { cacheDisabled: true });
@@ -324,7 +352,6 @@ async function main() {
     const sourceManifest = await browser.evaluate(`([...document.querySelectorAll('video')]).map(video=>[...video.querySelectorAll('source')].map(source=>({src:source.getAttribute('src'),media:source.getAttribute('media'),type:source.getAttribute('type')})))`);
     const expectedSources = ["intro", "intro2", "loop"].map(clip => [
       ["", "(min-width: 1024px) and (orientation: landscape)"],
-      ["-mobile-portrait", "(orientation: portrait)"],
       ["-mobile", null],
     ].flatMap(([suffix, media]) => [
       { src: `/${clip}${suffix}.mp4`, media, type: 'video/mp4; codecs="avc1"' },
@@ -345,7 +372,11 @@ async function main() {
     assert(mediaSupport.source.endsWith("/intro.mp4"), "Desktop selects the full-resolution first segment");
     const initialShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbc-hero-video-startup-network-wait.png", Buffer.from(initialShot.data, "base64"));
-    await wait(2100);
+    // Cross the startup watchdog while the first request is still in flight.
+    // A slow connection must not abort the pending play or require a gesture.
+    await wait(8500);
+    const pendingAfterWatchdog = await browser.evaluate(`(()=>{const video=document.querySelector('video');return {paused:video.paused,time:video.currentTime,error:video.error?.code??null}})()`);
+    assert.deepEqual(pendingAfterWatchdog, {paused:false,time:0,error:null}, "The startup watchdog leaves the pending first play and download intact");
     const manualPlayControl = await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`);
     assert.equal(manualPlayControl, false, "A slow but pending video request never presents a manual playback control");
     await browser.cmd("Network.emulateNetworkConditions", { offline: false, latency: 1200, downloadThroughput: 48 * 1024, uploadThroughput: 32 * 1024, connectionType: "cellular3g" });
@@ -398,28 +429,38 @@ async function main() {
     await browser.cmd("Network.clearBrowserCache");
     await browser.cmd("Network.setCacheDisabled", { cacheDisabled: true });
     await browser.cmd("Page.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await browser.cmd("Fetch.enable", { patterns: [{ urlPattern: "*intro-mobile-portrait.mp4", requestStage: "Request" }] });
+    await browser.cmd("Fetch.enable", { patterns: [{ urlPattern: "*intro-mobile.mp4", requestStage: "Request" }] });
     let resolveMobileVideoRequest;
     const mobileVideoRequest = new Promise(resolve => { resolveMobileVideoRequest = resolve; });
     const removeMobileListener = browser.on(message => {
-      if (message.method === "Fetch.requestPaused" && message.params.request.url.endsWith("/intro-mobile-portrait.mp4")) resolveMobileVideoRequest(message.params);
+      if (message.method === "Fetch.requestPaused" && message.params.request.url.endsWith("/intro-mobile.mp4")) resolveMobileVideoRequest(message.params);
     });
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?mobile=1` });
     const pausedMobileMedia = await Promise.race([mobileVideoRequest, wait(7000).then(() => null)]);
-    assert(pausedMobileMedia, "Portrait phones request the full-height 750 px hero rendition");
+    assert(pausedMobileMedia, "Portrait phones request the full-width landscape rendition");
     await wait(1000);
     const mobileState = await browser.evaluate(`(()=>{const video=document.querySelector('video');const link=document.querySelector('a[href="/gear"]');const r=link.getBoundingClientRect();return{source:video?.currentSrc,ctaVisible:!!link&&getComputedStyle(link).opacity==="1",ctaHit:link.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),readyState:video?.readyState,currentTime:video?.currentTime}})()`);
-    assert(mobileState.source.endsWith("/intro-mobile-portrait.mp4"), "Portrait phones do not fall back to the 480p landscape segment");
+    assert(mobileState.source.endsWith("/intro-mobile.mp4"), "Portrait phones use the full-width composition");
     assert.equal(mobileState.ctaVisible, true, "Mobile booking actions remain visible independently of video startup");
-    assert.equal(mobileState.ctaHit, true, "Mobile booking links remain clickable while the portrait video is blocked");
+    assert.equal(mobileState.ctaHit, true, "Mobile booking links remain clickable while the mobile video is blocked");
+    const mobileFrame = await browser.evaluate(`(() => {
+      const frame=document.querySelector('[data-testid="hero-media-frame"]').getBoundingClientRect();
+      const actions=document.querySelector('.hero-actions-stack').getBoundingClientRect();
+      const video=document.querySelector('video').getBoundingClientRect();
+      return {ratio:frame.width/frame.height, width:frame.width, videoWidth:video.width,
+        videoHeight:video.height, frameHeight:frame.height, actionsBelow:actions.top>=frame.bottom-1};
+    })()`);
+    assert(Math.abs(mobileFrame.ratio-16/9)<0.02 && mobileFrame.actionsBelow &&
+      mobileFrame.videoWidth===mobileFrame.width && Math.abs(mobileFrame.videoHeight-mobileFrame.frameHeight)<1,
+      `Phone film preserves its complete 16:9 composition with controls below: ${JSON.stringify(mobileFrame)}`);
     assert(mobileState.readyState < 2 && mobileState.currentTime === 0, "The mobile test is exercising the blocked first-frame state");
-    assert.equal(await browser.evaluate(stillOnTop), true, "Portrait startup also keeps the loaded still in front of the blocked video");
+    assert.equal(await browser.evaluate(stillOnTop), true, "Mobile startup also keeps the loaded still in front of the blocked video");
     const portraitPoster = await browser.evaluate(`(() => {
       const image=document.querySelector('[data-testid="hero-static-poster"]');
       return {file:new URL(image.currentSrc).pathname,frame:[image.naturalWidth,image.naturalHeight]};
     })()`);
-    assert.deepEqual(portraitPoster,{file:"/intro-mobile-portrait-poster.webp",frame:[750,1080]});
-    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), false, "Portrait video startup remains unobtrusive during its initial network wait");
+    assert.deepEqual(portraitPoster,{file:"/intro-poster.jpg",frame:[1920,1080]});
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), false, "Mobile video startup remains unobtrusive during its initial network wait");
     const mobileShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbc-hero-video-startup-mobile.png", Buffer.from(mobileShot.data, "base64"));
     await wait(7200);
@@ -429,17 +470,17 @@ async function main() {
     await browser.cmd("Fetch.disable");
     for (let attempt = 0; attempt < 100 && !await browser.evaluate(`document.querySelector('video')?.currentTime > 0.5`); attempt++) await wait(100);
     const mobilePlaybackState = await browser.evaluate(`(()=>{const video=document.querySelector('video');return{time:video?.currentTime??-1,opacity:getComputedStyle(video).opacity,playControl:!!document.querySelector('[data-testid="hero-video-play"]')}})()`);
-    assert(mobilePlaybackState.time > 0.5, "Portrait mobile video starts automatically as soon as the held network request resumes");
+    assert(mobilePlaybackState.time > 0.5, "Mobile video starts automatically as soon as the held network request resumes");
     assert.equal(mobilePlaybackState.opacity, "1", "Automatically resumed portrait playback is visible above the poster");
     assert.equal(mobilePlaybackState.playControl, false, "Portrait playback never asks the renter to press play");
     const mobilePlaybackShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbc-hero-video-playing-mobile.png", Buffer.from(mobilePlaybackShot.data, "base64"));
     await browser.cmd("Page.setDeviceMetricsOverride", { width: 768, height: 1024, deviceScaleFactor: 2, mobile: true });
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?tablet-portrait=1` });
-    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`document.querySelector('video')?.currentSrc.endsWith('/intro-mobile-portrait.mp4')`); attempt++) await wait(40);
+    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`document.querySelector('video')?.currentSrc.endsWith('/intro-mobile.mp4')`); attempt++) await wait(40);
     const tabletPortraitState = await browser.evaluate(`(()=>({portrait:window.matchMedia('(max-width: 768px) and (orientation: portrait)').matches,source:document.querySelector('video')?.currentSrc}))()`);
-    assert.equal(tabletPortraitState.portrait, true, "A portrait viewport matches the portrait rendition");
-    assert(tabletPortraitState.source.endsWith("/intro-mobile-portrait.mp4"), "The 768px portrait viewport selects the 750px portrait rendition");
+    assert.equal(tabletPortraitState.portrait, true, "A portrait viewport matches the landscape rendition");
+    assert(tabletPortraitState.source.endsWith("/intro-mobile.mp4"), "The 768px portrait viewport selects the full-width rendition");
     await browser.cmd("Page.setDeviceMetricsOverride", { width: 740, height: 360, deviceScaleFactor: 1, mobile: true });
     const landscapeRequests = [];
     const removeLandscapeListener = browser.on(message => {
@@ -489,7 +530,7 @@ async function main() {
     for (let attempt = 0; attempt < 100 && !await browser.evaluate(`document.querySelector('video')?.currentTime > 0`); attempt++) await wait(50);
     await verifyAutomaticShotRetry(2, 1440, 1.25);
     await browser.cmd("Page.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await browser.cmd("Fetch.enable", { patterns: [{ urlPattern: "*intro-mobile-portrait.mp4", requestStage: "Request" }] });
+    await browser.cmd("Fetch.enable", { patterns: [{ urlPattern: "*intro-mobile.mp4", requestStage: "Request" }] });
     let blockedPrimary = 0;
     const removePrimaryFailure = browser.on(message => {
       if (message.method !== "Fetch.requestPaused") return;
@@ -497,17 +538,18 @@ async function main() {
       void browser.cmd("Fetch.failRequest", { requestId: message.params.requestId, errorReason: "Failed" }).catch(() => {});
     });
     try {
-      await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?portrait-fallback=1` });
-      for (let attempt = 0; attempt < 120 && !await browser.evaluate(`(() => {const video=document.querySelector('[data-testid="hero-video-intro"]');return video?.currentSrc.endsWith('/intro-mobile-portrait.webm')&&video.currentTime>0.5})()`); attempt++) await wait(100);
+      await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?mobile-fallback=1` });
+      for (let attempt = 0; attempt < 120 && !await browser.evaluate(`(() => {const video=document.querySelector('[data-testid="hero-video-intro"]');return video?.currentSrc.endsWith('/intro-mobile.webm')&&video.currentTime>0.5})()`); attempt++) await wait(100);
       const fallback = await browser.evaluate(`(() => {
         const video=document.querySelector('[data-testid="hero-video-intro"]');
         return {source:new URL(video.currentSrc).pathname,frame:[video.videoWidth,video.videoHeight],playing:!video.paused&&video.currentTime>0.5,playPrompt:!!document.querySelector('[data-testid="hero-video-play"]')};
       })()`);
-      assert(blockedPrimary > 0, "The fixture failed the primary portrait request");
-      assert.deepEqual(fallback, { source: "/intro-mobile-portrait.webm", frame: [750,1080], playing: true, playPrompt: false });
+      assert(blockedPrimary > 0, "The fixture failed the primary mobile request");
+      assert.deepEqual(fallback, { source: "/intro-mobile.webm", frame: [1280,720], playing: true, playPrompt: false });
       const beforeRotation = await browser.evaluate(`document.querySelector('[data-testid="hero-video-intro"]').currentTime`);
       await browser.cmd("Page.setDeviceMetricsOverride", { width: 844, height: 390, deviceScaleFactor: 1, mobile: true });
       for (let attempt = 0; attempt < 30 && !await browser.evaluate(`document.querySelector('[data-testid="hero-video-intro"]').currentTime > ${beforeRotation}`); attempt++) await wait(50);
+      await browser.evaluate(`document.querySelector('a[href="/gear"]').scrollIntoView({block:'center',behavior:'instant'})`);
       const rotated = await browser.evaluate(`(() => {
         const video=document.querySelector('[data-testid="hero-video-intro"]');
         const link=document.querySelector('a[href="/gear"]');
@@ -522,7 +564,7 @@ async function main() {
       removePrimaryFailure();
       await browser.cmd("Fetch.disable");
     }
-    await browser.cmd("Page.setDeviceMetricsOverride", { width:390, height:844, deviceScaleFactor:1, mobile:true });
+    await browser.cmd("Page.setDeviceMetricsOverride", { width:1024, height:1280, deviceScaleFactor:1, mobile:true });
     await browser.cmd("Network.clearBrowserCache");
     await browser.cmd("Page.navigate", { url:`http://127.0.0.1:${server.address().port}/?poster-budget=1` });
     for (let attempt=0;attempt<80&&!await browser.evaluate(`(() => {
@@ -533,16 +575,30 @@ async function main() {
     const posterRequests = await browser.evaluate(`performance.getEntriesByType('resource')
       .map(entry => new URL(entry.name).pathname)
       .filter(path => /poster/.test(path))`);
-    assert.deepEqual(posterRequests, ["/intro-mobile-portrait-poster.webp"], "A cold phone load fetches only the responsive hero still during the opening film");
+    assert.deepEqual(posterRequests, ["/intro-poster.jpg"], "A cold phone load fetches only the full-composition hero still during the opening film");
     await browser.cmd("Page.navigate", { url:`http://127.0.0.1:${server.address().port}/?poster-error=1` });
     for (let attempt=0;attempt<80&&!await browser.evaluate(`(() => {
       const poster=document.querySelector('[data-testid="hero-static-poster"]');
-      return poster?.currentSrc.endsWith('/intro-poster.jpg')&&poster.naturalWidth>0;
+      return poster?.classList.contains('hidden');
     })()`);attempt++) await wait(50);
     assert(await browser.evaluate(`(() => {
       const poster=document.querySelector('[data-testid="hero-static-poster"]');
-      return poster?.currentSrc.endsWith('/intro-poster.jpg')&&poster.naturalWidth>0&&!poster.classList.contains('hidden');
-    })()`), "A failed portrait poster recovers to the desktop still even if the request finishes during hydration");
+      return poster?.classList.contains('hidden')&&!!document.querySelector('[data-testid="hero-poster-backdrop"]');
+    })()`), "A failed hero still leaves the background and booking actions available");
+    for (const [width, height] of [[320,740],[390,844],[430,932],[768,1024],[1024,1280],[1280,900]]) {
+      await browser.cmd("Page.setDeviceMetricsOverride", { width, height, deviceScaleFactor:1, mobile:width<600 });
+      await browser.cmd("Page.navigate", { url:`http://127.0.0.1:${server.address().port}/?static=1&frame=${width}` });
+      for (let attempt=0;attempt<120&&!await browser.evaluate(`location.search === '?static=1&frame=${width}' && document.readyState === 'complete' && !!document.querySelector('[data-testid="hero-media-frame"]') && getComputedStyle(document.querySelector('[data-testid="hero-media-frame"]')).position === '${width>=1024&&width>=height ? "absolute" : "relative"}'`);attempt++) await wait(40);
+      const frame=await browser.evaluate(`(()=>{
+        const media=document.querySelector('[data-testid="hero-media-frame"]'), actions=document.querySelector('.hero-actions-stack');
+        const m=media.getBoundingClientRect(), a=actions.getBoundingClientRect();
+        return {ratio:m.width/m.height,width:m.width,bottom:m.bottom,actionTop:a.top,scrollWidth:document.documentElement.scrollWidth,position:getComputedStyle(media).position};
+      })()`);
+      assert(frame.scrollWidth<=width+1 && frame.width<=width+1, `Hero remains inside the viewport at ${width}px: ${JSON.stringify(frame)}`);
+      if(width<1024||height>width) assert(Math.abs(frame.ratio-16/9)<0.02&&frame.actionTop>=frame.bottom-1,
+        `Portrait and compact layouts show the full film above the controls at ${width}×${height}: ${JSON.stringify(frame)}`);
+      else assert.equal(frame.position,"absolute","Wide desktop retains the cinematic overlay");
+    }
     console.log(`PASS HeroCinematic startup, slow-network recovery, source-selection, and matching-resolution media checks; assets=${JSON.stringify(assetMetadata)}; throttled=${JSON.stringify(slowNetworkState)}; c1 time=${recoveredState.phase.toFixed(2)}s. Screenshots: /tmp/dbc-hero-video-startup-network-wait.png, /tmp/dbc-hero-video-startup-slow-network.png, /tmp/dbc-hero-video-startup-recovery.png, /tmp/dbc-hero-video-stall-fallback.png, /tmp/dbc-hero-video-startup-mobile.png`);
     if (fidelityFailure) throw new Error(`Hero browser checks passed, but the asset fidelity guard failed: ${fidelityFailure}`);
   } finally {
