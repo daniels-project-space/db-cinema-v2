@@ -1711,7 +1711,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
           })};
       })()`);
       if(width>=640) assert(schedules.rows.every(row=>row.horizontal||row.hasCompactAlternative),`Collapsed schedules and their prices share a row at ${width}px: ${JSON.stringify(schedules)}`);
-      else assert(schedules.switchHeight<=58&&schedules.heading<750,`The compact optional controls leave rental schedules visible at ${width}px: ${JSON.stringify(schedules)}`);
+      else assert(schedules.switchHeight<=58&&schedules.heading<900-80,`The compact optional controls leave the rental schedule heading visible in the 900px viewport at ${width}px: ${JSON.stringify(schedules)}`);
       const continueLabel=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="checkout-step-continue-02"]'),full=document.querySelector('[data-testid="checkout-step-continue-full-02"]'),compact=document.querySelector('[data-testid="checkout-step-continue-compact-02"]'),visible=node=>getComputedStyle(node).display!=='none';return{visible:visible(compact)?compact.textContent.trim():full.textContent.trim(),fullVisible:visible(full),compactVisible:visible(compact),accessible:button.getAttribute('aria-label'),buttonWidth:button.clientWidth,buttonScrollWidth:button.scrollWidth}})()`);
       assert.equal(continueLabel.visible,width<=430?'Continue':'Continue to agreements',`Fulfilment footer uses a readable label at ${width}px: ${JSON.stringify(continueLabel)}`);
       assert.equal(continueLabel.fullVisible,width>430,`Fulfilment footer shows only the intended label at ${width}px: ${JSON.stringify(continueLabel)}`);
