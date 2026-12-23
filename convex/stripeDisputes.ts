@@ -51,17 +51,57 @@ export const record = internalMutation({
     const disputeKey = safeDisputeId ?? `unidentified:${eventId}`;
     const existingCase = await ctx.db.query("stripe_dispute_cases").withIndex("by_dispute_id", query => query.eq("disputeId", disputeKey)).first();
     const priorIntentConflict = !!existingCase?.paymentIntentId && !!intent && existingCase.paymentIntentId !== intent;
-    const [bookingMatches, chargeMatches] = intent ? await Promise.all([
+    const relatedTables = ["booking_change_requests", "rental_additions", "rental_delivery_quotes", "rental_price_adjustments", "rental_item_swaps", "active_exchange_checkout_attempts"] as const;
+    const receiptTables = ["rental_checkout_payment_receipts", "rental_addition_payment_receipts", "rental_operation_payment_receipts"] as const;
+    const [bookingMatches, chargeMatches, relatedGroups, receiptGroups, additionReceiptGroups, supportingGroups] = intent ? await Promise.all([
       ctx.db.query("bookings").withIndex("by_stripePaymentIntentId", query => query.eq("stripePaymentIntentId", intent)).take(2),
       ctx.db.query("rental_security_charges").withIndex("by_intent", query => query.eq("intentId", intent)).take(2),
-    ]) : [[], []];
-    // Stripe payment intents are unique, but do not guess if our local records are ambiguous
-    // or the same provider reference appears in both payment ledgers.
-    const ambiguous = bookingMatches.length > 1 || chargeMatches.length > 1 || bookingMatches.length > 0 && chargeMatches.length > 0 || priorIntentConflict;
+      Promise.all(relatedTables.map(table => (ctx.db as any).query(table).withIndex("by_payment_intent", (query: any) => query.eq("paymentIntentId", intent)).take(2))),
+      Promise.all(receiptTables.map(table => (ctx.db as any).query(table).withIndex("by_payment_intent", (query: any) => query.eq("paymentIntentId", intent)).take(2))),
+      Promise.all(["by_draft_receipt_intent", "by_credit_receipt_intent"].map(index => (ctx.db as any).query("rental_additions").withIndex(index, (query: any) => query.eq(index === "by_draft_receipt_intent" ? "draftPaymentReceipt.paymentIntentId" : "creditReviewReceipt.paymentIntentId", intent)).take(2))),
+      Promise.all([["booking_stock_claims", "by_payment_intent"], ["duplicate_checkout_refunds", "by_payment"]].map(([table, index]) => (ctx.db as any).query(table).withIndex(index, (query: any) => query.eq("paymentIntentId", intent)).take(2))),
+    ]) : [[], [], [], [], [], []];
+    // An addition can refer to the same payment in both its primary field and
+    // a recovery receipt. Count that as one owner, not a collision.
+    const related = [...new Map([...relatedGroups.flat(), ...additionReceiptGroups.flat()].map((row: any) => [String(row._id), row])).values()];
+    const receipts = [...receiptGroups.flat(), ...supportingGroups.flat()];
+    // Receipts corroborate an operation; they are not a second payment. Multiple
+    // independent owner records, conflicting receipts or an account mismatch
+    // must remain unresolved rather than attaching a dispute to the wrong rental.
+    const owners: any[] = [...bookingMatches.map(row => ({ bookingId: row._id })), ...chargeMatches, ...related];
+    const addition: any = related.length === 1 && [...relatedGroups[1], ...additionReceiptGroups.flat()].some((row: any) => row._id === (related[0] as any)._id) ? related[0] : undefined;
+    const combinedDraft = bookingMatches.length === 1 && chargeMatches.length === 0 && !!addition &&
+      String(addition.bookingId) === String(bookingMatches[0]._id) && addition.draftReplacement === true &&
+      !!addition.sessionId && addition.sessionId === bookingMatches[0].stripeCheckoutSessionId &&
+      addition.draftPaymentReceipt?.sessionId === addition.sessionId && addition.draftPaymentReceipt?.paymentStatus === "paid" &&
+      addition.draftPaymentReceipt?.paymentIntentId === intent && (!addition.customerAccountId || String(addition.customerAccountId) === String(bookingMatches[0].accountId));
+    const owner = owners.length === 1 || combinedDraft ? owners[0] : undefined;
+    const receiptBookingIds = new Set(receipts.map((row: any) => String(row.bookingId)));
+    const candidateId = owner?.bookingId ?? (receiptBookingIds.size === 1 ? receipts[0]?.bookingId : undefined);
+    const candidate: any = candidateId ? await ctx.db.get(candidateId) : undefined;
+    const ownerIsAddition = !!owner?._id && [...relatedGroups[1], ...additionReceiptGroups.flat()].some((row: any) => row._id === owner._id);
+    const ownerIsExtension = !!owner?._id && relatedGroups[0].some((row: any) => row._id === owner._id);
+    const ownerIsDelivery = !!owner?._id && relatedGroups[2].some((row: any) => row._id === owner._id);
+    // Applying a draft addition can persist the verified checkout receipt
+    // before the booking's payment-intent projection is populated.
+    const pendingDraftReceipt = ownerIsAddition && owner.draftReplacement === true &&
+      !!owner.sessionId && owner.sessionId === candidate?.stripeCheckoutSessionId &&
+      owner.draftPaymentReceipt?.sessionId === owner.sessionId && owner.draftPaymentReceipt?.paymentStatus === "paid" &&
+      owner.draftPaymentReceipt?.paymentIntentId === intent && (!candidate?.stripePaymentIntentId || candidate.stripePaymentIntentId === intent) &&
+      receiptGroups[0].length === 1 && receiptGroups[0][0].sessionId === owner.sessionId;
+    const receiptIdentityConflict = !!owner && (
+      (receiptGroups[0].length > 0 && bookingMatches.length !== 1 && !pendingDraftReceipt) ||
+      receiptGroups[1].some((row: any) => combinedDraft ? row.additionId !== addition._id : !ownerIsAddition || row.additionId !== owner._id) ||
+      receiptGroups[2].some((row: any) => row.operationId !== owner._id ||
+        (row.operation === "extension" ? !ownerIsExtension : row.operation === "delivery" ? !ownerIsDelivery : true))
+    );
+    const ambiguous = priorIntentConflict || (owners.length > 1 && !combinedDraft) || (!owner && receiptGroups.flat().length > 1) || [...receiptGroups, ...supportingGroups].some((rows: any[]) => rows.length > 1) || receiptBookingIds.size > 1 ||
+      receiptIdentityConflict ||
+      (!!owner && receipts.some((row: any) => String(row.bookingId) !== String(owner.bookingId))) ||
+      (!!candidateId && !candidate) || (!!owner?.accountId && String(owner.accountId) !== String(candidate?.accountId)) ||
+      (!!owner?.customerAccountId && String(owner.customerAccountId) !== String(candidate?.accountId));
     const charge = !ambiguous && chargeMatches.length === 1 ? chargeMatches[0] : undefined;
-    const booking = !ambiguous
-      ? bookingMatches.length === 1 ? bookingMatches[0] : charge ? await ctx.db.get(charge.bookingId) : undefined
-      : undefined;
+    const booking = !ambiguous ? candidate : undefined;
     if (!ambiguous && charge) {
       const existingAt = charge.stripeDisputeUpdatedAt ?? 0;
       if (shouldApplyState(existingAt, charge.stripeDisputeStatus, eventAt, safeStatus)) {
