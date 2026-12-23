@@ -2874,10 +2874,12 @@ export convex/rentalChat.ts:setHandler
 export convex/rentalChat.ts:unreadBreakdown
 export convex/rentalChat.ts:unreadTotals
 export convex/rentalChatReminders.ts:backfill
+export convex/rentalChatReminders.ts:checkMissingPickupRecord
 export convex/rentalChatReminders.ts:deliver
 export convex/rentalChatReminders.ts:executePlan
 export convex/rentalChatReminders.ts:expireOverdue
 export convex/rentalChatReminders.ts:incompleteReminderScheduleKey
+export convex/rentalChatReminders.ts:missingPickupRecordCurrent
 export convex/rentalChatReminders.ts:purgeMetadata
 export convex/rentalChatReminders.ts:rearmCorrectedPickup
 export convex/rentalChatReminders.ts:recover
