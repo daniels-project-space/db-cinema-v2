@@ -1201,9 +1201,11 @@ const mocks = {
         await wait(60);
         assert.match(await client.evaluate(`document.querySelector('[data-testid="owner-rental-tools"] form').innerText`),/Refund to card/);
         assert.equal(await client.evaluate(`document.querySelector('[data-testid="owner-rental-tools"] form input[type="number"]').value`),"15");
+        await change('[data-testid="owner-rental-tools"] form textarea','Fixture split settlement','input');
         await client.evaluate(`document.querySelector('[data-testid="owner-rental-tools"] form').requestSubmit()`);
         await wait(50);
         assert.equal(await client.evaluate("window.__mutationCalls.filter(call=>call.ref==='checkout.registerRentalRefund').length"),0,"Review makes no payment change");
+        await waitForBrowserState(() => client.evaluate(`!!document.querySelector('[data-testid="confirm-rental-refund"]')`), Boolean, "remaining card refund review");
         await client.evaluate(`document.querySelector('[data-testid="confirm-rental-refund"]').click()`);
         await waitForBrowserState(() => client.evaluate("window.__mutationCalls.filter(call=>call.ref==='checkout.registerRentalRefund').length"), value => value === 1, "Only the card leg is submitted");
         assert.equal(await client.evaluate("window.__mutationCalls.filter(call=>call.ref==='accountCredits.grantAdmin').length"),1,"Recorded credit is not resubmitted");

@@ -179,7 +179,7 @@ else render(query.has('kit-request-card')||query.has('later-pickup')||query.has(
         {_id:'extension-payment-older-audit',sender:'system',text:'Extension approved · pay to confirm. Your original return times stay in place until the extension is confirmed. Link expires in 24 hours.',at:Date.UTC(2029,11,28)+129999,meta:{kind:'extension_payment',requestId:'request-audit',url:'https://checkout.stripe.com/c/pay/cs_test_stale',amount:12,extraDays:1,returnTime:'17:00',lateBreakdown:{latePence:500,extensionPence:600,discountPence:0,customFee:{description:'Additional case',amountPence:100}},items:[{lineIndex:0,title:'Sony FX3 camera',qty:1,end:end+day,originalEnd:end,originalReturnTime:'16:00',imageSources:[camera]}]}}
         ] : []),
         {_id:'late-offer-audit',sender:'system',text:'Late extension offer',at:Date.UTC(2029,11,28)+131000,meta:{kind:'late_extension_offer',requestId:'request-late',fingerprint:'a'.repeat(64),amount:27,lateDays:1,latePence:1500,extensionPence:1200,discountPence:0,targetEnd:end+day,returnTime:'17:00',items:[{lineIndex:0,title:'Sony FX3 camera',qty:1,coveredEnd:end,coveredTime:'17:00',imageSources:[camera]}]}},
-        {_id:'malformed-late-payment-audit',sender:'system',text:'Payment details unavailable',at:Date.UTC(2029,11,28)+131001,meta:{kind:'extension_payment',requestId:'request-late',items:[]}},
+        ...(new URLSearchParams(location.search).has('late-fallback-only') ? [] : [{_id:'malformed-late-payment-audit',sender:'system',text:'Payment details unavailable',at:Date.UTC(2029,11,28)+131001,meta:{kind:'extension_payment',requestId:'request-late',items:[]}}]),
         {_id:'delivery-quote-audit',sender:'system',text:'One-way delivery quote: £25.00. Review the delivery terms and accept this quote here before payment. Your rental remains collection-only until payment succeeds.',at:Date.UTC(2029,11,28)+132000,meta:{kind:'delivery_quote',quoteId:'quote-audit'}},
         {_id:'equipment-swap-audit',sender:'system',text:'The team proposed replacing 1 × Sony FX3 camera with 1 × Sony FX6 camera. Review the equipment and payment difference before accepting. Nothing has been charged or refunded yet.',at:Date.UTC(2029,11,28)+134000,meta:{kind:'rental_item_swap',swapId:'swap-audit'}},
         {_id:'attachment-copy-audit',sender:'renter',text:'Attachment: call-sheet.pdf',at:Date.UTC(2029,11,28)+135000,meta:{kind:'attachment',attachmentId:'attachment-audit',name:'call-sheet.pdf',contentType:'application/pdf'}},
@@ -3691,7 +3691,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
           fs.writeFileSync(`/tmp/dbc-extension-funding-${name}-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
         }
       }
-      await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?link-audit=1&only-late=1&late-status=awaiting_payment`});
+      await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?link-audit=1&only-late=1&late-fallback-only=1&late-status=awaiting_payment`});
       for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="late-extension-payment-link"]')`);i++)await wait(50);
       assert.equal(await client.evaluate(`(() => {
         const link=document.querySelector('[data-testid="late-extension-payment-link"]');

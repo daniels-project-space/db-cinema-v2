@@ -532,6 +532,19 @@ function RentalOrderToolsForScope({
     ? itemCreditGrantState.receipt : null;
   function reviewAfterItemCredit() {
     if (!matchingItemCredit) return;
+    const requestId = matchingItemCredit.requestId;
+    try {
+      const marker = readItemCreditMarker(bookingId);
+      if (marker && marker.requestId !== requestId) {
+        setError("Another item credit needs checking before continuing.");
+        return;
+      }
+      if (marker) clearItemCreditMarker(bookingId, requestId);
+      setItemCreditMarker(null);
+    } catch {
+      setError("Credit recovery storage could not be cleared. Check the recorded credit before continuing.");
+      return;
+    }
     itemCreditRequest.current = null;
     setRefundReviewOpen(false);
     setRefundReviewKey(null);

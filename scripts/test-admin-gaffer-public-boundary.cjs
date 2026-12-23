@@ -32,8 +32,18 @@ for (const relative of [
 ]) {
   const source = read(relative);
   assert.match(source, /internalQuery/ , `${relative} must remain internal-only`);
-  assert.doesNotMatch(source, /export const \w+\s*=\s*(?:query|mutation|action)\(/,
-    `${relative} must not expose customer or verification records as a public endpoint`);
+  const publicExports = [...source.matchAll(/export const (\w+)\s*=\s*(?:query|mutation|action)\(/g)].map(match => match[1]);
+  if (relative === "convex/adminGafferScope.ts") {
+    assert.deepEqual(publicExports, ["awaitingVerificationGlobal"], "Only the guarded admin verification directory may be public");
+    const directory = source.slice(source.indexOf("export const awaitingVerificationGlobal"));
+    assert.match(directory, /await assertCustomerReadSession\(ctx, token\)/);
+    assert.match(directory, /await assertAdminScopeSession\(ctx, token, "rentals:read"\)/);
+    assert.match(directory, /await assertAdminScopeSession\(ctx, token, "verification:read"\)/);
+    assert.match(directory, /else if \(!checkAdminToken\(token\)\) throw Error\("unauthorized"\)/);
+    assert.ok(directory.indexOf('"verification:read"') < directory.indexOf("return pendingVerificationDirectory(ctx)"), "Directory data is read only after authorization");
+  } else {
+    assert.deepEqual(publicExports, [], `${relative} must not expose customer or verification records as a public endpoint`);
+  }
 }
 assert.match(read("convex/adminGafferDirectory.ts"), /export const lookup\s*=\s*internalQuery\(/,
   "Cross-customer lookup must stay behind the internal, admin-scoped directory reader");
