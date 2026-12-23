@@ -28,7 +28,14 @@ const claims = [
 const claimKinds = new Set(["terms", "rental-terms", "rental-agreement", "insurance"]);
 const current = Object.fromEntries(Object.entries(previous).map(([kind, document]) => {
   if (!claimKinds.has(kind)) return [kind, document];
-  return [kind, { ...document, updated: "December 2026", sections: [...document.sections, ...claims] }];
+  const sections = [...document.sections, ...claims];
+  if (kind === "terms") {
+    sections.push({
+      h: "Use of loss and damage payments",
+      p: "Any payment received or amount invoiced for a loss or damage claim is compensation for the loss or damage caused. At our discretion, we may use the payment to repair or replace the item, or retain it without repairing or replacing the item. We are under no obligation to repair or replace any lost or damaged item. We only seek to recover the loss or damage actually caused, taking account of relevant recoveries. Your statutory rights remain unaffected.",
+    });
+  }
+  return [kind, { ...document, updated: "December 2026", sections }];
 })) as typeof previous;
 
 export default current;

@@ -21,6 +21,14 @@ const archivedV34 = LEGAL_ARCHIVE["2026-11-v34"];
 assert(archivedV34 && LEGAL_ARCHIVE["2026-12-v35"] && LEGAL_ARCHIVE["2026-12-v36"] && currentLegalAgreement === LEGAL_ARCHIVE["2026-12-v37"], "v34 through v36 stay archived and v37 is the active agreement copy");
 assert.deepEqual(currentLegalAgreement["deposit-agreement"], LEGAL_ARCHIVE["2026-12-v36"]["deposit-agreement"], "v37 leaves saved-card authority unchanged");
 assert.deepEqual(currentLegalAgreement.cancellation, LEGAL_ARCHIVE["2026-12-v36"].cancellation, "v37 leaves cancellation terms unchanged");
+assert.equal(legal.IMMEDIATE_CLAIM_LEGAL_VERSION, "2026-12-v37", "the terms version remains unchanged");
+const paymentUse = currentLegalAgreement.terms.sections.filter(section => section.h === "Use of loss and damage payments");
+assert.equal(paymentUse.length, 1, "the current terms contain one loss and damage payment clarification");
+assert.match(paymentUse[0].p, /payment received or amount invoiced.*compensation/);
+assert.match(paymentUse[0].p, /at our discretion.*repair or replace.*retain/i);
+assert.match(paymentUse[0].p, /no obligation to repair or replace/);
+assert.match(paymentUse[0].p, /only seek to recover the loss or damage actually caused/);
+assert(!LEGAL_ARCHIVE["2026-12-v36"].terms.sections.some(section => section.h === "Use of loss and damage payments"), "earlier terms remain unchanged");
 assert.deepEqual(Object.keys(currentAgreement).sort(), Object.keys(historicalScaledAgreement).sort(), "v27 retains every v26 agreement document");
 for (const kind of Object.keys(historicalScaledAgreement)) {
   assert.equal(currentAgreement[kind].sections.length, historicalScaledAgreement[kind].sections.length, `v27 retains every ${kind} section`);
