@@ -239,8 +239,17 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     for (let attempt = 0; attempt < 100 && !await client.evaluate("!!document.querySelector('[data-testid=\\\"rental-delivery-quote-card\\\"]')"); attempt++) await wait(50);
     await client.evaluate(`[...document.querySelectorAll('[data-testid="delivery-quote-listings"] img')].forEach(image=>image.scrollIntoView({block:'center',behavior:'instant'}))`);
     const visibleListingPhotos = `Array.from(document.querySelectorAll('[data-testid="delivery-quote-listings"] img')).length===2&&Array.from(document.querySelectorAll('[data-testid="delivery-quote-listings"] img')).every(image=>image.complete&&image.naturalWidth>100&&image.naturalHeight>50&&Number(getComputedStyle(image).opacity)>.95)`;
-    for (let attempt = 0; attempt < 100 && !await client.evaluate(visibleListingPhotos); attempt++) await wait(50);
-    assert.equal(await client.evaluate(visibleListingPhotos), true, `Both local fixture photos must finish loading and fading in before visual inspection: ${await client.evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid="delivery-quote-listings"] img')].map(image=>({src:image.getAttribute('src'),complete:image.complete,width:image.naturalWidth,height:image.naturalHeight,opacity:getComputedStyle(image).opacity})))`)}`);
+    // CI can decode the full-size fixture photos late. Start the deadline
+    // before waiting, and verify the actual painted opacity after decoding.
+    const photoDeadline = Date.now() + 20000;
+    let photosReady = false;
+    while (Date.now() < photoDeadline) {
+      photosReady = await client.evaluate(visibleListingPhotos);
+      if (photosReady) break;
+      await wait(50);
+    }
+    const photoDiagnostics = photosReady ? '' : await client.evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid="delivery-quote-listings"] img')].map(image=>({src:image.getAttribute('src'),complete:image.complete,width:image.naturalWidth,height:image.naturalHeight,opacity:getComputedStyle(image).opacity})))`);
+    assert.equal(photosReady, true, `Both local fixture photos must finish loading and fading in before visual inspection: ${photoDiagnostics}`);
     await client.evaluate(`document.fonts.ready`);
     assert.equal(await client.evaluate(`location.pathname`), "/", "the local delivery fixture route is loaded");
     assert.match(await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="rental-delivery-quote-card"]')).fontFamily`), /Inter/, "the card uses the site sans role");
