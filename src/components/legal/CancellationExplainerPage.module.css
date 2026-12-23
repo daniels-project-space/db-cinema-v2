@@ -1042,3 +1042,92 @@
     align-self: end;
   }
 }
+
+/* Keep the choice and its outcome readable in the same order at every width. */
+.page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] > ol > li) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto auto 1fr;
+  align-content: start;
+  gap: .45rem;
+}
+.page :global([data-policy-presentation="editorial"] .cancellation-stage-heading) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  grid-column: 1;
+  grid-row: 1;
+}
+.page :global([data-policy-presentation="editorial"] .cancellation-stage-heading .cancellation-stage-glyph) {
+  width: 2.8rem;
+  height: 2.8rem;
+  flex: 0 0 auto;
+}
+.page :global([data-policy-presentation="editorial"] .cancellation-stage-choice) {
+  padding: .35rem .65rem;
+  border: 1px solid color-mix(in srgb, var(--tone) 35%, transparent);
+  border-radius: 999px;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  font-size: .73rem;
+  font-weight: 650;
+  line-height: 1.3;
+  text-align: center;
+}
+.page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] .cancellation-stage-window-label),
+.page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] [data-testid="cancellation-stage-range"]),
+.page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] [data-testid="cancellation-stage-timing"]),
+.page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] [data-testid="cancellation-stage-amount"]),
+.page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] .cancellation-stage-summary-outcome) {
+  grid-column: 1;
+  grid-row: auto;
+  min-height: 0;
+  margin: 0;
+}
+.page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] .cancellation-stage-summary-outcome) {
+  align-self: end;
+  padding: .5rem 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] .cancellation-stage-summary-outcome p) {
+  text-align: start;
+}
+.page :global([data-policy-presentation="editorial"] .cancellation-stage-alternative) {
+  margin-top: .15rem !important;
+  color: #ded8ce !important;
+  font-size: .9rem !important;
+  font-weight: 400;
+}
+.page :global([data-policy-presentation="editorial"] [data-policy-company-summary="current"] .company-policy-kicker) {
+  display: block;
+  margin: 0 0 .25rem;
+  color: #f1c589;
+  font-size: .75rem;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.page :global([data-policy-presentation="editorial"] [data-policy-company-summary="current"] .company-policy-description) {
+  display: block;
+  margin: .25rem 0 0;
+  color: #e3d8c8;
+  font-size: .9rem;
+  line-height: 1.45;
+}
+.page :global([data-policy-presentation="editorial"] [data-policy-company-summary="current"] > .company-policy-copy:nth-child(2)),
+.page :global([data-policy-presentation="editorial"] [data-policy-company-summary="current"] .company-policy-copy > div),
+.page :global([data-policy-presentation="editorial"] [data-policy-company-summary="current"] .company-policy-copy h3) {
+  display: block;
+  grid-column: auto;
+  grid-row: auto;
+}
+@media (min-width: 1024px) {
+  .page :global([data-policy-presentation="editorial"] [data-policy-summary-layout="current"] > ol > li) {
+    grid-template-rows: 2.8rem 1.4rem minmax(3.2rem, auto) minmax(3rem, auto) auto 1fr;
+  }
+}

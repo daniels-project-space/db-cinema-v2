@@ -32,9 +32,10 @@ function visibleText(html) {
 }
 const assets = path.resolve(root, process.env.CF_ASSETS_DIR || "");
 if (process.env.CF_ASSETS_DIR && fs.existsSync(path.join(assets, "index.html"))) {
-  const gearSlug = fs.readdirSync(path.join(assets, "gear")).find((name) => name.endsWith(".html") && name !== "shell.html");
-  assert.ok(gearSlug, "expected a prerendered gear page");
-  for (const file of ["index.html", path.join("gear", gearSlug), path.join("hire", "camera-hire-london.html")]) {
+  // Gear detail routes use the public client shell and load prices live.
+  const gearShell = path.join("cf-shell", "gear.html");
+  assert.ok(fs.existsSync(path.join(assets, gearShell)), "expected the public gear detail shell");
+  for (const file of ["index.html", gearShell, path.join("hire", "camera-hire-london.html")]) {
     const html = fs.readFileSync(path.join(assets, file), "utf8");
     assert.doesNotMatch(visibleText(html), /£\s*\d/, `${file} rendered a price before the live query`);
   }

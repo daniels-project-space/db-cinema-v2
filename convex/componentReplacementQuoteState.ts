@@ -10,10 +10,12 @@ import { londonMonth, studioDeliveryAvailable } from "./lib/memberDelivery";
 import { replacementMembershipFingerprint } from "../shared/componentReplacementMembership";
 import { deliveryPricingSettings } from "./lib/deliverySettings";
 import { ASSESSMENT_SECURITY_POLICY_VERSION, cardLimitForPolicy, currentRentalSecurityPolicy } from "../shared/rentalSecurity";
-import { agreementRequestFingerprint, assertCurrentAgreement, DELIVERY_TERMS_VERSION } from "../shared/rentalAgreement";
+import { agreementRequestFingerprint, assertCurrentAgreement, readAgreementSnapshot, DELIVERY_TERMS_VERSION } from "../shared/rentalAgreement";
 import { agreementsForSecurityPolicy } from "../src/lib/legal";
 import { physicalAllocationValuePence } from "./lib/rentalExposure";
 import { issueTransactionComponentAllocation } from "./lib/bookingComponentAllocation";
+import { billingAddressContainsPostcode, billingAddressHasStreetOrLocality, isCheckoutBillingPostcode } from "../shared/checkoutBillingPostcode";
+import { MEMBERSHIP_TERMS_VERSION } from "../shared/membership";
 import { isSameLondonRentalDay } from "../shared/sameDayRentalFee";
 import { tierByKey } from "../shared/membership";
 import { deliveryAddressMatchesPostcode } from "../shared/deliveryPostcode";
@@ -42,7 +44,8 @@ function assertSameDayPricingCurrent(items: { start: number }[], pricedAt: numbe
 }
 
 function assertCompleteReplacementOffer(offer: any) {
-  if (!offer?.customerName?.trim() || !isCheckoutPhone(offer.customerPhone) || offer.customerPhone !== offer.customerPhone.trim() || !offer.billingAddress?.trim() || !offer.pickupTime || !offer.returnTime ||
+  if (!offer?.customerName?.trim() || !isCheckoutPhone(offer.customerPhone) || offer.customerPhone !== offer.customerPhone.trim() || !offer.billingAddress?.trim() || !isCheckoutBillingPostcode(offer.billingPostcode) ||
+      !billingAddressContainsPostcode(offer.billingAddress, offer.billingPostcode) || !billingAddressHasStreetOrLocality(offer.billingAddress, offer.billingPostcode) || !offer.pickupTime || !offer.returnTime ||
       (offer.fulfilment === "delivery" && (!offer.deliveryAddress?.trim() || !offer.deliveryPostcode?.trim())))
     throw Error("Complete the booking details and review the replacement offer.");
   if (offer.fulfilment === "delivery" &&
@@ -73,8 +76,8 @@ function assertCurrentReplacementDocuments(quote: any) {
   if (quote.securityPolicyVersion !== currentRentalSecurityPolicy(process.env)) throw Error("The rental security policy changed. Review the new offer.");
 }
 
-async function currentStock(ctx: any, stockInput: any) {
-  const resolved = await resolveReplacementStock(ctx, stockInput);
+async function currentStock(ctx: any, stockInput: any, excludeBookingId?: any) {
+  const resolved = await resolveReplacementStock(ctx, stockInput, excludeBookingId);
   if (!resolved.kitStockAvailable || !resolved.providedBasketStockAvailable) throw Error("The replacement or basket stock changed. Review it again.");
   return resolved;
 }
@@ -85,7 +88,7 @@ async function currentCatalog(ctx: any, items: any[]) {
   return prices;
 }
 
-async function assertCurrentEquipment(ctx: any, record: any) {
+async function assertCurrentEquipment(ctx: any, record: any, excludeBookingId?: any) {
   const index = record.replacementIndex, items = record.catalogItems, selection = record.stockInput;
   if (!Number.isSafeInteger(index) || index < 0 || index >= items.length || selection.quantity !== 1 || selection.otherItems.some((item: any) => item.qty !== 1))
     throw Error("The replacement basket is invalid.");
@@ -93,7 +96,7 @@ async function assertCurrentEquipment(ctx: any, record: any) {
   if (agreementRequestFingerprint(project(items[index])) !== agreementRequestFingerprint(project(selection)) ||
       agreementRequestFingerprint(items.filter((_: any, itemIndex: number) => itemIndex !== index).map(project)) !== agreementRequestFingerprint(selection.otherItems.map(project)))
     throw Error("The replacement basket is invalid.");
-  const resolved = await currentStock(ctx, selection);
+  const resolved = await currentStock(ctx, selection, excludeBookingId);
   if (replacementStockFingerprint(selection, resolved) !== record.stockFingerprint) throw Error("The replacement or basket changed. Review it again.");
   if (!resolved.componentNames || record.offer?.originalComponentName !== resolved.componentNames.original || record.offer?.replacementComponentName !== resolved.componentNames.replacement) throw Error("The replacement names changed. Review it again.");
   if (!Number.isSafeInteger(record.offer?.priceAdjustmentPence) || record.offer.priceAdjustmentPence !== resolved.allocation.priceAdjustmentPence) throw Error("The replacement price changed. Review it again.");
@@ -169,7 +172,7 @@ async function assertCurrentDeliverySettings(ctx: any, quote: { offer?: { fulfil
     throw Error("Delivery pricing changed. Review the quote again.");
 }
 
-export async function assertReplacementQuoteAtBooking(ctx: any, proof: { quoteId: any; pricingDigest: string; guestOwnerDigest?: string }, accountId?: any) {
+export async function assertReplacementQuoteAtBooking(ctx: any, proof: { quoteId: any; pricingDigest: string; guestOwnerDigest?: string }, accountId?: any, excludeBookingId?: any) {
   if (!/^[a-f0-9]{64}$/.test(proof.pricingDigest) || (accountId && proof.guestOwnerDigest !== undefined) ||
       (!accountId && (typeof proof.guestOwnerDigest !== "string" || !/^[a-f0-9]{64}$/.test(proof.guestOwnerDigest))))
     throw Error("Invalid replacement quote ownership.");
@@ -180,11 +183,25 @@ export async function assertReplacementQuoteAtBooking(ctx: any, proof: { quoteId
   if (quote.pricingDigest !== proof.pricingDigest) throw Error("The replacement quote changed. Request a new quote.");
   assertSameDayPricingCurrent(quote.catalogItems, quote.createdAt, Date.now());
   assertCurrentReplacementDocuments(quote);
-  const resolved = await assertCurrentEquipment(ctx, quote);
+  const resolved = await assertCurrentEquipment(ctx, quote, excludeBookingId);
   await assertCurrentCredit(ctx, quote);
   await assertCurrentMembership(ctx, quote);
   await assertCurrentDeliverySettings(ctx, quote);
   return { ...quote, resolved };
+}
+
+// A stock exclusion is valid only for the pending booking bound to this exact
+// accepted quote and agreement request. Never accept a client-supplied ID.
+async function pendingReplacementBooking(ctx: any, quote: any, quoteId: any, requestId: string, accountId?: any) {
+  if (quote.bookingAgreementRequestId !== requestId) return undefined;
+  const booking = await ctx.db.query("bookings").withIndex("by_agreement_request", (q: any) => q.eq("agreementRequestId", requestId)).unique();
+  const acceptance = readAgreementSnapshot(booking?.agreementSnapshot)?.replacementAcceptance;
+  if (booking?.status !== "pending_payment" || acceptance?.quoteId !== String(quoteId) || acceptance.acceptedAt !== quote.acceptedAt)
+    return undefined;
+  if (accountId ? String(booking.accountId) !== String(accountId) :
+      booking.guestEmail?.trim().toLowerCase() !== quote.offer?.customerEmail?.trim().toLowerCase())
+    return undefined;
+  return booking._id;
 }
 
 async function validatedCheckoutQuote(ctx: any, { quoteId, ownerKey, requestId }: { quoteId: any; ownerKey: string; requestId: string }) {
@@ -195,13 +212,14 @@ async function validatedCheckoutQuote(ctx: any, { quoteId, ownerKey, requestId }
     const guestOwnerDigest = ownerKey.startsWith("guest:") ? ownerKey.slice(6) : undefined;
     if ((accountId && ownerKey !== `account:${accountId}`) || (!accountId && !guestOwnerDigest)) throw Error("Invalid replacement quote ownership.");
     const proof = { quoteId, pricingDigest: quote.pricingDigest, ...(guestOwnerDigest ? { guestOwnerDigest } : {}) };
-    const checked = await assertReplacementQuoteAtBooking(ctx, proof, accountId);
+    const existingBookingId = await pendingReplacementBooking(ctx, quote, quoteId, requestId, accountId);
+    const checked = await assertReplacementQuoteAtBooking(ctx, proof, accountId, existingBookingId);
     if (!checked.acceptedAt || !checked.acceptedAllocation || checked.acceptedOfferFingerprint !== agreementRequestFingerprint(checked.offer)) throw Error("Review and accept the replacement offer before booking.");
     assertReplacementAcceptanceTime(checked, Date.now());
     const fresh = acceptedPhysicalAllocation(quoteId, checked.resolved.allocation, checked.resolved.physicalDemands, checked.offer);
     if (agreementRequestFingerprint(fresh) !== agreementRequestFingerprint(checked.acceptedAllocation) || await physicalAllocationValuePence(ctx, checked.acceptedAllocation, 1) !== checked.resolved.allocation.replacementValuePence) throw Error("The replacement allocation changed. Review it again.");
     if (checked.bookingAgreementRequestId && checked.bookingAgreementRequestId !== requestId) throw Error("This replacement offer is already linked to another booking attempt. Request a new quote.");
-    return { proof, replacementIndex: checked.replacementIndex, catalogItems: checked.catalogItems,
+    return { proof, ...(existingBookingId ? { existingBookingId } : {}), offer: checked.offer, replacementIndex: checked.replacementIndex, catalogItems: checked.catalogItems,
       selection: { originalMasterItemId: checked.stockInput.originalMasterItemId, replacementMasterItemId: checked.stockInput.replacementMasterItemId } };
 }
 
@@ -217,7 +235,11 @@ export const checkoutPricingContext = internalQuery({
 
 export async function authorizeAcceptedReplacementForBooking(ctx: any, proof: { quoteId: any; pricingDigest: string; guestOwnerDigest?: string }, booking: any) {
   const guestAccountTransition = !!proof.guestOwnerDigest && !!booking.accountId;
-  const quote = await assertReplacementQuoteAtBooking(ctx, proof, guestAccountTransition ? undefined : booking.accountId);
+  const storedQuote = await ctx.db.get(proof.quoteId);
+  const existingBookingId = storedQuote && typeof booking.agreementRequestId === "string"
+    ? await pendingReplacementBooking(ctx, storedQuote, proof.quoteId, booking.agreementRequestId, guestAccountTransition ? undefined : booking.accountId)
+    : undefined;
+  const quote = await assertReplacementQuoteAtBooking(ctx, proof, guestAccountTransition ? undefined : booking.accountId, existingBookingId);
   const offer = quote.offer, physical = quote.resolved.allocation;
   if (!offer || !quote.acceptedAt || quote.acceptedOfferFingerprint !== agreementRequestFingerprint(offer) || !quote.acceptedAllocation) throw Error("Review and accept the replacement offer before booking.");
   assertReplacementAcceptanceTime(quote, Date.now());
@@ -242,9 +264,11 @@ export async function authorizeAcceptedReplacementForBooking(ctx: any, proof: { 
   const documents = (booking.agreementDocs ?? []).map(({kind,version}: any) => ({kind,version}));
   const funding = offer.funding;
   const selectedMembership = funding.selectedMembership;
+  if (selectedMembership && selectedMembership.termsVersion !== MEMBERSHIP_TERMS_VERSION)
+    throw Error("The membership terms changed. Review the replacement offer again.");
   const membershipCheckout = booking.membershipCheckoutId ? await ctx.db.get(booking.membershipCheckoutId) : null;
   if (selectedMembership ? !membershipCheckout || membershipCheckout.state !== "creating" || membershipCheckout.expiresAt <= Date.now() ||
-      String(membershipCheckout.accountId) !== String(booking.creditAccountId) || membershipCheckout.tier !== selectedMembership.tier || membershipCheckout.intro !== selectedMembership.intro : !!booking.membershipCheckoutId)
+      String(membershipCheckout.accountId) !== String(booking.creditAccountId) || membershipCheckout.tier !== selectedMembership.tier || membershipCheckout.intro !== selectedMembership.intro || membershipCheckout.termsVersion !== selectedMembership.termsVersion : !!booking.membershipCheckoutId)
     throw Error("The membership selected for the replacement offer changed. Review it again.");
   const selectedTier = selectedMembership ? tierByKey(selectedMembership.tier) : undefined;
   if ((selectedMembership && !selectedTier) || offer.membershipFeePence !== (selectedMembership && selectedMembership.intro !== "trial" ? Math.round(selectedTier!.monthlyGbp * 100) : 0))
@@ -277,7 +301,7 @@ export async function authorizeAcceptedReplacementForBooking(ctx: any, proof: { 
   if (agreementRequestFingerprint(bookingFunding) !== agreementRequestFingerprint(funding)) throw Error("The booking funding differs from the accepted replacement offer. Review it again.");
   if (agreementRequestFingerprint(items) !== agreementRequestFingerprint(offer.items) ||
       agreementRequestFingerprint(documents) !== agreementRequestFingerprint(offer.documents.map(({kind,version}: any) => ({kind,version}))) ||
-      booking.customerEmail?.trim().toLowerCase() !== offer.customerEmail || (booking.customerName ?? undefined) !== offer.customerName || booking.phone?.trim() !== offer.customerPhone || (booking.billingAddress ?? undefined) !== offer.billingAddress ||
+      booking.customerEmail?.trim().toLowerCase() !== offer.customerEmail || (booking.customerName ?? undefined) !== offer.customerName || booking.phone?.trim() !== offer.customerPhone || (booking.billingAddress ?? undefined) !== offer.billingAddress || (booking.billingPostcode ?? undefined) !== offer.billingPostcode ||
       booking.fulfilment !== offer.fulfilment || (booking.fulfilment === "delivery" && ((booking.deliveryLegs ?? "round_trip") !== offer.deliveryLegs || (booking.address ?? undefined) !== offer.deliveryAddress)) ||
       (booking.pickupTime ?? undefined) !== offer.pickupTime || (booking.returnTime ?? undefined) !== offer.returnTime ||
       booking.securityPolicyVersion !== offer.securityPolicyVersion || (booking.securityWaiverReason ?? undefined) !== offer.securityWaiverReason || booking.protection !== offer.protection || !!booking.cancellationProtectionEnabled !== offer.cancellationProtectionEnabled ||

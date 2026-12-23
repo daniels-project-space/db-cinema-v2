@@ -1,3 +1,10 @@
+import { validAdminGafferAdditionDraft, type AdminGafferAdditionDraft } from "../../../shared/adminGafferAdditionDraft";
+import { validAdminGafferLateOfferDraft, type AdminGafferLateOfferDraft } from "../../../shared/adminGafferLateOfferDraft";
+import { validAdminGafferRemovalDraft, type AdminGafferRemovalDraft } from "../../../shared/adminGafferRemovalDraft";
+import { validAdminGafferReturnDraft, type AdminGafferReturnDraft } from "../../../shared/adminGafferReturnDraft";
+import { validAdminGafferCancellationDraft, type AdminGafferCancellationDraft } from "../../../shared/adminGafferCancellationDraft";
+import { validAdminGafferRefundDraft, type AdminGafferRefundDraft } from "../../../shared/adminGafferRefundDraft";
+
 export type AccountControl = {
   id: string;
   label: string;
@@ -8,8 +15,38 @@ export type AccountControl = {
   rental?: boolean;
   selector?: string;
   focusOnly?: boolean;
+  profileSelector?: string;
   extensionReviewTarget?: string;
+  refundDraft?: AdminGafferRefundDraft;
+  returnDraft?: AdminGafferReturnDraft;
+  cancellationDraft?: AdminGafferCancellationDraft;
+  removalDraft?: AdminGafferRemovalDraft;
+  lateOfferDraft?: AdminGafferLateOfferDraft;
+  additionDraft?: AdminGafferAdditionDraft;
 };
+
+const paidStockRecoveryIntent = /\b(?:reconcile|recover|check|review)\b.{0,30}\bpaid (?:rental )?stock\b|\bpaid (?:rental )?stock (?:recovery|reconciliation|review)\b/;
+
+export function isPaidStockRecoveryRequest(question: string) {
+  return paidStockRecoveryIntent.test(normalize(question).slice(0, 500));
+}
+
+/** Open the existing refund form with a draft. The form still requires review. */
+export function openRentalRefundDraft(button: HTMLElement, draft: unknown) {
+  if (!validAdminGafferRefundDraft(draft) || !(button instanceof HTMLButtonElement) || button.disabled ||
+    button.getAttribute("aria-expanded") === "true") return false;
+  button.dataset.refundDraft = JSON.stringify(draft);
+  try { button.click(); } finally { delete button.dataset.refundDraft; }
+  return true;
+}
+
+export function openRentalCancellationDraft(button: HTMLElement, draft: unknown) {
+  if (!validAdminGafferCancellationDraft(draft) || !(button instanceof HTMLButtonElement) ||
+    button.disabled || button.getAttribute("aria-expanded") === "true") return false;
+  button.dataset.cancellationDraft = JSON.stringify(draft);
+  try { button.click(); } finally { delete button.dataset.cancellationDraft; }
+  return true;
+}
 
 export const accountControls: AccountControl[] = [
   { id: "refund", label: "Refund rental", description: "Return a rental payment", terms: "return money reimburse reimbursement refund repay pay back specific item equipment gear", section: "rentals", view: "actions", rental: true, selector: "rental-action-refund" },
@@ -21,9 +58,11 @@ export const accountControls: AccountControl[] = [
   { id: "addition-review", label: "Equipment addition review", description: "See payment and recovery for the current equipment addition", terms: "equipment addition status payment recovery", section: "rentals", view: "actions", rental: true, selector: "active-rental-addition-recovery", focusOnly: true },
   { id: "record-pickup", label: "Mark picked up", description: "Open the pickup control", terms: "handover picked up collected collection out start rental equipment item items gear kit", section: "rentals", view: "actions", rental: true, selector: "rental-action-pickup", focusOnly: true },
   { id: "pickup-stock-review", label: "Pickup stock review", description: "See the Rental Manager stock warning for this rental", terms: "pickup collection handover stock check review conflict blocking blocked warning manager", section: "rentals", view: "actions", rental: true, selector: "rental-pickup-stock-review", focusOnly: true },
+  { id: "paid-stock-recovery", label: "Reconcile paid stock", description: "Review the existing paid booking’s stock recovery control", terms: "paid stock reconciliation recover date transfer pending inventory manager", section: "rentals", view: "actions", rental: true, selector: "paid-rental-stock-reconcile", focusOnly: true },
   { id: "manager-sync-status", label: "Rental Manager sync", description: "Check whether Rental Manager received this rental’s latest update", terms: "rental manager sync sync status delivery retry update", section: "rentals", view: "actions", rental: true, selector: "rental-manager-sync-status", focusOnly: true },
   { id: "pickup-correction", label: "Pickup correction", description: "Review and correct recorded handover quantities", terms: "fix incorrect mistaken pickup handover record correction recorded quantities item collection", section: "rentals", view: "actions", rental: true, selector: "rental-action-pickup-correction" },
   { id: "record-return", label: "Mark returned", description: "Record the equipment return or finish its statement", terms: "return returned check in close finish equipment item items back return statement resume continue", section: "rentals", view: "actions", rental: true, selector: "rental-action-return" },
+  { id: "cancellation-settlement", label: "Cancellation settlement", description: "Check the saved cancellation refund or credit choice and recovery", terms: "cancelled cancellation settlement recovery refund credit choice email processing retry", section: "rentals", view: "actions", rental: true, selector: "operator-cancellation-settlement", focusOnly: true },
   { id: "cancel", label: "Cancel rental", description: "Open cancellation options", terms: "cancellation cancel terminate booking", section: "rentals", view: "actions", rental: true, selector: "rental-action-cancel" },
   { id: "delivery", label: "Delivery quote", description: "Quote delivery or check an existing quote", terms: "delivery deliver collection courier shipping quote one way round trip", section: "rentals", view: "actions", rental: true, selector: "admin-delivery-panel", focusOnly: true },
   { id: "extension", label: "Extension requests", description: "Review requests to extend this rental", terms: "extend extension prolong longer extra days return request", section: "rentals", view: "actions", rental: true, selector: "rental-extension-panel", focusOnly: true },
@@ -38,12 +77,17 @@ export const accountControls: AccountControl[] = [
   { id: "manage-rental", label: "Manage rental", description: "Extensions, delivery and item changes", terms: "extend extension prolong longer delivery deliver courier shipping item swap replace replacement exchange change modify booking rental quote review request invoice extra charge late fee", section: "rentals", view: "actions", rental: true },
   { id: "history", label: "Rental history", description: "See this customer’s rentals", terms: "bookings previous past order history", section: "rentals", view: "history" },
   { id: "payments", label: "Saved-card claims", description: "View card claim controls", terms: "payment card charge late fee damage claim deposit hold", section: "billing", view: "payments" },
+  { id: "subscription-credit-recovery", label: "Subscription credit recovery", description: "Review missing membership invoice credits", terms: "subscription membership invoice credit recovery missing sync failed monthly", section: "billing", view: "invoices", profileSelector: "membership-invoice-recovery" },
   { id: "invoices", label: "Invoices", description: "Find invoices and payment records", terms: "invoice receipt billing payment statement", section: "billing", view: "invoices" },
   { id: "checkout-payment-status", label: "Checkout payment status", description: "Check the payment recorded for this rental", terms: "checkout paid payment status card credit payment evidence", section: "rentals", view: "actions", rental: true, selector: "rental-checkout-payment-status", focusOnly: true },
   { id: "credits", label: "Account credit", description: "Manage customer credit", terms: "credit balance store voucher add issue money", section: "billing", view: "credits" },
+  { id: "credit-history", label: "Account credit history", description: "See credit entries and adjustments", terms: "credit ledger history receipts entries balance adjustments", section: "billing", view: "credits", profileSelector: "account-credit-history" },
+  { id: "membership-access", label: "Rental access & Encore", description: "Manage access and earned-tier overrides", terms: "rental access tier encore level override discount membership", section: "membership", profileSelector: "admin-account-level" },
+  { id: "subscription-billing", label: "Subscription billing", description: "Open the subscription billing panel", terms: "stripe subscription billing payment renewal portal plan status", section: "membership", profileSelector: "admin-membership-plan" },
   { id: "membership", label: "Membership & Encore", description: "Manage plan and tier", terms: "subscription member membership plan encore tier level upgrade downgrade", section: "membership" },
   { id: "verification", label: "Verification review", description: "Review a flagged verification", terms: "didit identity id document verify verification approval decline retry resubmit resubmission restart", section: "verification" },
   { id: "documents", label: "Documents", description: "View customer documents", terms: "documents files proof address identification id verification", section: "documents" },
+  { id: "retention-history", label: "Document retention history", description: "Review verification archive retention", terms: "verification document retention archive history closure evidence deletion", section: "documents", profileSelector: "verification-retention-history" },
   { id: "contact", label: "Contact details", description: "View or edit customer details", terms: "phone email name address customer contact details edit change update", section: "overview" },
   { id: "guest-rental-linking", label: "Guest rental linking", description: "Review linking for this customer", terms: "guest booking rental claim link email", section: "overview" },
   { id: "notes", label: "Customer notes", description: "View or add an internal note", terms: "notes comment memo internal", section: "safety", view: "notes" },
@@ -149,23 +193,29 @@ const handoverClockChange = /\b(?:change|move|reschedule|update|adjust|push|brin
 const pickupTimeWords = /\b(?:pickup|pick up|collection)\b/;
 const returnTimeWords = /\b(?:return|drop off|dropoff)\b/;
 const deliveryQuoteCancellation = /\b(?:cancel|withdraw|void) (?:(?:the|a|an|this|their|current|existing|pending|unpaid) )*(?:delivery quote|courier quote|delivery payment link)\b/;
-const contactReadIntent = /\b(?:what is|what s|find|open|show|view|look up)\b.{0,30}\b(?:phone number|contact details|renter email|customer email)\b/;
+const contactReadIntent = /\b(?:what is|what s|find|open|show|view|look up|where is|where s)\b.{0,30}\b(?:phone number|contact details|renter email|customer email)\b/;
 const handoverDetailsIntent = /\b(?:pickup and delivery details|handover (?:details|plan|summary)|(?:show|find|view|copy)\b.{0,30}\b(?:delivery|dispatch|courier|pickup|return|collection) (?:address|postcode|location|meeting point|instructions)|where (?:do|does|should|can) (?:they|the renter|the customer) (?:collect|pick up|drop off|return))\b/;
 const verificationReviewIntent = /\b(?:review|restart|retry|resubmit|approve|decline|reject|reset|reopen)\b.{0,32}\b(?:didit|verification|identity check)\b/;
 const bookingConfirmationRetryIntent = /\b(?:retry|resume|recover|recheck) (?:(?:the|this|failed|paid) )*(?:(?:booking|rental) confirmation|confirmation (?:for|of) (?:the |this )?(?:booking|rental))\b|\b(?:booking|rental) confirmation (?:failed|retry|recovery)\b|\b(?:didit|verification) (?:has )?(?:passed|approved)\b.{0,45}\b(?:booking|rental) (?:still )?(?:needs confirmation|pending confirmation)\b/;
 const accountCreditIntent = /\b(?:add|issue|grant|give|remove|revoke)\b.{0,36}\b(?:goodwill|account|store|customer) credit\b/;
+const creditBalanceIntent = /\b(?:credit (?:balance|history|expiry)|(?:available|account|store) credit)\b|\bhow much (?:account )?credit\b/;
 const editContactIntent = /\b(?:edit|change|update|correct)\b.{0,25}\b(?:phone number|email address|contact details|billing address)\b/;
 const pickupCorrectionIntent = /\b(?:pickup correction|handover correction|(?:correct|fix) (?:the |our |a )?(?:pickup|handover) record|(?:incorrect|wrong|mistaken) (?:pickup|handover) (?:record|quantit(?:y|ies)))\b/;
 const pickupStockReviewIntent = /\b(?:pickup|pick up|collection|handover) (?:stock|(?:is |was |still )?blocked)\b|\b(?:is|was) (?:pickup|pick up|collection|handover) (?:still )?blocked\b|\bstock (?:(?:before|at|for|blocking|blocks) (?:the )?|(?:review|warning|conflict) (?:for|before|at) (?:the )?)(?:pickup|pick up|collection|handover)\b/;
 const managerSyncIntent = /\brental manager (?:sync|update|delivery receipt)\b|\bsync(?:ed|ing)? (?:to|with) rental manager\b/;
 const insuranceCapacityIntent = /\b(?:insurance (?:capacity|limit|exposure)|renter exposure review|overlapping (?:rentals|bookings)\b.{0,30}\b(?:insurance|equipment value|limit))\b/;
+const additionReviewIntent = /\b(?:equipment|item|gear) addition (?:status|payment|recovery|review)\b|\b(?:check|review|show|view|recover)\b.{0,30}\b(?:equipment|item|gear) addition\b/;
+const swapReviewIntent = /\b(?:equipment change|swap|exchange) (?:needs review|status|payment|recovery|review)\b|\b(?:review|check|show|view|recover)\b.{0,25}\b(?:equipment change|swap|exchange)\b/;
 const caseHistoryIntent = /\b(?:case history|return inspection and cases|existing (?:(?:damage|loss|theft|internal|insurance|rental) )?cases?)\b/;
 const customerRequestsIntent = /\b(?:(?:customer|renter)(?: s)? (?:pending )?(?:change )?|(?:pending )?rental change )requests\b(?! (?:a|an|the|to|for)\b)/;
-const recordReturnIntent = /\b(?:mark|record|check in)\b.{0,20}\b(?:returned|back)\b|\b(?:finish|resume|continue|complete) (?:the |this |a )?(?:rental )?return (?:statement|record|form)\b/;
+const recordReturnIntent = /\b(?:mark|record|check in)\b.{0,20}\b(?:returned|back)\b|\bcheck in (?:the |this |a )?(?:rented )?(?:gear|equipment|items?|kit|rental|booking)\b|\b(?:finish|resume|continue|complete) (?:the |this |a )?(?:rental )?return (?:statement|record|form)\b/;
 const addEquipmentIntent = /\b(?:add|include)\b.{0,65}\b(?:equipment|gear|items?|kits?|cameras?|lenses|lens|tripods?|lights?|microphones?|mics?|batter(?:y|ies)|monitors?|gimbals?|recorders?|accessor(?:y|ies))\b/;
 const depositRefundIntent = /\bdeposit\b.{0,40}\brefund(?:ed|ing)?\b|\brefund(?:ed|ing)?\b.{0,40}\bdeposit\b/;
 const savedCardClaimsIntent = /\b(?:saved )?card claims?\b|\b(?:saved card|card) (?:claim )?allowance\b/;
-const checkoutPaymentStatusIntent = /\bcheckout payment (?:status|evidence)\b|\b(?:was|is|has) (?:this|the) (?:rental|booking) (?:been )?paid(?: for)?\b|\b(?:did|has) (?:the |our |this )?(?:checkout )?payment (?:go|gone) through\b/;
+const checkoutPaymentStatusIntent = /\bcheckout payment (?:status|evidence)\b|\b(?:was|is|has) (?:this|the) (?:rental|booking) (?:been )?paid(?: for)?\b|\b(?:did|has) (?:the |our |this )?(?:checkout )?payment (?:go|gone) through\b|\b(?:check|see|show|confirm) (?:if|whether) (?:the |this |our )?(?:renter|customer) (?:has |had )?paid(?: for (?:the |this )?(?:rental|booking))?\b/;
+// A payment link for an extra rental amount belongs in the price proposal form.
+// Delivery, damage, refunds and extensions have their own settlement controls.
+const extraPaymentLinkIntent = /\b(?:payment link|payment request)\b.{0,45}\b(?:extra|additional|increase|difference)\b|\b(?:extra|additional)\b.{0,25}\b(?:payment link|payment request)\b/;
 const refundStatusIntent = /\brefund(?:ed|s)?\b/;
 const refundNavigation = /^(?:please )?(?:(?:can|could) you )?(?:open|review|find|show(?: me)?) (?:(?:the|this|our) )?(?:(?:pending|existing) )?(?:(?:rental|deposit) )?refund (?:status|in stripe)(?: for (?:this|the) (?:rental|booking))?(?: please)?$/;
 const itemCreditIntent = /\bcredit\b\s*(?::\s*)?for\b.{0,65}\b(?:equipment|gear|items?|kits?|cameras?|lenses|lens|tripods?|lights?|microphones?|mics?|batter(?:y|ies)|monitors?|gimbals?|recorders?|accessor(?:y|ies)|fx\s*[36]|a7s)\b/i;
@@ -185,11 +235,22 @@ export function isRefundNavigationRequest(question: string) {
 function isRentalRefundStatusIntent(text: string) {
   return refundStatusIntent.test(text) &&
     (refundNavigation.test(text) ||
+      /\bwhere\s+(?:is|has|did)\b.{0,60}\brefund(?:ed|s)?\b/.test(text) ||
+      /\b(?:when|how long|why|has|did)\b.{0,60}\brefund(?:ed|s)?\b.{0,40}\b(?:arrive|arrived|reach|reached|take|taking|received|gone|processed|processing)\b/.test(text) ||
       /\b(?:status|check|track|pending|processing|approval|went through|gone through|completed|received|been refunded)\b/.test(text));
 }
 
+const cancellationSettlementIntent = /\b(?:cancellation|cancelled rental|canceled rental)\s+(?:settlement|refund choice|credit choice|choice email)\b|\b(?:refund|credit)\s+(?:or|and)\s+(?:refund|credit)\s+choice\b/;
+
 function specificControlIntent(query: string) {
   const text = normalize(query).slice(0, 500);
+  if (/\b(?:document|verification|archive) retention (?:history|review)\b|\b(?:review|open|check) (?:document )?retention\b/.test(text)) return "retention-history";
+  if (/\b(?:account |store )?credit (?:history|ledger|entries|receipts)\b/.test(text)) return "credit-history";
+  if (/\b(?:subscription|stripe) billing\b|\b(?:open|view|manage) (?:the )?billing (?:portal|settings)\b/.test(text)) return "subscription-billing";
+  if (/\b(?:rental access|encore (?:tier|level) override|access tier)\b/.test(text)) return "membership-access";
+  if (cancellationSettlementIntent.test(text)) return "cancellation-settlement";
+  if (/\b(?:subscription|membership|plan)\b/.test(text) && /\b(?:credit|credits)\b/.test(text) &&
+      /\b(?:missing|failed|sync|recover|recovery|restore|invoice|invoices)\b/.test(text)) return "subscription-credit-recovery";
   if (membershipControlIntent.test(text)) return "membership";
   if (noHandoverClosureIntent.test(text)) return "no-handover-closure";
   if (deliveryQuoteCancellation.test(text)) return "delivery";
@@ -200,12 +261,15 @@ function specificControlIntent(query: string) {
   if (savedCardClaimsIntent.test(text)) return "payments";
   if (checkoutPaymentStatusIntent.test(text)) return "checkout-payment-status";
   if (handoverDetailsIntent.test(text)) return "handover-plan";
+  if (additionReviewIntent.test(text)) return "addition-review";
+  if (swapReviewIntent.test(text)) return "swap-review";
   if (bookingConfirmationRetryIntent.test(text)) return "booking-confirmation-retry";
   if (insuranceCapacityIntent.test(text)) return "insurance-capacity";
   if (verificationReviewIntent.test(text)) return "verification";
-  if (accountCreditIntent.test(text)) return "credits";
+  if (accountCreditIntent.test(text) || creditBalanceIntent.test(text)) return "credits";
   if (editContactIntent.test(text) || contactReadIntent.test(text)) return "contact";
   if (pickupCorrectionIntent.test(text)) return "pickup-correction";
+  if (paidStockRecoveryIntent.test(text)) return "paid-stock-recovery";
   if (pickupStockReviewIntent.test(text)) return "pickup-stock-review";
   if (managerSyncIntent.test(text)) return "manager-sync-status";
   if (caseHistoryIntent.test(text)) return "case-history";
@@ -233,6 +297,7 @@ function specificControlIntent(query: string) {
   if (addEquipmentIntent.test(text)) return "add-item";
   if (/\b(?:swap|replace|replacement|exchange|downgrade|upgrade)\b/.test(text)
     || (/\b(?:change|switch)\b/.test(text) && /\b(?:equipment|gear|item|kit|camera|lens)\b/.test(text))) return "swap";
+  if (extraPaymentLinkIntent.test(text) && !distinctPaymentIntent.test(text)) return "price-adjustment";
   if (/\b(?:price|rental|payment|amount|balance)\s+difference\b|\b(?:pay|collect|request|charge)\b.{0,40}\b(?:difference|balance due|amount due)\b|\bpayment link\b.{0,40}\b(?:difference|extra|balance|amount)\b/.test(text)
     && !/\b(?:refund|reimburse|cancel|late|overdue|delivery|courier|saved card|card charge|account credit|extend|extension)\b/.test(text)) return "price-adjustment";
   return null;
@@ -241,10 +306,11 @@ function specificControlIntent(query: string) {
 const priceAdjustmentIntent = /\b(?:(?:additional|extra) (?:rental )?(?:payment|charge)|(?:change|adjust|raise|increase|lower|reduce|update) (?:the |this |its )?(?:rental |booking )?(?:price|total)|price adjustment)\b/;
 const distinctPaymentIntent = /\b(?:refund|reimburse\w*|cancel\w*|late fee|late charge|overdue|delivery|courier|saved card|card charge|account credit|extend|extension|swap|damage)\b/;
 const coordinatedControlIntents: Array<[string, RegExp]> = [
+  ["subscription-credit-recovery", /\b(?:subscription|membership|plan)\b.{0,30}\bcredit\b.{0,25}\b(?:recovery|sync|missing|failed)\b/],
   ["refund", /\b(?:refund|reimburse\w*|repay|pay back)\b/],
   ["cancel", /\b(?:cancel|cancellation)\b/],
   ["no-handover-closure", noHandoverClosureIntent],
-  ["dates", handoverDateChangeIntent],
+  ["dates", /\b(?:change|move|reschedule|update) (?:(?:the|this|their|rental|booking) )*(?:(?:pickup|collection|return|drop off|dropoff)(?: and (?:pickup|collection|return|drop off|dropoff))? )?(?:dates?|days?)\b/],
   ["handover-plan", handoverDetailsIntent],
   ["pickup-time", /\b(?:pickup|collection)\b.{0,20}\b(?:time|hour)\b|\b(?:time|hour)\b.{0,20}\b(?:pickup|collection)\b/],
   ["return-time", /\b(?:return|drop off|dropoff)\b.{0,20}\b(?:time|hour)\b|\b(?:time|hour)\b.{0,20}\b(?:return|drop off|dropoff)\b/],
@@ -256,11 +322,14 @@ const coordinatedControlIntents: Array<[string, RegExp]> = [
   ["record-return", recordReturnIntent],
   ["record-pickup", /\b(?:mark|record)\b.{0,20}\b(?:picked up|collected)\b/],
   ["pickup-correction", pickupCorrectionIntent],
+  ["paid-stock-recovery", paidStockRecoveryIntent],
   ["pickup-stock-review", pickupStockReviewIntent],
   ["manager-sync-status", managerSyncIntent],
   ["insurance-capacity", insuranceCapacityIntent],
   ["booking-confirmation-retry", bookingConfirmationRetryIntent],
-  ["price-adjustment", priceAdjustmentIntent],
+  ["addition-review", additionReviewIntent],
+  ["swap-review", swapReviewIntent],
+  ["price-adjustment", /\b(?:(?:additional|extra) (?:rental )?(?:payment|charge)|(?:change|adjust|raise|increase|lower|reduce|update) (?:the |this |its )?(?:rental |booking )?(?:price|total)|price adjustment)\b|\b(?:payment link|payment request)\b.{0,45}\b(?:extra|additional|increase|difference)\b|\b(?:extra|additional)\b.{0,25}\b(?:payment link|payment request)\b/],
   ["payments", savedCardClaimsIntent],
   ["checkout-payment-status", checkoutPaymentStatusIntent],
   ["review-request", /\b(?:request|send|ask for)\b.{0,25}\b(?:review|rating|feedback)\b/],
@@ -268,7 +337,7 @@ const coordinatedControlIntents: Array<[string, RegExp]> = [
   ["customer-requests", customerRequestsIntent],
   ["internal-case", /\b(?:open|start|create|file|record)\b.{0,25}\b(?:case|insurance claim)\b/],
   ["verification", verificationReviewIntent],
-  ["credits", accountCreditIntent],
+  ["credits", new RegExp(`${accountCreditIntent.source}|${creditBalanceIntent.source}`)],
   ["contact", editContactIntent],
   ["item-credit", itemCreditIntent],
   ["restriction", /\b(?:restrict|restore|suspend|block|unblock|ban|unban)\b.{0,25}\b(?:account|customer|renter)\b/],
@@ -278,14 +347,14 @@ function hasCoordinatedControlIntents(query: string) {
   const raw = query.slice(0, 500);
   if (!/\b(?:and|then|also|plus|or|versus)\b|[,;]/i.test(raw)) return false;
   const text = normalize(raw);
-  const otherActions = text.replace(membershipControlIntent, "");
+  const otherActions = text.replace(membershipControlIntent, "").replace(cancellationSettlementIntent, "");
   const proposalWithdrawal = withdrawPriceProposalIntent.exec(otherActions);
   const deliveryWithdrawal = deliveryQuoteCancellation.exec(otherActions);
   const remainingActions = otherActions.replace(proposalWithdrawal?.[0] ?? "", "").replace(deliveryWithdrawal?.[0] ?? "", "");
   const itemCredit = isItemCreditRequest(remainingActions);
   const inspectingCases = caseHistoryIntent.test(remainingActions);
   const matched = coordinatedControlIntents.filter(([id, pattern]) =>
-    !(id === "credits" && itemCredit) && ((id === "price-adjustment" && proposalWithdrawal) || (id === "delivery" && deliveryWithdrawal) ||
+    !(id === "credits" && (itemCredit || /\b(?:subscription|membership|plan)\b.{0,30}\bcredit\b.{0,25}\b(?:recovery|sync|missing|failed)\b/.test(remainingActions))) && ((id === "price-adjustment" && proposalWithdrawal) || (id === "delivery" && deliveryWithdrawal) ||
       pattern.test(id === "internal-case" && inspectingCases ? remainingActions.replace(caseHistoryIntent, "") : remainingActions)));
   const clockIntents = handoverClockChange.test(remainingActions) && handoverClockValue.test(remainingActions) &&
     !handoverDateChangeIntent.test(remainingActions)
@@ -345,7 +414,7 @@ export function findAccountControls(query: string, controls = accountControls) {
   const tokens = searchTokens(query);
   if (!tokens.length) return controls;
   const results = controls.filter(control =>
-    control.id !== "deposit-refund-status" && control.id !== "rental-refund-status" && control.id !== "checkout-payment-status" && control.id !== "no-handover-closure" && control.id !== "pickup-stock-review" &&
+    control.id !== "cancellation-settlement" && control.id !== "deposit-refund-status" && control.id !== "rental-refund-status" && control.id !== "checkout-payment-status" && control.id !== "no-handover-closure" && control.id !== "pickup-stock-review" &&
     (control.id !== "price-adjustment" || (!distinctPayment && tokens.length >= 2))).map(control => {
     const label = normalize(control.label);
     const words = normalize(`${control.label} ${control.description} ${control.terms}`).split(" ");
@@ -377,4 +446,36 @@ export function findInteractiveAccountControls(query: string) {
   if (normalize(interactiveQuery) && !searchTokens(interactiveQuery).length) return [];
   const matches = findAccountControls(interactiveQuery);
   return matches.length || !normalize(interactiveQuery) ? matches : findSuggestedAccountControls(interactiveQuery);
+}
+
+/** Open the guarded inspection form with a review-email preference only. */
+export function openRentalReturnDraft(button: HTMLElement, draft: unknown) {
+  if (!validAdminGafferReturnDraft(draft) || !(button instanceof HTMLButtonElement) ||
+    button.disabled || button.getAttribute("aria-expanded") === "true") return false;
+  button.dataset.returnDraft = JSON.stringify(draft);
+  try { button.click(); } finally { delete button.dataset.returnDraft; }
+  return true;
+}
+
+/** Open the equipment form with a selected line. Its own quote and confirmation remain mandatory. */
+export function openRentalRemovalDraft(element: HTMLElement, draft: unknown) {
+  if (!validAdminGafferRemovalDraft(draft) || !(element instanceof HTMLDetailsElement)) return false;
+  return element.dispatchEvent(new CustomEvent("admin-gaffer-removal-draft", { detail: draft, cancelable: true }));
+}
+
+export function openRentalLateOfferDraft(button: HTMLElement, draft: unknown) {
+  if (!validAdminGafferLateOfferDraft(draft) || !(button instanceof HTMLButtonElement) ||
+      button.disabled || button.getAttribute("aria-expanded") === "true") return false;
+  button.dataset.lateOfferDraft = JSON.stringify(draft);
+  try { button.click(); } finally { delete button.dataset.lateOfferDraft; }
+  return true;
+}
+
+/** Open the normal equipment form with search and quantity only. */
+export function openRentalAdditionDraft(button: HTMLElement, draft: unknown) {
+  if (!validAdminGafferAdditionDraft(draft) || !(button instanceof HTMLButtonElement) ||
+      button.disabled || button.getAttribute("aria-expanded") === "true") return false;
+  button.dataset.additionDraft = JSON.stringify(draft);
+  try { button.click(); } finally { delete button.dataset.additionDraft; }
+  return true;
 }

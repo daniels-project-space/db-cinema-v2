@@ -10,8 +10,94 @@ export const HISTORICAL_VERIFICATION_SUMMARY = "Past verification update. The st
 
 const HISTORICAL_RESTART_TEXT = "This verification restart request is no longer current. Check the rental for the latest status.";
 
-export function renterSafeMessage(message: any, booking: any, handoverReady: boolean, laterPickupBlocked = false): any {
+function containsRecordedClock(text: string, booking: any, historicalClocks: readonly string[] = []): boolean {
+  const lines = Array.isArray(booking?.lineItems) ? booking.lineItems : [];
+  const clocks = [booking?.pickupTime, booking?.returnTime, ...lines.flatMap((line: any) => [line?.pickupTime, line?.returnTime]), ...historicalClocks];
+  return clocks.some(clock => {
+    if (typeof clock !== "string") return false;
+    const raw = clock.trim().toLowerCase();
+    const twentyFour = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(raw);
+    const twelveHour = /^(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)$/.exec(raw);
+    if (!twentyFour && !twelveHour) return false;
+    const hour = twentyFour ? Number(twentyFour[1]) : Number(twelveHour![1]) % 12 + (twelveHour![3] === "pm" ? 12 : 0);
+    const minute = twentyFour ? Number(twentyFour[2]) : Number(twelveHour![2] ?? "0");
+    const period = hour < 12 ? "am" : "pm";
+    const twelve = hour % 12 || 12;
+    const forms = [`${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`, `${hour}:${String(minute).padStart(2, "0")}`, `${twelve}:${String(minute).padStart(2, "0")} ${period}`, `${twelve}:${String(minute).padStart(2, "0")}${period}`];
+    if (minute === 0) forms.push(`${twelve}${period}`, `${twelve} ${period}`);
+    const normalized = text.toLowerCase();
+    return forms.some(form => {
+      const escaped = form.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(?:^|[^0-9])${escaped}(?![0-9a-z])`).test(normalized);
+    });
+  });
+}
+
+function containsRecordedHandoverClock(text: string, booking: any, historicalClocks: readonly string[] = []): boolean {
+  return /\b(?:pick[ -]?up|collect(?:ion)?|return|drop[ -]?off|deliver(?:y)?|handover)\b/i.test(text) &&
+    containsRecordedClock(text, booking, historicalClocks);
+}
+
+// Only used by the server while storing a Gaffer reply. Deterministic
+// schedule replies are recognizable even when their wording has no clock;
+// free-form replies get a witness only when they contain a recorded clock.
+export function gafferScheduleDependent(text: string, booking: any, meta?: unknown): boolean {
+  const lines = Array.isArray(booking?.lineItems) ? booking.lineItems : [];
+  const savedDates = new Set(lines.flatMap((line: any) => [line?.start, line?.end]).filter((value: unknown): value is number => typeof value === "number" && Number.isFinite(value)));
+  const pending: unknown[] = [meta];
+  let scanned = 0;
+  while (pending.length) {
+    // Unknown large payloads are conservatively considered schedule-dependent.
+    if (++scanned > 1000) return true;
+    const value = pending.pop();
+    if (typeof value === "string" && containsRecordedClock(value, booking)) return true;
+    if (typeof value === "number" && savedDates.has(value)) return true;
+    if (Array.isArray(value)) { pending.push(...value); continue; }
+    if (!value || typeof value !== "object") continue;
+    for (const child of Object.values(value)) {
+      if (typeof child === "string" && containsRecordedClock(child, booking)) return true;
+      if (typeof child === "number" && savedDates.has(child)) return true;
+      if (child && typeof child === "object") pending.push(child);
+    }
+  }
+  return /Recorded (?:scheduled (?:pickup|return)|rental start) details \(not confirmation that the rental can proceed\):/.test(text)
+    || /\bselected rental[’']s recorded pickup time is\b/i.test(text)
+    || text.startsWith("These are the recorded rental start details, not a confirmed courier arrival window:")
+    || text.startsWith("Return collection is included in the recorded delivery option. These are the rental’s scheduled return deadlines, not a confirmed courier arrival window:")
+    || containsRecordedClock(text, booking);
+}
+
+export function gafferScheduleDisclosureWitness(booking: any): string {
+  return JSON.stringify([handoverScheduleFingerprint(booking), booking.status ?? null, booking.fulfilment ?? null,
+    booking.deliveryLegs ?? null, booking.paidConfirmedAt ?? null,
+    booking.idVerifyStatus ?? null, booking.idVerifiedAt ?? null, booking.verificationEvidenceRevision ?? null,
+    booking.idVerificationSource ?? null]);
+}
+
+export function renterSafeMessage(message: any, booking: any, handoverReady: boolean, laterPickupBlocked = false, _historicalClocks: readonly string[] = []): any {
   message = emailSafeMessage(message);
+  if (message?.sender === "bot" && message.meta && typeof message.meta === "object" && "scheduleDisclosureV1" in message.meta) {
+    const meta = { ...message.meta };
+    const witness = meta.scheduleDisclosureV1;
+    delete meta.scheduleDisclosureV1;
+    const current = booking && typeof witness === "string" &&
+      witness === gafferScheduleDisclosureWitness(booking);
+    // Drop a schedule-dependent payload when it no longer matches the booking.
+    message = current
+      ? { ...message, meta }
+      : { ...message, text: "Handover details have changed. Check this rental for the current schedule.", meta: undefined };
+    if (current && !handoverReady && typeof message.text === "string") {
+      message = /\b(?:booking|rental) (?:is |has been )?(?:confirmed|approved)\b/i.test(message.text)
+        ? { ...message, text: "Check this rental for your selected schedule and current booking status." }
+        : { ...message, text: `${message.text}\n\nCheck your rental status before pickup.` };
+    }
+  }
+  // The renter can see their selected schedule before clearance. A reminder
+  // from an earlier approved state must not imply that collection can proceed.
+  if (!handoverReady && booking && ["pending_payment", "pending_verification", "confirmed"].includes(booking.status) &&
+      message?.sender === "system" && message.meta?.kind === "rental_chat_reminder" && typeof message.text === "string") {
+    message = { ...message, text: `${message.text}\n\nCheck your rental status before pickup.` };
+  }
   if (message?.meta?.kind === "security_refund_failed" && message.meta.refundReference !== undefined) {
     const meta = { ...message.meta };
     delete meta.refundReference;
@@ -38,7 +124,15 @@ export function renterSafeMessage(message: any, booking: any, handoverReady: boo
     }
   }
   if (laterPickupBlocked && message?.sender === "system") {
-    const meta = message.meta;
+    let meta = message.meta;
+    if (meta?.kind === "rental_chat_reminder") {
+      // These fields are server-side freshness evidence and may also encode a
+      // different item's blocked pickup. Keep the renter's reminder itself.
+      meta = { ...meta };
+      delete meta.reminderLines;
+      delete meta.reminderKey;
+      message = { ...message, meta };
+    }
     if (meta?.kind === "booking_confirmation") {
       message = { ...message, confirmationSuperseded: true, text: "Check current pickup and return details in this rental." };
     }

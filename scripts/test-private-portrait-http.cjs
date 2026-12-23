@@ -26,6 +26,8 @@ const ctx = {
 };
 const request = (auth = token, accountId = account._id, documentId = document._id, extraHeaders = {}) => new Request('https://fixture.convex.site/admin-private-portrait', { method: 'POST', headers: { origin: 'https://dbcinemarentals.com', authorization: `Bearer ${auth}`, 'content-type': 'application/json', ...extraHeaders }, body: JSON.stringify({ accountId, documentId }) });
 (async () => {
+  process.env.PRIVATE_VERIFICATION_PHOTO_NOTICE_ENABLED = "true";
+  await portrait.activate.handler({ db: harness.db }, { accountId: account._id });
   const success = await route.handler(ctx, request());
   assert.equal(success.status, 200); assert.match(success.headers.get('cache-control'), /no-store/); assert.deepEqual(Buffer.from(await success.arrayBuffer()), bytes);
   assert.equal((await route.handler(ctx, request('not-admin'))).status, 403);

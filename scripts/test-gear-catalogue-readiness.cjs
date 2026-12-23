@@ -1,0 +1,15 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const ts = require("typescript");
+const source = fs.readFileSync("shared/gearCatalogueReadiness.ts", "utf8");
+const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+const api = {};
+new Function("exports", js)(api);
+assert.equal(api.catalogueRevealReady(undefined, false), false, "Keep the curtain until the main results or retry state exists");
+assert.equal(api.catalogueRevealReady([], false), true, "An empty successful search is usable");
+assert.equal(api.catalogueRevealReady([{ title: "Camera" }], false), true, "Main results can be revealed without optional sections");
+assert.equal(api.catalogueRevealReady(undefined, true), true, "A failed or timed-out read reveals the retry controls");
+const page = fs.readFileSync("src/app/gear/GearCatalogueClient.tsx", "utf8");
+assert.match(page, /data-catalogue-ready=\{catalogueRevealReady\(listings, listingsUnavailable\)/);
+assert.match(page, /listingsUnavailable \? \([\s\S]*?Retry gear results/);
+console.log("PASS catalogue reveal waits for usable results or the actionable retry state.");

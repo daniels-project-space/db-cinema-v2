@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
-import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
+import { MEMBERSHIP_TERMS_VERSION, PREVIOUS_MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
+import { notFound } from "next/navigation";
+import { membershipBenefitDisclosure } from "../../../../shared/membershipTermsDisclosure";
 import {currentLegalVersion} from "@/lib/currentLegalVersion";
 import {ASSESSMENT_DEPOSIT_LEGAL_VERSION,CANCELLATION_PROTECTION_LEGAL_VERSION,CARD_HOLD_LEGAL_VERSION,IMMEDIATE_CLAIM_LEGAL_VERSION} from "@/lib/legal";
 import { publicPageMetadata } from "@/lib/pageMetadata";
 export const metadata = publicPageMetadata("/legal/membership", "Membership terms", "Read DB Cinema Rentals membership terms, including monthly plans, rental credit, weekend deals, delivery benefits and cancellation.");
-export const dynamic = "force-static";
-export default async function MembershipTerms() {
+export default async function MembershipTerms({ searchParams }: { searchParams: Promise<{ version?: string | string[] }> }) {
+ const requestedVersion = (await searchParams).version ?? MEMBERSHIP_TERMS_VERSION;
+ if (requestedVersion !== MEMBERSHIP_TERMS_VERSION && requestedVersion !== PREVIOUS_MEMBERSHIP_TERMS_VERSION) notFound();
  const activeLegalVersion=await currentLegalVersion();
  const setupIntentPolicy=activeLegalVersion===IMMEDIATE_CLAIM_LEGAL_VERSION;
  const cardHoldPolicy=activeLegalVersion===CARD_HOLD_LEGAL_VERSION;
@@ -25,20 +28,21 @@ export default async function MembershipTerms() {
   ["Consumer rights", "For a new online membership you may have a statutory 14-day cancellation right. Contact DB Cinema Rentals through your account conversation to exercise it. Where you explicitly request immediate services, any lawful proportionate charge for services actually supplied will be explained; nothing in these terms removes your statutory rights. Unused promotional credits associated with a refunded or reversed membership payment may be removed. If refunded membership credit has already been spent, that credit balance may be offset against future earned membership credit; it is not an automatic card charge. We will not automatically charge your card merely because earned credit has already been spent."],
   ["Film Fund", "Pro and Studio include the application fee for one qualifying project entry, subject to the separate Film Fund rules and eligibility at submission. Starter entries cost £15 and nonmember entries cost £30, once per project, with no multiple ticket purchases. An included entry is not automatic submission of a project, a guaranteed award, or a lottery entry. The fund is Coming soon: no applications or entry payments are accepted until an announced round opens."],
  ];
+ const disclosedSections=membershipBenefitDisclosure(sections,requestedVersion);
  if(assessment){
-  for(const section of sections){
+  for(const section of disclosedSections){
    if(section[0]==="Rental security")section[1]="For new rentals under the assessment policy, the refundable deposit is £20 below £1,000 equipment replacement value, £50 from £1,000 to below £4,000 and £100 at £4,000 or more. A £0 waiver is available only below £4,000 after the same account completes a previous rental with every item recorded in good condition, no damage or late-fee claim and settled security, and has either an active subscription after its first successful recurring payment or the final Encore level. First rentals, free trials, subscription alone and verification alone never qualify. No separate card hold is placed. Existing rentals keep their accepted terms.";
   }
  }
  if(cardHoldPolicy){
-  for(const section of sections){
+  for(const section of disclosedSections){
    if(section[0]==="Rental security")section[1]="New rentals use a Stripe card authorisation hold instead of a cash deposit: £50 below £1,000 equipment replacement value, £100 from £1,000 to below £4,000 and £200 at £4,000 or more. It is not a payment, but your bank may temporarily reduce available funds and controls when released funds return. If pickup is more than seven days after checkout, the hold may expire; we request a replacement five hours before pickup and cancel the old one only after the new hold succeeds. A zero-hold exemption is available only below £4,000 after the same account completes a rental with every item recorded in good condition, no damage or late-fee claim and settled security, and has either an active subscription after its first successful recurring payment or the final Encore level. A first rental, free trial or subscription alone never qualifies. An issue-free return cancels the uncaptured hold; any claim needs a specific recorded reason and evidence. The accepted rental quote records the exact amount and exemption.";
   }
  }
  if(setupIntentPolicy){
-  for(const section of sections){
+  for(const section of disclosedSections){
    if(section[0]==="Rental security")section[1]="New rentals take no cash security deposit and place no card hold. Stripe saves the card for limited future claims; saving it does not reserve funds or guarantee later bank approval. The combined ceiling is £50 below £1,000 equipment replacement value, £100 from £1,000 to below £4,000, and £200 at £4,000. Above £4,000, it rises continuously by £100 for each additional £1,000, proportionally to the penny. DB may choose whether and how much to claim, but only for a supported amount actually due and within this ceiling. Before one saved-card attempt, we send a final itemised invoice describing the late fee or damage/loss and repair or replacement calculation with supporting evidence. Nothing is charged automatically after a clean, on-time return. You may query or dispute an assessment; insurance and excess remain separate. Membership or a free trial does not create claim permission; each rental requires its own accepted agreement.";
   }
  }
- return <><SiteHeader/><main className="mx-auto max-w-3xl px-6 py-14"><Link href="/membership" className="text-sm text-accent-300">← Membership</Link><h1 className="mt-6 font-display text-4xl text-white">Membership terms</h1><p className="mt-3 text-xs text-white/40">{MEMBERSHIP_TERMS_VERSION} · effective on acceptance</p><div className="mt-10 space-y-8">{sections.map(([title,text])=><section key={title}><h2 className="text-lg font-medium text-white">{title}</h2><p className="mt-2 text-sm leading-7 text-white/60">{text}</p></section>)}</div></main></>;
+ return <><SiteHeader/><main className="mx-auto max-w-3xl px-6 py-14"><Link href="/membership" className="text-sm text-accent-300">← Membership</Link><h1 className="mt-6 font-display text-4xl text-white">Membership terms</h1><p className="mt-3 text-xs text-white/40">{requestedVersion} · effective on acceptance</p><div className="mt-10 space-y-8">{disclosedSections.map(([title,text])=><section key={title}><h2 className="text-lg font-medium text-white">{title}</h2><p className="mt-2 text-sm leading-7 text-white/60">{text}</p></section>)}</div></main></>;
 }

@@ -1,0 +1,50 @@
+import { action, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { v } from "convex/values";
+import { replacementOptionId } from "./componentReplacementPreview";
+
+// This module is copied only into the isolated synthetic deployment.
+export const seed = mutation({
+  args: { body: v.string(), original: v.string(), substitute: v.string() },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const sync = await ctx.db.query("rmv2_sync_state").withIndex("by_key", q => q.eq("key", "shared-stock-v1")).unique();
+    const cursor = JSON.stringify({ version: 2, turnaroundBufferMinutes: 60, checkedAt: now });
+    if (sync) await ctx.db.patch(sync._id, { status: "ok", lastSyncedAt: now, cursor });
+    else await ctx.db.insert("rmv2_sync_state", { key: "shared-stock-v1", status: "ok", lastSyncedAt: now, cursor });
+    const accountId = await ctx.db.insert("accounts", { email: "paired@example.invalid", createdAt: now });
+    await ctx.db.insert("sessions", { token: "synthetic-paired-renter-token", accountId, expiresAt: now + 3600000 });
+    const unit = async (id: string, cost: number) => ctx.db.insert("inventory_units", {
+      sku: `paired-${id}`, name: id, quantityOwned: 1, replacementCost: cost, active: true, rmv2ItemId: id,
+    });
+    const body = await unit(args.body, 3000), original = await unit(args.original, 1000), substitute = await unit(args.substitute, 2000);
+    const rule = { originalMasterItemId: args.original, replacementMasterItemId: args.substitute, quantityPerKit: 1,
+      priceAdjustmentPence: 500, replacementSizeScore: 2, reviewedAt: 1,
+      weights: [{ masterItemId: args.body, weightGrams: 1000 }, { masterItemId: args.original, weightGrams: 600 }, { masterItemId: args.substitute, weightGrams: 800 }],
+      replacementInventory: { masterItemId: args.substitute, active: true, quantityOwned: 1, replacementCost: 2000 } };
+    const listingId = await ctx.db.insert("listings", { slug: "paired-kit", title: "Synthetic camera kit", category: "camera",
+      stockMappingStatus: "complete", components: [{ inventoryUnitId: body, qty: 1 }, { inventoryUnitId: original, qty: 1 }],
+      pricing: { daily: 100 }, depositAmount: 4000, sizeScore: 2, weightKg: 50, itemType: "camera-body", active: true,
+      componentReplacementEvidence: { version: 1, checkoutAvailable: false, reviewedSubstitutions: [rule] } });
+    return { listingId, optionId: await replacementOptionId(String(listingId), args.original, args.substitute) };
+  },
+});
+
+export const inspect = query({
+  args: {},
+  handler: async ctx => ({
+    bookings: await ctx.db.query("bookings").collect(),
+    reservations: await ctx.db.query("reservations").collect(),
+    paired: await ctx.db.query("replacement_stock_reservations").collect(),
+    quotes: await ctx.db.query("component_replacement_quotes").collect(),
+    claims: await ctx.db.query("booking_stock_claims").collect(),
+  }),
+});
+
+export const webhook = action({ args: { body: v.string(), sig: v.string() },
+  handler: async (ctx, args) => ctx.runAction(internal.checkout.stripeWebhook, args) });
+
+export const stagePhoto = action({ args: { hash: v.string(), email: v.string(), png: v.bytes() },
+  handler: async (ctx, { hash, email, png }) => ctx.runMutation(internal.checkoutPhotos.stage, {
+    capabilityHash: hash, email, contentType: "image/png", chunks: [png],
+  }) });

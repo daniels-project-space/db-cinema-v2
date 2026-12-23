@@ -11,13 +11,14 @@ import { GearLoopBanner } from "@/components/GearLoopBanner";
 import { useMutation } from "convex/react";
 import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
+import { catalogueRevealReady } from "../../../shared/gearCatalogueReadiness";
 import { api } from "@cvx/_generated/api";
 import { GearCard, type GearListing } from "@/components/GearCard";
 import { HireProfessionals } from "@/components/HireProfessionals";
 import { SiteHeader } from "@/components/SiteHeader";
 import { Reveal } from "@/components/Reveal";
 import { firstPartySessionId, trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
-import { COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS } from "../../../shared/analyticsTraffic";
+import { COMPLETE_SEARCH_FILTERED, COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS } from "../../../shared/analyticsTraffic";
 import { gearSearchIntent } from "@/lib/gearSearchIntent";
 
 /** Both spellings are in the wild: links use ?cat / ?q, Gaffer's navigate_to
@@ -155,6 +156,14 @@ function GearPageInner() {
   const tabs = [{ name: "All", count: total }, ...cats];
   const categoryRailRef = useRef<HTMLDivElement>(null);
   const [categoryRailEdges, setCategoryRailEdges] = useState({ overflow: false, moreLeft: false, moreRight: false });
+  const scrollCategories = (direction: -1 | 1) => {
+    const rail = categoryRailRef.current;
+    if (!rail) return;
+    rail.scrollBy({
+      left: direction * Math.max(100, rail.clientWidth * 0.75),
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
+  };
   useEffect(() => {
     const rail = categoryRailRef.current;
     if (!rail) return;
@@ -225,16 +234,17 @@ function GearPageInner() {
     const q = search.trim();
     if (!q) { recordedSearch.current = null; return; }
     if (showingShortlist || listings === undefined) return;
-    const key = JSON.stringify([cat, q.toLowerCase()]);
+    const outcome = visibleListings.length ? COMPLETE_SEARCH_HIT : listings.length ? COMPLETE_SEARCH_FILTERED : COMPLETE_SEARCH_MISS;
+    const key = JSON.stringify([cat, q.toLowerCase(), outcome]);
     if (recordedSearch.current === key) return;
     const timer = setTimeout(() => {
       if (!firstPartySessionId()) return;
       recordedSearch.current = key;
-      void trackFirstPartyEvent(track, { type: listings.length ? COMPLETE_SEARCH_HIT : COMPLETE_SEARCH_MISS, path: q })
+      void trackFirstPartyEvent(track, { type: outcome, path: q })
         .catch(() => { if (recordedSearch.current === key) recordedSearch.current = null; });
     }, 700);
     return () => clearTimeout(timer);
-  }, [cat, search, showingShortlist, listings, track]);
+  }, [cat, search, showingShortlist, listings, visibleListings.length, track]);
 
   return (
     <>
@@ -281,7 +291,7 @@ function GearPageInner() {
             it, filtering to a category and finding several matches left the
             customer still looking at the hero/assembly card up top, with the
             actual results a full screen below the fold. */}
-        <div id="gear-toolbar" data-catalogue-ready={categories !== undefined && filteredListings !== undefined && bestResults !== undefined ? "true" : undefined} className="order-1 scroll-mt-24 -mx-4 mt-2 rounded-2xl border border-white/10 border-b border-white/[0.06] bg-white/[0.035] px-3 py-2 backdrop-blur-xl lg:order-3 sm:-mx-6 sm:mt-8 sm:px-6 sm:py-4">
+        <div id="gear-toolbar" data-catalogue-ready={catalogueRevealReady(listings, listingsUnavailable) ? "true" : undefined} className="order-1 scroll-mt-24 -mx-4 mt-2 rounded-2xl border border-white/10 border-b border-white/[0.06] bg-white/[0.035] px-3 py-2 backdrop-blur-xl lg:order-3 sm:-mx-6 sm:mt-8 sm:px-6 sm:py-4">
           <div className="flex min-w-0 flex-col gap-2.5 lg:flex-row lg:items-center lg:gap-3">
             <div className="flex min-w-0 gap-2 sm:block sm:w-full sm:max-w-md">
             <div className="relative min-w-0 flex-1 sm:w-full sm:max-w-md sm:flex-none">
@@ -316,6 +326,7 @@ function GearPageInner() {
             </button>
             </div>
             <div
+              id="gear-category-rail"
               role="group"
               aria-label="Gear categories"
               aria-describedby="gear-category-scroll-hint"
@@ -340,7 +351,7 @@ function GearPageInner() {
                   behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
                 });
               }}
-              className={`rail gear-category-rail snap-x snap-proximity flex min-w-0 flex-nowrap touch-pan-x gap-1.5 overflow-x-auto overscroll-x-contain scroll-px-3 px-1 pr-4 py-1 sm:flex-wrap sm:gap-2 sm:overflow-visible sm:scroll-px-0 sm:px-0 sm:py-0 ${categoryRailEdges.moreLeft ? "gear-category-rail--more-left" : ""} ${categoryRailEdges.moreRight ? "gear-category-rail--more-right" : ""}`}
+              className={`rail gear-category-rail snap-x snap-proximity flex min-w-0 flex-1 flex-nowrap touch-pan-x gap-1.5 overflow-x-auto overscroll-x-contain scroll-px-3 px-1 pr-4 py-1 sm:flex-wrap sm:gap-2 sm:overflow-visible sm:scroll-px-0 sm:px-0 sm:py-0 ${categoryRailEdges.moreLeft ? "gear-category-rail--more-left" : ""} ${categoryRailEdges.moreRight ? "gear-category-rail--more-right" : ""}`}
             >
               <span id="gear-category-scroll-hint" className="sr-only sm:hidden">Swipe horizontally or use the arrow keys to reach every category.</span>
               {tabs.map((t) => (
@@ -354,10 +365,6 @@ function GearPageInner() {
                     cat === t.name
                       ? "accent-glow bg-accent-500 text-white"
                       : "glass text-white/50 hover:text-white"
-                  } ${
-                    t.name === "Packages"
-                      ? "ring-1 ring-amber-400/70 shadow-[0_0_14px_-4px_rgba(251,191,36,0.7)]"
-                      : ""
                   }`}
                 >
                   {t.name !== "All" && <CategoryIcon name={t.name} className="h-4 w-4" />}
@@ -424,6 +431,17 @@ function GearPageInner() {
                 : shortlistExpired ? ""
                 : `${visibleListings.length} ${visibleListings.length === 1 ? "item" : "items"} ${hasRefinements ? `${visibleListings.length === 1 ? "matches" : "match"} these filters` : search.trim() ? `${visibleListings.length === 1 ? "matches" : "match"} your search` : cat !== "All" ? "in this category" : "in the catalogue"}`}
             </div>
+            {categoryRailEdges.overflow && <div className="ml-auto flex shrink-0 items-center gap-1 sm:hidden" aria-label="Scroll gear categories">
+              {([-1, 1] as const).map(direction => <button
+                key={direction}
+                type="button"
+                aria-controls="gear-category-rail"
+                aria-label={direction === -1 ? "Previous gear categories" : "More gear categories"}
+                disabled={direction === -1 ? !categoryRailEdges.moreLeft : !categoryRailEdges.moreRight}
+                onClick={() => scrollCategories(direction)}
+                className="grid h-11 w-11 place-items-center rounded-lg border border-white/10 text-white/75 transition hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-accent-300 disabled:opacity-25"
+              ><svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 fill-none stroke-current" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={direction === -1 ? "m12 5-5 5 5 5" : "m8 5 5 5-5 5"} /></svg></button>)}
+            </div>}
             {hasActiveSelection && (
               <button type="button" onClick={clearFilters} aria-label="Reset gear search and filters" className="min-h-11 shrink-0 rounded-full border border-white/10 px-3 py-1.5 text-[11px] text-white/65 transition hover:border-accent-300/40 hover:text-white sm:text-xs">
                 Reset

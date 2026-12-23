@@ -1,0 +1,31 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path');
+const esbuild=require('esbuild'),postcss=require('postcss'),root=path.resolve(__dirname,'..');
+const helper=fs.readFileSync(root+'/scripts/test-membership-browser.cjs','utf8');
+const connect=new Function('require',helper.slice(0,helper.indexOf('const { ConvexHttpClient }'))+';return connect;')(require),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+(async()=>{
+ const entry=`import React from 'react';import{createRoot}from'react-dom/client';import{RentalChangeMessageCard,rentalChangeMessageOutcome}from'./src/components/rentals/RentalChangeMessageCard';const statuses=['provider_confirmed','processing','needs_review','failed'];createRoot(document.getElementById('root')).render(<main>{statuses.map(status=><RentalChangeMessageCard key={status} message={rentalChangeMessageOutcome({kind:'rental_refund_status',status,amountPence:4800,...(status==='processing'?{settledAmountPence:1800}:{})})} detail={null} bookingId="fixture" onReply={()=>window.replies=(window.replies||0)+1}/>)}</main>);`;
+ const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:root,loader:'tsx'},bundle:true,write:false,outdir:"out",loader:{".css":"local-css"},platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"','process.env':'{}'}});
+ const css=(await postcss([require('@tailwindcss/postcss')()]).process(fs.readFileSync(root+'/src/app/globals.css','utf8'),{from:root+'/src/app/globals.css'})).css;
+ let contact=0;const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','application/javascript');return res.end(bundle.outputFiles.find(file=>file.path.endsWith('.js')).text)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css+'\n'+bundle.outputFiles.find(file=>file.path.endsWith('.css')).text)}if(req.url==='/contact')contact++;res.setHeader('content-type','text/html; charset=utf-8');res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;padding:12px;background:#0d0e10;color:white;font:14px Arial}main{max-width:580px;display:grid;gap:18px}</style><div id="root"></div><script src="/bundle.js"></script>')});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-refund-status-')),chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;let client;
+ try{let port;for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');
+ for(const width of [320,390,768,1280,1440]){await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?width=${width}`});await wait(150);for(let attempt=0;attempt<100&&!await client.evaluate('document.querySelectorAll("[data-testid=rental-change-message-card]").length===4');attempt++)await wait(40);
+ const state=await client.evaluate(`(()=>({width:document.documentElement.scrollWidth,cards:[...document.querySelectorAll('[data-testid="rental-change-message-card"]')].map(card=>({text:card.innerText,fit:card.scrollWidth<=card.clientWidth+1,status:!!card.querySelector('header svg'),title:card.querySelector('h4')?.innerText})),progress:document.querySelector('progress')?.value}))()`);
+ assert.equal(state.cards.length,4);assert(state.width<=width&&state.cards.every(card=>card.fit&&card.status));assert.match(state.cards[0].title,/Refund confirmed/);assert.match(state.cards[1].text,/Confirmed so far/);assert.match(state.cards[2].title,/Refund needs review/);assert.equal(state.progress,1800);
+ const hero=await client.evaluate(`(()=>[...document.querySelectorAll('[data-testid="rental-change-message-card"]')].map(card=>{
+   const header=card.querySelector('header'),heading=header.querySelector('h4'),art=header.querySelector('[data-testid="chat-aperture-orbit"]'),blades=header.querySelector('[data-testid="chat-aperture-blades"]'),badge=header.querySelector('[class*="refundStatus"]');
+   if(!art||!blades||!badge)return null;
+   const h=heading.getBoundingClientRect(),a=art.getBoundingClientRect(),b=badge.getBoundingClientRect();
+   return {artRight:a.right,artLeft:a.left,headingRight:h.right,badgeRight:b.right,headingBottom:h.bottom,badgeTop:b.top,animation:getComputedStyle(blades).animationName};
+ }))()`);
+ assert(hero.every(h=>h&&h.headingRight<=h.artLeft+1&&h.badgeRight<=h.artLeft+1&&h.badgeTop>=h.headingBottom-1),`Refund headings and status sit beside the aperture at ${width}: ${JSON.stringify(hero)}`);
+ await client.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+ assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="chat-aperture-blades"]')).animationName`),'none');
+ await client.cmd('Emulation.setEmulatedMedia',{features:[]});
+ await client.evaluate(`document.querySelector('[data-outcome="needs_review"] button').click()`);assert.equal(await client.evaluate('window.replies'),1);
+ const shot=await client.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-refund-status-visual-${width}.png`,Buffer.from(shot.data,'base64'));
+ }
+ console.log('PASS refund status cards: confirmed, processing, review and failed states at five widths; partial progress and reply action.');
+ }finally{if(client)client.close();server.close();chrome.kill('SIGTERM');await Promise.race([new Promise(resolve=>chrome.once('exit',resolve)),wait(2000)]);if(chrome.exitCode===null){chrome.kill('SIGKILL');await Promise.race([new Promise(resolve=>chrome.once('exit',resolve)),wait(1000)])}for(let attempt=0;attempt<10;attempt++){try{fs.rmSync(profile,{recursive:true,force:true});break}catch(error){if(!['ENOTEMPTY','EBUSY'].includes(error.code)||attempt===9)throw error;await wait(100)}}}
+})().catch(error=>{console.error(error);process.exitCode=1});

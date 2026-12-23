@@ -67,6 +67,16 @@ const ctx = {db, scheduler: {runAfter: async (_delay, ref, args) => emails.push(
   assert.equal(receipt.stockRisk, true, 'An expiry-blocked booking remains reviewable until it can be cleared');
   assert.equal(messages.length, 0);
   booking.idVerifiedAt=Date.now();
+  // A combined proposal may remove the first line and replace another. The
+  // Manager acknowledgement can arrive while verification needs attention,
+  // so its eventual audit recovery must handle every change, including null
+  // newLine for a removal, instead of assuming a single replacement.
+  swap.oldLine={title:'Camera',qty:1};
+  swap.newLine=null;
+  swap.changes=[
+    {action:'remove',oldLine:swap.oldLine,newLine:null},
+    {action:'replace',oldLine:{title:'Prime lens',qty:2},newLine:{title:'Zoom lens',qty:2}},
+  ];
   receipt.auditDueAt = Date.now() - 1;
   assert.ok(await audit.claim.handler(ctx, {id: receipt._id, token: 'recovered'}));
   await audit.record.handler(ctx, {id: receipt._id, token: 'recovered', result: {status: 'confirmed', result: {stockRisk: false}}});
@@ -84,5 +94,14 @@ const ctx = {db, scheduler: {runAfter: async (_delay, ref, args) => emails.push(
   await fence.assertSwapStockReconciled(ctx, booking._id);
   assert.equal(messages.length, 1);
   assert.equal(emails.length, 1);
+  assert.match(messages[0].text,/1 × Camera → removed/);
+  assert.match(messages[0].text,/2 × Prime lens → 2 × Zoom lens/);
+  assert.match(emails[0].args.detail,/1 × Camera → removed/);
+  assert.match(emails[0].args.detail,/2 × Prime lens → 2 × Zoom lens/);
+  receipt.auditDueAt = Date.now() - 1;
+  assert.ok(await audit.claim.handler(ctx, {id: receipt._id, token: 'replay-after-recovery'}));
+  await audit.record.handler(ctx, {id: receipt._id, token: 'replay-after-recovery', result: {status: 'confirmed', result: {stockRisk: false}}});
+  assert.equal(messages.length, 1, 'A later successful stock audit does not repeat the recovered confirmation');
+  assert.equal(emails.length, 1, 'A later successful stock audit does not repeat the recovery email');
   console.log('PASS stock audit: malformed confirmations retry, alert and fence; valid recovery clears the fence exactly once.');
 })().catch(error => {console.error(error); process.exitCode = 1;});

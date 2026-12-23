@@ -25,6 +25,7 @@ import { queueOwnerNotification } from "./lib/adminPush";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { dateStockTransferRolloutConfigured, stageDateStockTransfer } from "./rentalOperations";
 import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
+import { recordRentalScheduleAudit } from "./lib/rentalScheduleAudit";
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
 import { rentalItemDateFingerprint } from "./lib/rentalEmailQueue";
 
@@ -294,6 +295,7 @@ export const _applyReschedule = fencedInternalMutation({
           reason: "Approved date change from rental request",
           expectedSnapshot: rentalControlsSnapshot(b, refunds),
           legacyRequestId: requestId,
+          scheduleAuditActor: { actor: "legacy_approval" },
         }),
       };
     }
@@ -305,6 +307,8 @@ export const _applyReschedule = fencedInternalMutation({
     }
     await assertRenterExposure(ctx,b,lines);
     const mode=await assertRentalAllocation(ctx,b,reservations);
+    await recordRentalScheduleAudit(ctx, { bookingId: r.bookingId, requestId,
+      actor: { actor: "legacy_approval" }, kind: "dates", previous: existingLines, next: lines });
     await ctx.db.patch(r.bookingId,{lineItems:lines,cancellationPolicyStart:newStart});
     await schedulePickupHold(ctx,{...b,lineItems:lines});
     for(const res of reservations)if(["confirmed","active","hold"].includes(res.status))await ctx.db.patch(res._id,{status:"cancelled"});

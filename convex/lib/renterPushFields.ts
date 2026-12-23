@@ -16,7 +16,7 @@ export const RENTER_PUSH_NOTICES = [
   "equipment_added",
   "kit_change_confirmed",
   "refund_processing", "refund_confirmed", "refund_needs_review",
-  "security_refund_confirmed",
+  "security_refund_confirmed", "security_refund_failed",
   "rental_price", "credit_offer", "payment_link", "gear_recommendation", "checkout_kit",
   "review_invitation", "pickup_reminder", "return_reminder", "rental_checkin",
 ] as const;

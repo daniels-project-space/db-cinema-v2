@@ -21,7 +21,7 @@ import { ConvexError, v } from "convex/values";
 import { renterHandoverDetailsReady, renterRentalActionReadyWithSource, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { HISTORICAL_VERIFICATION_SUMMARY, renterSafeMessage } from "./lib/renterMessageDisclosure";
-import { emailSafeMessage, emailSafeThreadPreview } from "./lib/emailHistoryDisclosure";
+import { emailSafeMessage, emailSafeThreadPreview, emailSafeThreadPreviewDetail } from "./lib/emailHistoryDisclosure";
 import { paginationOptsValidator } from "convex/server";
 import { stream, mergedStream } from "convex-helpers/server/stream";
 import schema from "./schema";
@@ -31,7 +31,7 @@ import { assertNoConflictingEmailSend } from "./lib/ownerCrossChannel";
 import { adminSessionMigrationReady, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
 import { listingRentalImages } from "./lib/catalogImages";
 import { currentSecurityRefundMessage, isCurrentReturnStatementMessage, issuedRentalReturnStatement } from "./lib/returnStatementDelivery";
-import { currentRentalDateMessage } from "./lib/rentalDateMessage";
+import { currentRentalDateMessage, renterDateMessageMeta } from "./lib/rentalDateMessage";
 import { confirmedRentalAdditionMessage } from "./lib/rentalAdditionMessage";
 import { confirmedRentalExtensionMessage } from "./lib/rentalExtensionMessage";
 import { confirmedRentalSwapMessage } from "./lib/rentalSwapMessage";
@@ -148,12 +148,20 @@ async function bookingView(
   const thread =
     options.thread ??
     (account ? await rentalThread(ctx, account._id, b._id) : null);
-  const safePreview = thread ? await emailSafeThreadPreview(ctx, thread) : null;
+  const preview = thread ? await emailSafeThreadPreviewDetail(ctx, thread) : { text: null, source: null };
+  const safePreview = preview.text;
   const pickupPreviewSuperseded = laterPickupBlocked(laterPickupStatus);
-  const renterLastMessage = safePreview == null ? null : renterSafeHandoverPreview(safePreview, b, handoverReady && !pickupPreviewSuperseded);
+  const previewInput = safePreview == null ? null : { sender: thread?.lastSender, text: safePreview, ...(preview.source?.meta ? { meta: preview.source.meta } : {}) };
+  const previewMessage = previewInput == null ? null : renterSafeMessage(previewInput, b, handoverReady, pickupPreviewSuperseded);
+  const renterLastMessage = safePreview == null ? null : options.admin ? safePreview
+    : renterSafeHandoverPreview(previewMessage?.text, b, handoverReady && !pickupPreviewSuperseded);
   const items = await Promise.all(
     bookingStockLines(b).map(async (li: any) => {
       const l = await getAvailabilityListing(ctx, li.listingId, options.availabilityCache);
+      // These are the renter's selected times, not confirmation of the
+      // booking. Owned renter views must retain them while payment or
+      // verification is pending; exact handover location and contact details
+      // remain gated separately below.
       const { physicalAllocation: _physicalAllocation, ...displayLine } = li;
       const stock =
         options.includeAvailability && l
@@ -164,7 +172,7 @@ async function bookingView(
               pickupTime: li.pickupTime,
               returnTime: li.returnTime,
               excludeBookingId: String(b._id),
-            }, options.availabilityCache)
+            }, options.availabilityCache).catch(() => null)
           : null;
       return {
         ...(options.admin ? li : displayLine),
@@ -367,22 +375,23 @@ export const messages = query({
       ["identity", "selfie", "address"].flatMap(key => permittedChecks.has(renterBooking.verificationChecks[key]) ? [[key, renterBooking.verificationChecks[key]]] : []),
     ) : null;
     const paymentBooking = bookingId ? (renterBooking ?? await ctx.db.get(bookingId)) : null;
-    const latestReceipt = await latestTimedReminderReceipt(ctx, bookingId, projectedPage);
-    const safePage = await Promise.all(projectedPage.map(async (message: any) => {
+    const latestReceipt = await latestTimedReminderReceipt(ctx, bookingId, page.page);
+    const safePage = await Promise.all(projectedPage.map(async (message: any, index: number) => {
       if (!admin && message.verificationSuperseded) {
         return { ...message, text: HISTORICAL_VERIFICATION_SUMMARY, meta: { kind: "verification_update", status: message.meta.status } };
       }
       const safe = await paymentLinkSafeMessage(ctx, message, paymentBooking, admin ? "admin" : "renter");
-      const rentalDateUpdate = !admin ? await currentRentalDateMessage(ctx, paymentBooking, safe) : null;
+      const rentalDateUpdate = !admin ? await currentRentalDateMessage(ctx, paymentBooking, safe, true) : null;
       const rentalAdditionConfirmation = !admin ? await confirmedRentalAdditionMessage(ctx, paymentBooking, safe) : null;
-      const rentalExtensionConfirmation = !admin ? await confirmedRentalExtensionMessage(ctx, paymentBooking, safe) : null;
+      const rentalExtensionConfirmation = !admin ? await confirmedRentalExtensionMessage(ctx, paymentBooking, safe, true) : null;
       const rentalSwapConfirmation = !admin ? await confirmedRentalSwapMessage(ctx, paymentBooking, safe) : null;
       const projected = rentalAdditionConfirmation ? { ...safe, rentalAdditionConfirmation } : rentalExtensionConfirmation ? { ...safe, rentalExtensionConfirmation } : rentalSwapConfirmation ? { ...safe, rentalSwapConfirmation } : rentalDateUpdate ? { ...safe, rentalDateUpdate } : currentChecks && !safe.verificationSuperseded && safe.sender === "system" && safe.meta?.kind === "verification_update"
         ? { ...safe, currentVerificationChecks: currentChecks } : safe;
       const returnStatementReady = !admin && isCurrentReturnStatementMessage(paymentBooking, safe, Date.now());
       const securityRefund = !admin ? currentSecurityRefundMessage(paymentBooking, safe, Date.now()) : null;
       const presentation = securityRefund ? { ...projected, securityRefund } : returnStatementReady ? { ...projected, returnStatementReady } : projected;
-      return await reminderHistoryNeedsChecking(presentation, paymentBooking, latestReceipt) ? { ...presentation, reminderNeedsChecking: true } : presentation;
+      const renterPresentation = !admin && presentation.meta ? { ...presentation, meta: renterDateMessageMeta(presentation.meta) } : presentation;
+      return renterPresentation.reminderNeedsChecking || await reminderHistoryNeedsChecking(page.page[index], paymentBooking, latestReceipt) ? { ...renterPresentation, reminderNeedsChecking: true } : renterPresentation;
     }));
     const replyBooking=admin&&bookingId?await ctx.db.get(bookingId):null;
     const replySourceAllowed=replyBooking?await rentalVerificationSourceAllowed(ctx,replyBooking):false;

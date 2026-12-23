@@ -153,6 +153,7 @@ export function isKeepRentalExtensionIntent(text: string): boolean {
   const value = String(text ?? "").toLowerCase();
   const keepMatch = /\b(?:keep|hold)\b/.exec(value);
   return !!keepMatch && (extensionDurations(value.slice(keepMatch.index)).length > 0 || hasFractionalDuration(value.slice(keepMatch.index)) ||
+    /\b(?:keep|hold)\b.{0,45}\b(?:it|them|booking|rental|hire|kit|gear|equipment|items?|camera|lens|lenses)\b.{0,30}\b(?:a\s+few|a\s+couple(?:\s+of)?|several)\s+(?:(?:more|extra|additional)\s+)?(?:days?|nights?|weeks?)\b/.test(value) ||
     /\b(?:keep|hold)\b.{0,45}\b(?:it|them|booking|rental|hire|kit|gear|equipment|items?|camera|lens|lenses)\b.{0,30}\b(?:over|for|through)\s+(?:the\s+)?weekend\b/.test(value));
 }
 

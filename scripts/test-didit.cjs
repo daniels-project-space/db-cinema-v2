@@ -82,7 +82,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   const now = Math.floor(Date.now() / 1000);
   const verificationStart = (Math.floor(now / 86400) + 2) * 86400000;
   const verificationEnd = verificationStart + 86400000;
-  const retryBooking = {_id:'booking-confirmation-retry',status:'pending_verification',verificationProvider:'didit',diditSessionId:'approved-session',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:now*1000,diditDecisionAt:now*1000,guestEmail:'omar@example.invalid',checkoutPaidAt:now*1000,stripeCheckoutSessionId:'cs-paid',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
+  const retryBooking = {_id:'booking-confirmation-retry',status:'pending_verification',verificationProvider:'didit',diditSessionId:'approved-session',diditProviderStatus:'Approved',diditProviderCheckDiscrepancies:[],idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:now*1000,diditDecisionAt:now*1000,guestEmail:'omar@example.invalid',checkoutPaidAt:now*1000,stripeCheckoutSessionId:'cs-paid',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
   const confirmationJobs=[];
   const retryMutationCtx={db:{get:async id=>id===retryBooking._id?retryBooking:null,patch:async(_id,patch)=>Object.assign(retryBooking,patch),query:()=>({withIndex:()=>({take:async()=>[]})})},scheduler:{runAfter:async(...args)=>confirmationJobs.push(args)}};
   const diditFetch=globalThis.fetch;
@@ -253,7 +253,17 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       assert.equal(await webhook.handler(enrichedCtx,signed(manualOverride)),true);
       assert.equal(result.decisionAt,(now-45)*1000,'a Didit reviewer override supplies its own provider timestamp when decision_trace omits one');
       assert.equal(ownerAlerts.length,alertsBeforeManualOverride,'a timestamped provider approval does not repeat the missing-time alert');
+      report.decision_trace={decided_by:'automatic',decided_at:new Date((now-90)*1000).toISOString()};
+      assert.equal(await webhook.handler(enrichedCtx,signed(undated)),true);
+      assert.equal(result.decisionAt,(now-45)*1000,'the later provider override supersedes the retained automatic decision timestamp');
+      report.status_override={overridden_at:new Date((now+3600)*1000).toISOString()};
+      assert.equal(await webhook.handler(enrichedCtx,signed(undated)),true);
+      assert.equal(result.decisionAt,undefined,'an invalid override must not revive the older automatic decision timestamp');
+      report.status_override={overridden_at:'not-a-timestamp'};
+      assert.equal(await webhook.handler(enrichedCtx,signed(undated)),true);
+      assert.equal(result.decisionAt,undefined,'an unreadable override cannot start the verification clock');
       delete report.status_override;
+      delete report.decision_trace;
       const called=[];globalThis.fetch=async()=>new Response('',{status:503});
       const outageCtx={...enrichedCtx,runMutation:async(ref,args)=>{called.push(ref);if(ref==='bookings:setDiditResult')result=args;return true;}};
       assert.equal(await webhook.handler(outageCtx,signed(undated)),'processing_error','a transient provider outage requests webhook retry');
@@ -1122,8 +1132,33 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       global.fetch=async (_url,options={})=>options.method==='PATCH'
         ? new Response('unconfirmed provider response',{status:responseStatus})
         : new Response(JSON.stringify(providerReport()),{status:200});
-      await assert.rejects(adminReview.handler(statusCtx,{token:'admin',bookingId:'booking-1',decision:'approve',note:'Reviewed identity evidence',requestId:`review-http-${responseStatus}-0000000001`}));
-      assert.equal(statusBooking.diditReviewClaim?.outcomeUnknown,true,`HTTP ${responseStatus} is not proof that a delayed provider write cannot land`);
+      await assert.rejects(adminReview.handler(statusCtx,{token:'admin',bookingId:'booking-1',decision:'approve',note:'Reviewed identity evidence',requestId:`review-http-${responseStatus}-0000000001`}), responseStatus === 408 ? /may have received/i : undefined);
+      if ([400,401,403].includes(responseStatus)) {
+        assert.equal(statusBooking.diditReviewClaim,undefined,`HTTP ${responseStatus} releases only after an unchanged identity-bound provider read`);
+      } else {
+        assert.equal(statusBooking.diditReviewClaim?.outcomeUnknown,true,`HTTP ${responseStatus} remains fenced after an ambiguous provider write`);
+      }
+    }
+    for (const change of ['status','workflow','identity','unavailable']) {
+      const changedBooking={...reviewBooking};
+      const changedDb={get:async()=>changedBooking,patch:async(_id,fields)=>Object.assign(changedBooking,fields)};
+      const changedCtx={runQuery:async()=>({...changedBooking}),runMutation:async(ref,args)=>{
+        if(String(ref).startsWith('diditReviewClaims:')) return reviewClaims[String(ref).split(':')[1]].handler({db:changedDb},args);
+        if(ref==='bookings:setDiditResult') throw Error('rejected write must not approve');
+        return true;
+      }};
+      let rejected=false;
+      global.fetch=async (_url,options={})=>{
+        if(options.method==='PATCH'){rejected=true;return new Response('invalid request',{status:400});}
+        if(rejected&&change==='unavailable')throw Error('readback unavailable');
+        const report=providerReport();
+        if(rejected&&change==='status')report.status='Approved';
+        if(rejected&&change==='workflow')report.workflow_id='different-workflow';
+        if(rejected&&change==='identity')report.vendor_data='another-booking';
+        return new Response(JSON.stringify(report),{status:200});
+      };
+      await assert.rejects(adminReview.handler(changedCtx,{token:'admin',bookingId:'booking-1',decision:'approve',note:'Reviewed identity evidence',requestId:`review-readback-${change}-0001`}));
+      assert.equal(changedBooking.diditReviewClaim?.outcomeUnknown,true,`${change} readback cannot release an uncertain write`);
     }
   } finally { global.fetch = originalFetch; }
   try {
@@ -1289,6 +1324,21 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     await adminReview.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace the address document',requestId:'review-request-selected-0001',resubmissionSessionId:'session-1',resubmissionNodes:selected});
     assert.deepEqual(resubmitPreviewBody.nodes_to_resubmit,selected,'only selected steps reach the provider preview');
     assert.deepEqual(resubmitBody.nodes_to_resubmit,selected,'the provider update uses exactly the selected and previewed steps');
+    resubmitProviderStatus='In Review';
+    const confirmedResubmitFetch=global.fetch;
+    global.fetch=async (url,options={})=>{
+      const response=await confirmedResubmitFetch(url,options);
+      if(!options.method&&resubmitProviderStatus==='Resubmitted') {
+        const report=await response.json();
+        return new Response(JSON.stringify({...report,resubmit_info:{nodes_to_resubmit:[{node_id:'feature_ocr',feature:'OCR'}]}}),{status:200});
+      }
+      return response;
+    };
+    calls.length=0;
+    try {
+      await assert.rejects(adminReview.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace the address document',requestId:'review-conflicting-steps-0001',resubmissionSessionId:'session-1',resubmissionNodes:selected}),/requested verification steps/i);
+      assert(!calls.some(call=>call.ref==='bookings:setDiditResult'),'a conflicting provider step list cannot be recorded as the selected address request');
+    } finally {global.fetch=confirmedResubmitFetch;}
     resubmitProviderStatus='In Review';
     const writesBefore=resubmitCalls.filter(call=>call.method==='PATCH').length;
     for (const resubmissionSessionId of [undefined, 'old-session']) {

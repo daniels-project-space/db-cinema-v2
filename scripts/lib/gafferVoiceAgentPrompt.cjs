@@ -55,20 +55,7 @@ async function syncGafferVoiceAgentPrompt({
   if (originalPrompt === prompt && turnMatches) return { mode: "already-current", ...base };
   if (!apply) return { mode: "dry-run", ...base };
 
-  await request("PATCH", { conversation_config: {
-    agent: { prompt: { prompt } },
-    turn: {
-      turn_eagerness: turnSettings.turn_eagerness,
-      speculative_turn: turnSettings.speculative_turn,
-    },
-  } });
-  const after = await request();
-  const afterConfig = after?.conversation_config ?? {};
-  const afterPrompt = afterConfig?.agent?.prompt?.prompt ?? "";
-  const afterToolIds = attachedToolIds(afterConfig?.agent?.prompt);
-  const afterTurn = afterConfig?.turn ?? {};
-  const afterTurnMatches = afterTurn.turn_eagerness === turnSettings.turn_eagerness && afterTurn.speculative_turn === turnSettings.speculative_turn;
-  if (afterPrompt !== prompt || JSON.stringify(afterToolIds) !== JSON.stringify(originalToolIds) || !afterTurnMatches) {
+  const restoreOriginal = async () => {
     try {
       await request("PATCH", { conversation_config: {
         agent: { prompt: { prompt: originalPrompt } },
@@ -77,10 +64,58 @@ async function syncGafferVoiceAgentPrompt({
           ...(originalTurn.speculative_turn !== undefined ? { speculative_turn: originalTurn.speculative_turn } : {}),
         },
       } });
-    } catch {}
-    throw new Error("Gaffer prompt/turn verification failed; a rollback was attempted.");
+      const readback = (await request())?.conversation_config;
+      return readback?.agent?.prompt?.prompt === originalPrompt &&
+        JSON.stringify(attachedToolIds(readback?.agent?.prompt)) === JSON.stringify(originalToolIds) &&
+        readback?.turn?.turn_eagerness === originalTurn.turn_eagerness &&
+        readback?.turn?.speculative_turn === originalTurn.speculative_turn;
+    } catch { return false; }
+  };
+  await request("PATCH", { conversation_config: {
+    agent: { prompt: { prompt } },
+    turn: {
+      turn_eagerness: turnSettings.turn_eagerness,
+      speculative_turn: turnSettings.speculative_turn,
+    },
+  } });
+  let after;
+  try {
+    after = await request();
+  } catch {
+    // A successful PATCH followed by a failed read is an uncertain outcome.
+    // Restore the known prompt and turn settings, then verify the restoration.
+    const restored = await restoreOriginal();
+    throw new Error(restored ? "Gaffer prompt readback failed; original settings restored and verified."
+      : "Gaffer prompt readback failed; rollback could not be verified. Inspect the agent before retrying.");
+  }
+  const afterConfig = after?.conversation_config ?? {};
+  const afterPrompt = afterConfig?.agent?.prompt?.prompt ?? "";
+  const afterToolIds = attachedToolIds(afterConfig?.agent?.prompt);
+  const afterTurn = afterConfig?.turn ?? {};
+  const afterTurnMatches = afterTurn.turn_eagerness === turnSettings.turn_eagerness && afterTurn.speculative_turn === turnSettings.speculative_turn;
+  if (afterPrompt !== prompt || JSON.stringify(afterToolIds) !== JSON.stringify(originalToolIds) || !afterTurnMatches) {
+    const restored = await restoreOriginal();
+    throw new Error(restored ? "Gaffer prompt/turn verification failed; original settings restored and verified."
+      : "Gaffer prompt/turn verification failed; rollback could not be verified. Inspect the agent before retrying.");
   }
   return { mode: "applied-and-verified", ...base };
 }
 
-module.exports = { attachedToolIds, syncGafferVoiceAgentPrompt };
+async function syncGafferVoiceAgentPrompts({ agentIds, ...options }) {
+  if (!Array.isArray(agentIds) || !agentIds.length || agentIds.some(id => typeof id !== "string" || !id.trim()))
+    throw new Error("At least one Gaffer voice agent ID is required.");
+  const agents = [];
+  for (const agentId of new Set(agentIds.map(id => id.trim()))) {
+    try {
+      agents.push(await syncGafferVoiceAgentPrompt({ ...options, agentId }));
+    } catch (error) {
+      const failure = new Error(`Gaffer voice prompt failed for ${agentId}: ${error instanceof Error ? error.message : "unknown provider error"}`);
+      failure.failedAgentId = agentId;
+      failure.completedAgentIds = agents.map(agent => agent.agentId);
+      throw failure;
+    }
+  }
+  return { agents };
+}
+
+module.exports = { attachedToolIds, syncGafferVoiceAgentPrompt, syncGafferVoiceAgentPrompts };

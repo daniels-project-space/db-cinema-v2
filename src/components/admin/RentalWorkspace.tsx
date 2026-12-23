@@ -15,23 +15,58 @@ import { RentalVerificationSummary } from "@/components/rentals/RentalVerificati
 import { rentalStageLabel } from "../../../shared/rentalReadiness";
 import { AccountDocuments } from "./AccountDocuments";
 import { rentalWorkspaceTabs } from "../../../shared/diditReviewTab";
+import { staleVerificationReuseNote } from "../../../shared/verificationProgress";
 import type { RentalWorkspaceAction } from "../../../shared/ownerConversationRoute";
 import { MANUAL_BOOKING_VERIFICATION_READY } from "../../../shared/renterRentalActionGate";
 import { ManualBookingVerification } from "./ManualBookingVerification";
 import { RentalFulfilmentDetails } from "./RentalFulfilmentDetails";
 import { DepositRefundStatus } from "./DepositRefundStatus";
 import { RentalManagerDelivery } from "./RentalManagerDelivery";
+
+function identityStatusText(status?: string | null, providerPending = false) {
+  if (providerPending) return "Checking latest result";
+  const labels: Record<string, string> = {
+    required: "Verification required",
+    processing: "In progress",
+    manual_review: "Needs review",
+    requires_input: "More information needed",
+    rejected: "Not approved",
+    verified: "Marked approved",
+    not_required: "Not required",
+    canceled: "Session cancelled",
+    cancelled: "Session cancelled",
+  };
+  return labels[status ?? "required"] ?? "Status unavailable";
+}
+
+function identityStatusHint(status?: string | null, providerPending = false) {
+  if (providerPending) return "Waiting for the latest provider result.";
+  switch (status) {
+    case "requires_input": return "The renter needs to complete the requested step.";
+    case "manual_review": return "Review the provider’s decision and available next steps.";
+    case "rejected": return "Check the provider result and available next steps.";
+    case "processing": return "The provider is checking the submitted details.";
+    case "verified": return "The saved status is approved.";
+    case "not_required": return "No identity check is recorded as required.";
+    case "canceled": case "cancelled": return "Check the provider result before starting another session.";
+    case "required": case null: case undefined: return "The renter completes the verification steps in their account.";
+    default: return "Check the current provider result.";
+  }
+}
+
 export function RentalWorkspace({
   token,
   bookingId,
   onClose,
   onChat,
+  onOpenAccountDocuments,
   initialAction,
 }: {
   token: string;
   bookingId: string;
   onClose: () => void;
   onChat: () => void;
+  onOpenAccountDocuments?: (account: { accountId: string; email: string; bookingId: string; controlId: string }) => void;
   initialAction?: RentalWorkspaceAction;
 }) {
   const b = useQuery(api.rentalOperations.details, {
@@ -62,10 +97,11 @@ export function RentalWorkspace({
   const showDepositRefund = initialAction === "deposit-refund-status" || initialAction === "captured-refund-status";
   const showManagerSync = initialAction === "manager-sync";
   const showStockReview = initialAction === "stock-review";
+  const showPickupRecord = initialAction === "record-pickup";
   useEffect(() => {
-    if (showDiditReviewTab && initialAction !== "handover" && !showDepositRefund && !showManagerSync && !showStockReview) setSection("verification");
+    if (showDiditReviewTab && initialAction !== "handover" && !showDepositRefund && !showManagerSync && !showStockReview && !showPickupRecord) setSection("verification");
     else setSection((current) => current === "verification" ? "order" : current);
-  }, [bookingId, initialAction, showDepositRefund, showManagerSync, showStockReview, showDiditReviewTab]);
+  }, [bookingId, initialAction, showDepositRefund, showManagerSync, showStockReview, showPickupRecord, showDiditReviewTab]);
   async function execute(operation: () => Promise<unknown>, onSaved = () => setNote("")) {
     if (busy) return;
     setBusy(true);
@@ -107,10 +143,12 @@ export function RentalWorkspace({
     !!b.diditReviewClaim && Date.now() - b.diditReviewClaim.startedAt < 90_000;
   const verificationTools = (
     <div className="mt-6">
-      {b.documentAccountId ? <div className="mb-8"><h3 className="mb-4 text-sm font-semibold text-white">Saved verification documents</h3><AccountDocuments token={token} accountId={b.documentAccountId} verified={b.idVerifyStatus === "verified" && b.diditProviderPendingRevision == null} verificationExpiresAt={b.verificationExpiresAt ?? null} embedded /></div> : <p className="mb-4 text-sm text-amber-200">No customer account is linked to these documents. Check the account before importing.</p>}
+      {b.documentAccountId ? <div className="mb-8"><h3 className="mb-4 text-sm font-semibold text-white">Saved verification documents</h3>
+        {onOpenAccountDocuments && b.documentAccountEmail ? <button type="button" data-testid="rental-open-customer-documents" onClick={() => onOpenAccountDocuments({ accountId: String(b.documentAccountId), email: b.documentAccountEmail!, bookingId, controlId: "documents" })} className="rounded-xl border border-amber-200/25 bg-amber-200/5 px-4 py-3 text-sm text-amber-100 hover:bg-amber-200/10">Open customer documents →</button>
+          : <AccountDocuments token={token} accountId={b.documentAccountId} verified={b.idVerifyStatus === "verified" && b.diditProviderPendingRevision == null} verificationExpiresAt={b.verificationExpiresAt ?? null} embedded />}</div> : <p className="mb-4 text-sm text-amber-200">No customer account is linked to these documents. Check the account before importing.</p>}
       <AdminDroneLicence token={token} bookingId={bookingId} />
-      <h3 className="text-sm font-medium text-white">Identity & address · {b.idVerifyStatus ?? "required"}</h3>
-      <p className="mt-2 text-sm text-white/50">{b.verificationNote ?? "The renter completes the verification steps in their account."}</p>
+      <h3 className="text-sm font-medium text-white">Identity & address · {identityStatusText(b.idVerifyStatus, b.diditProviderPendingRevision != null)}</h3>
+      <p className="mt-2 text-sm text-white/50">{(staleVerificationReuseNote(b.verificationNote, b.idVerifyStatus, b.diditProviderPendingRevision != null) ? null : b.verificationNote) ?? identityStatusHint(b.idVerifyStatus, b.diditProviderPendingRevision != null)}</p>
       {b.diditSessionId && <a href="https://business.didit.me" target="_blank" rel="noreferrer" aria-label="Open Didit Business Console" className="mt-4 inline-flex max-w-full flex-col gap-1 rounded-xl border border-white/10 bg-white/[.025] px-3 py-2 text-xs text-accent-300 transition hover:border-white/20 hover:bg-white/[.045]"><span>Open Didit console ↗</span><span className="text-[11px] text-white/45">Identity verification → User verifications · search this ID</span><span className="break-all font-mono text-white/70">Session ID · {b.diditSessionId}</span></a>}
       {b.diditSessionId && <details className="mt-4 rounded-xl border border-white/10 p-3">
         <summary className="cursor-pointer text-xs font-medium text-white/70">Verification controls</summary>
@@ -240,7 +278,7 @@ export function RentalWorkspace({
           </div>
           <div>
             {showDepositRefund && <DepositRefundStatus token={token} bookingId={bookingId} capturedHold={initialAction === "captured-refund-status"} />}
-            <RentalOrderTools token={token} bookingId={bookingId} showBookingContext={false} showManagerDelivery={!showManagerSync} showReturn={!showDepositRefund} showPriceTools focusStockReview={showStockReview} initialMode={initialAction==="change"?"add":initialAction==="dates"?"reschedule":initialAction==="refund"||initialAction==="discount"?"refund":undefined} />
+            <RentalOrderTools token={token} bookingId={bookingId} showBookingContext={false} showManagerDelivery={!showManagerSync} showReturn={!showDepositRefund} showPriceTools focusStockReview={showStockReview} focusPickupRecord={showPickupRecord} initialMode={initialAction==="change"?"add":initialAction==="dates"?"reschedule":initialAction==="refund"||initialAction==="discount"?"refund":undefined} />
           </div>
           {!showDiditReviewTab && <div className="lg:col-span-2">
             <details className="rounded-2xl border border-white/[.08] bg-white/[.02] px-4 py-3">

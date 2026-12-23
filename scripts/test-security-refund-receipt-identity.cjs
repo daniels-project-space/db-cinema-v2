@@ -17,6 +17,15 @@ const { currentAdminNotification } = load('convex/adminNotifications.ts');
     await assert.rejects(state.recordRefund.handler(ctx, { id: charge._id, receipt, refundedPence: 0 }), /refund.*(identity|reference)/i);
     assert.deepEqual(charge.refundReceipt, saved);
   }
+  await state.reconciliationFailed.handler(ctx,{id:charge._id,refund:true,permanent:true});
+  const review = tables.get('admin_notifications').find(row=>row.eventKey===`security-refund-reconcile-review:${charge._id}:1`);
+  assert(review,'A stopped refund reconciliation alerts the team');
+  await db.patch(charge._id,{refundReceipt:{...saved,status:'succeeded'},refundedPence:1000,refundReconcileAt:undefined});
+  await state.reconciliationFailed.handler(ctx,{id:charge._id,refund:true,permanent:true});
+  assert.equal(charge.refundReconcileAt,undefined,'A late poll failure cannot reopen a settled refund');
+  await state.recordRefund.handler(ctx,{id:charge._id,receipt:saved,refundedPence:0});
+  assert.equal(charge.refundReceipt.status,'succeeded','Stale pending evidence cannot overwrite a settled refund');
+  assert.equal(charge.refundedPence,1000);
   const account = put('accounts', {email:'refund@example.invalid'});
   const refundRental = put('bookings', {status:'returned',accountId:account._id});
   const settledCharge = put('rental_security_charges', {bookingId:refundRental._id,accountId:account._id,state:'paid',paidPence:1000,refundedPence:1000,refundNoticeSequence:1});

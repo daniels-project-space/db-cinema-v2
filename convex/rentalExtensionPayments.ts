@@ -284,12 +284,17 @@ async function ensureSession(ctx: any, requestId: any, reason: string, approvedR
       if (binding?.ownershipInvalidated) { await retireInvalidatedSession(ctx, requestId, found); throw Error("The rental ownership changed. Ask the current renter for a new request."); }
       return found;
     }
-    await ctx.runMutation(internal.rentalExtensions.close, { requestId });
+    if (r.sessionCreateTrackingVersion !== 1 || r.sessionCreateAttemptAt !== undefined) {
+      await ctx.runMutation(internal.rentalExtensions.markSessionDiscoveryUncertain, { requestId, decisionSnapshot:extensionDecisionSnapshot(r) });
+      throw Error("The extension payment session is not yet visible. The team will check it before closing this request.");
+    }
+    await ctx.runMutation(internal.rentalExtensions.close, { requestId, noSessionSearch: { approvedAt:r.approvedAt, decisionSnapshot:extensionDecisionSnapshot(r) } });
     return { expired: true };
   }
   const state: any = await ctx.runQuery(internal.rentalExtensions.context, { requestId });
   const origin = new URL(process.env.APP_URL ?? "https://dbcinemarentals.com").origin;
   const suffix = Array.from(createHash("sha256").update(requestId).digest().subarray(0, 8), n => String.fromCharCode(97 + n % 26)).join("");
+  await ctx.runMutation(internal.rentalExtensions.beginSessionCreate, { requestId, decisionSnapshot:extensionDecisionSnapshot(r) });
   const session = await stripe().checkout.sessions.create({
     integration_identifier: `db-rental-extension-${suffix}`,
     mode: "payment", adaptive_pricing: { enabled: false },

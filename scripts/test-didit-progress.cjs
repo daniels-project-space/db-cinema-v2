@@ -309,6 +309,15 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
    assert.equal(corrected.note,retryGuidance.DIDIT_RETRY_UNAVAILABLE,'the ordinary bound refresh replaces legacy retry copy pointing to no available action');
    assert.equal(retryGuidance.customerDiditRetryAvailable(corrected.status,corrected.note),false);
   }
+  // Distinct provider states can map to the same local processing state.
+  const savedBooking={...booking}, savedProvider={...provider};
+  Object.assign(provider,{status:'In Progress',id_verifications:[],liveness_checks:[],face_matches:[],poa_verifications:[]});
+  mutations=[];await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});
+  const processingResult=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];
+  Object.assign(booking,{idVerifyStatus:processingResult.status,diditProviderStatus:'Not Started',verificationChecks:processingResult.checks,verificationNote:processingResult.note,documentExpiresAt:processingResult.documentExpiresAt,identityRiskNotice:undefined});
+  mutations=[];assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');
+  assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].providerStatus,'In Progress','same mapped status still persists a changed provider state');
+  Object.assign(booking,savedBooking);Object.assign(provider,savedProvider);
   provider.status='Approved';provider.decision_trace={decided_at:'2026-11-05T16:41:24.177118Z',decided_by:'manual',automatic_status:'In Review'};provider.id_verifications=[{status:'Approved'}];provider.liveness_checks=[{status:'Approved'}];provider.face_matches=[{status:'Approved'}];provider.poa_verifications=[{status:'Approved'}];mutations=[];
   await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'verified','Didit approval with all required checks passes');assert.deepEqual(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].checks,{identity:'approved',selfie:'approved',address:'approved'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].decisionAt,Date.parse(provider.decision_trace.decided_at),'the provider decision time is retained separately from the later refresh time');
   for(const field of ['id_verifications','liveness_checks','face_matches','poa_verifications']){
@@ -337,6 +346,12 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');assert(mutations.some(([ref])=>ref==='bookings.setDiditResult'),'An unchanged provider decision still re-evaluates an existing advisory');
   provider.id_verifications=[{status:'Approved'}];booking.identityRiskNotice='Didit approved the identity, but cross-account identity matching is unavailable.';booking.renterPersonKey=undefined;mutations=[];
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'confirmation_retry_queued');assert(!mutations.some(([ref])=>ref==='bookings.setDiditResult'),'An unchanged missing-key advisory does not repeatedly write');assert(mutations.some(([ref])=>ref==='bookings.retryPaidDiditConfirmation'),'A provider-approved paid rental that remains pending re-enters the checkout/stock confirmation path');
+  booking.diditProviderCheckDiscrepancies=[];
+  const savedAddressRows=provider.poa_verifications;provider.poa_verifications=[];
+  mutations=[];assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');
+  assert.deepEqual(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].providerCheckDiscrepancies,[{feature:'address',state:'waiting'}],
+    'a changed provider discrepancy is persisted even when the approved session and normalized checks are unchanged');
+  provider.poa_verifications=savedAddressRows;delete booking.diditProviderCheckDiscrepancies;
   const originalDecisionTrace=provider.decision_trace;provider.decision_trace={...originalDecisionTrace,decided_at:new Date(approvedResult.decisionAt+1000).toISOString()};mutations=[];
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'confirmation_retry_queued');assert(!mutations.some(([ref])=>ref==='bookings.setDiditResult'),'A later approval refresh does not repeatedly rewrite the retained original decision');
   provider.decision_trace={...originalDecisionTrace,decided_at:new Date(approvedResult.decisionAt-1000).toISOString()};mutations=[];

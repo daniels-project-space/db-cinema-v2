@@ -3,7 +3,7 @@ const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
 setMock("./lib/accountVerificationReady", { accountVerificationReady: async () => true });
 setMock("./verificationArchive", { archiveRetention: async () => ({ viewable: true }), documentCopyAvailable: async () => true });
-const portrait = load("convex/privateVerificationPortrait.ts"), ctx = { db }, now = Date.now();
+const portrait = load("convex/privateVerificationPortrait.ts"), ctx = { db, scheduler: { runAt: async () => {} } }, now = Date.now();
 const account = put("accounts", { email: "fixture@example.invalid", createdAt: now - 90000000 });
 const other = put("accounts", { email: "other@example.invalid", createdAt: now - 90000000 });
 put("sessions", { token: "fixture-session", accountId: account._id, expiresAt: now + 600000 });
@@ -48,7 +48,9 @@ const portraitErrors = new Map([[1, 503]]);
         const { name, args } = JSON.parse(Buffer.concat(chunks).toString());
         const handler = name === "privateVerificationPortrait.preference" ? portrait.preference : name === "privateVerificationPortrait.selected" ? portrait.selected : name === "privateVerificationPortrait.setPreference" ? portrait.setPreference : null;
         if (!handler) throw Error("Unexpected fixture request");
-        const value = await handler.handler(ctx, args); response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(value ?? null)); return;
+        const value = await handler.handler(ctx, args);
+        if (name === "privateVerificationPortrait.setPreference") await portrait.activate.handler(ctx, { accountId: account._id });
+        response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(value ?? null)); return;
       }
       response.setHeader("Content-Type", "text/html"); response.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script src="/fixture.js"></script>');
     } catch { response.writeHead(400); response.end(); }

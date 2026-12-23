@@ -42,6 +42,31 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
 (async()=>{
  assert.deepEqual(await analytics.adminSummary.handler(ctx,{token:'wrong',now}),{authorized:false});assert.equal(eventReads,0);
  const summary=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now});
+ const operationalFixtures=[];
+ for(let i=0;i<105;i++){
+   for(const status of ['active','confirmed'])operationalFixtures.push(put('bookings',{status,guestEmail:'backlog@example.invalid',lineItems:[],total:1}));
+ }
+ const operationalBacklog=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now});
+ assert.equal(operationalBacklog.ongoing.length,100);
+ assert.equal(operationalBacklog.awaitingCollection.length,100);
+ assert.equal(operationalBacklog.activeTruncated,true);
+ assert.equal(operationalBacklog.confirmedTruncated,true);
+ assert.equal(summary.activeTruncated,false);
+ assert.equal(summary.confirmedTruncated,false);
+ for(const row of operationalFixtures)await db.delete(row._id);
+ eventReads=6;
+ const cappedEvents=Array.from({length:20001},(_,index)=>({_id:'event-'+index,_creationTime:index,at:now-index,type:'view',sessionId:'browser-'+index,path:'/fixture'}));
+ const cappedCtx={db:{...ctx.db,query(table){
+   if(table!=='events')return ctx.db.query(table);
+   const query={withIndex(){return query},order(direction){assert.equal(direction,'desc');return query},
+     async take(limit){assert.equal(limit,20001);return cappedEvents.slice(0,limit)}};
+   return query;
+ }}};
+ const capped=await analytics.adminSummary.handler(cappedCtx,{token:'fixture-owner',now});
+ assert.equal(capped.trafficPartial,true,'A capped dashboard explicitly reports incomplete traffic');
+ assert.equal(capped.views24,20000,'The dashboard never reads or counts beyond its event bound');
+ assert.equal(summary.trafficPartial,false,'Ordinary reports remain complete');
+
  assert.equal(summary.views24,2);assert.equal(summary.views7,3);assert.equal(summary.live,1);
  assert.equal(summary.purchases24,1);assert.equal(summary.checkouts24,1);assert.equal(Object.hasOwn(summary,'conversion'),false,'Paid receipts span analytics-consent choices and cannot be divided by opted-in page views');
  assert.deepEqual(summary.topPages,[['/first',1],['/second',1]],'Future-dated events never enter current page rankings');

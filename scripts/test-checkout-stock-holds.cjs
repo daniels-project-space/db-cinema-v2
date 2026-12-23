@@ -161,6 +161,9 @@ const reserve = (booking,ttlMs=60000) => bookings.placeHolds.handler(ctx,{bookin
   assert(await reservationOccupancy(ctx,pendingHold),`A paid booking stays held while Didit is ${status}`);
   assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,`Didit ${status} does not release the paid booking's inventory`);
  }
+ pendingBooking.idVerificationSource='reused_didit';pendingBooking.verificationReusedFrom='missing-verification-source';pendingBooking.idVerifyStatus='verified';
+ assert(await reservationOccupancy(ctx,pendingHold),'Missing reuse source cannot release a paid pending reservation');
+ assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,'Paid pending stock stays unavailable while the reused source is missing');
  pendingBooking.status='cancelled';
  assert.equal(await reservationOccupancy(ctx,pendingHold),null,'An explicit booking cancellation releases the paid verification hold');
  assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,'An unresolved swap remains occupied even if the base rental was cancelled');

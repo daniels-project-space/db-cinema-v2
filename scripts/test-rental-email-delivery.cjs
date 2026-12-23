@@ -590,7 +590,7 @@ async function dispatch(id){await delivery.dispatchOne.handler(ctx,{deliveryId:i
    idVerifyStatus:'verified',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},depositHoldAmount:0,fulfilment:'pickup',lineItems:[{title:'Synthetic guest camera',qty:1,lineTotal:25,start:now+86400000,end:now+2*86400000,pickupTime:'10:00'}]});
  const unboundApproval=await queue.queueRentalEmail(ctx,checkoutRental._id,'verification',{verificationStatus:'verified'});
  assert.deepEqual(get(unboundApproval).confirmationRecipient,{accountId:checkoutOwner._id,email:''});
- const ownerLink=h.put('account_access_links',{accountId:checkoutOwner._id,bookingId:checkoutRental._id,secretHash:'exact-checked-out-rental-proof',expiresAt:now+60000});
+ const ownerLink=h.put('account_access_links',{accountId:checkoutOwner._id,recipientEmail:checkoutOwner.email,bookingId:checkoutRental._id,secretHash:'exact-checked-out-rental-proof',expiresAt:now+60000});
  await h.load('convex/accountClaims.ts').exchange.handler(ctx,{secretHash:ownerLink.secretHash,sessionToken:'guest-proof-fixture-session'});
  const guestApprovalRows=(h.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===checkoutRental._id);
  assert.deepEqual(guestApprovalRows.map(row=>row.state),['skipped','pending'],'Email proof replaces the pending notice that could never reach the renter');

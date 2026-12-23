@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import { useEffect, useMemo, useState } from "react";
+import { combineCashPages } from "@/lib/adminCashReporting";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { SmartImage } from "@/components/SmartImage";
 import { OperationsCalendar } from "./OperationsCalendar";
@@ -13,63 +13,37 @@ import { formatGbp } from "@/lib/pricing";
 import { summarizeRentalKitPhotos } from "@/lib/rentalKit";
 import { combineOperationalCalendarRentals } from "@/lib/rentalCalendar";
 
-type RentalRevenueData = Extract<FunctionReturnType<typeof api.analytics.dashboardPanels>, { authorized: true }>;
-type SignedCashData = Extract<FunctionReturnType<typeof api.analytics.verifiedCashByMonth>, { authorized: true }>;
 const receiptMonth = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
 const receiptMonthYear = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 const signedCashMonth = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
 const handoverDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
+type SignedCashData = ReturnType<typeof combineCashPages>;
 
-function BookingAttributedRevenue({ data }: { data: RentalRevenueData }) {
-  const maximum = Math.max(1, ...data.months.map(month => month.cashPence));
-  const hasVerifiedLedger = data.verifiedReceiptCount > 0;
-  const undatedCash = data.unassignedVerifiedReceiptCount > 0;
-  const uncoveredMonths = data.partialReceipts || data.unassignedReceiptIssueCount > 0 || undatedCash;
-  const issues = data.receiptIssueCount === 1 ? "1 receipt needs review" : `${data.receiptIssueCount} receipts need review`;
-  const undatedReceipts = data.unassignedVerifiedReceiptCount === 1
-    ? "1 verified receipt has no payment month"
-    : `${data.unassignedVerifiedReceiptCount} verified receipts have no payment month`;
-  const warnings = [
-    data.receiptIssueCount > 0 ? issues : null,
-    data.unassignedReceiptIssueCount > 0 ? `${data.unassignedReceiptIssueCount} unresolved without a valid date` : null,
-    undatedCash ? `${undatedReceipts}${data.unassignedVerifiedCashPence > 0 ? ` (${formatGbp(data.unassignedVerifiedCashPence / 100)})` : ""}` : null,
-    data.partialReceipts ? "1,000-record limit reached" : null,
-  ].filter(Boolean);
-
+function BookingAttributedRevenue({ signedCash }: { signedCash: SignedCashData | undefined | { authorized: false } }) {
+  const report = signedCash?.authorized ? signedCash.attributed : undefined;
+  const maximum = Math.max(1, ...(report?.months.map(month => Math.abs(month.cashPence)) ?? []));
   return <section className={styles.revenueSeries} aria-label="Booking-attributed revenue" data-testid="booking-attributed-series">
     <header className={styles.seriesHeading}>
-      <div>
-        <strong>Booking-attributed</strong>
-        <span>By the booking’s payment month</span>
-      </div>
+      <div><strong>Booking-attributed</strong><span>By the booking’s payment month</span></div>
       <span className={styles.seriesTag}>Rental ledger</span>
     </header>
     <div className={styles.receiptSummary}>
-      <div>
-        <span>Net card cash</span>
-        <strong className={styles.receiptTotal}>{hasVerifiedLedger ? formatGbp(data.verifiedCashTotalPence / 100) : "—"}</strong>
-      </div>
-      {hasVerifiedLedger && <div>
-        <span>Account credit · separate</span>
-        <strong>{formatGbp(data.verifiedCreditTotalPence / 100)}</strong>
-      </div>}
+      <div><span>Net card cash</span><strong className={styles.receiptTotal}>{report && !report.incomplete ? formatSignedGbp(report.cashPence) : "—"}</strong></div>
+      <div><span>Account credit · separate</span><strong>{report && !report.incomplete ? formatGbp(report.creditPence / 100) : "—"}</strong></div>
     </div>
-    {warnings.length > 0 && <p className={styles.receiptWarning} role="status">{warnings.join(" · ")}</p>}
-    <ol className={styles.receiptMonths} aria-label="Booking-attributed cash by booking payment month" role="list">
-      {data.months.map(month => {
-        const monthNeedsReview = month.receiptIssueCount > 0;
-        const amountKnown = month.verifiedReceiptCount > 0;
-        return <li key={month.at} data-incomplete={monthNeedsReview || uncoveredMonths}>
+    {!signedCash && <p className={styles.seriesEmpty} role="status">Loading booking records…</p>}
+    {signedCash && !signedCash.authorized && <p className={styles.seriesEmpty}>Booking records are unavailable.</p>}
+    {report?.incomplete && <p className={styles.receiptWarning} role="status">Booking totals are still being checked. Undated or incomplete records need reconciliation.</p>}
+    {report && !report.incomplete && <>
+      <ol className={styles.receiptMonths} aria-label="Booking-attributed cash by booking payment month" role="list">
+        {report.months.map(month => <li key={month.at}>
           <time dateTime={new Date(month.at).toISOString().slice(0, 7)} aria-label={receiptMonthYear.format(month.at)}>{receiptMonth.format(month.at)}</time>
-          <strong>{amountKnown ? formatGbp(month.cashPence / 100) : <span aria-label="Cash not verified">—</span>}</strong>
-          <div className={styles.receiptBar} aria-hidden="true">
-            {amountKnown && <span style={{ width: `${Math.max(0, month.cashPence) / maximum * 100}%` }} />}
-          </div>
-          {monthNeedsReview && <small>{month.receiptIssueCount} to review</small>}
-        </li>;
-      })}
-    </ol>
-    {!hasVerifiedLedger && data.receiptIssueCount === 0 && data.unassignedReceiptIssueCount === 0 && !data.partialReceipts && <p className={styles.seriesEmpty}>No booking payments to attribute in the last six months.</p>}
+          <strong>{month.count > 0 ? formatSignedGbp(month.cashPence) : "—"}</strong>
+          <div className={styles.receiptBar} aria-hidden="true">{month.count > 0 && <span style={{ width: `${Math.abs(month.cashPence) / maximum * 100}%` }} />}</div>
+        </li>)}
+      </ol>
+      {!report.months.some(month => month.count > 0) && <p className={styles.seriesEmpty}>No booking payments to attribute in the last six months.</p>}
+    </>}
     <details className={styles.receiptBasis}>
       <summary>How this is calculated</summary>
       <p>Rental cash is assigned to the booking’s first payment month; later changes stay with that booking. Refundable security is excluded. Account credit use is shown separately and is not new cash.</p>
@@ -152,9 +126,9 @@ function SignedCashRevenue({ data }: { data: SignedCashData | undefined | { auth
   </section>;
 }
 
-function RentalRevenue({ data, signedCash }: { data: RentalRevenueData; signedCash: SignedCashData | undefined | { authorized: false } }) {
+function RentalRevenue({ signedCash }: { signedCash: SignedCashData | undefined | { authorized: false } }) {
   return <div className={styles.revenueSeriesStack}>
-    <BookingAttributedRevenue data={data} />
+    <BookingAttributedRevenue signedCash={signedCash} />
     <SignedCashRevenue data={signedCash} />
   </div>;
 }
@@ -169,7 +143,18 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 60000); return () => clearInterval(timer); }, []);
   const summary = useQuery(api.analytics.adminSummary, { token, now });
   const panels = useQuery(api.analytics.dashboardPanels, { token, now });
-  const signedCash = useQuery(api.analytics.verifiedCashByMonth, { token, now });
+  const [cashNow, setCashNow] = useState(now);
+  const cashPages = usePaginatedQuery(api.analytics.verifiedCashPage, { token, now: cashNow }, { initialNumItems: 5 });
+  useEffect(() => {
+    if (cashPages.status !== "Exhausted") return;
+    const timer = setInterval(() => setCashNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, [cashPages.status]);
+  useEffect(() => {
+    if (cashPages.status === "CanLoadMore") cashPages.loadMore(5);
+  }, [cashPages.status, cashPages.loadMore]);
+  const signedCash = useMemo(() => cashPages.status === "LoadingFirstPage" ? undefined :
+    combineCashPages(cashPages.results, cashNow, cashPages.status === "Exhausted"), [cashPages.results, cashPages.status, cashNow]);
   const website = useQuery(api.analytics.insights, { token, days:30, now });
   const demand = useQuery(api.analytics.cartDemand, { token, days:30, now });
   if (!summary) return <section className={styles.loading} aria-busy="true">Loading rental operations…</section>;
@@ -190,12 +175,12 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
   );
   return <section className={styles.dashboard} aria-label="Rental operations">
     <div className={styles.metrics}>
-      <article><span>Active rentals</span><strong>{summary.ongoing.length}</strong><small>{summary.overdueCount ? `${summary.overdueCount} past an agreed return time` : "Recorded as on hire"}</small></article>
-      <article><span>Confirmed rentals</span><strong>{summary.awaitingCollection.length}</strong><small>Awaiting collection or delivery</small></article>
-      <article><span>Items out</span><strong>{summary.itemsOut ?? "—"}</strong><small>Units across equipment on hire</small></article>
-      <article><span>Paid · not confirmed</span><strong>{paidPendingVerification.length}</strong><small>Verification or availability still pending</small></article>
-      <article><span>Verification follow-up</span><strong>{pendingVerification.length}</strong><small>Confirmed rentals needing document checks</small></article>
-      <article><span>Overdue returns</span><strong>{summary.overdueCount}</strong><small>Against agreed London return times</small></article>
+      <article><span>Active rentals</span><strong>{summary.ongoing.length}{summary.activeTruncated ? "+" : ""}</strong><small>{summary.activeTruncated ? "Recent sample · see Rentals" : summary.overdueCount ? `${summary.overdueCount} past an agreed return time` : "Recorded as on hire"}</small></article>
+      <article><span>Confirmed rentals</span><strong>{summary.awaitingCollection.length}{summary.confirmedTruncated ? "+" : ""}</strong><small>Awaiting collection or delivery</small></article>
+      <article><span>Items out</span><strong>{summary.itemsOut ?? "—"}{summary.activeTruncated ? "+" : ""}</strong><small>Units across equipment on hire</small></article>
+      <article><span>Paid · not confirmed</span><strong>{paidPendingVerification.length}{summary.paidPendingVerificationTruncated ? "+" : ""}</strong><small>Verification or availability still pending</small></article>
+      <article><span>Verification follow-up</span><strong>{pendingVerification.length}{summary.confirmedTruncated ? "+" : ""}</strong><small>Confirmed rentals needing document checks</small></article>
+      <article><span>Overdue returns</span><strong>{summary.overdueCount}{summary.activeTruncated ? "+" : ""}</strong><small>Against agreed London return times</small></article>
     </div>
     <div className={styles.columns}><div className={styles.primary}>
       {groups.map(group => <section key={group.key} className={styles.panel} aria-label={group.title}>
@@ -218,12 +203,13 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
           {group.rows.length > 4 && <button className={styles.more} onClick={onRentals}>View all {group.rows.length} {group.key === "active" ? "active" : group.key === "unconfirmed" ? "paid unconfirmed" : "verification follow-up"} rentals →</button>}
         </div>}
       </section>)}
+      {(summary.activeTruncated || summary.confirmedTruncated) && <p role="status" className={styles.panelNote}>The overview and calendar show up to 100 active and 100 recently created confirmed rentals. Counts may be incomplete. <button className={styles.more} onClick={onRentals}>Search all rentals →</button></p>}
       {summary.paidPendingVerificationTruncated && <p role="status" className={styles.panelNote}>Showing the 100 most recent paid rentals awaiting confirmation. Open Rentals to search earlier cases.</p>}
     </div><aside className={styles.secondary}>
-      {operationalCalendarRentals.every(row=>Array.isArray(row.calendarLines)) ? <OperationsCalendar rentals={operationalCalendarRentals} onRental={onRental} onCalendar={onCalendar}/> : <section className={styles.panel}><h2>Rental calendar</h2><p className={styles.empty}>The calendar data is temporarily unavailable.</p><button className={styles.more} onClick={()=>onCalendar()}>Open calendar →</button></section>}
+      {operationalCalendarRentals.every(row=>Array.isArray(row.calendarLines)) ? <><OperationsCalendar rentals={operationalCalendarRentals} onRental={onRental} onCalendar={onCalendar}/>{(summary.activeTruncated || summary.confirmedTruncated || summary.paidPendingVerificationTruncated) && <p role="status" className={styles.panelNote}>This preview may omit older rentals. <button className={styles.more} onClick={()=>onCalendar()}>Open full calendar →</button></p>}</> : <section className={styles.panel}><h2>Rental calendar</h2><p className={styles.empty}>The calendar data is temporarily unavailable.</p><button className={styles.more} onClick={()=>onCalendar()}>Open calendar →</button></section>}
       <section className={`${styles.panel} ${styles.revenue}`} aria-label="Rental revenue">
         <header><h2>Rental revenue</h2><span>Last 6 months</span></header>
-        {panels?.authorized ? <RentalRevenue data={panels} signedCash={signedCash} /> : <p className={styles.empty}>Loading rental revenue…</p>}
+        <RentalRevenue signedCash={signedCash} />
       </section>
       <section className={`${styles.panel} ${styles.inventory}`}><header><h2>Inventory at a glance</h2>{onInventory&&<button onClick={onInventory}>View inventory →</button>}</header><div className={styles.catalogueTiles}>{panels?.authorized&&panels.categories.map(c=><div key={c.name}><span>{c.name}</span><strong>{c.count}</strong><small>catalogue listings</small></div>)}</div>{panels?.authorized&&panels.partialCatalogue&&<p className={styles.panelNote}>First 1,000 catalogue listings shown.</p>}</section>
     </aside></div>
@@ -233,6 +219,7 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
         ["Page views", website.pageViews], ["Unique browsers", website.uniqueVisitors], ["Equipment searches", website.searchCount], ["Cart additions", website.cartAdds], ["Active members", website.membership.active], ["Gaffer calls", website.gaffer], ["No-result searches", website.noResults], ["Interest registrations",website.interest]
       ].map(([label,value])=><button key={label} onClick={onReports}><span>{label}</span><strong>{value}</strong></button>)}</div>{website.eventsPartial&&<p role="status">Traffic: latest 20,000 events shown; counts may be incomplete.</p>}{website.purchasesPartial&&<p role="status">Paid bookings: latest 10,000 payment records checked; count may be incomplete.</p>}
       <div className={styles.funnel}><span>Last 24 hours</span><span>{summary.live} opted-in browsers seen in 15m</span><span>Opted-in activity: {summary.views24} page views → {summary.carts24} cart additions → {summary.checkouts24} checkout starts</span><span>Paid receipts across all analytics choices: {summary.purchasesPartial ? "at least " : ""}{summary.purchases24}</span><span>These are separate measures; paid receipts are not divided by opted-in page views. Receipt counts use saved checkout evidence, not live bank or refund status. Earlier records without payment evidence are excluded.</span></div>
+      {summary.trafficPartial&&<p role="status">Last 24 hours and 7-day search rankings use the latest 20,000 events. Counts may be incomplete.</p>}
       <div className={styles.websiteLists}><section><h3>Most visited pages</h3>{website.pages.slice(0,5).map(([path,count])=><div key={path}><span>{path}</span><strong>{count} browsers</strong></div>)}{!website.pages.length&&<p>No visits recorded yet.</p>}</section><section><h3>Popular searches</h3>{website.searches.slice(0,5).map(([term,count])=><div key={term}><span>{term}</span><strong>{count}</strong></div>)}{!website.searches.length&&<p>No searches recorded yet.</p>}</section><section><h3>Unmet demand · 7 days</h3>{summary.topMisses.map(([term,count])=><div key={term}><span>{term}</span><strong>{count}</strong></div>)}{!summary.topMisses.length&&<p>No unsuccessful searches recorded.</p>}</section></div></> : <p className={styles.empty}>Loading website activity…</p>}
     </section>
     {demand?.authorized && <section className={styles.panel} aria-label="Equipment demand summary"><header><h2>Equipment demand · 30 days</h2><button onClick={onReports}>Detailed demand →</button></header><p className={styles.panelNote}>{demand.total} recorded cart additions and interest registrations{demand.partial && ' · some earlier activity is outside the sample'}</p><div className={styles.demandRows}>{demand.top.slice(0,5).map(row=><article key={row.listingId??row.title}><SmartImage fit="contain" src={row.heroImage} fallbackSources={row.imageSources} alt={row.title} className={styles.demandImage}/><div><strong>{row.title}</strong><small>{row.cartAdds} cart additions · {row.interestRequests} interest registrations · {row.units} units</small><meter min={0} max={Math.max(1,...demand.top.map(item=>item.adds))} value={row.adds} aria-label={`${row.title} demand`}/></div><b>{row.adds}</b></article>)}</div>{!demand.top.length&&<p className={styles.empty}>No equipment demand recorded yet.</p>}</section>}

@@ -64,7 +64,7 @@ async function parkMailboxState(ctx: any, row: any) {
 export const status = query({
   args: { token: v.string(), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token }) => {
-    if (!checkAdminToken(token)) return { authorized: false as const, connected: false as const, email: undefined, connectedAt: undefined, lastSyncAt: undefined, lastCompletedInboundSyncAt: undefined, lastSyncError: undefined, senderAliasEmail: undefined, senderAliasVerified: false, oauthConfigured: false, inboundSyncConfigured: false, inboundWorkerConfigured: false, outboundConfigured: false, gmailSendReady: false };
+    if (!checkAdminToken(token)) return { authorized: false as const, connected: false as const, email: undefined, connectedAt: undefined, lastSyncAt: undefined, lastCompletedInboundSyncAt: undefined, lastSyncError: undefined, inboundBackfillRequired: false, inboundHistoryGap: false, historyRecoveryConfigured: false, senderAliasEmail: undefined, senderAliasVerified: false, oauthConfigured: false, inboundSyncConfigured: false, inboundWorkerConfigured: false, outboundConfigured: false, gmailSendReady: false };
     const row = await ctx.db.query("gmail_connections").first();
     const oauthConfigured = Boolean(
       process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() &&
@@ -80,6 +80,9 @@ export const status = query({
       lastSyncAt: row?.lastSyncAt,
       lastCompletedInboundSyncAt: row?.lastCompletedInboundSyncAt,
       lastSyncError: row?.lastSyncError,
+      inboundBackfillRequired: Boolean(row?.backfillRequired),
+      inboundHistoryGap: Boolean(row?.inboundHistoryGap),
+      historyRecoveryConfigured: process.env.GMAIL_HISTORY_RECOVERY_ENABLED === "true",
       sentReplayGap: row?.sentReplayGap,
       senderAliasEmail: row?.senderAliasEmail,
       senderAliasVerified: row?.senderAliasEmail === BUSINESS_GMAIL_ADDRESS && typeof row.senderAliasVerifiedAt === "number" && Number.isSafeInteger(row.senderAliasVerifiedAt) && row.senderAliasVerifiedAt > 0,
@@ -548,6 +551,10 @@ export const finishSync = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.query("gmail_connections").first();
     if (!row || row.syncGeneration !== args.generation || (row.syncLeaseUntil ?? 0) <= Date.now()) return false;
+    // A checkpoint is trusted only after the saved page has been drained.
+    // Reject a premature or stale completion instead of skipping unread mail.
+    if (args.historyId && (args.error || args.keepPage || row.syncTargetHistoryId !== args.historyId ||
+        row.syncPageToken || (row.syncPendingMessageIds ?? []).length || row.backfillRequired)) return false;
     const now = Date.now();
     const failures = args.error ? (row.syncFailures ?? 0) + 1 : 0;
     await ctx.db.patch(row._id, {

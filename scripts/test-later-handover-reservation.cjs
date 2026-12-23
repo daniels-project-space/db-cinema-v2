@@ -204,7 +204,24 @@ Object.assign(process.env,{DIDIT_API_KEY:'fixture-key',DIDIT_WEBHOOK_SECRET:'fix
   assert(await authority.claimOriginalSourceRecheck.handler(ctx,rearmedJob),'the new revision has an independent claim even if the prior worker crashes');
   const raceBinding=await authority.historicalProviderSource.handler(ctx,{ledgerId:originalLedger._id});
   assert.equal(await authority.recordHistoricalObservation.handler(ctx,{...raceBinding,status:'Approved',checkedAt:Date.now(),decisionAt:booking.idVerifiedAt,checks:{identity:'approved',selfie:'approved',address:'approved'}}),true);
-  assert.equal(await authority.restoreHistoricalSource.handler(ctx,{ledgerId:originalLedger._id,eventRevision:rearmedJob.eventRevision}),true,'a positive old-session reread reconciles even when its 90-day pass has expired');
+  const restoreJob={ledgerId:originalLedger._id,eventRevision:originalLedger.eventRevision,generation:originalLedger.reconcileGeneration,dueAt:originalLedger.reconcileDueAt};
+  const restoreLease=await authority.claimHistoricalReconciliation.handler(ctx,restoreJob);assert(restoreLease);
+  account.blockedAt=Date.now();
+  assert.equal(await authority.finishHistoricalReconciliation.handler(ctx,{...restoreJob,leaseGeneration:restoreLease,success:true}),true);
+  assert.equal(originalLedger.needsReconciliation,true,'an approved read cannot bypass a blocked account');
+  assert.equal(originalLedger.reconcileAttempts,1,'an incomplete approved restoration is retried');
+  const retryRestoreJob={...restoreJob,dueAt:originalLedger.reconcileDueAt};
+  assert(retryRestoreJob.dueAt>Date.now(),'restoration retry is delayed');
+  delete account.blockedAt;
+  const restoreClock=Date.now;Date.now=()=>retryRestoreJob.dueAt;
+  try{
+   const retryLease=await authority.claimHistoricalReconciliation.handler(ctx,retryRestoreJob);assert(retryLease);
+   const retryBinding=await authority.historicalProviderSource.handler(ctx,{ledgerId:originalLedger._id});
+   assert.equal(await authority.recordHistoricalObservation.handler(ctx,{...retryBinding,status:'Approved',checkedAt:Date.now(),decisionAt:booking.idVerifiedAt,checks:{identity:'approved',selfie:'approved',address:'approved'}}),true,'identical approved reread remains idempotent');
+   assert.equal(await authority.finishHistoricalReconciliation.handler(ctx,{...retryRestoreJob,leaseGeneration:retryLease,success:true}),true);
+   assert.equal(originalLedger.needsReconciliation,false,'the guarded restore completes even if the original scheduled restore was lost');
+   assert.equal(originalLedger.reconcileDueAt,undefined);
+  }finally{Date.now=restoreClock;}
   assert.equal(await h.load('convex/lib/accountVerificationReady.ts').accountVerificationBadge(ctx,account),null,'reconciliation never renews an expired badge');
   assert.equal(await authority.promoteQualifiedLaterHandover.handler(ctx,{claimId:nextClaim.claimId}),true,'a raced and recovered old session can proceed through the independently approved renewal');
   for(const [target,original] of [[booking,savedBooking],[account,savedAccount]]){for(const key of Object.keys(target))delete target[key];Object.assign(target,original);}

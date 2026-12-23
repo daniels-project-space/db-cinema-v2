@@ -75,7 +75,7 @@ export const create = internalMutation({
     if (!/^[A-Za-z0-9_-]{43}$/.test(args.shareKey)) throw Error("Could not create a secure cart link.");
     validateLines(args.lines);
     const account = args.token ? await accountForToken(ctx, args.token) : null;
-    if (args.token && (!account || account.email !== email)) throw Error("Send the cart to your own account email or sign out first.");
+    if (args.token && (!account || account.email?.trim().toLowerCase() !== email)) throw Error("Send the cart to your own account email or sign out first.");
     const verifiedAccountId = account && account.emailVerificationRequired !== true &&
       typeof account.emailVerifiedAt === "number" && Number.isFinite(account.emailVerifiedAt) && account.emailVerifiedAt > 0
       ? account._id

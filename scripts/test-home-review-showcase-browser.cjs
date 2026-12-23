@@ -141,6 +141,29 @@ async function removeChromeProfileWithRetry(directory) {
     await browser.cmd("Network.enable");
     await browser.cmd("Network.setCacheDisabled", { cacheDisabled: true });
     await browser.cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+    if (process.env.DBC_REVIEW_PAGINATION_ONLY === "1") {
+      for (const [width, count] of [[320, 3], [320, 5], [768, 8]]) {
+        await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 768 });
+        await navigateToFreshDocument(browser, `http://127.0.0.1:${server.address().port}/`);
+        await waitForCondition(() => browser.evaluate(`!!document.querySelector('[data-testid="review-carousel"]')`), "native review carousel");
+        await browser.evaluate(`window.__nativeReviews=window.__nativeReviews.slice(0,${count});window.dispatchEvent(new Event('fixture-reviews'))`);
+        await delay(80);
+        await browser.evaluate(`document.querySelector('[data-testid="review-carousel"]').scrollIntoView({block:'center',behavior:'instant'})`);
+        fs.writeFileSync(`/tmp/dbc-native-review-pagination-${width}-${count}.png`,Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+        const state=await browser.evaluate(`(()=>{const root=document.querySelector('[data-testid="review-carousel"]'),dots=[...root.querySelectorAll('button[aria-label^="Page "]')];return {dots:dots.map(x=>({w:x.getBoundingClientRect().width,h:x.getBoundingClientRect().height,current:x.getAttribute('aria-current')})),numeric:root.textContent.includes('1 / 5'),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
+        assert(!state.overflow,`Review pagination fits at ${width}px: ${JSON.stringify(state)}`);
+        if(width===320&&count===5) assert(state.numeric && !state.dots.length,"Five pages use the compact counter on narrow screens");
+        else {assert(state.dots.length>0,`Page buttons are available at ${width}px`);assert(state.dots.every(dot=>dot.w>=44&&dot.h>=44),`Page buttons are usable touch targets: ${JSON.stringify(state)}`);assert.equal(state.dots.filter(dot=>dot.current==='page').length,1,"The current page is announced");}
+        if(width===320&&count===5) {
+          await browser.evaluate(`document.querySelector('[data-testid="review-carousel"] [aria-label="Next reviews"]').click()`);await delay(350);
+          assert(await browser.evaluate(`document.querySelector('[data-testid="review-carousel"]').textContent.includes('2 / 5')`),"Compact pagination advances");
+        } else {
+          await browser.evaluate(`(()=>{const buttons=[...document.querySelectorAll('[data-testid="review-carousel"] button[aria-label^="Page "]')];buttons.at(-1).focus();buttons.at(-1).click()})()`);await delay(350);
+          assert(await browser.evaluate(`document.querySelector('[data-testid="review-carousel"] button[aria-label^="Page "]:last-child')?.getAttribute('aria-current')==='page'`),"Selected page updates after activation");
+        }
+      }
+      console.log("PASS native review pagination targets and current page at mobile and tablet widths.");return;
+    }
     if (process.env.DBC_REVIEW_PHOTO_REVALIDATION_ONLY === "1") {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 1250, deviceScaleFactor: 1, mobile: true });
       await navigateToFreshDocument(browser, `http://127.0.0.1:${server.address().port}/`);
@@ -252,16 +275,29 @@ async function removeChromeProfileWithRetry(directory) {
       const initial = await browser.evaluate(`(() => {const tile=document.querySelector('${card}'),eye=tile.querySelector('[data-testid="review-eye-glyph"]'),label=tile.querySelector('span.inline-flex'),panel=tile.querySelector('.hygglo-trust-review-panel'),quote=tile.querySelector('blockquote'),r=tile.getBoundingClientRect(),e=eye.getBoundingClientRect(),l=label.getBoundingClientRect();return{href:tile.getAttribute('href'),height:r.height,eye:{width:e.width,height:e.height,left:e.left,right:e.right},label:{text:label.textContent.trim(),left:l.left,right:l.right,width:label.clientWidth,scrollWidth:label.scrollWidth},tile:{left:r.left,right:r.right},blur:getComputedStyle(panel).backdropFilter,lineClamp:getComputedStyle(quote).webkitLineClamp,rows:document.querySelectorAll('[data-testid=hygglo-review-row]').length,trackState:getComputedStyle(document.querySelector('.hygglo-review-track')).animationPlayState}})()`);
       assert.equal(initial.href, "/#reviews", `Featured tile links to the review section at ${width}px`);
       assert.equal(initial.label.text, "Trust that is earned", `The complete trust label remains present at ${width}px`);
-      assert(parseFloat(await browser.evaluate(`getComputedStyle(document.querySelector('${card} span.inline-flex')).fontSize`)) >= (width >= 1280 ? 10 : width >= 640 ? 9 : 8), `The trust label keeps its responsive font-size floor at ${width}px`);
+      assert(parseFloat(await browser.evaluate(`getComputedStyle(document.querySelector('${card} span.inline-flex')).fontSize`)) >= (width >= 1280 ? 12 : width >= 640 ? 11 : 10), `The trust label remains readable at ${width}px`);
       assert(await browser.evaluate(`(()=>{const tile=document.querySelector('${card}'),label=tile.querySelector('span.inline-flex'),panel=tile.querySelector('.hygglo-trust-review-panel');return label.getBoundingClientRect().bottom<=panel.getBoundingClientRect().top})()`), `The wrapped trust label stays above the review at ${width}px`);
       assert(initial.label.scrollWidth <= initial.label.width && initial.label.left >= initial.tile.left && initial.label.right <= initial.eye.left && initial.eye.right <= initial.tile.right, `The trust label and standalone eye stay fully inside the tile without clipping or overlap at ${width}px: ${JSON.stringify(initial)}`);
       assert(initial.eye.width >= 36 && initial.eye.height >= 36, `The standalone eye stays large at ${width}px: ${JSON.stringify(initial)}`);
       assert.match(initial.blur, /blur\(/, `The review sits on a frosted glass card at ${width}px`);
-      assert.equal(initial.lineClamp, width < 640 ? "2" : "3", `The featured review uses a responsive quote clamp at ${width}px`);
+      assert.equal(initial.lineClamp, width < 360 ? "1" : width < 640 ? "2" : "3", `The featured review uses a responsive quote clamp at ${width}px`);
       assert.equal(initial.rows, 3, `All 100 source reviews render into three marquee rows at ${width}px`);
       assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-review-card"]')).some(card=>/hygglo/i.test(card.textContent))`), false, `Individual review cards do not display the marketplace name at ${width}px`);
       assert.equal(initial.trackState, "running", `The review marquee starts moving at ${width}px`);
       if (width === 390) {
+        const transition = await browser.evaluate(`new Promise(resolve => {
+          const samples = []; const started = performance.now();
+          function sample(now) {
+            const stack = document.querySelector('.hygglo-trust-review-stack');
+            const active = stack?.querySelector('.hygglo-trust-review-layer--active');
+            const previous = stack?.querySelector('.hygglo-trust-review-layer--previous');
+            if (active && previous) samples.push({ active: Number(getComputedStyle(active).opacity), previous: Number(getComputedStyle(previous).opacity) });
+            if (now - started < 5200) requestAnimationFrame(sample); else resolve(samples);
+          }
+          requestAnimationFrame(sample);
+        })`);
+        assert(transition.length > 3, 'A complete featured review transition was observed');
+        assert(transition.every(sample => Math.min(sample.active, sample.previous) < 0.02), `Two review quotes never remain visible at the same time: ${JSON.stringify(transition.filter(sample => Math.min(sample.active, sample.previous) >= 0.02).slice(0, 4))}`);
         const point = await browser.evaluate(`(() => {
           const row = document.querySelector('[data-testid="hygglo-review-row"]');
           row.scrollIntoView({block:'center',behavior:'instant'});
@@ -303,7 +339,9 @@ async function removeChromeProfileWithRetry(directory) {
       assert(dimensions.scroll > dimensions.quote, `Long text is clipped within the quote window at ${width}px`);
       const avatarPoint = await browser.evaluate(`(() => {const tile=document.querySelector('${card}'),panel=tile.querySelector('.hygglo-trust-review-panel'),avatar=panel.querySelector('[data-testid="reviewer-avatar-fallback"], img'),rect=avatar.getBoundingClientRect();return{x:rect.left+rect.width/2,y:rect.top+rect.height/2}})()`);
       await browser.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: avatarPoint.x, y: avatarPoint.y });
-      const hoveredAvatar = await browser.evaluate(`(() => {const tile=document.querySelector('${card}'),panel=tile.querySelector('.hygglo-trust-review-panel'),avatar=panel.querySelector('[data-testid="reviewer-avatar-fallback"], img'),tileRect=tile.getBoundingClientRect(),panelRect=panel.getBoundingClientRect(),avatarRect=avatar.getBoundingClientRect();return{tileHeight:tileRect.height,panelInside:panelRect.left>=tileRect.left&&panelRect.right<=tileRect.right&&panelRect.top>=tileRect.top&&panelRect.bottom<=tileRect.bottom,avatarInside:avatarRect.left>=panelRect.left&&avatarRect.right<=panelRect.right&&avatarRect.top>=panelRect.top&&avatarRect.bottom<=panelRect.bottom,avatarSquare:Math.abs(avatarRect.width-avatarRect.height)<1,avatarRound:getComputedStyle(avatar).borderRadius,avatarWidth:avatarRect.width,avatarHeight:avatarRect.height,avatarFit:avatar.tagName==='IMG'?getComputedStyle(avatar).objectFit:'fallback'}})()`);
+      // Let the browser apply the hover and any pending review rotation before measuring.
+      await browser.evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      const hoveredAvatar = await browser.evaluate(`(() => {const tile=document.querySelector('${card}'),panel=tile.querySelector('.hygglo-trust-review-panel'),avatar=panel.querySelector('[data-testid="reviewer-avatar-fallback"], img'),tileRect=tile.getBoundingClientRect(),panelRect=panel.getBoundingClientRect(),avatarRect=avatar.getBoundingClientRect();return{tile:tileRect.toJSON(),panel:panelRect.toJSON(),tileHeight:tileRect.height,panelInside:panelRect.left>=tileRect.left&&panelRect.right<=tileRect.right&&panelRect.top>=tileRect.top&&panelRect.bottom<=tileRect.bottom,avatarInside:avatarRect.left>=panelRect.left&&avatarRect.right<=panelRect.right&&avatarRect.top>=panelRect.top&&avatarRect.bottom<=panelRect.bottom,avatarSquare:Math.abs(avatarRect.width-avatarRect.height)<1,avatarRound:getComputedStyle(avatar).borderRadius,avatarWidth:avatarRect.width,avatarHeight:avatarRect.height,avatarFit:avatar.tagName==='IMG'?getComputedStyle(avatar).objectFit:'fallback'}})()`);
       assert.equal(hoveredAvatar.tileHeight, dimensions.before, `Hovering a review photo cannot resize the featured tile at ${width}px`);
       assert(hoveredAvatar.panelInside && hoveredAvatar.avatarInside, `The frosted review panel and renter avatar stay within their card bounds on hover at ${width}px: ${JSON.stringify(hoveredAvatar)}`);
       assert(hoveredAvatar.avatarSquare && Number.parseFloat(hoveredAvatar.avatarRound) >= Math.min(hoveredAvatar.avatarWidth, hoveredAvatar.avatarHeight) / 2, `The renter photo remains a circular, non-distorting avatar at ${width}px: ${JSON.stringify(hoveredAvatar)}`);

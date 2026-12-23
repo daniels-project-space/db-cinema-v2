@@ -2,7 +2,7 @@ import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { listingRentalImages } from "./catalogImages";
 
-export async function confirmedRentalExtensionMessage(ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings"> | null, message: Doc<"messages">) {
+export async function confirmedRentalExtensionMessage(ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings"> | null, message: Doc<"messages">, _handoverReady = false) {
   if (message.sender !== "system" || message.meta?.kind !== "extension_confirmed" || !booking || message.bookingId !== booking._id ||
       typeof message.meta.requestId !== "string" || !Number.isSafeInteger(message.meta.settledAt)) return null;
   const requestId = ctx.db.normalizeId("booking_change_requests", message.meta.requestId);

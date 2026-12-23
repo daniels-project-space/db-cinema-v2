@@ -312,7 +312,7 @@ const ctx = {
   assert.equal(miniReply.accountId, null, "replying from a mini-account email does not claim renter account ownership before proof");
   assert.equal([...h.docs.values()].some(message => message.accountId === miniAccount._id && message.meta?.channel === "email"), false);
 
-  h.put("account_access_links", { accountId: miniAccount._id, secretHash: "paid-mini-owner-proof", createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
+  h.put("account_access_links", { recipientEmail:miniAccount.email.trim().toLowerCase(),accountId: miniAccount._id, secretHash: "paid-mini-owner-proof", createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
   const accountClaims = h.load("convex/accountClaims.ts");
   const mergeJobs = [];
   await accountClaims.exchange.handler({ db: h.db, scheduler: { runAfter: async (...args) => mergeJobs.push(args) } }, {

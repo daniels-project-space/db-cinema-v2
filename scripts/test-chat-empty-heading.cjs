@@ -14,7 +14,11 @@ if (process.argv[2] !== "child") {
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const moduleObject = { exports: {} };
   const jsx = (type, props) => ({ type, props });
-  const load = name => name === "react/jsx-runtime" ? { jsx, jsxs: jsx } : name === "@/components/EmailLink" ? { EmailLink() {} } : require(name);
+  const load = name => name === "react/jsx-runtime" ? { jsx, jsxs: jsx }
+    : name === "@/components/EmailLink" ? { EmailLink() {} }
+    : name === "@/lib/chatLinks" ? { approvedStripeCheckoutUrl: () => false, isChatVerificationUrl: () => false }
+    : name.endsWith("/shared/chatMessageDiagnostics") ? { isInternalRouteDiagnosticLine: () => false }
+    : require(name);
   new Function("require", "module", "exports", compiled)(load, moduleObject, moduleObject.exports);
   const render = moduleObject.exports.FormattedChatMessage;
   const textOf = node => Array.isArray(node) ? node.map(textOf).join("") : node && typeof node === "object" ? textOf(node.props?.children) : typeof node === "boolean" ? "" : String(node ?? "");

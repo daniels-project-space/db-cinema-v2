@@ -13,19 +13,28 @@ const ctx = {
   runQuery: async (ref, args) => connection[ref.split(".")[1]].handler({ db }, args),
 };
 let deliveries = 0, historyExpired = false, historyCalls = 0, attachmentOnly = false, inlineAttachment = false, htmlOnly = false, messageStatus = 200, externalText = false, externalStatus = 200, attachmentMissingExpected = false, profileStatus = 200, messageListStatus = 200;
+let profileError;
 let senderHeader = '=?UTF-8?Q?Jos=C3=A9?= <renter@example.invalid>';
 let expectedSender = 'renter@example.invalid';
 let oversizedMultipart = false;
 let manyExternalParts = false, externalPartFetches = 0;
 let mixedAttachment = false, inlineImage = false, unnamedAttachment = false;
+let archivedLabels, archivedDestination, archivedDeliveries = 0;
 global.fetch = async (url, options) => {
   const target = String(url);
   if (target === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "token", token_type: "Bearer" });
-  if (target.endsWith("/profile")) return profileStatus === 200 ? Response.json({ historyId: "300" }) : new Response("", { status: profileStatus });
+  if (target.endsWith("/profile")) return profileStatus === 200 ? Response.json({ historyId: "300" }) : profileError ? Response.json(profileError, { status: profileStatus }) : new Response("", { status: profileStatus });
   if (target.includes("/messages?")) return messageListStatus === 200 ? Response.json({ messages: [], nextPageToken: undefined }) : new Response("", { status: messageListStatus });
   if (target.includes("/history?")) { historyCalls++; return historyExpired ? new Response("", { status: 404 }) : Response.json({ history: [{ messagesAdded: [{ message: { id: "mail-1" } }] }], historyId: "200" }); }
   if (target.includes('/messages/mail-1/attachments/external-part')) return externalStatus !== 200 ? new Response('', { status: externalStatus }) : Response.json({ data: Buffer.from('External email body').toString('base64url'), size: 19 });
   if (target.includes('/messages/mail-1/attachments/part-')) { externalPartFetches++; return Response.json({ data: Buffer.from('hello '.repeat(10000)).toString('base64url') }); }
+  if (target.includes("/messages/mail-1?") && archivedLabels) return Response.json({
+    id: "mail-1", threadId: "gmail-thread-1", labelIds: archivedLabels,
+    payload: { mimeType: "text/plain", headers: [
+      { name: "From", value: senderHeader }, { name: "To", value: archivedDestination },
+      { name: "Subject", value: "=?UTF-8?Q?Cam=C3=A9ra?= =?UTF-8?Q?_hire?=" },
+    ], body: { data: Buffer.from("Please help — £50").toString("base64url") } },
+  });
   if (target.includes('/messages/mail-1?') && (mixedAttachment || inlineImage || unnamedAttachment)) return Response.json({ id: 'mail-1', threadId: 'gmail-thread-1', labelIds: ['INBOX'], payload: { mimeType: 'multipart/mixed', headers: [{ name: 'From', value: senderHeader }, { name: 'Delivered-To', value: 'info@dbcinemarentals.com' }, { name: 'To', value: 'gaffer+aaaaaaaaaaaaaaaaaaaaaaaa@inbox.example.invalid' }, { name: 'Subject', value: '=?UTF-8?Q?Cam=C3=A9ra?= =?UTF-8?Q?_hire?=' }], parts: [{ mimeType: 'text/plain', body: { data: Buffer.from('Please help — £50').toString('base64url') } }, { mimeType: inlineImage ? 'image/png' : 'application/pdf', filename: unnamedAttachment ? '' : inlineImage ? 'signature.png' : 'document.pdf', headers: [{ name: 'Content-Disposition', value: unnamedAttachment ? 'inline' : inlineImage ? 'inline; filename=signature.png' : 'attachment; filename=document.pdf' }, ...(inlineImage ? [{ name: 'Content-ID', value: '<signature>' }] : [])] }] } });
   if (target.includes('/messages/mail-1?') && manyExternalParts) return Response.json({ id: 'mail-1', threadId: 'gmail-thread-1', labelIds: ['INBOX'], payload: { mimeType: 'multipart/mixed', headers: [{name: 'From', value: senderHeader}, {name: 'To', value: 'gaffer+aaaaaaaaaaaaaaaaaaaaaaaa@inbox.example.invalid'}, {name: 'Delivered-To', value: 'info@dbcinemarentals.com'}, {name: 'Subject', value: '=?UTF-8?Q?Cam=C3=A9ra?= =?UTF-8?Q?_hire?='}], parts: Array.from({length: 50}, (_, index) => ({mimeType: 'text/plain', body: {attachmentId: `part-${index}`, size: 60000}})) } });
   if (target.includes("/messages/mail-1?")) return messageStatus !== 200 ? new Response("", { status: messageStatus }) : Response.json({ id: "mail-1", threadId: "gmail-thread-1", labelIds: ["INBOX"], payload: { mimeType: inlineAttachment || oversizedMultipart ? "multipart/mixed" : htmlOnly ? "text/html" : "text/plain", headers: [{ name: "From", value: senderHeader }, { name: "Subject", value: "=?UTF-8?Q?Cam=C3=A9ra?= =?UTF-8?Q?_hire?=" }, { name: "Content-Type", value: "text/plain; charset=windows-1252" }, { name: "Delivered-To", value: "info@dbcinemarentals.com" }, { name: "To", value: "gaffer+aaaaaaaaaaaaaaaaaaaaaaaa@inbox.example.invalid" }], ...(oversizedMultipart ? { parts: Array.from({length: 3}, () => ({ mimeType: "text/plain", body: { data: Buffer.from("hello ".repeat(66666)).toString("base64url") } })) } : inlineAttachment ? { parts: [{ mimeType: "text/plain", filename: "private.txt", body: { data: Buffer.from("Private attachment").toString("base64url") } }] } : { body: attachmentOnly ? { attachmentId: "external-part" } : { data: (htmlOnly ? Buffer.from('<p>Can you quote <a href="https://example.invalid/kit?camera=fx3&amp;days=3">this kit</a>?</p>') : Buffer.from([80, 108, 101, 97, 115, 101, 32, 104, 101, 108, 112, 32, 151, 32, 163, 53, 48])).toString("base64url") } }) } });
@@ -55,7 +64,7 @@ global.fetch = async (url, options) => {
   }
   if (inlineImage) assert.equal(message.noAutoReply, undefined, 'an inline signature image does not suppress an otherwise complete message');
   if (htmlOnly) assert.equal(message.text, "Can you quote this kit (https://example.invalid/kit?camera=fx3&days=3)?", "HTML-only Gmail keeps the customer's link for Gaffer");
-  assert.deepEqual([...message.recipients].sort(), ["gaffer+aaaaaaaaaaaaaaaaaaaaaaaa@inbox.example.invalid", "info@dbcinemarentals.com"], "forwarded messages preserve original and delivery recipients");
+  assert.deepEqual([...message.recipients].sort(), archivedLabels ? [archivedDestination] : ["gaffer+aaaaaaaaaaaaaaaaaaaaaaaa@inbox.example.invalid", "info@dbcinemarentals.com"], "forwarded messages preserve original and delivery recipients");
   if ((attachmentOnly && !externalText) || inlineAttachment) {
     assert.match(message.text, /No readable message text.*Open Gmail/);
     assert.equal(message.noAutoReply, true, "Gaffer must not respond to an unreadable email");
@@ -71,6 +80,14 @@ global.fetch = async (url, options) => {
   assert.equal(deliveries, 0);
   process.env.GMAIL_INBOUND_ENABLED = "true";
   await connection.completeOAuth.handler({ db }, { secret: "secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("test-refresh-token-123456789", key), historyId: "100", senderAliasEmail: "info@dbcinemarentals.com", senderAliasVerifiedAt: Date.now() });
+  const initialRow = await connection.getForWorker.handler({ db });
+  const initialRecoverySetting = process.env.GMAIL_HISTORY_RECOVERY_ENABLED;
+  delete process.env.GMAIL_HISTORY_RECOVERY_ENABLED;
+  await assert.rejects(() => sync.handler(ctx), /Gmail history recovery is not configured/);
+  assert.equal(initialRow.historyId, "100", "An unimported mailbox cannot advance its checkpoint");
+  assert.equal(initialRow.lastCompletedInboundSyncAt, undefined);
+  await db.patch(initialRow._id, { syncRetryAt: 0, backfillRequired: false });
+  if (initialRecoverySetting !== undefined) process.env.GMAIL_HISTORY_RECOVERY_ENABLED = initialRecoverySetting;
   await assert.rejects(() => sync.handler(ctx), /Gaffer did not complete/);
   const row = await connection.getForWorker.handler({ db });
   assert.equal(row.historyId, "100");
@@ -142,6 +159,25 @@ global.fetch = async (url, options) => {
   expectedSender = 'actual@example.invalid';
   assert.equal((await sync.handler(ctx)).synced, 1);
   assert.equal(deliveries, 6, "A deceptive display name cannot select another renter's email");
+  process.env.INBOUND_REPLY_ADDRESS = "gaffer@inbox.example.invalid";
+  archivedLabels = ["CATEGORY_PERSONAL"];
+  archivedDestination = "info@dbcinemarentals.com";
+  assert.equal((await sync.handler(ctx)).synced, 1);
+  assert.equal(deliveries, 7, "A filter-archived business enquiry still reaches the inbox");
+  archivedDestination = "gaffer+aaaaaaaaaaaaaaaaaaaaaaaa@inbox.example.invalid";
+  assert.equal((await sync.handler(ctx)).synced, 1);
+  assert.equal(deliveries, 8, "An archived reply to a valid Gaffer address is routed");
+  archivedDestination = "gaffer+aaaaaaaaaaaaaaaaaaaaaaaa@elsewhere.example.invalid";
+  assert.equal((await sync.handler(ctx)).synced, 1);
+  assert.equal(deliveries, 8, "An unrelated archived message is not imported");
+  archivedDestination = "info@dbcinemarentals.com";
+  for (const label of ["SPAM", "TRASH", "DRAFT"]) {
+    archivedLabels = [label];
+    assert.equal((await sync.handler(ctx)).synced, 1);
+    assert.equal(deliveries, 8, "Spam, trash and drafts are excluded even when addressed to the business");
+  }
+  archivedLabels = undefined;
+  deliveries = 6;
   for (const invalidSender of ['Alice <alice@example.invalid>, Bob <bob@example.invalid>', 'not-a-mailbox']) {
     senderHeader = invalidSender;
     assert.equal((await sync.handler(ctx)).synced, 1, "Invalid or ambiguous sender must be quarantined without blocking the inbox");
@@ -231,6 +267,16 @@ global.fetch = async (url, options) => {
   profileStatus = 404;
   await assert.rejects(() => sync.handler(ctx), /Gmail API resource unavailable \(404: mailbox profile\)/, "Profile 404s identify the mailbox resource instead of looking like a generic Gmail outage");
   await db.patch(row._id, { syncRetryAt: 0 });
+  profileStatus = 403;
+  profileError = { error: { errors: [{ reason: "userRateLimitExceeded" }], message: "private provider detail" } };
+  await assert.rejects(() => sync.handler(ctx), /Gmail API quota exceeded \(403\)/);
+  assert.equal(row.lastSyncError.includes("private provider detail"), false);
+  assert.equal(row.historyId, "200", "Quota errors preserve the checkpoint");
+  await db.patch(row._id, { syncRetryAt: 0 });
+  profileError = { error: { errors: [{ reason: "insufficientPermissions" }] } };
+  await assert.rejects(() => sync.handler(ctx), /Gmail API request failed \(403\)/, "Permission errors remain reconnectable");
+  await db.patch(row._id, { syncRetryAt: 0 });
+  profileError = undefined;
   profileStatus = 200;
   messageListStatus = 404;
   await assert.rejects(() => sync.handler(ctx), /Gmail API resource unavailable \(404: message list\)/, "Backfill list 404s identify the unavailable resource");

@@ -16,6 +16,7 @@ import { IconArrowRight, IconCart, IconMenu, IconUser, IconX } from "@/component
 import { SignatureProductionsOverlay } from "@/components/SignatureProductionsOverlay";
 import { FormSevenCoin, FormSevenMobileTrigger, useSpinAndShine } from "@/components/FormSevenBadge";
 import { CheckoutResumeControl } from "@/components/CheckoutResumeControl";
+import { CheckoutHeader } from "@/components/CheckoutHeader";
 import { RENTER_PROFILE_DESTINATIONS, SITE_NAVIGATION, type SiteNavigationItem } from "@/lib/siteNavigation";
 
 // Full set — everything lives here for the mobile sheet (its own scrollable
@@ -223,40 +224,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
   // account controls out of its header so the current task and progress stay
   // visually clear on both desktop and mobile.
   if (pathname === "/checkout") {
-    return (
-      <header data-testid="checkout-site-header" className="contents bg-[#060608] lg:sticky lg:top-0 lg:z-40 lg:block">
-        <div className="contents lg:mx-auto lg:block lg:w-[90%] lg:max-w-[94rem] lg:px-6">
-          <div className="sticky top-0 z-40 flex min-h-11 items-center justify-center border-b border-white/[.08] bg-[#060608] sm:min-h-12 lg:static lg:justify-between lg:bg-transparent">
-            <Link href="/" aria-label="DB Cinema Rentals home" data-testid="checkout-brand" className="inline-flex min-h-11 items-center gap-2.5 rounded-lg px-2 text-[#f0c797] transition-colors hover:text-[#ffe0bb] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
-              <svg viewBox="0 0 32 28" className="h-6 w-7 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="3" y="10" width="19" height="14" rx="2" />
-                <path d="M22 14h4l3 3v5h-7M8 10l2.4-6h5.2l2.4 6M18 10l2-5h4l1.5 5" />
-                <circle cx="11" cy="17" r="3.5" />
-              </svg>
-              <span className="font-display text-sm font-semibold tracking-[.02em] sm:text-base">DB Cinema Rentals</span>
-            </Link>
-            <nav aria-label="Checkout site links" data-testid="checkout-desktop-navigation" className="hidden items-center gap-6 text-xs text-white/65 lg:flex">
-              <Link href="/gear" className="min-h-11 inline-flex items-center transition-colors hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Equipment</Link>
-              <Link href="/how-it-works" className="min-h-11 inline-flex items-center transition-colors hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Hire Guide</Link>
-              <span className="inline-flex min-h-11 items-center gap-1.5 text-[#e5c18f]" aria-label="Rental location London">
-                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M16 8.3c0 4.5-6 9-6 9s-6-4.5-6-9a6 6 0 1 1 12 0Z"/><circle cx="10" cy="8" r="2"/></svg>
-                London
-              </span>
-            </nav>
-            {/* This stays visually absent on /checkout, but records the active
-                basket as resumable so the header can offer “Continue checkout”
-                if the renter leaves before payment. */}
-            <CheckoutResumeControl />
-          </div>
-          <div className="contents lg:relative lg:block lg:min-h-12">
-            <Link href="/cart" aria-label="Back to basket" className="absolute left-0 top-1 hidden min-h-11 items-center gap-2 text-xs text-white/65 transition-colors hover:text-white/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 lg:inline-flex" data-testid="checkout-breadcrumb-row">
-              <span aria-hidden="true">‹</span> Checkout
-            </Link>
-            {checkoutProgress}
-          </div>
-        </div>
-      </header>
-    );
+    return <CheckoutHeader progress={checkoutProgress} resumeControl={<CheckoutResumeControl />} />;
   }
 
   return (

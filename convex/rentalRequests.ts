@@ -17,6 +17,7 @@ import { assertCreditOffer } from "./lib/rentalCreditPolicy";
 import { bookingStockLines, dateLabel, STOCK_DAY } from "../shared/rentalWindow";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import { assertUnambiguousLineSelection } from "./lib/rentalControlsSnapshot";
+import { renterRequestReviewSnapshot } from "./lib/rentalRequestReviewSnapshot";
 import { deliveryAddressHasConflictingPostcode, normalizeDeliveryPostcode } from "../shared/deliveryPostcode";
 import { itemSelectionKey, itemSelectionMatches, publicItemSelectionKey, resolveRequestedItemIndexes } from "./lib/rentalRequestItems";
 import { activeReplacementLineIndexes, currentActiveReplacementEnquiry, bookingRequestSummary, completedCleanReturnForRefund, hasBlockingRentalOperation, paidPendingDiditCancellationReady, paidRefundReviewReady, rentalDeliveryRequestRouteAvailable, rentalRequestCapabilities } from "./lib/rentalRequestCapabilities";
@@ -395,13 +396,15 @@ export const blockingActionsInternal = internalQuery({
  * Those changes retain their existing inventory, bank and verification gates. */
 export const review = mutation({
   args: { token: v.string(), bookingId: v.id("bookings"), id: v.id("rental_change_requests"),
-    decision: v.union(v.literal("approved"), v.literal("declined")), note: v.string(), closeApproved: v.optional(v.literal(true)) },
-  handler: async (ctx, { token, bookingId, id, decision, note, closeApproved }) => {
+    decision: v.union(v.literal("approved"), v.literal("declined")), note: v.string(), closeApproved: v.optional(v.literal(true)), expectedReviewSnapshot: v.optional(v.string()) },
+  handler: async (ctx, { token, bookingId, id, decision, note, closeApproved, expectedReviewSnapshot }) => {
     await assertAdmin(ctx, token, "rentalRequests.review");
     const request = await ctx.db.get(id);
     const booking = await ctx.db.get(bookingId);
     const account = request ? await ctx.db.get(request.accountId) : null;
     if (!request || !booking || request.bookingId !== bookingId || !await rentalOwnedByAccount(ctx, booking, account)) throw Error("This request is not available for this rental.");
+    if (expectedReviewSnapshot !== undefined && (expectedReviewSnapshot.length > 20000 || renterRequestReviewSnapshot(request) !== expectedReviewSnapshot))
+      throw Error("The renter request changed. Review it again before deciding.");
     const text = note.trim();
     if (text.length < 5 || text.length > 1000) throw Error("Record a reply in 5–1000 characters.");
     if (closeApproved && decision !== "declined") throw Error("Closing an approval requires a decline decision.");

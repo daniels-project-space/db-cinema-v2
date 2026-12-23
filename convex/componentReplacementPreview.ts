@@ -40,7 +40,7 @@ export const resolveOption = internalQuery({
   },
 });
 
-export async function resolveReplacementStock(ctx: any, args: any) {
+export async function resolveReplacementStock(ctx: any, args: any, excludeBookingId?: any) {
     if (!validNewRentalDateRange(args.start, args.end))
       throw Error("Invalid rental dates.");
     const now = Date.now();
@@ -93,7 +93,7 @@ export async function resolveReplacementStock(ctx: any, args: any) {
     const demands = allocation.components.map(component => ({ inventoryUnitId: byMaster.get(component.unitId), start: args.start, end: args.end, ...(args.pickupTime ? { pickupTime: args.pickupTime } : {}), ...(args.returnTime ? { returnTime: args.returnTime } : {}), qty: component.quantity }));
     if (kitStockAvailable) {
       try {
-        await assertPhysicalRentalInventory(ctx, demands);
+        await assertPhysicalRentalInventory(ctx, demands, excludeBookingId);
       } catch (error) {
         if (error instanceof RentalInventoryUnavailableError) kitStockAvailable = false;
         else throw error;
@@ -107,7 +107,10 @@ export async function resolveReplacementStock(ctx: any, args: any) {
         Number.isSafeInteger(item.qty) && item.qty >= 1 && item.qty <= 100 &&
         hasFuturePickup(item.start, item.end, now, item.pickupTime, item.returnTime));
       if (basketStockAvailable) {
-        try { await assertPhysicalRentalInventory(ctx, [...demands, ...await rentalInventoryDemands(ctx, retained)]); }
+        // Retained quote lines are ordinary catalogue demands, with no
+        // client-authorized physical allocations. The bound booking is
+        // excluded only when checking occupancy for the complete basket.
+        try { await assertPhysicalRentalInventory(ctx, [...demands, ...await rentalInventoryDemands(ctx, retained)], excludeBookingId); }
         catch (error) {
           if (error instanceof RentalInventoryUnavailableError) basketStockAvailable = false;
           else throw error;
@@ -130,8 +133,8 @@ export const preview = query({
 });
 
 export const resolveForPricing = internalQuery({
-  args: selectionArgs,
-  handler: resolveReplacementStock,
+  args: { ...selectionArgs, excludeBookingId: v.optional(v.id("bookings")) },
+  handler: (ctx, { excludeBookingId, ...args }) => resolveReplacementStock(ctx, args, excludeBookingId),
 });
 
 export const basketPreview = query({

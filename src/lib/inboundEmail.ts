@@ -9,7 +9,7 @@
  * capitalisation, nesting and whether recipients are strings or arrays.
  */
 
-import { explicitlyRequestsHuman, requestsHumanIntroductionOrCallback } from "../../convex/lib/gafferHumanIntent";
+import { beforeHumanHandoffHypothetical, explicitlyRequestsHuman, requestsHumanIntroductionOrCallback } from "../../convex/lib/gafferHumanIntent";
 import { accountAccessDestination } from "../../shared/accountAccess";
 import { hasInternalRouteDiagnostics, stripInternalRouteDiagnostics } from "../../shared/chatMessageDiagnostics";
 
@@ -88,13 +88,17 @@ const CALLBACK_REQUEST_RE = /\b(?:please\s+)?(?:call|phone|ring)\s+me(?:\s+back)
 export function isHumanHandoffRequested(subject: string, body: string): boolean {
   const clauses = (value: string) => value.split(/[.!?;,\n]+|\b(?:but|however|instead)\b|\band\s+(?=(?:i\s+(?:would|want|need|prefer)|i['’]d|please|can\s+(?:i|you)|could\s+(?:i|you))\b)/i);
   const requestsPerson = (value: string) => clauses(value).some((value) => {
-    const clause = value.trim();
+    const original = value.trim();
+    const clause = beforeHumanHandoffHypothetical(original).trim();
     if (!clause || NEGATED_HUMAN_REQUEST_RE.test(clause) || NEGATED_CALLBACK_REQUEST_RE.test(clause)) return false;
-    return (/\b(?:daniel|dan|leo)\b/i.test(clause) && explicitlyRequestsHuman(clause)) || requestsHumanIntroductionOrCallback(clause) || CALLBACK_REQUEST_RE.test(clause) || HUMAN_CONTACT_REQUEST_RE.test(clause) || PERSON_CONTACT_REQUEST_RE.test(clause) || HUMAN_DIRECT_REQUEST_RE.test(clause) || HUMAN_ASSISTANCE_REQUEST_RE.test(clause) || /^(?:have|ask)\s+(?:someone|somebody|a human|a person|the team|a team member)\b[^.!?;\n]{0,45}\b(?:call|phone|ring|email|contact|reach out|get back|respond|reply)\s+(?:to\s+)?(?:me|us)\b/i.test(clause);
+    return (clause !== original && explicitlyRequestsHuman(clause)) || (/\b(?:daniel|dan|leo)\b/i.test(clause) && explicitlyRequestsHuman(clause)) || requestsHumanIntroductionOrCallback(clause) || CALLBACK_REQUEST_RE.test(clause) || HUMAN_CONTACT_REQUEST_RE.test(clause) || PERSON_CONTACT_REQUEST_RE.test(clause) || HUMAN_DIRECT_REQUEST_RE.test(clause) || HUMAN_ASSISTANCE_REQUEST_RE.test(clause) || /^(?:have|ask)\s+(?:someone|somebody|a human|a person|the team|a team member)\b[^.!?;\n]{0,45}\b(?:call|phone|ring|email|contact|reach out|get back|respond|reply)\s+(?:to\s+)?(?:me|us)\b/i.test(clause);
   });
   if (requestsPerson(body ?? "")) return true;
   const declinesPerson = clauses(body ?? "").some(clause => NEGATED_HUMAN_REQUEST_RE.test(clause) || NEGATED_CALLBACK_REQUEST_RE.test(clause));
   if (declinesPerson) return false;
+  // Reply subjects retain the original request even after the renter confirms
+  // the issue is resolved. Do not reopen a handoff for a thank-you reply.
+  if (/^\s*re\s*:/i.test(subject ?? "") && /^\s*(?:(?:thanks|thank you)(?:\s+(?:very much|so much|for (?:your help|sorting (?:it|this) out)))?[\s,.!]*(?:(?:that|it|this)\s+(?:works|worked|is (?:now )?(?:resolved|fixed|sorted|fine|working)))?|(?:that|it|this)\s+(?:is|was)\s+(?:now\s+)?(?:resolved|fixed|sorted|fine|working)|(?:all\s+)?(?:sorted|resolved|fixed))[\s.!]*$/i.test(body ?? "")) return false;
   return requestsPerson(subject ?? "");
 }
 
@@ -475,7 +479,7 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
 
     if (enquiry.recommendedAddOn) {
       const addOn = enquiry.recommendedAddOn;
-      sections.push(`If useful, ${link(addOn.title, addOn.slug)} ${addOn.fitNote}. It adds ${gbp(addOn.total)} for ${addOn.days} day${addOn.days === 1 ? "" : "s"} and isn't included above.`);
+      sections.push(`If useful, ${link(addOn.title, addOn.slug)} ${addOn.fitNote}. ${addOn.sameDayFeeApplies ? `Its equipment price is ${gbp(addOn.total)} before the same-day fee and any eligible savings` : `It adds ${gbp(addOn.total)}`} for ${addOn.days} day${addOn.days === 1 ? "" : "s"} and isn't included above.`);
     }
     const clarification = enquiry.requests.find(request => request.quantityUnit);
     if (clarification) sections.push(`How many complete ${clarification.quantityUnit} would you like?`);

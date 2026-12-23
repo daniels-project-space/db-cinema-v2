@@ -100,7 +100,7 @@ function installManager(fixture, { loseFirstCommit = false, loseFirstAbort = fal
     assert.equal(booking.lineItems[0].start, start, "The website keeps the original dates until the exact commit response");
     assert.equal(original.status, operation.paidDiditDateCorrection ? "hold" : "confirmed");
     assert.equal(transfer.version, operation.paidDiditDateCorrection ? 2 : 1);
-    assert.equal(candidate.status, "hold");
+    if (candidate) assert.equal(candidate.status, "hold");
     phases.push(phase);
     if (loseFirstCommit && phase === "commit" && phases.filter(value => value === "commit").length === 1) {
       throw new Error("Synthetic response lost after commit could have been applied");
@@ -214,6 +214,7 @@ async function runWorker(fixture) {
     assert.equal(success.operation.status, "commit_pending", "Window identity survives Convex's persisted object field order");
     await runWorker(success);
     assert.equal(success.operation.status, "commit_pending");
+    assert.equal((h.tables.get("rental_schedule_audits") ?? []).filter(row => row.bookingId === success.booking._id).length, 0, "No committed audit before manager acknowledgement");
     assert.equal(success.candidate.status, "hold");
     assert.equal(success.booking.rmv2Revision, 7);
     assert(!jobs.slice(jobOffset).some(([, ref]) => ref === "notify.changeEmail"));
@@ -224,6 +225,13 @@ async function runWorker(fixture) {
     await runWorker(success);
     assert.deepEqual(phases, ["prepare", "commit", "commit"]);
     assert.equal(success.operation.status, "committed");
+    const scheduleAudits = (h.tables.get("rental_schedule_audits") ?? []).filter(row => row.bookingId === success.booking._id);
+    assert.equal(scheduleAudits.length, 1, "A retried commit records exactly one date change");
+    assert.equal(scheduleAudits[0].actor, "admin_shared_credential");
+    assert.equal(scheduleAudits[0].operationId, success.operation.operationId);
+    assert.equal(scheduleAudits[0].previous[0].start, start);
+    assert.equal(scheduleAudits[0].next[0].start, start + day);
+    assert.equal(scheduleAudits[0].previous[0].listingId, scheduleAudits[0].next[0].listingId);
     assert.equal(success.booking.lineItems[0].start, start + day);
     assert.equal(success.booking.rmv2DeliveredRevision, 8);
     assert.equal(success.booking.activeDateStockTransferId, undefined);
@@ -238,12 +246,36 @@ async function runWorker(fixture) {
     assert.equal(dateEmails[0][2].expectedAccountId, success.booking.accountId);
     assert.equal(dateEmails[0][2].rescheduleDates, committedDateFingerprint(success.booking));
 
+    const handoverFixture = bookingFixture();
+    const handoverResult = await operations.changeHandoverTimes.handler(ctx, {
+      token: process.env.ADMIN_TOKEN, bookingId: handoverFixture.booking._id, requestId: "fixture-return-stage-001",
+      lineIndexes: [0], kind: "return", time: "19:00", expectedSnapshot: rentalControlsSnapshot(handoverFixture.booking),
+      reason: "Agreed return time",
+    });
+    assert.equal(handoverResult.pending, true);
+    handoverFixture.operation = h.tables.get("rental_date_stock_transfers").find(row => row.operationId === handoverResult.operationId);
+    handoverFixture.candidate = h.tables.get("reservations").find(row => row.bookingId === handoverFixture.booking._id && row.externalRef);
+    assert.equal(handoverFixture.operation.deltaWindows.length, 0, "A shorter allocation needs no extra hold");
+    const handoverPhases = installManager(handoverFixture);
+    const handoverAudits = () => (h.tables.get("rental_schedule_audits") ?? []).filter(row => row.bookingId === handoverFixture.booking._id);
+    await runWorker(handoverFixture);
+    await runWorker(handoverFixture);
+    assert.equal(handoverAudits().length, 0, "A staged clock change is not yet a completed audit");
+    await runWorker(handoverFixture);
+    assert.deepEqual(handoverPhases, ["prepare", "commit"]);
+    assert.equal(handoverAudits().length, 1);
+    assert.equal(handoverAudits()[0].kind, "return");
+    assert.equal(handoverAudits()[0].requestId, "fixture-return-stage-001");
+    assert.equal(handoverAudits()[0].previous[0].returnTime, "18:00");
+    assert.equal(handoverAudits()[0].next[0].returnTime, "19:00");
+
     const blocked = await stage();
     const rejectedPhases = installManager(blocked, { capacityConflict: true });
     await queueRevenueEvidenceSync(ctx, blocked.booking._id);
     await runWorker(blocked);
     assert.deepEqual(rejectedPhases, ["prepare", "abort"]);
     assert.equal(blocked.operation.status, "aborted");
+    assert.equal((h.tables.get("rental_schedule_audits") ?? []).filter(row => row.bookingId === blocked.booking._id).length, 0, "Aborted moves do not appear as completed changes");
     assert.equal(blocked.candidate.status, "cancelled");
     assert.equal(blocked.original.status, "confirmed");
     assert.equal(blocked.booking.lineItems[0].start, start);
@@ -341,6 +373,8 @@ async function runWorker(fixture) {
     assert(await h.db.get(retryNotice._id),"The suppressed retry notice survives in the audit");
     const { booking: projectedBooking } = bookingFixture();
     projectedBooking.lineItems[0].pickupTime = undefined;
+    projectedBooking.lineItems[0].start += 123456;
+    projectedBooking.lineItems[0].end += 234567;
     projectedBooking.pickupTime = "11:00";
     projectedBooking.lineItems[0].returnTime = null;
     projectedBooking.returnTime = "20:00";
@@ -356,11 +390,13 @@ async function runWorker(fixture) {
       () => directChat.myThread.handler(ctx, args),
       async () => (await rentalChat.messages.handler(ctx, { ...args, paginationOpts: { numItems: 10, cursor: null } })).page,
     ]) {
-      const current = (await loadPage()).find(message => message._id === notice._id).rentalDateUpdate;
+      const currentMessage = (await loadPage()).find(message => message._id === notice._id);
+      const current = currentMessage.rentalDateUpdate;
       assert.equal(current.current, true);
       assert.equal(current.items[0].start, projectedBooking.lineItems[0].start);
-      assert.equal(current.items[0].pickupTime, "11:00", "The display uses the booking fallback for legacy item clocks");
+      assert.equal(current.items[0].pickupTime, "11:00", "An owned rental retains its selected pickup time");
       assert.equal(current.items[0].returnTime, null, "An explicitly unknown item clock stays unknown");
+      assert.equal(currentMessage.meta.dateFingerprint, undefined, "The internal date fingerprint is not sent to renters");
       assert.equal(current.delivery, true);
       assert.equal(current.courierCollection, true);
       projectedBooking.activeDateStockTransferId = "pending-transfer";

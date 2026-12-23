@@ -9,6 +9,7 @@ import {
   rentalMailConfiguration,
   rentalPaymentConfiguration,
   rentalReceiptConfigured,
+  rentalLaunchChecks,
   rentalVerificationConfigured,
 } from "./lib/rentalCheckoutReadiness";
 import { canUseGmailTransactional } from "./gmailConnection";
@@ -35,6 +36,7 @@ function configFrom(d: any) {
     deliveryMaxKm: delivery.maxKm,
     deliveryTimedTripPricing: true,
     openingHours: d?.openingHours ?? DEFAULTS.openingHours,
+    openingHoursConfigured: typeof d?.openingHours === "string" && !!d.openingHours.trim(),
     acceptingOrders: d?.acceptingOrders ?? DEFAULTS.acceptingOrders,
     refundableDepositEnabled:assessmentSecurityEnabled||securityPolicyVersion===REFUNDABLE_DEPOSIT_POLICY_VERSION,
     cardHoldSecurityEnabled:securityPolicyVersion===CARD_HOLD_SECURITY_POLICY_VERSION,
@@ -81,7 +83,9 @@ export const adminGet = query({
     if (!checkAdminToken(token))
       return { authorized: false as const };
     const d = await ctx.db.query("settings").first();
-    return { authorized: true as const, config: configFrom(d), pickupAddress: TRAFALGAR_PICKUP_ADDRESS, pickupInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS };
+    const config = configFrom(d);
+    const gmailReady = canUseGmailTransactional(await ctx.db.query("gmail_connections").first());
+    return { authorized: true as const, config, launchChecks: rentalLaunchChecks(config.acceptingOrders, gmailReady), pickupAddress: TRAFALGAR_PICKUP_ADDRESS, pickupInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS };
   },
 });
 

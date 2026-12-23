@@ -17,11 +17,11 @@ const canOpenSwapPayment = (status: string) => status === "awaiting_acceptance" 
 const swapDeadlineOpen = (expiresAt: number, now: number | null) => now !== null && Number.isSafeInteger(expiresAt) && expiresAt > now;
 const returnDateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
-export function RentalSwapApproval({token,bookingId,swapId}:{token:string;bookingId:string;swapId:string}) {
-  return <RentalSwapApprovalForProposal key={JSON.stringify([token,bookingId,swapId])} token={token} bookingId={bookingId} swapId={swapId} />;
+export function RentalSwapApproval({token,bookingId,swapId,onReply}:{token:string;bookingId:string;swapId:string;onReply?:()=>void}) {
+  return <RentalSwapApprovalForProposal key={JSON.stringify([token,bookingId,swapId])} token={token} bookingId={bookingId} swapId={swapId} onReply={onReply} />;
 }
 
-function RentalSwapApprovalForProposal({token,bookingId,swapId}:{token:string;bookingId:string;swapId:string}) {
+function RentalSwapApprovalForProposal({token,bookingId,swapId,onReply}:{token:string;bookingId:string;swapId:string;onReply?:()=>void}) {
   const [readAttempt, setReadAttempt] = useState(0);
   const { data: proposal, failed: queryFailed } = useOptionalConvexQuery(api.rentalSwapState.customerProposal, {
     token,
@@ -338,5 +338,6 @@ function RentalSwapApprovalForProposal({token,bookingId,swapId}:{token:string;bo
     </div>}
     {originalPriceChanged && <p role="status" className="mt-3 text-xs text-amber-100">The price changed while confirmation was pending. Ask the team to check the original decision.</p>}
     {notice && !originalPriceChanged && !cardDeadlinePassed && !refundAwaitingApproval && (actionStates.includes(proposal.status)||decisionRecorded&&proposal.status==="declined")&&<p role="status" className="relative mt-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-[11px] leading-4 text-white/75">{notice}</p>}
+    {onReply && (notice || originalPriceChanged || cardDeadlinePassed || proposal.actionBlocked || proposal.status === "withdrawn" || proposal.status === "expired" || expired) && <button type="button" onClick={onReply} className="relative mt-3 inline-flex min-h-11 items-center rounded-xl border border-amber-200/30 bg-amber-200/10 px-4 py-2 text-sm font-semibold text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Message the team</button>}
   </section>;
 }

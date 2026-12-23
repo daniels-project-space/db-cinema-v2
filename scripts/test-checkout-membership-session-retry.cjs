@@ -10,7 +10,7 @@ async function runCase() {
   const membershipId = "membership-checkouts-retry";
   const requestId = "membership-request-retry-000000000000";
   const expiryThrowsPaid = scenario.includes("terms-refetch-paid");
-  const expirationRacesPaid = scenario === "params-no-stock-paid-race" || scenario.includes("terms-race-paid") || scenario.includes("pickup-race-paid");
+  const expirationRacesPaid = scenario === "params-no-stock-paid-race" || scenario.includes("terms-race-paid") || scenario.includes("pickup-race-paid") || scenario.includes("accessory-race-paid");
   const providerPaid = scenario.includes("paid") && !expirationRacesPaid && !expiryThrowsPaid;
   const nonCardCheckout = scenario.endsWith("non-card");
   const replacementReview = scenario === "prior-attempt-replacement-paid-review";
@@ -146,11 +146,25 @@ async function runCase() {
     args.items[0].end += 12 * 60 * 60 * 1000;
   }
   if(scenario.includes("stale-terms")||scenario.includes("terms-race-paid")||expiryThrowsPaid) args.agreement.documents[0].version="expired-version";
+  if(scenario.includes("accessory-")) args.items[0].offerType="checkout-accessory-v1";
+  if(scenario.includes("accessory-category-correction")) {
+    delete args.items[0].offerType;
+    args.items.push({...args.items[0],listingId:'listing-corrected',offerType:'checkout-accessory-v1'});
+  }
   if(scenario.includes("stale-membership")) args.selectedMembership.termsVersion="expired-membership-version";
   const ctx = {
     runQuery: async (ref, queryArgs) => {
       trace.push(`query:${ref}`);
       if (ref === "settings.get") return { acceptingOrders: true };
+      if (ref === "catalog.repriceLines") {
+        if (scenario.includes("accessory-read-error")) throw Error("Synthetic catalogue outage");
+        if (scenario.includes("accessory-category-correction")) return [
+          {title:'Sony FX3 camera',itemType:'camera-body',catalogItemType:'camera-body',total:200},
+          {title:'Sony camera',itemType:'camera-body',catalogItemType:'camera-body',total:50,accessoryOnlyVerified:true},
+        ];
+        return [{accessoryOnlyVerified: false}];
+      }
+      if (ref === "catalog.compatibilityKits") return [];
       if (ref === "bookings.checkoutAttempt") {
         if (scenario.startsWith("prior-attempt-legacy")) {
           const { billingPostcode, ...oldCustomer } = args.customer;
@@ -214,6 +228,21 @@ async function runCase() {
     },
   };
 
+  if (scenario.includes("accessory-")) {
+    if (scenario.includes("read-error")) {
+      await assert.rejects(checkout.start.handler(ctx,args), /Synthetic catalogue outage/);
+      assert(!trace.includes("stripe.expire"), "Read failure cannot retire a session");
+    } else if (scenario.includes("race-paid")) {
+      assert.deepEqual(await checkout.start.handler(ctx,args),{bookingId,alreadyPaid:true,sessionId:paymentSession.id});
+      assert(trace.includes("stripe.expire"));
+      assert(trace.includes("mutation:bookings.recordPaidCheckoutReceipt"));
+    } else {
+      await assert.rejects(checkout.start.handler(ctx,args),error=>error?.data?.code==="CHECKOUT_TERMS_CHANGED");
+      assert(trace.includes("stripe.expire"));
+      assert(trace.includes("mutation:bookings.expireUnpaidPending"));
+    }
+    return;
+  }
   if (replacementReview) {
     assert.deepEqual(await checkout.start.handler(ctx,args),{bookingId,alreadyPaid:true,sessionId:paymentSession.id});
     assert(trace.includes("action:rentalAdditions.finalizePaid"));
@@ -418,6 +447,8 @@ async function runCase() {
 
 async function runSuite() {
   const cases = [
+    "prior-attempt-accessory-stale", "session-accessory-stale", "params-accessory-stale", "prior-attempt-accessory-category-correction",
+    "prior-attempt-accessory-race-paid", "prior-attempt-accessory-read-error",
     "prior-attempt-pickup-passed",
     "prior-attempt-pickup-invalid-order-paid",
     "prior-attempt-pickup-invalid-order",

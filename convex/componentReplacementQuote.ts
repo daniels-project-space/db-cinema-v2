@@ -11,6 +11,8 @@ import { agreementRequestFingerprint, DELIVERY_TERMS_VERSION } from "../shared/r
 import { replacementCustomerOffer } from "./lib/componentReplacementQuoteFields";
 import { ASSESSMENT_SECURITY_POLICY_VERSION } from "../shared/rentalSecurity";
 import { isCheckoutPhone } from "../shared/checkoutPhone";
+import { billingAddressContainsPostcode, billingAddressHasStreetOrLocality, isCheckoutBillingPostcode } from "../shared/checkoutBillingPostcode";
+import { MEMBERSHIP_TERMS_VERSION } from "../shared/membership";
 import { assertCheckoutLineShape } from "../shared/checkoutLineLimit";
 import { TIMED_DELIVERY_PRICING_VERSION } from "../shared/deliveryGroups";
 import { replacementReview } from "../shared/componentReplacementReview";
@@ -21,8 +23,8 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 const clientInput = v.object({
   items: v.array(v.object({ listingId: v.id("listings"), title: v.string(), start: v.number(), end: v.number(), qty: v.number(), total: v.number(), deposit: v.number(), offerType: v.optional(v.string()), pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()), componentReplacementOptionId: v.optional(v.string()) })),
   token: v.optional(v.string()), useAccountCredit: v.optional(v.boolean()),
-  selectedMembership: v.optional(v.object({ tier: v.string(), intro: v.union(v.literal("trial"), v.literal("credit"), v.literal("none")) })),
-  customer: v.object({ email: v.string(), name: v.string(), phone: v.string(), billingAddress: v.string() }),
+  selectedMembership: v.optional(v.object({ tier: v.string(), intro: v.union(v.literal("trial"), v.literal("credit"), v.literal("none")), termsVersion: v.string() })),
+  customer: v.object({ email: v.string(), name: v.string(), phone: v.string(), billingAddress: v.string(), billingPostcode: v.string() }),
   fulfilment: v.union(v.literal("pickup"), v.literal("delivery")),
   deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
   deliveryPricingVersion: v.optional(v.literal(TIMED_DELIVERY_PRICING_VERSION)),
@@ -70,6 +72,12 @@ export const issue = internalAction({
     if (!input || !Array.isArray(input.items) || input.items.length < 1 || input.items.length > 100 || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId)) throw Error("Invalid replacement quote request.");
     assertCheckoutLineShape(input.items);
     if (!isCheckoutPhone(input.customer?.phone)) throw Error("Enter a valid phone number for your rental.");
+    const postcode = input.customer?.billingPostcode?.trim();
+    if (!isCheckoutBillingPostcode(postcode) || !billingAddressContainsPostcode(input.customer.billingAddress, postcode) ||
+        !billingAddressHasStreetOrLocality(input.customer.billingAddress, postcode))
+      throw Error("Enter the billing postcode shown in your full billing address.");
+    if (input.selectedMembership && input.selectedMembership.termsVersion !== MEMBERSHIP_TERMS_VERSION)
+      throw Error("Accept the current membership terms before requesting a replacement offer.");
     if (input.items.some((item: any) => Object.prototype.hasOwnProperty.call(item, "componentReplacement"))) throw Error("The replacement option is invalid.");
     if (input.items.filter((item: any) => item.componentReplacementOptionId !== undefined).length !== 1) throw Error("Choose one replacement for this quote.");
     const items = await Promise.all(input.items.map(async (item: any) => {
@@ -102,7 +110,7 @@ export const issue = internalAction({
     const cancellationProtectionEnabled = process.env.CANCELLATION_PROTECTION_POLICY_ENABLED === "true" && price.securityPolicyVersion === ASSESSMENT_SECURITY_POLICY_VERSION;
     const documents: {kind:string;version:string;title:string}[] = agreementsForSecurityPolicy(price.securityPolicyVersion, cancellationProtectionEnabled).map(({ kind, version, title }) => ({ kind, version, title }));
     if (input.fulfilment === "delivery") documents.push({ kind: "delivery-disclaimer", version: DELIVERY_TERMS_VERSION, title: "Delivery arrangements" });
-    const offer = { version: 1 as const, currency: "GBP" as const, customerEmail: price.customerEmail, customerPhone:input.customer.phone.trim(), ...(input.customer.name ? {customerName:input.customer.name} : {}), ...(input.customer.billingAddress ? {billingAddress:input.customer.billingAddress} : {}), items: price.items.map(item => ({ listingId: item.listingId, title: item.title, start: item.start, end: item.end, ...(item.pickupTime ? {pickupTime:item.pickupTime} : {}), ...(item.returnTime ? {returnTime:item.returnTime} : {}), quantity: item.qty, totalPence: money(item.total) })),
+    const offer = { version: 1 as const, currency: "GBP" as const, customerEmail: price.customerEmail, customerPhone:input.customer.phone.trim(), ...(input.customer.name ? {customerName:input.customer.name.trim()} : {}), ...(input.customer.billingAddress ? {billingAddress:input.customer.billingAddress.trim()} : {}), billingPostcode:postcode, items: price.items.map(item => ({ listingId: item.listingId, title: item.title, start: item.start, end: item.end, ...(item.pickupTime ? {pickupTime:item.pickupTime} : {}), ...(item.returnTime ? {returnTime:item.returnTime} : {}), quantity: item.qty, totalPence: money(item.total) })),
       replacementIndex: index, originalComponentId: allocation.originalUnitId, replacementComponentId: allocation.replacementUnitId, originalComponentName: priced.resolvedComponentNames.original, replacementComponentName: priced.resolvedComponentNames.replacement, priceAdjustmentPence: allocation.priceAdjustmentPence,
       subtotalPence: money(price.subtotal), discountPence: money(price.totalReduction), deliveryPence: money(price.deliveryFee), sameDayFeePence: money(price.sameDayFee), membershipFeePence: money(price.membershipFee), creditPence: money(price.creditApplied), totalDuePence: money(price.combinedTotalDue), replacementValuePence: money(price.replacementSum), savedCardLimitPence: money(price.savedCardLimit), securityPaymentPence: money(price.depositAmount), securityHoldPence: money(price.depositHoldAmount), securityPolicyVersion: price.securityPolicyVersion, ...(price.securityWaiverReason ? {securityWaiverReason:price.securityWaiverReason} : {}), protection:price.protection, cancellationProtectionEnabled, fulfilment: input.fulfilment,
       funding: { pricingVersion:price.pricingVersion, ...(price.discountAllocationVersion ? {discountAllocationVersion:price.discountAllocationVersion} : {}), benefitKind:price.benefitKind, useAccountCredit:input.useAccountCredit !== false,
@@ -110,7 +118,7 @@ export const issue = internalAction({
         membershipSignupSavingPence:money(price.membershipSignupOfferSaving), weekendSavingPence:money(price.weekendSaving), loyaltySavingPence:money(price.loyaltySaving), quotedDeliveryPence:money(price.quotedDeliveryFee),
         ...(price.appliedCode ? {promoCode:price.appliedCode} : {}), ...(price.referralCode ? {referralCode:price.referralCode} : {}), ...(price.referralRewardId ? {referralRewardId:price.referralRewardId} : {}),
         ...(price.acct ? {creditAccountId:price.acct._id} : {}), ...(price.deliveryBenefitMonth ? {deliveryBenefitMonth:price.deliveryBenefitMonth} : {}),
-        ...(input.selectedMembership ? {selectedMembership:{tier:input.selectedMembership.tier,intro:input.selectedMembership.intro}} : {}) },
+        ...(input.selectedMembership ? {selectedMembership:{tier:input.selectedMembership.tier,intro:input.selectedMembership.intro,termsVersion:input.selectedMembership.termsVersion}} : {}) },
       ...(input.fulfilment === "delivery" ? { deliveryLegs:input.deliveryLegs ?? "round_trip", ...(input.address ? {deliveryAddress:input.address} : {}), ...(input.deliveryPostcode ? {deliveryPostcode:input.deliveryPostcode} : {}) } : {}), ...(input.pickupTime ? {pickupTime:input.pickupTime} : {}), ...(input.returnTime ? {returnTime:input.returnTime} : {}), documents };
     return ctx.runMutation((internal as any).componentReplacementQuoteState.issue, { ownerKey, requestId, pricedAt, offer, pricingDigest: digest(price.componentReplacementPricingEvidence.fingerprint), stockInput, stockFingerprint, catalogItems, catalogFingerprint: price.componentReplacementCatalogFingerprint,
       replacementIndex: index, securityPolicyVersion: price.securityPolicyVersion, replacementValuePence: Math.round(price.replacementSum * 100), savedCardLimitPence: Math.round(price.savedCardLimit * 100),
@@ -170,13 +178,24 @@ export const checkoutPricing = internalAction({
     if (!input || !Array.isArray(input.items) || input.items.length < 1 || input.items.length > 100 || input.token !== token || input.items.some((item: any) => Object.prototype.hasOwnProperty.call(item ?? {}, "componentReplacement")))
       throw Error("The replacement basket is invalid.");
     const checked = await ctx.runQuery((internal as any).componentReplacementQuoteState.checkoutPricingContext, { quoteId, ownerKey, requestId });
+    const offer = checked.offer;
+    if (!offer || input.customer?.email?.trim().toLowerCase() !== offer.customerEmail ||
+        input.customer?.name?.trim() !== offer.customerName || input.customer?.phone?.trim() !== offer.customerPhone ||
+        input.customer?.billingAddress?.trim() !== offer.billingAddress ||
+        input.customer?.billingPostcode?.trim() !== offer.billingPostcode || !isCheckoutBillingPostcode(offer.billingPostcode) ||
+        (input.selectedMembership?.tier ?? undefined) !== offer.funding?.selectedMembership?.tier ||
+        (input.selectedMembership?.intro ?? undefined) !== offer.funding?.selectedMembership?.intro ||
+        (input.selectedMembership?.termsVersion ?? undefined) !== offer.funding?.selectedMembership?.termsVersion ||
+        (input.selectedMembership && input.selectedMembership.termsVersion !== MEMBERSHIP_TERMS_VERSION))
+      throw Error("The booking details or membership terms changed. Review the replacement offer again.");
     const normalized = normalizeCheckoutRentalTimes(input);
     const catalogItems = normalized.items.map((item: any) => ({ listingId: item.listingId, start: item.start, end: item.end, ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}), ...(item.returnTime ? { returnTime: item.returnTime } : {}) }));
     if (agreementRequestFingerprint(catalogItems) !== agreementRequestFingerprint(checked.catalogItems) ||
         !Number.isSafeInteger(checked.replacementIndex) || checked.replacementIndex < 0 || checked.replacementIndex >= catalogItems.length)
       throw Error("The replacement basket changed. Review the offer again.");
     const items = normalized.items.map((item: any, index: number) => index === checked.replacementIndex ? { ...item, componentReplacement: checked.selection } : item);
-    const price = await calculateRentalPrice(ctx, { ...normalized, items });
+    const price = await calculateRentalPrice(ctx, { ...normalized, items }, undefined,
+      checked.existingBookingId ? { excludeReplacementBookingId: checked.existingBookingId } : {});
     if (!price.componentReplacementPricingEvidence || digest(price.componentReplacementPricingEvidence.fingerprint) !== checked.proof.pricingDigest)
       throw Error("The replacement price changed. Review the offer again.");
     return { proof: checked.proof, price };

@@ -48,6 +48,31 @@ const calls = [
   await assert.rejects(payment.checkoutEvidence.handler(ctx, { ...paymentArgs, token: noPaymentReadToken }), /unauthorized/);
   process.env.ADMIN_SESSION_CUSTOMER_READ_V2 = "enabled";
   process.env.ADMIN_SESSION_BILLING_PORTAL_V2 = "enabled";
+  const pending = harness.put("bookings", { accountId: other._id, status: "pending_verification", idVerifyStatus: "requires_input" });
+  harness.put("bookings", { accountId: other._id, status: "pending_verification", idVerifyStatus: "verified" });
+  harness.put("bookings", { status: "pending_verification", idVerifyStatus: "processing" });
+  const lookup = await handlers.awaitingVerification.handler(ctx, args);
+  assert.deepEqual(await handlers.awaitingVerificationGlobal.handler(ctx, { token }), lookup, 'Global entry uses the same bounded directory');
+  assert.deepEqual(lookup.items.map(item => [item.bookingId, item.status]), [[pending._id, "More information needed"]]);
+  assert.equal(lookup.incomplete, true, "Unlinked rental is disclosed as incomplete");
+  await assert.rejects(handlers.awaitingVerification.handler(ctx, { ...args, token: process.env.ADMIN_TOKEN }), /unauthorized/);
+  await assert.rejects(handlers.awaitingVerification.handler(ctx, { ...args, accountId: other._id }), /Conversation unavailable/);
+  const noVerificationToken = hash("no verification access");
+  await sessions.createSession.handler(ctx, { tokenDigest: hash(noVerificationToken), principalId: `admin:${hash(identity)}`, scopes: scopes.filter(scope => scope !== "verification:read"), expiresAt: Date.now() + 60_000 });
+  await assert.rejects(handlers.awaitingVerification.handler(ctx, { ...args, token: noVerificationToken }), /unauthorized/);
+  await assert.rejects(handlers.awaitingVerificationGlobal.handler(ctx, { token: noVerificationToken }), /unauthorized/);
+  await assert.rejects(handlers.awaitingVerificationGlobal.handler(ctx, { token: process.env.ADMIN_TOKEN }), /unauthorized/);
+  await assert.rejects(handlers.awaitingVerificationGlobal.handler({ ...ctx, auth: { getUserIdentity: async () => ({ tokenIdentifier: "other" }) } }, { token }), /unauthorized/);
+  const rolloutFlags=["ADMIN_SESSION_CUSTOMER_READ_V2","ADMIN_SESSION_RENTAL_CASES_V2","ADMIN_SESSION_BILLING_PORTAL_V2","ADMIN_SESSION_VERIFICATION_V2"];
+  for(const enabled of rolloutFlags) {
+    for(const flag of rolloutFlags) delete process.env[flag];
+    process.env[enabled]="enabled";
+    await assert.rejects(handlers.awaitingVerification.handler(ctx,{...args,token:noVerificationToken}),/unauthorized/,`${enabled} still requires verification scope`);
+    await assert.rejects(handlers.awaitingVerificationGlobal.handler(ctx,{token:noVerificationToken}),/unauthorized/,`${enabled} global lookup requires verification scope`);
+    assert.deepEqual((await handlers.awaitingVerificationGlobal.handler(ctx,{token})).items,lookup.items);
+    assert.deepEqual((await handlers.awaitingVerification.handler(ctx,args)).items,lookup.items);
+  }
+  for(const flag of rolloutFlags) process.env[flag]="enabled";
   for (const [name, request] of calls) {
     await handlers[name].handler(ctx, request);
     await assert.rejects(handlers[name].handler(ctx, { ...request, token: process.env.ADMIN_TOKEN }), /unauthorized/);

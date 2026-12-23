@@ -2,14 +2,18 @@ import { redactPickupDisclosureText } from "../../../shared/pickupLocation";
 
 function privateHandoverKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return /^(?:businessaddress|(?:exact)?(?:pickup|collection|handover|return|meeting)(?:address|location|place|point|landmark|instructions?|map(?:url|link)?|directions?(?:url|link)?|postcode)|(?:support|leo|team)(?:phone|phonenumber|number))$/.test(normalized);
+  // Provider results can use generic or numbered address fields, or nest them
+  // under a handover object. Voice calls never authenticate a rental, so none
+  // of these fields may be forwarded to the voice provider.
+  return /^(?:(?:exact|business|billing|customer|renter|delivery|shipping|site)?address(?:line[123]?|1|2|3)?|(?:exact)?(?:pickup|collection|handover|return|meeting)(?:address(?:line[123]?|1|2|3)?|location|place|point|landmark|instructions?|details|map(?:url|link)?|directions?(?:url|link)?|postcode)|(?:support|leo|team)(?:phone|phonenumber|number))$/.test(normalized);
 }
 
 function publicVoiceText(value: string): string {
   return redactPickupDisclosureText(value)
     .replace(/\b(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})\b/gi, "[Postcode hidden]")
     .replace(/(?<!\w)(?:\+44|0044|0)(?:[\s().-]*\d){9,11}(?!\w)/g, "[Phone number hidden]")
-    .replace(/\b\d{1,5}[a-z]?\s+(?:[a-z0-9.'’\-]+\s+){0,6}(?:street|road|avenue|lane|square|place|way|drive|court|close|terrace)\b/gi, "[Street address hidden]")
+    .replace(/\b(?:my|the|your|delivery|billing|shipping|pickup|collection|return|handover)\s+address\s*(?:is|:)\s*[^.!?\n]+/gi, "[Address hidden]")
+    .replace(/\b\d{1,5}[a-z]?\s+(?:[a-z0-9.'’\-]+\s+){0,6}(?:street|road|avenue|lane|square|place|way|drive|court|close|terrace|crescent|gardens|mews|grove|row|walk|hill|park|estate)\b/gi, "[Street address hidden]")
     .replace(/\b(?:please\s+)?meet(?:ing)?\s+(?:us\s+)?(?:at|outside|inside)\s+[^.!?\n]+/gi, "[Meeting point hidden]");
 }
 

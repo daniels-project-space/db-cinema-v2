@@ -7,6 +7,7 @@ import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { useRecoverablePhoto } from "@/components/account/useRecoverablePhoto";
 import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
+import { withActionDeadline } from "@/lib/withActionDeadline";
 
 function initials(name?: string | null, email?: string) {
   const n = (name ?? "").trim();
@@ -80,12 +81,21 @@ function AvatarControls({ me, token, description }: { me: ProfileAccount; token:
       if (controller.signal.aborted) return;
       const origin = convexHttpSiteUrl();
       if (!origin) throw new Error("Photo upload is unavailable.");
-      const res = await fetch(`${origin}/renter-avatar`, {
-        method: "POST",
-        headers: { "Content-Type": upload.type, Authorization: `Bearer ${token}` },
-        body: upload,
-        signal: controller.signal,
-      });
+      const uploadController = new AbortController();
+      const cancelUpload = () => uploadController.abort();
+      controller.signal.addEventListener("abort", cancelUpload, { once: true });
+      let res: Response;
+      try {
+        res = await withActionDeadline(fetch(`${origin}/renter-avatar`, {
+          method: "POST",
+          headers: { "Content-Type": upload.type, Authorization: `Bearer ${token}` },
+          body: upload,
+          signal: uploadController.signal,
+        }), "Photo upload timed out. Check your profile before trying again.");
+      } finally {
+        controller.signal.removeEventListener("abort", cancelUpload);
+        uploadController.abort();
+      }
       if (!res.ok) throw new Error("Upload failed");
       if (!controller.signal.aborted) setNotice("Photo saved to your account.");
     } catch (error) {

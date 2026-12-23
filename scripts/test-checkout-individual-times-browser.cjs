@@ -70,6 +70,8 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     function Fixture() {
       const[item,setItem]=useState(initial);
       const[hasAccessory,setHasAccessory]=useState(accessoryCase);
+      const[scope,setScope]=useState('guest');
+      window.changeScope=setScope;
       const[email,setEmail]=useState('guest@example.com');
       window.changeEmail=setEmail;
       const save=(start,end,total,pickupTime,returnTime,notice)=>{
@@ -78,12 +80,12 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       };
       window.cart={
         items:shared?[item,{...item,key:'lens',listingId:'lens',end:mixed?item.start:item.end}]:hasAccessory?[item,accessory]:[item],
-        membership:null,promo:null,checkoutScope:'guest',
-        async removeManyAsync(keys,expected){assertReplacementSnapshot(window.cart.items,expected.basket);if(expected.scope!=='guest'||keys.join(',')!=='cage')throw Error('wrong recovery basket');window.removeCalls=(window.removeCalls??0)+1;if(window.delayRemove)await new Promise(resolve=>window.finishRemoval=resolve);setHasAccessory(false)},
+        membership:null,promo:null,checkoutScope:scope,
+        async removeManyAsync(keys,expected,isCurrent){assertReplacementSnapshot(window.cart.items,expected.basket);if(expected.scope!=='guest'||keys.join(',')!=='cage'||!isCurrent?.())throw Error('wrong recovery basket');window.removeCalls=(window.removeCalls??0)+1;if(window.delayRemove)await new Promise(resolve=>window.finishRemoval=resolve);if(!isCurrent())throw Error('checkout changed');setHasAccessory(false)},
         async updateDatesAsync(key,start,end,total,pickupTime,returnTime,notice){save(start,end,total,pickupTime,returnTime,notice)},
         async updateAllTimesAsync(pickupTime,returnTime,totals,notice){save(item.start,item.end,totals[0],pickupTime,returnTime,notice)},
       };
-      return <CartItemTimes item={item} customerEmail={email} delivery={Boolean(deliveryLegs)} deliveryLegs={deliveryLegs??undefined} initiallyExpanded quoteEnabled useSharedTimes={shared} commonSlots={shared?{stockStatus:'fresh',validPairs,pickupBoundarySlots:slots,returnBoundarySlots:slots}:undefined}/>;
+      return <CartItemTimes item={item} customerEmail={email} onNotice={notice=>window.durationNotice=notice} delivery={Boolean(deliveryLegs)} deliveryLegs={deliveryLegs??undefined} initiallyExpanded quoteEnabled useSharedTimes={shared} commonSlots={shared?{stockStatus:'fresh',validPairs,pickupBoundarySlots:slots,returnBoundarySlots:slots}:undefined}/>;
     }
     createRoot(document.getElementById('root')).render(oldClocks||elapsedClocks||pastDates?<OldClockFixture/>:<Fixture/>);
   `;
@@ -218,6 +220,8 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await until(`document.querySelectorAll('[role=combobox]').length===2`);
     await select(1,'09:00');
     await until(`window.saved?.pickupTime==='11:00'&&window.saved?.returnTime==='09:00'`);
+    await until(`window.durationNotice?.includes('1 rental day')`);
+    assert.match(await browser.evaluate('window.durationNotice'), /Price updated.*24 hours/, 'A shared change explains the updated billable duration');
     for (const scenario of ['same-day-forward', 'shared-mixed-forward']) {
       await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?${scenario}`});
       await until(`document.querySelectorAll('[role=combobox]').length===2`);
@@ -247,6 +251,17 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await until(`window.cart.items.length===1&&window.cart.items[0].key==='camera'`);
     await select(1,'12:00');
     await until(`window.saved?.returnTime==='12:00'&&window.saved.total===180`);
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?with-accessory`});
+    await until(`document.querySelectorAll('[role=combobox]').length===2`);
+    await select(1,'12:00');
+    await until(`!!document.querySelector('[data-testid="checkout-accessory-recovery"] button')`);
+    await browser.evaluate(`window.delayRemove=true;document.querySelector('[data-testid="checkout-accessory-recovery"] button').click()`);
+    await until(`typeof window.finishRemoval==='function'`);
+    await browser.evaluate(`window.changeScope('account:another')`);
+    await until(`window.cart.checkoutScope==='account:another'`);
+    await browser.evaluate(`window.finishRemoval()`);
+    await wait(100);
+    assert.equal(await browser.evaluate(`window.cart.items.length`),2,'An accessory removal queued for the old checkout cannot change the new checkout');
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?race`});await until(`document.querySelectorAll('[role=combobox]').length===2`);
     await select(0,'10:00');await until(`window.saved?.pickupTime==='10:00'`);
     await browser.evaluate('window.delayQuote=true');await select(1,'12:00');await until('!!window.resolveQuote');

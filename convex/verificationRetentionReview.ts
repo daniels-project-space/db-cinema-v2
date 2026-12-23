@@ -13,6 +13,24 @@ const REASON_MAX = 400;
 const retentionAlgorithmVersion = LATER_HANDOVER_REVERIFICATION_READY ? 2 : 1;
 const currentAlgorithm = (job:any) => (job?.algorithmVersion ?? 1) === retentionAlgorithmVersion;
 
+// An orphan may only be attributed from one surviving, complete archive that
+// names the exact shadow and Didit session and agrees with the rental owner.
+// Names, emails, free-text operator assertions and deleted evidence are not
+// sufficient to release the global history hold.
+async function orphanProposalEvidence(ctx:any, event:any) {
+  if (!event || !event.vendorData?.startsWith("dbc-proposal-") || !event.sessionId) return null;
+  const shadowId = ctx.db.normalizeId("didit_shadow_verifications",event.vendorData.slice("dbc-proposal-".length));
+  if (!shadowId || await ctx.db.get(shadowId)) return null;
+  const archives = await ctx.db.query("verification_archives").withIndex("by_shadow",(q:any)=>q.eq("shadowId",shadowId)).take(2);
+  if (archives.length !== 1) return null;
+  const archive = archives[0];
+  if (archive.source !== "didit" || archive.status !== "complete" || archive.sessionId !== event.sessionId || !archive.shadowAttemptId || !archive.accountId) return null;
+  const booking = await ctx.db.get(archive.bookingId);
+  const account = await ctx.db.get(archive.accountId);
+  if (!booking || !account || booking.accountId !== archive.accountId) return null;
+  return {archive,booking,account};
+}
+
 async function adminRead(ctx: QueryCtx, token: string) {
   if (process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled") {
     if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
@@ -210,6 +228,47 @@ async function restartIfChanged(ctx: any, archive: any, job: any) {
   await scheduleRun(ctx, archive._id, generation);
   return true;
 }
+
+export const orphanProposalEvents = query({
+  args:{token:v.string(),cursor:v.union(v.string(),v.null())},
+  handler:async(ctx,{token,cursor})=>{
+    await adminRead(ctx,token);
+    const page=await ctx.db.query("didit_webhook_inbox").withIndex("by_source_vendor",q=>q.eq("sourceBookingId",undefined).gte("vendorData","dbc-proposal-").lt("vendorData","dbc-proposal.")).paginate({cursor,numItems:20,maximumRowsRead:20});
+    const events=[];
+    for (const event of page.page) {
+      const evidence=await orphanProposalEvidence(ctx,event);
+      const shadowId=ctx.db.normalizeId("didit_shadow_verifications",event.vendorData.slice("dbc-proposal-".length));
+      const shadow=shadowId?await ctx.db.get(shadowId):null;
+      const sourceBooking=shadow?await ctx.db.get(shadow.bookingId):null;
+      const evidenceState=evidence?"exact" as const:shadow&&sourceBooking&&shadow.sessionId===event.sessionId?"automatic" as const:"missing" as const;
+      events.push({inboxId:event._id,eventId:event.eventId,receivedAt:event.receivedAt,status:event.status,evidenceState,...(evidence?{archiveId:evidence.archive._id,bookingId:evidence.booking._id,accountId:evidence.account._id,customerName:evidence.account.name??evidence.booking.guestName??"Customer"}:{})});
+    }
+    return {events,isDone:page.isDone,continueCursor:page.continueCursor};
+  },
+});
+
+export const reconcileOrphanProposal = mutation({
+  args:{token:v.string(),inboxId:v.id("didit_webhook_inbox"),archiveId:v.id("verification_archives"),reason:v.string()},
+  handler:async(ctx,{token,inboxId,archiveId,reason})=>{
+    await adminWrite(ctx,token,"verificationRetentionReview.reconcileOrphanProposal");
+    const explanation=reason.trim();
+    if(explanation.length<REASON_MIN||explanation.length>REASON_MAX) throw Error("Add a short reason (10–400 characters).");
+    const event=await ctx.db.get(inboxId);
+    const evidence=await orphanProposalEvidence(ctx,event);
+    if(!event||!evidence||evidence.archive._id!==archiveId) throw Error("The exact surviving verification evidence is missing or changed. Keep history protected.");
+    const previous=await ctx.db.query("didit_inbox_reconciliation_audits").withIndex("by_inbox",q=>q.eq("inboxId",inboxId)).take(2);
+    if(previous.length>1) throw Error("The reconciliation history is inconsistent. Keep history protected.");
+    if(previous.length===1){
+      if(previous[0].archiveId===archiveId&&previous[0].bookingId===evidence.booking._id&&event.sourceBookingId===evidence.booking._id) return {linked:true};
+      throw Error("A different reconciliation already exists. Keep history protected.");
+    }
+    if(event.sourceBookingId!==undefined) throw Error("This event is already linked. Refresh before continuing.");
+    const actor=await actorHash(ctx);
+    await ctx.db.patch(inboxId,{sourceBookingId:evidence.booking._id});
+    await ctx.db.insert("didit_inbox_reconciliation_audits",{inboxId,archiveId,bookingId:evidence.booking._id,accountId:evidence.account._id,reason:explanation,actorHash:actor,createdAt:Date.now()});
+    return {linked:true};
+  },
+});
 
 export const start = mutation({
   args: { token: v.string(), archiveId: v.id("verification_archives"), accountId: v.id("accounts"), reason: v.string() },

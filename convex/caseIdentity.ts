@@ -1,7 +1,7 @@
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
-import { linkCaseIdentity } from "./lib/caseIdentity";
+import { knownCaseRenter, linkCaseIdentity } from "./lib/caseIdentity";
 import { approvedRestrictedIdentitySource, notifyRestrictedIdentityMatch } from "./lib/restrictedIdentityMatch";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
@@ -16,7 +16,9 @@ const currentPaid = (booking: any) => ["pending_verification", "confirmed", "act
 async function updateCaseMatchAlert(ctx: any, bookingId: any, linkId: any, active: boolean, accountId?: any, knownRenter = false) {
   const state = await ctx.db.query("rental_case_identity_match_states").withIndex("by_booking_link", (query: any) => query.eq("bookingId", bookingId).eq("linkId", linkId)).unique();
   const legacyEventKey = `case-identity-match:v2:${bookingId}:${linkId}`;
-  if (!active) {
+  // A known account's case history is available in the admin case panel.
+  // Reverification or another rental on that account is not an identity alert.
+  if (!active || knownRenter) {
     const eventKey = state?.eventKey ?? legacyEventKey;
     const alert = await ctx.db.query("admin_notifications").withIndex("by_event", (query: any) => query.eq("eventKey", eventKey)).first();
     if (alert && !alert.read) await ctx.db.patch(alert._id, { read: true });
@@ -24,7 +26,7 @@ async function updateCaseMatchAlert(ctx: any, bookingId: any, linkId: any, activ
     else if (!state && alert) await ctx.db.insert("rental_case_identity_match_states", { bookingId, linkId, active: false, generation: 0, eventKey, updatedAt: Date.now() });
     return;
   }
-  const title = knownRenter ? "Renter has a previous rental case" : "Possible match to a rental case";
+  const title = "Possible match to a rental case";
   if (state?.active) {
     const previous = state.eventKey ? await ctx.db.query("admin_notifications").withIndex("by_event", (query: any) => query.eq("eventKey", state.eventKey)).first() : null;
     if (previous?.title === title) return;
@@ -32,7 +34,7 @@ async function updateCaseMatchAlert(ctx: any, bookingId: any, linkId: any, activ
   }
   const generation = (state?.generation ?? 0) + 1;
   const eventKey = `case-identity-match:v3:${bookingId}:${linkId}:${generation}`;
-  await queueOwnerNotification(ctx, { eventKey, kind: "identity_match", ...(accountId ? { accountId } : {}), bookingId, title, body: knownRenter ? "This account has a previous or open rental case. Open the linked rental and review the customer’s case history. No booking is blocked automatically." : "An approved identity may match a renter with a previous or open rental case. Open the linked rental and compare the customer’s case history. No booking is blocked automatically." });
+  await queueOwnerNotification(ctx, { eventKey, kind: "identity_match", ...(accountId ? { accountId } : {}), bookingId, title, body: "An approved identity may match a renter with a previous or open rental case. Open the linked rental and compare the customer’s case history. No booking is blocked automatically." });
   if (state) await ctx.db.patch(state._id, { active: true, generation, eventKey, updatedAt: Date.now() });
   else await ctx.db.insert("rental_case_identity_match_states", { bookingId, linkId, active: true, generation, eventKey, updatedAt: Date.now() });
 }
@@ -152,7 +154,7 @@ export const processScan = internalMutation({ args: { id: v.id("rental_case_iden
     const record = !link.revokedAt ? await ctx.db.get(link.caseId) : null;
     const source = record && record.bookingId === link.bookingId ? await ctx.db.get(link.bookingId) : null;
     const sameRental = source && booking && String(source._id) === String(booking._id);
-    const sameAccount = source?.accountId && booking?.accountId && String(source.accountId) === String(booking.accountId);
+    const sameAccount = source && booking ? await knownCaseRenter(ctx, source, booking) : false;
     if (eligible && booking && source && !sameRental && Number.isSafeInteger(link.verifiedAt) && link.verifiedAt > 0 && ["didit", "reused_didit"].includes(link.source)) {
       await updateCaseMatchAlert(ctx, job.bookingId, link._id, true, booking.accountId, !!sameAccount);
     } else {
@@ -182,7 +184,7 @@ export const matchingCases = query({ args: { token: v.string(), bookingId: v.id(
     const source = record && record.bookingId === link.bookingId ? await ctx.db.get(link.bookingId) : null;
     if (record && source && Number.isSafeInteger(link.verifiedAt) && link.verifiedAt > 0 && ["didit", "reused_didit"].includes(link.source)) {
       const sameRental = String(source._id) === String(booking._id);
-      const sameAccount = !!source.accountId && !!booking.accountId && String(source.accountId) === String(booking.accountId);
+      const sameAccount = await knownCaseRenter(ctx, source, booking);
       page.push({ caseId: record._id, bookingId: record.bookingId, status: record.status, title: record.title, details: record.details, resolution: record.resolution ?? null, openedAt: record.openedAt, relationship: sameRental || sameAccount ? "known_renter" as const : "possible_match" as const });
     }
   }

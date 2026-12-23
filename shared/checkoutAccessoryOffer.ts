@@ -16,6 +16,8 @@ export type CheckoutAccessoryListing = RecommendationItem & {
   itemType?: string | null;
   catalogItemType?: string | null;
   components?: { inventoryUnitId: string; qty: number }[];
+  // Set only by the server's canonical repricing query, never trusted from the basket.
+  accessoryOnlyVerified?: boolean;
 };
 
 export function checkoutAccessoryPercent(basketValue: number): number | null {
@@ -129,7 +131,7 @@ export function validateCheckoutAccessoryOfferSet(
     const item = items[index];
     const candidate = canonical[index];
     const listingId = String(item.listingId);
-    if (seenListings.has(listingId) || !isCheckoutAccessory(candidate) || !rentableCandidate(candidate) ||
+    if (seenListings.has(listingId) || !isCheckoutAccessory(candidate) || candidate.accessoryOnlyVerified !== true || !rentableCandidate(candidate) ||
         candidate.marketingOnly || candidate.displayOnly ||
         (candidate.stockMappingStatus !== undefined && candidate.stockMappingStatus !== "complete") ||
         checkoutAccessoryAlreadySupplied(candidate, item, baseLines))

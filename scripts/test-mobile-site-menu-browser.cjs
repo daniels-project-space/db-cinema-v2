@@ -53,6 +53,7 @@ const plugin = {
     stdin: { contents: entry, resolveDir: root, sourcefile: "mobile-site-menu-fixture.tsx", loader: "tsx" },
     bundle: true,
     write: false,
+    outfile: path.join(temp, "bundle.js"),
     platform: "browser",
     format: "iife",
     jsx: "automatic",
@@ -60,15 +61,17 @@ const plugin = {
     plugins: [plugin],
     define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
   });
-  const js = result.outputFiles[0].text;
+  const js = result.outputFiles.find(file => file.path.endsWith(".js")).text;
+  const componentCss = result.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? "";
   const css = await require("postcss")([require("@tailwindcss/postcss")({ base: root })]).process(
     fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"),
     { from: path.join(root, "src/app/globals.css") },
   );
-  const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/style.css"><style>html,body,#root{min-height:100%;margin:0;background:#08090a;color:#eee}body{font-family:Arial,sans-serif}</style></head><body><div id="root"></div><div data-testid="fixed-chat-launcher" style="position:fixed;right:12px;bottom:12px;width:48px;height:48px;background:#d93b50;z-index:60"></div><script src="/bundle.js"></script></body></html>`;
+  const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/components.css"><style>html,body,#root{min-height:100%;margin:0;background:#08090a;color:#eee}body{font-family:Arial,sans-serif}</style></head><body><div id="root"></div><div data-testid="fixed-chat-launcher" style="position:fixed;right:12px;bottom:12px;width:48px;height:48px;background:#d93b50;z-index:60"></div><script src="/bundle.js"></script></body></html>`;
   const server = http.createServer((request, response) => {
     if (request.url === "/bundle.js") { response.setHeader("content-type", "text/javascript"); return response.end(js); }
     if (request.url === "/style.css") { response.setHeader("content-type", "text/css"); return response.end(css.css); }
+    if (request.url === "/components.css") { response.setHeader("content-type", "text/css"); return response.end(componentCss); }
     response.setHeader("content-type", "text/html");
     response.end(html);
   });
@@ -100,6 +103,8 @@ const plugin = {
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: true });
     await browser.evaluate(`document.body.style.overflow='auto'`);
     await until(`!!document.querySelector('[aria-labelledby="cookie-consent-title"]')`, "fresh cookie consent appears");
+    const cookiePosition = await browser.evaluate(`(()=>{const box=document.querySelector('[aria-labelledby="cookie-consent-title"]').getBoundingClientRect();return {x:(box.left+box.right)/2,y:(box.top+box.bottom)/2,visible:box.width>0&&box.height>0}})()`);
+    assert(cookiePosition.visible, "Fresh cookie consent is visible before opening the menu");
 
     await browser.evaluate(`document.querySelector('[aria-label="Open menu"]').click()`);
     await until(`document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='false'`, "mobile menu opens");
@@ -108,8 +113,8 @@ const plugin = {
 
     const overlayStack = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),launcher=document.querySelector('[data-testid="fixed-chat-launcher"]'),hit=document.elementFromPoint(innerWidth-36,innerHeight-36);return{menuZ:getComputedStyle(menu).zIndex,launcherZ:getComputedStyle(launcher).zIndex,launcherCovered:menu.contains(hit)}})()`);
     assert(Number(overlayStack.menuZ) > Number(overlayStack.launcherZ) && overlayStack.launcherCovered, `The fullscreen menu stays above fixed chat controls: ${JSON.stringify(overlayStack)}`);
-    const cookieCovered320 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),panel=document.querySelector('[aria-labelledby="cookie-consent-title"]'),wrapper=panel?.parentElement,box=panel?.getBoundingClientRect(),x=Math.max(1,Math.min(innerWidth-1,(box.left+box.right)/2)),y=Math.max(1,Math.min(innerHeight-1,(box.top+box.bottom)/2));return{present:!!panel,visible:!!box&&box.width>0&&box.height>0,hiddenFromAssistiveTech:wrapper?.getAttribute('aria-hidden')==='true',inert:wrapper?.inert===true,menuZ:Number(getComputedStyle(menu).zIndex),consentZ:Number(getComputedStyle(wrapper).zIndex),covered:menu.contains(document.elementFromPoint(x,y))}})()`);
-    assert(cookieCovered320.present && cookieCovered320.visible && cookieCovered320.hiddenFromAssistiveTech && cookieCovered320.inert && cookieCovered320.menuZ > cookieCovered320.consentZ && cookieCovered320.covered, `The menu covers and temporarily hides consent without dismissing it at 320px: ${JSON.stringify(cookieCovered320)}`);
+    const cookieCovered320 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),panel=document.querySelector('[aria-labelledby="cookie-consent-title"]'),wrapper=panel?.parentElement,box=panel?.getBoundingClientRect();return{present:!!panel,visible:!!box&&box.width>0&&box.height>0,hiddenFromAssistiveTech:wrapper?.getAttribute('aria-hidden')==='true',inert:wrapper?.inert===true,menuZ:Number(getComputedStyle(menu).zIndex),consentZ:Number(getComputedStyle(wrapper).zIndex),covered:menu.contains(document.elementFromPoint(${cookiePosition.x},${cookiePosition.y}))}})()`);
+    assert(cookieCovered320.present && !cookieCovered320.visible && cookieCovered320.hiddenFromAssistiveTech && cookieCovered320.inert && cookieCovered320.menuZ > cookieCovered320.consentZ && cookieCovered320.covered, `The menu covers and temporarily hides consent without dismissing it at 320px: ${JSON.stringify(cookieCovered320)}`);
 
     const openMetrics = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),r=menu.getBoundingClientRect();return{width:innerWidth,height:innerHeight,menuHeight:menu.clientHeight,menuRect:{top:r.top,bottom:r.bottom},menuScrollHeight:menu.scrollHeight,overflowY:getComputedStyle(menu).overflowY,bodyOverflow:document.body.style.overflow,dialogName:menu.getAttribute('aria-labelledby'),pageWidth:document.documentElement.scrollWidth}})()`);
     assert(openMetrics.menuRect.top >= 0 && openMetrics.menuRect.bottom <= openMetrics.height && openMetrics.menuHeight >= openMetrics.height - 16, `Menu stays within the phone viewport: ${JSON.stringify(openMetrics)}`);
@@ -166,8 +171,8 @@ const plugin = {
     const mobile390 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),r=menu.getBoundingClientRect();return{width:innerWidth,height:innerHeight,top:r.top,bottom:r.bottom,menuHeight:menu.clientHeight,menuScrollHeight:menu.scrollHeight,pageWidth:document.documentElement.scrollWidth}})()`);
     assert(mobile390.top >= 0 && mobile390.bottom <= mobile390.height && mobile390.menuHeight >= mobile390.height - 16, `390px menu stays within the phone viewport: ${JSON.stringify(mobile390)}`);
     assert.equal(mobile390.pageWidth, 390, "390px menu does not create horizontal overflow");
-    const cookieCovered390 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),panel=document.querySelector('[aria-labelledby="cookie-consent-title"]'),wrapper=panel?.parentElement,box=panel?.getBoundingClientRect(),x=Math.max(1,Math.min(innerWidth-1,(box.left+box.right)/2)),y=Math.max(1,Math.min(innerHeight-1,(box.top+box.bottom)/2));return{present:!!panel,visible:!!box&&box.width>0&&box.height>0,hiddenFromAssistiveTech:wrapper?.getAttribute('aria-hidden')==='true',inert:wrapper?.inert===true,covered:menu.contains(document.elementFromPoint(x,y)),menuZ:getComputedStyle(menu).zIndex,consentZ:getComputedStyle(wrapper).zIndex}})()`);
-    assert(cookieCovered390.present && cookieCovered390.visible && cookieCovered390.hiddenFromAssistiveTech && cookieCovered390.inert && cookieCovered390.covered && Number(cookieCovered390.menuZ) > Number(cookieCovered390.consentZ), `Fresh consent stays available behind the open 390px menu: ${JSON.stringify(cookieCovered390)}`);
+    const cookieCovered390 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),panel=document.querySelector('[aria-labelledby="cookie-consent-title"]'),wrapper=panel?.parentElement,box=panel?.getBoundingClientRect();return{present:!!panel,visible:!!box&&box.width>0&&box.height>0,hiddenFromAssistiveTech:wrapper?.getAttribute('aria-hidden')==='true',inert:wrapper?.inert===true,covered:menu.contains(document.elementFromPoint(innerWidth/2,innerHeight/2)),menuZ:getComputedStyle(menu).zIndex,consentZ:getComputedStyle(wrapper).zIndex}})()`);
+    assert(cookieCovered390.present && !cookieCovered390.visible && cookieCovered390.hiddenFromAssistiveTech && cookieCovered390.inert && cookieCovered390.covered && Number(cookieCovered390.menuZ) > Number(cookieCovered390.consentZ), `Fresh consent stays available behind the open 390px menu: ${JSON.stringify(cookieCovered390)}`);
     await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]');menu.scrollTop=menu.scrollHeight})()`);
     await wait(520);
     const bottom390 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),visible=e=>{const r=e?.getBoundingClientRect();return r&&r.top<innerHeight&&r.bottom>0},label=e=>e.querySelector('span')?.textContent.trim()??e.textContent.trim(),contact=[...menu.querySelectorAll('a')].find(a=>label(a)==='Contact'),account=[...menu.querySelectorAll('a')].find(a=>label(a)==='Account'),gaffer=[...menu.querySelectorAll('button')].find(b=>b.textContent.includes('Chat with Gaffer')),form7=menu.querySelector('[data-testid="form-seven-mobile"]');return{atBottom:menu.scrollTop>=menu.scrollHeight-menu.clientHeight-1,contact:visible(contact),account:visible(account),gaffer:visible(gaffer),form7:visible(form7),footer:visible(menu.querySelector('.hud-label'))}})()`);

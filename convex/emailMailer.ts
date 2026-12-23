@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { sendBusinessMailTracked } from "./lib/mailer";
+import { createHmac } from "node:crypto";
 
 export type BusinessReplyReceipt = { sent: boolean; ambiguous?: boolean; recipientChanged?: boolean; messageId?: string; resendEmailId?: string; gmailMessageId?: string; gmailThreadId?: string; transport?: "gmail" | "resend" };
 
@@ -50,6 +51,19 @@ export const sendBusinessReply = internalAction({
       if(receipt.status!=="failed_before_dispatch")return { sent: false, ambiguous: true };
       if (!await linkedRecipientCurrent()) return { sent: false, recipientChanged: true };
     }
+    // A previous Gmail request may have succeeded even if its response was
+    // lost. A disconnected mailbox must not cause a second send via Resend.
+    const fingerprintKey = Buffer.from(process.env.GMAIL_DELIVERY_FINGERPRINT_KEY ?? "", "base64");
+    const keyDigest = fingerprintKey.length === 32
+      ? createHmac("sha256", fingerprintKey).update("event\0").update(args.deliveryKey).digest("hex")
+      : undefined;
+    let fallbackSafe = false;
+    try {
+      fallbackSafe = await ctx.runQuery(internal.gmailSendAttempts.businessReplyFallbackSafe, {
+        ...(keyDigest ? { keyDigest } : {}), ...(args.ownerReplyId ? { ownerReplyId: args.ownerReplyId } : {}),
+      });
+    } catch { /* An unavailable ledger cannot establish a safe fallback. */ }
+    if (!fallbackSafe) return { sent: false, ambiguous: true };
     const resend = await sendBusinessMailTracked({
       deliveryKey: args.deliveryKey,
       to: args.to,

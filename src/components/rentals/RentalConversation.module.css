@@ -267,7 +267,11 @@
 .inboxScreen .directoryCardButton { display:block; width:100%; min-width:0; padding:0; border:0; text-align:left; }
 .directoryCardRow { display:flex; align-items:flex-start; gap:11px; min-width:0; }
 .directoryInitial { display:flex; width:42px; height:42px; flex-shrink:0; align-items:center; justify-content:center; border:1px solid #ffffff26; border-radius:50%; background:#2b2a27; color:#e8c7a0; font-family:Georgia,serif; font-size:18px; }
-@media(max-width:360px) { .inboxFilters .stageFilter { flex:0 0 125px; } }
+@media(max-width:360px) {
+  .inboxFilters { flex-wrap:wrap; gap:6px; }
+  .inboxFilters .inboxSearch { flex:1 1 100%; }
+  .inboxFilters .stageFilter { flex:1 1 100%; }
+}
 .attentionPanel { margin-top:16px; flex-shrink:0; border:1px solid #6d4d39; border-radius:6px; background:#241f1c; padding:12px; }
 .attentionToggle { display:flex; width:100%; justify-content:space-between; align-items:center; gap:10px; color:#d7b49b; font-size:12px; }
 .attentionList { display:grid; gap:8px; max-height:240px; overflow-y:auto; margin-top:12px; }
@@ -450,6 +454,7 @@
 .verifiedCheck { position:absolute; right:-2px; bottom:-2px; display:grid; place-items:center; width:18px; height:18px; border:2px solid #111212; border-radius:50%; background:#f4f4f0; color:#191919; }
 .verifiedCheck svg { width:12px; height:12px; }
 .workspace .header h3 { margin:0 0 5px; font:700 23px/1.1 Georgia,serif; color:#f3ebdc; }
+:global([data-testid=admin-customer-conversation-pane]) .workspace .header h3 { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .identityBadges { display:flex; flex-wrap:wrap; gap:6px; }
 .identityBadges span { padding:3px 10px; border:1px solid #b38a5e; border-radius:99px; background:#251f19; color:#f1e6d5; font-size:13px; line-height:1.15; }
 .identityBadges span+span { border-color:#aaa9a2; background:#242424; box-shadow:0 0 9px #e8e6dc45; }
@@ -613,6 +618,14 @@
 .handoverLocations a:hover { border-color:#d5a57470; background:#d5a57418; }
 .handoverLocations a:focus-visible { outline:2px solid #e5bd92; outline-offset:2px; }
 .handoverLocations p { grid-column:1/-1; margin:2px 0 0; color:#c9c0b4; font-size:10px; line-height:1.45; }
+@media (min-width:769px) {
+ .handoverLocations > div[data-same-location="true"] { grid-column:1/-1; display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:2px 8px; }
+ .handoverLocations > div[data-same-location="true"] > span { grid-column:1/-1; }
+ .handoverLocations > div[data-same-location="true"] > strong { min-width:0; margin:0; }
+ .handoverLocations > div[data-same-location="true"] > a { grid-column:2; grid-row:2; margin:0; }
+ .handoverLocations > div[data-same-location="true"] > div { grid-column:3; grid-row:2; }
+ .handoverLocations > div[data-same-location="true"] > p { grid-column:1/-1; }
+}
 .handoverDetails > a { display:grid; grid-template-columns:18px auto; align-items:center; gap:2px 8px; min-height:42px; padding:7px 11px; border:1px solid #d5a57455; border-radius:11px; background:#d5a57412; color:#f0d4b5; text-decoration:none; }
 .handoverDetails > a svg { grid-row:1/3; width:17px; height:17px; }
 .handoverDetails > a span { font-size:10px; font-weight:650; }
@@ -722,9 +735,7 @@
 @media(max-width:1023px) {
  .renterInbox .renterDirectory { --support-shortcut-width:104px; flex-direction:row; }
  .renterInbox .renterDirectory > .renterThread.renterSupportShortcut {
-  position:sticky;
-  inset-inline-start:0;
-  z-index:1;
+  position:relative;
   flex:0 0 var(--support-shortcut-width);
   width:var(--support-shortcut-width);
   min-width:var(--support-shortcut-width);
@@ -739,7 +750,7 @@
  .renterSupportShortcut .renterThreadIcon, .renterSupportShortcut .renterThreadCopy small { display:none; }
  .renterSupportShortcut .renterThreadCopy strong { font-size:11px; white-space:normal; }
  .renterInbox .renterDirectory > .renterThread:not(.renterSupportShortcut),
- .renterInbox .renterDirectory > .loadMoreConversations { scroll-margin-inline-start:calc(var(--support-shortcut-width) + 8px); }
+ .renterInbox .renterDirectory > .loadMoreConversations { scroll-margin-inline-start:8px; }
 }
 @media(max-width:640px) {
  .renterInbox .renterDirectory > .renterThread:not(.renterSupportShortcut) { flex-basis:calc(100% - var(--support-shortcut-width) - 8px); width:auto; min-width:0; }
@@ -782,6 +793,9 @@
 }
 
 @media(min-width:1151px) {
+ /* Keep the selector compact even when this chat is embedded outside the
+    account shell; reserve the remaining space for the conversation. */
+ .inbox.renterInbox { grid-template-columns:clamp(250px,25vw,340px) minmax(0,1fr); }
  .renterInbox .withTools { grid-template-columns:minmax(0,1.8fr) minmax(280px,.72fr); }
  .renterInbox .tools { padding:16px; }
  .renterInbox .toolsHeading { margin-bottom:14px; padding-bottom:14px; }
@@ -1255,6 +1269,26 @@
   .inboxScreen .withTools > .header .headerActions { justify-content:flex-end; }
 }
 
+/* Renter kit summaries expose every item without a nested phone carousel. */
+@media (max-width:640px) {
+  .renterInbox .workspace .rentalItemsGrid {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    overflow:visible;
+    padding-bottom:0;
+  }
+  .renterInbox .workspace .rentalItemsScrollCue { display:none; }
+  .renterInbox .workspace .rentalItem {
+    width:100%;
+    min-width:0;
+    grid-template-columns:64px minmax(0,1fr);
+  }
+  .renterInbox .workspace .rentalItemCopy strong {
+    overflow-wrap:anywhere;
+    white-space:normal;
+  }
+}
+
 /* Match the management shell's single viewport-height budget. Keep tools in a
    drawer until the workspace is wide enough to show them without squeezing chat. */
 :global([data-management-screen="messages"]) .inboxScreen,
@@ -1453,5 +1487,39 @@
     height:auto;
     min-height:0;
     overscroll-behavior-y:contain;
+  }
+}
+
+/* Keep the inbox title, sound control and review queue in one compact header
+   on phones. The directory then has more room for conversation rows. */
+@media (max-width:767px) {
+  .inboxOverview {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    align-items:center;
+    gap:8px;
+  }
+  .inboxScreen .inboxHeading {
+    flex-wrap:nowrap;
+    justify-content:flex-start;
+    gap:8px;
+    min-width:0;
+  }
+  .inboxScreen .inboxHeading h2 { font-size:20px; line-height:1.15; }
+  .inboxScreen .inboxAuxiliary { display:flex; justify-content:flex-end; }
+  .inboxScreen .inboxAuxiliary > button { white-space:nowrap; }
+}
+@media (max-width:360px) {
+  /* The queue button already announces the action-needed state to assistive
+     technology. Use a compact indicator where the full badge would wrap. */
+  .inboxScreen .inboxAuxiliary > button > span {
+    display:inline-block;
+    width:8px;
+    height:8px;
+    padding:0;
+    overflow:hidden;
+    font-size:0;
+    border-radius:50%;
+    background:#e9b879;
   }
 }

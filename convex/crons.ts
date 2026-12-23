@@ -2,12 +2,15 @@ import { cronJobs } from "convex/server";
 import { api, internal } from "./_generated/api";
 
 const crons = cronJobs();
+// Reconcile private, consented portrait references after retention or source changes.
+crons.interval("reconcile-private-verification-portraits", { hours: 24 }, internal.privateVerificationPortrait.reconcile, {});
 // Finish the normalized-email index migration automatically in bounded
 // transactions; account creation remains fail-closed until it completes.
 crons.interval("backfill-normalized-account-emails", { minutes: 1 }, internal.normalizedAccountEmailMigration.backfill, {});
 crons.interval("purge-expired-basket-consents", { hours: 1 }, (internal as any).accountBasketSnapshot.purgeExpiredConsent, {});
 crons.interval("recover-checkout-profile-photo-cleanup", { minutes: 5 }, (internal as any).checkoutPhotos.recoverDue, {});
 crons.interval("recover-guest-rental-claims", { minutes: 5 }, (internal as any).guestRentalClaims.dispatchDue, {});
+crons.interval("recover-didit-webhooks", { minutes: 5 }, (internal as any).diditWebhookInbox.dispatchDue, {});
 crons.interval("purge-component-replacement-quotes", { hours: 1 }, (internal as any).componentReplacementQuoteState.purgeExpired, {});
 crons.interval("recover-membership-refunds", { minutes: 5 }, (internal as any).membershipRefundJobs.dispatchDue, {});
 crons.interval("reconcile-unmatched-refunds", { minutes: 5 }, (internal as any).cancellationRefundAlerts.dispatchUnmatched, {});
@@ -81,6 +84,7 @@ crons.interval("retry-rental-manager-delivery", { minutes: 1 }, internal.rmv2_we
 crons.interval("purge-expired-verification-documents", { hours: 24 }, internal.verificationArchive.purgeExpired, {});
 crons.daily("auto-close-inactive-support-chats", { hourUTC: 3, minuteUTC: 20 }, internal.chatAttachments.closeInactiveSupportThreads, {});
 crons.interval("purge-expired-chat-attachments", { hours: 1 }, internal.chatAttachments.purgeExpired, {});
+crons.interval("monitor-chat-attachment-scanner", { minutes: 5 }, (internal as any).chatScannerMonitor.check, {});
 crons.interval("purge-chat-attachment-audit-history", { hours: 24 }, internal.chatAttachments.purgeExpiredActionAudits, {});
 crons.interval("backfill-legacy-case-chat-archives", { hours: 24 }, internal.lib.chatCaseArchive.backfillLegacyCaseArchives, {});
 

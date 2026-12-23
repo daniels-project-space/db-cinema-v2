@@ -40,6 +40,7 @@ const notificationCopy = {
   refund_confirmed: {title:"Refund confirmed",body:"See the payment provider’s confirmation in your rental chat."},
   refund_needs_review: {title:"Refund update",body:"The team is checking your refund. See details in rental chat."},
   security_refund_confirmed: {title:"Security refund confirmed",body:"See your return statement and refund details in rental chat."},
+  security_refund_failed: {title:"Security refund needs attention",body:"The team is checking your security refund. See your rental chat."},
   return_statement_ready: {title:"Return statement ready",body:"Download it from your rental chat."},
   delivery_quote: {title:"Delivery quote ready",body:"Review it in your rental chat."},
   delivery_payment: {title:"Confirm your delivery",body:"Pay from your rental chat."},

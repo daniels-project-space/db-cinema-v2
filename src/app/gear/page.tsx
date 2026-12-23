@@ -36,7 +36,7 @@ async function GearDiscoveryDirectory() {
  const directory = await Promise.all([publicCatalogRevision(), discoveryListings()]).catch(() => null);
  if (!directory) return null;
  const [revision, rows] = directory;
- return <CatalogRevisionGuard revision={revision}>
+ return <CatalogRevisionGuard revision={revision} staleFallback={<p role="status" className="mt-7 rounded-xl border border-white/10 p-5 text-sm text-white/70">The listing directory is updating. <a href="#gear-toolbar" className="text-accent-300 underline underline-offset-2">Browse the current catalogue above</a>.</p>}>
     <details className="mt-7 rounded-xl border border-white/10 p-5"><summary className="cursor-pointer font-medium text-white/75">Browse the hire listing directory</summary><ul className="mt-5 grid gap-x-8 gap-y-3 text-sm text-white/60 sm:grid-cols-2 lg:grid-cols-3">{rows.map(r=><li key={r.slug}><Link className="hover:text-accent-400" href={`/gear/${r.slug}`}>{r.title}</Link></li>)}</ul></details>
   </CatalogRevisionGuard>;
 }

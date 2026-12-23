@@ -13,7 +13,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function main() {
   const tmp = require("node:fs").mkdtempSync(path.join(os.tmpdir(), "dbc-rental-reminder-card-"));
-  const entry = `import React from "react";import{createRoot}from"react-dom/client";import{RentalChatReminderCard}from"./src/components/rentals/RentalChatReminderCard";const root=createRoot(document.getElementById("root"));const fixtures={pickup:{kind:"pickup",text:"Scheduled pickup: 10:00 London time. Items: 1× Sony FX3 camera with 16–35mm lens, 2× Sony 24–70mm cinema lens. Date: Thu, 3 Jan 2030. Please confirm your pickup plans. If plans change, message us now."},latePickup:{kind:"pickup",dueAt:1000000,sentAt:2800000,text:"Scheduled pickup: 10:00 London time. Items: 1× Sony FX3 camera."},lateDelivery:{kind:"pickup",dueAt:1000000,sentAt:2800000,text:"Scheduled delivery: 10:00 London time. Items: 1× Sony FX3 camera."},delivery:{kind:"pickup",text:"Scheduled delivery: 10:00 London time. Items: 1× Sony FX3 camera. Date: Thu 3 Jan 2030. Please confirm your delivery plans."},historical:{kind:"pickup",historical:true,text:"Scheduled pickup: 10:00 London time. Items: 1× Sony FX3 camera. Date: Thu, 3 Jan 2030. Please confirm your pickup plans."},return:{kind:"return",text:"Return: 17:00 London time. Items: 1× Sony FX3 camera with 16–35mm lens."},staffReturn:{kind:"return",staff:true,text:"Return: 17:00 London time. Items: 1× Sony FX3 camera."},historicalReturn:{kind:"return",historical:true,text:"Return: 17:00 London time. Items: 1× Sony FX3 camera."},collection:{kind:"return",text:"Courier collection: 17:00 London time. Items: 1× Sony FX3 camera. Date: Fri, 4 Jan 2030. Please confirm your collection plans."},halfway:{kind:"halfway",text:"Any issues with the gear so far? Reply here if you need help."}};window.replyCount=0;window.renderReminder=(name)=>{const f=fixtures[name];root.render(f?<main style={{width:"min(calc(100vw - 16px),900px)",margin:"8px auto"}}><RentalChatReminderCard kind={f.kind} text={f.text} historical={f.historical} dueAt={f.dueAt} sentAt={f.sentAt} onReply={f.staff?undefined:()=>window.replyCount++}/></main>:<main><RentalChatReminderCard kind="unknown" text="not a reminder"/></main>)};window.renderReminder("pickup");`;
+  const entry = `import React from "react";import{createRoot}from"react-dom/client";import{RentalChatReminderCard}from"./src/components/rentals/RentalChatReminderCard";const root=createRoot(document.getElementById("root"));const fixtures={persistent:{kind:"return",persist:true,text:"Return: 17:00 London time. Items: 1× Sony FX3 camera."},pickup:{kind:"pickup",text:"Scheduled pickup: 10:00 London time. Items: 1× Sony FX3 camera with 16–35mm lens, 2× Sony 24–70mm cinema lens. Date: Thu, 3 Jan 2030. Please confirm your pickup plans. If plans change, message us now."},latePickup:{kind:"pickup",dueAt:1000000,sentAt:2800000,text:"Scheduled pickup: 10:00 London time. Items: 1× Sony FX3 camera."},lateDelivery:{kind:"pickup",dueAt:1000000,sentAt:2800000,text:"Scheduled delivery: 10:00 London time. Items: 1× Sony FX3 camera."},delivery:{kind:"pickup",text:"Scheduled delivery: 10:00 London time. Items: 1× Sony FX3 camera. Date: Thu 3 Jan 2030. Please confirm your delivery plans."},historical:{kind:"pickup",historical:true,text:"Scheduled pickup: 10:00 London time. Items: 1× Sony FX3 camera. Date: Thu, 3 Jan 2030. Please confirm your pickup plans."},return:{kind:"return",text:"Return: 17:00 London time. Items: 1× Sony FX3 camera with 16–35mm lens."},staffReturn:{kind:"return",staff:true,text:"Return: 17:00 London time. Items: 1× Sony FX3 camera."},historicalReturn:{kind:"return",historical:true,text:"Return: 17:00 London time. Items: 1× Sony FX3 camera."},collection:{kind:"return",text:"Courier collection: 17:00 London time. Items: 1× Sony FX3 camera. Date: Fri, 4 Jan 2030. Please confirm your collection plans."},halfway:{kind:"halfway",text:"Any issues with the gear so far? Reply here if you need help."}};window.replyCount=0;window.renderReminder=(name)=>{const f=fixtures[name];root.render(f?<main style={{width:"min(calc(100vw - 16px),900px)",margin:"8px auto"}}><RentalChatReminderCard kind={f.kind} text={f.text} historical={f.historical} dueAt={f.dueAt} sentAt={f.sentAt} checklistStorageId={f.persist?"fixture-booking:message-1":undefined} onReply={f.staff?undefined:()=>window.replyCount++}/></main>:<main><RentalChatReminderCard kind="unknown" text="not a reminder"/></main>)};window.renderReminder("pickup");`;
   const bundle = await esbuild.build({
     absWorkingDir: root,
     nodePaths: [path.join(root, "node_modules")],
@@ -79,8 +79,8 @@ async function main() {
           if(width===390||width===1280)require('node:fs').writeFileSync(`/tmp/dbc-reminder-structured-${fixture}-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
         }
         if(fixture==='halfway') {
-          const alignedLeft=await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="automated-rental-message-card"]'),art=card.querySelector('[data-testid="reminder-artwork"]').getBoundingClientRect(),heading=card.querySelector('h4').getBoundingClientRect();return art.right<heading.left&&art.top<heading.bottom&&art.bottom>heading.top})()`);
-          assert(alignedLeft,'The halfway aperture sits to the left of the check-in heading');
+          const centered=await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="automated-rental-message-card"]'),art=card.querySelector('[data-testid="reminder-artwork"]').getBoundingClientRect(),heading=card.querySelector('h4').getBoundingClientRect(),box=card.getBoundingClientRect();return Math.abs((art.left+art.right)/2-(box.left+box.right)/2)<2&&art.bottom<heading.top&&!card.querySelector('[data-testid="reminder-timing"]')})()`);
+          assert(centered,'The halfway aperture is centered above the heading without a redundant timing row');
           assert.notEqual(await browser.evaluate(`getComputedStyle(document.querySelector('[data-testid="reminder-artwork"] [data-testid="chat-aperture-orbit"]')).animationName`),'none');
           await browser.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
           assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('[data-testid="reminder-artwork"] [data-testid="chat-aperture-orbit"]')).animationName`),'none');
@@ -93,14 +93,15 @@ async function main() {
               const card = main.querySelector('[data-testid="automated-rental-message-card"]');
               const artwork = card.querySelector('[data-testid="reminder-artwork"]');
               const heading = card.querySelector('h4');
-              const timing = card.querySelector('[data-testid="reminder-timing"]');
+              const details = card.querySelector('[data-testid="reminder-message-copy"]');
+              const box = card.getBoundingClientRect();
               return {
                 fits: card.clientWidth >= card.scrollWidth - 1,
-                artFits: artwork.getBoundingClientRect().right < heading.getBoundingClientRect().left,
-                timingUsesFullWidth: timing.getBoundingClientRect().left < heading.getBoundingClientRect().left,
+                artFits: artwork.getBoundingClientRect().bottom < heading.getBoundingClientRect().top,
+                detailsCentered: Math.abs((details.getBoundingClientRect().left+details.getBoundingClientRect().right)/2-(box.left+box.right)/2)<2,
               };
             })()`);
-            assert.deepEqual(compact, { fits: true, artFits: true, timingUsesFullWidth: true }, 'A narrow desktop chat pane uses the compact card layout');
+            assert.deepEqual(compact, { fits: true, artFits: true, detailsCentered: true }, 'A narrow desktop chat pane retains the centered check-in');
             require('node:fs').writeFileSync('/tmp/dbc-reminder-halfway-1280-narrow.png', Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
             await browser.evaluate(`document.querySelector('main').style.maxWidth = ''`);
           }
@@ -155,6 +156,14 @@ async function main() {
       for (let attempt = 0; attempt < 100 && await browser.evaluate(`!!document.querySelector('[data-testid="automated-rental-message-card"]')`); attempt++) await wait(50);
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="automated-rental-message-card"]')`), null, `${width}px unknown reminder metadata does not create a false reminder card`);
       if (width === 390) {
+        await browser.evaluate(`sessionStorage.clear(); window.renderReminder("persistent")`);
+        for (let attempt = 0; attempt < 100 && !await browser.evaluate(`!!document.querySelector('[data-testid="rental-return-checklist"] input')`); attempt++) await wait(50);
+        await browser.evaluate(`document.querySelector('[data-testid="rental-return-checklist"] label').click()`);
+        await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+        for (let attempt = 0; attempt < 100 && !await browser.evaluate(`typeof window.renderReminder === 'function'`); attempt++) await wait(50);
+        await browser.evaluate(`window.renderReminder("persistent")`);
+        for (let attempt = 0; attempt < 100 && !await browser.evaluate(`!!document.querySelector('[data-testid="rental-return-checklist"] input:checked')`); attempt++) await wait(50);
+        assert.equal(await browser.evaluate(`document.querySelectorAll('[data-testid="rental-return-checklist"] input:checked').length`), 1, "Return checklist survives a page reload in this tab");
         await browser.evaluate(`window.renderReminder("pickup")`);
         for (let attempt = 0; attempt < 100 && !await browser.evaluate(`!!document.querySelector('[data-testid="reminder-reply-button"]')`); attempt++) await wait(50);
         await browser.evaluate(`document.querySelector('[data-testid="reminder-reply-button"]').click()`);

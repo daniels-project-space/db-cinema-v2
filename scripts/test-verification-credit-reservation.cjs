@@ -2,6 +2,7 @@ const assert=require('node:assert/strict');
 const {load,db,put,tables}=require('./lib/rentalTestHarness.cjs');
 const {availableCreditRows,creditPlan,checkoutCreditReadyForConfirmation,consumeCheckoutCredit}=load('convex/lib/checkoutCredit.ts');
 const credits=load('convex/credits.ts');
+assert.equal(credits.redeem,undefined,'Unkeyed direct debit must not be exposed; use booking/operation-scoped settlement');
 const account=put('accounts',{email:'renter@example.invalid'});
 const now=Date.now();
 const credit=put('credits',{accountId:account._id,status:'active',kind:'refund',remaining:20,amount:20,createdAt:now-10000,expiresAt:now+120000});
@@ -99,17 +100,19 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
   const profile=await load('convex/accounts.ts').me.handler(ctx,{token:`balance-${operationType}`});
   assert.equal(profile.storeCredit,3,`${operationType}: account profile excludes reserved money`);
   assert.equal(profile.refundCredit,3);assert.equal(profile.earnedCredit,0);
-  assert.equal((await credits.redeem.handler(ctx,{accountId:owner._id,amount:10})).redeemed,3,`${operationType}: direct redemption cannot consume reserved money`);
-  assert.equal(wallet.remaining,7);
+  assert.deepEqual(await creditPlan(ctx,owner._id,3,0),[{creditId:wallet._id,amount:3,kind:'refund'}],`${operationType}: plan excludes reserved money`);
+  await assert.rejects(creditPlan(ctx,owner._id,10,0),/available credit changed/);
+  assert.equal(wallet.remaining,10,'planning does not debit');
  }
  const checkoutOwner=put('accounts',{email:'direct-checkout-reservation@example.invalid'});
  const checkoutWallet=put('credits',{accountId:checkoutOwner._id,status:'active',kind:'refund',remaining:10,amount:10,createdAt:now-10000,expiresAt:now+120000});
  put('bookings',{accountId:checkoutOwner._id,guestEmail:checkoutOwner.email,status:'pending_payment',creditApplied:8,creditAllocations:[{creditId:checkoutWallet._id,amount:8,kind:'refund'}]});
  assert.equal(await credits._balance.handler(ctx,{accountId:checkoutOwner._id}),2,'checkout reservations also reduce direct balance');
  assert.equal(await bookings.availableCheckoutCredit.handler(ctx,{accountId:checkoutOwner._id}),2,'checkout reservation reduces total checkout balance');
- assert.equal((await credits.redeem.handler(ctx,{accountId:checkoutOwner._id,amount:5})).redeemed,2,'checkout reservation cannot be spent by direct redemption');
- assert.equal(checkoutWallet.remaining,8);
- await assert.rejects(credits.redeem.handler(ctx,{accountId:checkoutOwner._id,amount:0.001}),/Invalid account-credit amount/);
+ assert.deepEqual(await creditPlan(ctx,checkoutOwner._id,2,0),[{creditId:checkoutWallet._id,amount:2,kind:'refund'}]);
+ await assert.rejects(creditPlan(ctx,checkoutOwner._id,5,0),/available credit changed/,'checkout reservation cannot be spent by another plan');
+ assert.equal(checkoutWallet.remaining,10);
+ await assert.rejects(creditPlan(ctx,checkoutOwner._id,0.001,0),/needs reconciliation/);
  for(const [name,makeAllocations,applied] of [
   ['negative',id=>[{creditId:id,amount:-5,kind:'refund'}],5],
   ['underallocated',id=>[{creditId:id,amount:2,kind:'refund'}],5],
@@ -128,7 +131,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
   const displayed=await load('convex/accountCredits.ts').balance.handler(ctx,{token:`invalid-balance-${name}`});
   assert.equal(displayed.status,'unavailable');assert.equal(displayed.available,null);
   assert.equal(await checkoutCreditReadyForConfirmation(ctx,badBooking),false,`${name}: confirmation rejects the same malformed allocation`);
-  await assert.rejects(credits.redeem.handler(ctx,{accountId:owner._id,amount:5}),/reservation needs reconciliation/,`${name}: direct debit cannot bypass validation`);
+  await assert.rejects(creditPlan(ctx,owner._id,5,0),/reservation needs reconciliation/,`${name}: planning cannot bypass validation`);
   assert.equal(wallet.remaining,10);
  }
  const foreignOwner=put('accounts',{email:'foreign-checkout-credit@example.invalid'});
@@ -143,7 +146,8 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  const gbp=put('credits',{accountId:currencyOwner._id,status:'active',kind:'refund',currency:'gbp',remaining:5,amount:5,createdAt:now-10000,expiresAt:now+120000});
  assert.equal(await bookings.availableCheckoutCredit.handler(ctx,{accountId:currencyOwner._id}),5,'total checkout balance excludes non-GBP credit');
  assert.equal(await credits._balance.handler(ctx,{accountId:currencyOwner._id}),5,'foreign currency does not count as GBP wallet balance');
- assert.equal((await credits.redeem.handler(ctx,{accountId:currencyOwner._id,amount:10})).redeemed,5,'direct redemption cannot spend foreign currency');
+ assert.deepEqual(await creditPlan(ctx,currencyOwner._id,5,0),[{creditId:gbp._id,amount:5,kind:'refund'}]);
+ await assert.rejects(creditPlan(ctx,currencyOwner._id,10,0),/available credit changed/,'foreign currency cannot fund a GBP plan');
  assert.equal(usd.remaining,50);gbp.remaining=5;
  const badCurrency=put('bookings',{accountId:currencyOwner._id,guestEmail:currencyOwner.email,status:'pending_payment',creditApplied:5,creditAllocations:[{creditId:usd._id,amount:5,kind:'refund'}],_creationTime:now-5000});
  assert.equal(await checkoutCreditReadyForConfirmation(ctx,badCurrency),false,'checkout cannot settle a foreign-currency allocation as GBP');

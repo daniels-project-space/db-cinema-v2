@@ -65,6 +65,12 @@ async function main() {
       assert(layout.scrollWidth <= layout.viewport, `The policy has no horizontal page overflow at ${width}px: ${JSON.stringify(layout)}`);
       assert(layout.cardWidths.every(card => card.scroll <= card.client + 1), `No timeline card clips text at ${width}px: ${JSON.stringify(layout.cardWidths)}`);
       assert.deepEqual(layout.amounts, [[100], [100], [0]], `One non-additive return-value bar preserves the agreed current amounts at ${width}px`);
+      const outcomeGaps = await browser.evaluate(`Array.from(document.querySelectorAll('.cancel-policy-quick-guide ol > li'), card => {
+        const meter = card.querySelector('[data-testid="cancellation-stage-amount"]').getBoundingClientRect();
+        const outcome = card.querySelector('[data-testid="cancellation-stage-outcome"]').getBoundingClientRect();
+        return outcome.top - meter.bottom;
+      })`);
+      assert(outcomeGaps.length === 3 && outcomeGaps.every(gap => gap >= 7), `Every outcome clears its meter border at ${width}px: ${JSON.stringify(outcomeGaps)}`);
       if (width >= 1024) {
         assert.equal(layout.markers.filter(marker=>marker.visible).length, 3, "The desktop timeline connects the three cancellation windows");
         assert(layout.markers.every(marker=>Math.abs(marker.center-layout.ruleCenter)<1),"Timeline markers align with the connecting rule");

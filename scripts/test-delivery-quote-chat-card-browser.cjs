@@ -16,7 +16,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     "/fixture-camera.jpg": path.join(root, "scripts/fixtures/listing-photos/sony-fx3-16-35mm-kit.jpg"),
     "/fixture-lens.jpg": path.join(root, "scripts/fixtures/listing-photos/sony-24-70mm-lens.jpg"),
   };
-  const entry = `import React from 'react';import{createRoot}from'react-dom/client';import{RentalDeliveryQuoteApproval}from'./src/components/rentals/RentalDeliveryQuoteApproval';const root=createRoot(document.getElementById('root'));window.mountQuote=(quoteId,token='fixture-renter')=>root.render(<RentalDeliveryQuoteApproval token={token} quoteId={quoteId}/>);window.mountQuote('fixture-quote');`;
+  const entry = `import React from 'react';import{createRoot}from'react-dom/client';import{RentalDeliveryQuoteApproval}from'./src/components/rentals/RentalDeliveryQuoteApproval';const root=createRoot(document.getElementById('root'));window.mountQuote=(quoteId,token='fixture-renter')=>root.render(<RentalDeliveryQuoteApproval token={token} quoteId={quoteId} onReply={()=>window.teamMessages=(window.teamMessages||0)+1}/>);window.mountQuote('fixture-quote');`;
   const bundle = await esbuild.build({
     stdin: { contents: entry, resolveDir: root, loader: "tsx" }, bundle: true, write: false, outdir: "/tmp/dbc-delivery-browser-bundle", loader: { ".css": "local-css" }, platform: "browser", format: "iife", jsx: "automatic",
     plugins: [{ name: "delivery-quote-fixture", setup(build) {
@@ -239,8 +239,17 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     for (let attempt = 0; attempt < 100 && !await client.evaluate("!!document.querySelector('[data-testid=\\\"rental-delivery-quote-card\\\"]')"); attempt++) await wait(50);
     await client.evaluate(`[...document.querySelectorAll('[data-testid="delivery-quote-listings"] img')].forEach(image=>image.scrollIntoView({block:'center',behavior:'instant'}))`);
     const visibleListingPhotos = `Array.from(document.querySelectorAll('[data-testid="delivery-quote-listings"] img')).length===2&&Array.from(document.querySelectorAll('[data-testid="delivery-quote-listings"] img')).every(image=>image.complete&&image.naturalWidth>100&&image.naturalHeight>50&&Number(getComputedStyle(image).opacity)>.95)`;
-    for (let attempt = 0; attempt < 100 && !await client.evaluate(visibleListingPhotos); attempt++) await wait(50);
-    assert.equal(await client.evaluate(visibleListingPhotos), true, `Both local fixture photos must finish loading and fading in before visual inspection: ${await client.evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid="delivery-quote-listings"] img')].map(image=>({src:image.getAttribute('src'),complete:image.complete,width:image.naturalWidth,height:image.naturalHeight,opacity:getComputedStyle(image).opacity})))`)}`);
+    // CI can decode the full-size fixture photos late. Start the deadline
+    // before waiting, and verify the actual painted opacity after decoding.
+    const photoDeadline = Date.now() + 20000;
+    let photosReady = false;
+    while (Date.now() < photoDeadline) {
+      photosReady = await client.evaluate(visibleListingPhotos);
+      if (photosReady) break;
+      await wait(50);
+    }
+    const photoDiagnostics = photosReady ? '' : await client.evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid="delivery-quote-listings"] img')].map(image=>({src:image.getAttribute('src'),complete:image.complete,width:image.naturalWidth,height:image.naturalHeight,opacity:getComputedStyle(image).opacity})))`);
+    assert.equal(photosReady, true, `Both local fixture photos must finish loading and fading in before visual inspection: ${photoDiagnostics}`);
     await client.evaluate(`document.fonts.ready`);
     assert.equal(await client.evaluate(`location.pathname`), "/", "the local delivery fixture route is loaded");
     assert.match(await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="rental-delivery-quote-card"]')).fontFamily`), /Inter/, "the card uses the site sans role");
@@ -255,7 +264,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       assert.match(panel.serviceCopy,/Return details are shown in your rental conversation/i);
       assert.doesNotMatch(panel.serviceCopy,/Trafalgar Square/i,'Service copy does not hard-code a return point that may conflict with the live address');
       assert.match(panel.acceptCopy,/I accept these delivery terms and the delivery address shown in the quote/i,'Consent names both the terms and the displayed delivery address');
-      assert.match(panel.termsCopy,/We deliver the gear. We do not set it up/i,'The delivery terms state clearly that DB Cinema does not set up gear');
+      assert.match(panel.termsCopy,/Equipment setup is not included/i,'The delivery terms state clearly that DB Cinema does not set up gear');
       assert.doesNotMatch(panel.termsCopy,/we set up (?:the|your) kit|setup at your door/i,'Courier delivery never promises equipment setup');
     };
     for (const width of [320,390,768,1280,1440]) {
@@ -346,7 +355,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     for (const width of [320, 390, 768, 1280]) {
       await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: width <= 390 ? 844 : 900, deviceScaleFactor: 1, mobile: width <= 390 });
       await client.evaluate(`(()=>{window.quote={...window.quote,termsText:'Delivery note: '+('LONGUNBROKENREFERENCE'.repeat(12))};window.quoteListener();document.querySelector('[data-testid="delivery-terms-review"] details').open=true})()`);
-      const noteLayout = await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="rental-delivery-quote-card"]'),details=card.querySelector('[data-testid="delivery-terms-review"] details'),copy=card.querySelector('[data-testid="delivery-quote-terms-copy"]'),noSetup=[...card.querySelectorAll('[data-testid="delivery-terms-review"] p')].some(item=>item.textContent==='We deliver the gear. We do not set it up.');return{viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,card:card.getBoundingClientRect().toJSON(),details:details.getBoundingClientRect().toJSON(),copy:{left:copy.getBoundingClientRect().left,right:copy.getBoundingClientRect().right,scrollWidth:copy.scrollWidth,clientWidth:copy.clientWidth},noSetup}})()`);
+      const noteLayout = await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="rental-delivery-quote-card"]'),details=card.querySelector('[data-testid="delivery-terms-review"] details'),copy=card.querySelector('[data-testid="delivery-quote-terms-copy"]'),noSetup=[...card.querySelectorAll('[data-testid="delivery-terms-review"] p')].some(item=>item.textContent?.includes('Equipment setup is not included.'));return{viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,card:card.getBoundingClientRect().toJSON(),details:details.getBoundingClientRect().toJSON(),copy:{left:copy.getBoundingClientRect().left,right:copy.getBoundingClientRect().right,scrollWidth:copy.scrollWidth,clientWidth:copy.clientWidth},noSetup}})()`);
       assert(noteLayout.documentWidth <= width && noteLayout.card.right <= width && noteLayout.details.right <= width && noteLayout.copy.right <= noteLayout.details.right + 1 && noteLayout.copy.scrollWidth <= noteLayout.copy.clientWidth + 1, `Long delivery notes wrap without widening the chat at ${width}px: ${JSON.stringify(noteLayout)}`);
       assert.equal(noteLayout.noSetup, true, "The delivery card keeps the clear no-setup statement while displaying long notes");
       const pageSize = (await client.cmd("Page.getLayoutMetrics")).cssContentSize;
@@ -421,7 +430,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(separateTermsLink.separate, true, "the full-terms link is not nested inside the consent label");
     assert.equal(separateTermsLink.highlighted, true, "the standalone terms link is visibly highlighted");
     assert(separateTermsLink.height >= 44, "the full-terms link meets the touch target");
-    assert.match(separateTermsLink.copy,/We deliver the gear. We do not set it up/);
+    assert.match(separateTermsLink.copy,/Equipment setup is not included/);
     await client.evaluate(`(()=>{const link=document.querySelector('[data-testid="delivery-terms-link"]');link.addEventListener('click',event=>event.preventDefault(),{once:true});link.click()})()`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="delivery-quote-terms"] input').checked`), false, "opening the full terms does not consent on the renter's behalf");
     const listingPhotos = await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="rental-delivery-quote-card"]'),rail=card?.querySelector('[data-testid="delivery-quote-listings"]'),images=[...(rail?.querySelectorAll('img')??[])];return{count:images.length,titles:[...(rail?.querySelectorAll('article')??[])].map(item=>item.innerText),sources:images.map(image=>image.getAttribute('src')),dimensions:images.map(image=>[image.naturalWidth,image.naturalHeight]),loaded:images.map(image=>image.complete&&image.naturalWidth>100&&image.naturalHeight>50),outside:[...document.querySelectorAll('img')].filter(image=>!card?.contains(image)).length,copy:card?.innerText}})()`);
@@ -561,6 +570,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       const creditText=await client.evaluate(`document.querySelector('[data-testid="delivery-credit-status"]')?.textContent`);
       assert.match(creditText,expected,`${state} must accurately describe the credit lifecycle`);
       if(state!=="paid")assert.doesNotMatch(creditText,/credit used/i,`${state} is not proof that credit was consumed`);
+      if(state==="failed") { await client.evaluate(`document.querySelector('[data-testid="delivery-quote-message-team"]').click()`); assert.equal(await client.evaluate(`window.teamMessages`),1,"Failed delivery payment offers the current chat composer"); }
     }
     await client.evaluate(`window.quote={...window.quote,status:'awaiting_acceptance',creditAppliedPence:0,cardDuePence:2500};window.quoteListener()`);
     await client.evaluate(`document.querySelector('[data-testid="delivery-quote-terms"] input').click();document.querySelector('[data-testid="delivery-quote-accept"]').click()`);
@@ -593,7 +603,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const paidDeliveryTerms = await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="rental-delivery-quote-card"]'),link=card.querySelector('[data-testid="delivery-terms-link"]');return{count:card.querySelectorAll('[data-testid="delivery-terms-link"]').length,href:link?.getAttribute('href'),copy:card.querySelector('[data-testid="delivery-terms-review"]')?.innerText,accept:!!card.querySelector('[data-testid="delivery-quote-accept"]')};})()`);
     assert.equal(paidDeliveryTerms.count,1,'Confirmed delivery retains one full terms link');
     assert.equal(paidDeliveryTerms.href,'/legal/delivery-disclaimer?version=2026-10-delivery-v2');
-    assert.match(paidDeliveryTerms.copy,/We deliver the gear\. We do not set it up\./);
+    assert.match(paidDeliveryTerms.copy,/Equipment setup is not included\./);
     assert.equal(paidDeliveryTerms.accept,false,'Confirmed delivery cannot be accepted again');
 
     await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?processing=1` });

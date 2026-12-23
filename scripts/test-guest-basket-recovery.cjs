@@ -313,6 +313,29 @@ const syncGuest=async payload=>{
   assert.equal(await rowById(id),null,"Opt-out immediately deletes the guest email, basket, and capability row");
   assert.equal(await recovery.resumeGuest.handler(ctx,{id,token:disableToken}),null,"A revoked email capability cannot be replayed");
 
+  // The provider may accept the final email after an opt-out deletes the guest
+  // row. The offer in that email must still be redeemable, with no more mail.
+  const raceEmail="offer-optout@example.invalid";
+  const raceSession="34343434-3434-4343-8343-343434343434";
+  const raceStart=Math.ceil((now+30*86400000)/86400000)*86400000;
+  const raceLines=[{...lines[0],start:raceStart,end:raceStart+86400000}];
+  const raceId=await syncGuest({email:raceEmail,sessionId:raceSession,emailFollowupConsent:true,lines:raceLines});
+  const raceRow=await rowById(raceId);
+  const raceToken=await tokenFor(raceRow);
+  await recovery.confirmGuest.handler(ctx,{id:raceId,token:raceToken});
+  now=raceRow.dueAt;
+  assert.equal((await mail.processDue.handler(worker,{})).sent,1);
+  now=raceRow.dueAt;
+  beforeTrackedMail=async()=>{
+    assert.equal(await recovery.disableGuestFollowups.handler(ctx,{id:raceId,token:raceToken}),true);
+    assert.equal(await rowById(raceId),null);
+  };
+  assert.equal((await mail.processDue.handler(worker,{})).sent,1);
+  assert([...mocks.values()].at(-1).html.includes("DBC10OFF"));
+  const recoveryCode=h.load("convex/lib/recoveryCode.ts");
+  assert.equal(await recoveryCode.recoveryCodeAvailable(ctx,raceEmail),true,"A delivered offer survives a concurrent opt-out");
+  assert.equal((await mail.processDue.handler(worker,{})).sent,0,"Opt-out still prevents future reminders");
+
   now+=86400000;
   const paidSession="22222222-2222-4222-8222-222222222222";
   const paidId=await syncGuest({email:"paid@example.invalid",sessionId:paidSession,emailFollowupConsent:true,lines});
@@ -435,6 +458,30 @@ const syncGuest=async payload=>{
   const purged=await recovery._purgeExpiredGuests.handler(ctx,{});
   assert(purged.purged>=1,"Scheduled retention purge deletes expired guest recovery records");
   assert.equal(await rowById(purgeId),null);
+
+  const delayedStart=Math.ceil((now+30*86400000)/86400000)*86400000;
+  const delayedLines=[{...lines[0],start:delayedStart,end:delayedStart+86400000}];
+  const delayedId=await syncGuest({email:"delayed-confirmation@example.invalid",sessionId:"44444444-4444-4444-8444-444444444444",emailFollowupConsent:true,lines:delayedLines});
+  const delayedRow=await rowById(delayedId);
+  const originalExpiry=delayedRow.expiresAt;
+  const delayedToken=await tokenFor(delayedRow);
+  now+=2*86400000;
+  assert.equal((await recovery.confirmGuest.handler(ctx,{id:delayedId,token:delayedToken})).confirmed,true);
+  assert.equal(delayedRow.expiresAt,originalExpiry+2*86400000,"Delayed confirmation preserves the full reminder window");
+  assert.equal(delayedRow.purgeAt,delayedRow.expiresAt+7*86400000,"Retention follows the adjusted expiry");
+  now=delayedRow.dueAt;
+  assert.equal((await mail.processDue.handler(worker,{})).sent,1);
+  now=delayedRow.dueAt;
+  assert(now<delayedRow.expiresAt,"The week-one reminder remains eligible after delayed confirmation");
+  assert.equal((await mail.processDue.handler(worker,{})).sent,1);
+  assert.equal(delayedRow.state,"sent");
+  assert([...mocks.values()].at(-1).html.includes("DBC10OFF"),"The delayed week-one email includes the offer");
+
+  const soonStart=Math.ceil((now+3*86400000)/86400000)*86400000;
+  const soonId=await syncGuest({email:"soon-confirmation@example.invalid",sessionId:"55555555-5555-4555-8555-555555555555",emailFollowupConsent:true,lines:[{...lines[0],start:soonStart,end:soonStart+86400000}]});
+  const soonRow=await rowById(soonId);
+  assert.equal((await recovery.confirmGuest.handler(ctx,{id:soonId,token:await tokenFor(soonRow)})).confirmed,true);
+  assert.equal(soonRow.expiresAt,soonStart+86400000,"Confirmation cannot extend retention past the pickup cap");
 
   console.log("PASS guest basket recovery: explicit consent, account isolation, signed row-bound links, no PII in the link, deduplication, privacy-safe revocation, crash-window send fencing, retry stages, one-week-only code, pending/paid checkout suppression, and bounded cleanup. No provider writes.");
 })().finally(()=>{Date.now=originalNow;});

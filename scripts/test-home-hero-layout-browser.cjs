@@ -97,7 +97,7 @@ async function removeWithRetry(directory) {
     await browser.cmd("Runtime.enable");
     await browser.cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
 
-    const viewports = [[320, 640], [390, 844], [768, 900], [1024, 600], [1024, 768], [1280, 380], [1440, 900], [1440, 1920]];
+    const viewports = [[320, 640], [390, 844], [768, 600], [768, 900], [1024, 600], [1024, 768], [1280, 380], [1440, 900], [1440, 1920]];
     for (const [width, height] of viewports) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: width < 768 ? 2 : 1, mobile: width < 768 });
       const url = `http://127.0.0.1:${server.address().port}/`;
@@ -109,8 +109,7 @@ async function removeWithRetry(directory) {
       const layout = await browser.evaluate(`(() => {
         const hero=document.querySelector('[data-testid="home-hero"]');
         const review=hero.querySelector('[data-testid="hero-review-link"]');
-        let actions=review;
-        while(actions && getComputedStyle(actions).position!=="absolute") actions=actions.parentElement;
+        const actions=review.closest('.hero-actions-stack');
         const location=hero.querySelector('[data-testid="viewfinder-location-label"]');
         const iso=hero.querySelector('[data-testid="viewfinder-iso-label"]');
         const brand=hero.querySelector('.home-hero-brand-strip');
@@ -133,14 +132,15 @@ async function removeWithRetry(directory) {
 
       assert(layout.actions.width > 0 && layout.reviewText.includes("1,300+ renter reviews"), `Hero controls and the compact rating link render at ${width}×${height}: ${JSON.stringify(layout)}`);
       assert.equal(layout.horizontalOverflow, false, `The hero has no horizontal page overflow at ${width}×${height}`);
+      if (width === 768 && height === 600) assert(layout.hero.height >= width * 9 / 16 - 1, `The landscape video frame is not unnecessarily cropped at ${width}×${height}: ${JSON.stringify(layout.hero)}`);
       assert(layout.reviewScrollWidth <= layout.reviewClientWidth + 1, `The review line is not clipped at ${width}×${height}`);
-      assert.equal(layout.reviewHitsMarquee, false, `The review link clears the brand strip at ${width}×${height}`);
+      assert.equal(layout.reviewHitsMarquee, false, `The review link clears the brand strip at ${width}×${height}: ${JSON.stringify(layout)}`);
       assert.equal(layout.actionsHitLocation, false, `Hero controls clear the location label at ${width}×${height}`);
       assert.equal(layout.actionsHitIso, false, `Hero controls clear the ISO label at ${width}×${height}`);
       assert.equal(layout.actionsHitPlay, false, `Hero controls clear the video play control at ${width}×${height}`);
       assert(layout.brandTextVisible, `The bottom brand strip remains fully inside the hero at ${width}×${height}: ${JSON.stringify(layout.brandGlyphBox)}`);
       assert.equal(layout.hasManualPlayPrompt, false, `The hero never asks for manual video playback at ${width}×${height}`);
-      const expectedIntroSource = width >= 1024 && width > height ? "/intro.mp4" : height > width ? "/intro-mobile-portrait.mp4" : "/intro-mobile.mp4";
+      const expectedIntroSource = width >= 1024 && width > height ? "/intro.mp4" : "/intro-mobile.mp4";
       assert.equal(layout.selectedIntroSource, expectedIntroSource, `The hero selects the right-sized intro rendition at ${width}×${height}`);
       assert(layout.posterLoaded && layout.posterVisible, `The real static hero poster remains available when motion is reduced at ${width}×${height}: ${JSON.stringify({ ...layout, posterResponses })}`);
       if (width < 640) assert.equal(layout.hudVisible, false, `The viewfinder HUD stays hidden on mobile at ${width}×${height}`);

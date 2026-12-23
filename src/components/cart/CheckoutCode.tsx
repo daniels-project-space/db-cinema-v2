@@ -10,6 +10,6 @@ export function CheckoutCode({benefitKind}:{benefitKind?:string}){
   {promo.previewFailed&&!benefitKind&&<p data-testid="promo-preview-failed" role="status" className="mt-2 text-xs text-amber-200">The code preview is unavailable. The confirmed quote will show any saving.</p>}
   {promo.applied&&promo.status&&!promo.status.valid&&<p role="status" className="mt-2 text-xs text-amber-200">{promo.status.reason}</p>}
   {promo.applied&&promo.status?.valid&&<p role="status" className="mt-2 text-xs text-white/50">{benefitKind&&!["promo","referral_friend"].includes(benefitKind)?"A larger saving is selected instead. Your code has not been used.":"Code accepted. The confirmed quote below shows your saving."}</p>}
-  <p className="mt-2 text-[10px] leading-5 text-white/35">Only one price benefit applies. Refund credit can pay the rental balance. Your quote shows the rental-security terms that apply; savings do not reduce this security.</p>
+  <p className="mt-2 text-[10px] leading-5 text-white/35">Only one price benefit applies. Eligible earned and refund credit can pay the remaining balance. Your quote shows the rental-security terms that apply; savings do not reduce this security.</p>
  </details>;
 }

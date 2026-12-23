@@ -9,7 +9,7 @@ function replaceOnce(before, after) {
   source = source.slice(0, index) + after + source.slice(index + before.length);
 }
 replaceOnce('query:async()=>null', 'query:async(ref,args)=>window.__query(ref,args)');
-replaceOnce('export function rentalPricingDays(){return 2}', 'export function rentalPricingDays(start,end){return window.__sameBillableDays?2:Math.round((end-start)/86400000)+1}');
+replaceOnce('mockModules["next/navigation"] =', 'mockModules["../../../shared/rentalDuration"] = `export function rentalPricingDays(start,end){return window.__sameBillableDays?2:Math.round((end-start)/86400000)+1}export const isRentalDayCount=days=>Number.isSafeInteger(days)&&days>0`;\nmockModules["next/navigation"] =');
 replaceOnce("title:'Sony FX3 cinema camera'", "title:'Sony FX3 cinema camera | Search tags: FX 3, cinema'");
 replaceOnce('window.__query=(ref,args)=>ref===', "window.__query=(ref,args)=>ref==='availability.forCart'?Object.fromEntries(args.items.map(item=>[item.listingId,{ok:true}])):ref===");
 replaceOnce("export const useAction=ref=>useCallback(args=>ref==='sync.refreshCartStock'?Promise.resolve({checkedAt:Date.now(),lines:args.items.map(()=>({ok:true}))}):ref==='sync.refreshCartDurationStock'&&!window.__sharedRefreshes?Promise.resolve({checkedAt:Date.now(),available:true,otherUnconfirmedIndices:[]}):window.__action(ref)(args),[ref]);", "export const useAction=ref=>useCallback(args=>window.__action(ref)(args),[ref]);");
@@ -127,12 +127,13 @@ source = source.slice(0, index) + `
   assert.equal(await browser.evaluate(\`window.__cartLines[1].total\`),91,'Stale quote preserves the intervening basket edit');
   await browser.evaluate(\`window.__refreshBasket()\`);
   await until(\`document.querySelector('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"]')?.innerText.includes('£270.00')\`,'The offer refreshes against the changed basket');
-  await browser.evaluate(\`[...document.querySelectorAll('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply 3 days')).click()\`);
+  await browser.evaluate(\`(()=>{const apply=[...document.querySelectorAll('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply 3 days'));apply.focus();apply.click()})()\`);
   try { await until(\`window.__cartLines[0].days===3\`,'Applying the quote changes only the chosen item'); }
   catch (error) { console.error('Offer state:',await browser.evaluate(\`({lines:window.__cartLines,alerts:[...document.querySelectorAll('[data-testid="cart-duration-control"] [role="alert"]')].map(node=>node.textContent)})\`)); throw error; }
   assert.equal(await browser.evaluate(\`window.__cartLines[0].total\`),270,'Applying uses the freshly quoted total');
   assert.equal(await browser.evaluate(\`window.__cartLines[1].days\`),2,'The other rental duration stays unchanged');
   assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-third-day-applied"]')?.textContent??''\`),/3-day price applied.*save £30.00 total vs daily rates/i,'The exact saving remains visible after the real cart rekeys the changed line');
+  await until(\`document.activeElement?.getAttribute('data-testid')==='cart-duration-control'\`,'Applying an offer restores focus to the updated item');
   await browser.evaluate(\`window.__mutateBasketWithoutRender();window.__refreshBasket()\`);
   await until(\`!document.querySelector('[data-testid="cart-third-day-applied"]')\`,'A changed basket clears the old saving rather than claiming a stale quote');
   await browser.evaluate(\`(()=>{window.__sameBillableDays=true;window.__mutateBasketWithoutRender();const lines=window.__cartLines.map(line=>({...line,pickupTime:'10:00',returnTime:'11:00',start:'2027-03-26',end:'2027-03-27'}));lines[0]={...lines[0],days:2};window.__basketQuote={items:lines.map(line=>({listingId:line.listingId,total:line.total,dailyRate:line.perDay}))};window.__setCartFixture(lines)})()\`);

@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const {load,db,put,tables}=require('./lib/rentalTestHarness.cjs');
 const archive=load('convex/verificationArchive.ts'),worker=load('convex/verificationArchiveWorker.ts');
 process.env.ADMIN_TOKEN='archive-test';
-const deleted=[];const ctx={db,storage:{delete:async id=>deleted.push(id)},scheduler:{runAfter:async()=>{}}};
+const deleted=[],scheduled=[];const ctx={db,storage:{delete:async id=>deleted.push(id)},scheduler:{runAfter:async(...args)=>scheduled.push(args)}};
 const account=put('accounts',{email:'archive@example.invalid'});
 const booking=put('bookings',{accountId:account._id,guestEmail:account.email,diditSessionId:'valid-session',status:'confirmed'});
 (async()=>{
@@ -22,8 +22,13 @@ const booking=put('bookings',{accountId:account._id,guestEmail:account.email,did
  await archive.finish.handler(ctx,{archiveId:job._id,generation:nextLease.generation,complete:true});
  await assert.rejects(()=>archive.assertVerificationArchive(ctx,booking),/fully archived/,'archive completion alone is not a direct byte proof');
  const proof=await archive.reuseReadCandidate.handler(ctx,{bookingId:booking._id});
+ account.privateVerificationPortraitConsentVersion='fixture-consent';
  await archive.recordReadProof.handler(ctx,{archiveId:job._id,generation:proof.generation,proofGeneration:job.readProofGeneration,snapshot:load('convex/lib/verificationReadProof.ts').verificationReadSnapshot(proof.documents)});
+ assert(scheduled.some(([delay,ref,args])=>delay===0&&ref==='privateVerificationPortrait.activate'&&args.accountId===account._id),'A late archive proof rechecks a consenting account’s private portrait immediately');
  await assert.rejects(()=>archive.assertVerificationArchive(ctx,booking),/fully archived/,'an unknown supplemental state cannot reuse a full-byte proof');
+ scheduled.length=0;job.supplementalStatus='pending';job.supplementalGeneration=1;job.supplementalLeaseUntil=Date.now()+60000;
+ await archive.finishSupplemental.handler(ctx,{archiveId:job._id,generation:1,complete:true,observedKinds:['identity-0-front_image'],observedSaved:true});
+ assert(scheduled.some(([delay,ref,args])=>delay===0&&ref==='privateVerificationPortrait.activate'&&args.accountId===account._id),'Late supplemental copies recheck the private portrait immediately');
  job.supplementalStatus='pending';job.supplementalCheckVersion=2;await archive.assertVerificationArchive(ctx,booking);
  await assert.rejects(()=>archive.downloadAccess.handler(ctx,{token:'bad',documentId:tables.get('verification_documents')[0]._id}),/unauthorized/);
  const listed=await archive.accountDocuments.handler(ctx,{token:'archive-test',accountId:account._id});assert.equal(listed[0].documents[0].storageId,undefined,'No public storage URL/id exposed in listing');

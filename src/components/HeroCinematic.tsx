@@ -18,7 +18,6 @@ function FilmSources({ clip }: { clip: "intro" | "intro2" | "loop" }) {
     // Keep phones and portrait devices on lightweight renditions. Wide
     // landscape screens use the full-resolution master for a crisp hero.
     { suffix: "", media: "(min-width: 1024px) and (orientation: landscape)" },
-    { suffix: "-mobile-portrait", media: "(orientation: portrait)" },
     { suffix: "-mobile" },
   ];
   return renditions.flatMap(({ suffix, media }) => {
@@ -47,13 +46,10 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
   const [buffering, setBuffering] = useState(false);
   const [firstShotReady, setFirstShotReady] = useState(false);
   const [motionPreferenceReady, setMotionPreferenceReady] = useState(false);
-  const [portraitPosterFailed, setPortraitPosterFailed] = useState(false);
   const [posterUnavailable, setPosterUnavailable] = useState(false);
 
   const recoverPoster = useCallback(() => {
-    const poster = posterRef.current;
-    if (poster?.currentSrc.endsWith("/intro-mobile-portrait-poster.webp")) setPortraitPosterFailed(true);
-    else setPosterUnavailable(true);
+    setPosterUnavailable(true);
   }, []);
   useEffect(() => {
     const poster = posterRef.current;
@@ -73,6 +69,12 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     c2.setAttribute("webkit-playsinline", "true");
     loopV.setAttribute("webkit-playsinline", "true");
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const networkReloads = new WeakMap<HTMLVideoElement, number>();
+    let stablePlaybackTimer: number | null = null;
+    const clearStablePlaybackTimer = () => {
+      if (stablePlaybackTimer !== null) window.clearTimeout(stablePlaybackTimer);
+      stablePlaybackTimer = null;
+    };
     activeVideoRef.current = c1;
     const clearStartupWatchdog = () => {
       if (startupWatchdogRef.current !== null) {
@@ -91,10 +93,14 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       playbackStartedRef.current = false;
       startupWatchdogRef.current = window.setTimeout(() => {
         startupWatchdogRef.current = null;
-        if (!playbackStartedRef.current) failPlayback();
+        // A slow first frame can still be downloading. Keep the poster above
+        // the video without aborting the pending play() or its network request.
+        // The playing event uncovers the same shot when it becomes ready.
+        if (!playbackStartedRef.current) setBuffering(true);
       }, STARTUP_PLAYBACK_TIMEOUT_MS);
     };
     const failPlayback = () => {
+      clearStablePlaybackTimer();
       clearStartupWatchdog();
       clearStallWatchdog();
       c1.pause();
@@ -105,6 +111,13 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     };
     const markPlaybackStarted = (video: HTMLVideoElement) => {
       if (video !== activeVideoRef.current) return;
+      if (networkFailure === video) networkFailure = null;
+      clearStablePlaybackTimer();
+      stablePlaybackTimer = window.setTimeout(() => {
+        stablePlaybackTimer = null;
+        if (video === activeVideoRef.current && !video.paused && !video.error)
+          networkReloads.delete(video);
+      }, 30_000);
       playbackStartedRef.current = true;
       clearStartupWatchdog();
       clearStallWatchdog();
@@ -133,6 +146,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     const showBufferingFallback = (event: Event) => {
       const video = event.currentTarget as HTMLVideoElement | null;
       if (!video || video !== activeVideoRef.current || video.paused || video.ended || !playbackStartedRef.current || stallWatchdogRef.current !== null) return;
+      clearStablePlaybackTimer();
       stallWatchdogRef.current = window.setTimeout(() => {
         stallWatchdogRef.current = null;
         if (video !== activeVideoRef.current || video.paused || video.ended || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
@@ -194,6 +208,12 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       const current = activeVideoRef.current;
       if (!current || event.currentTarget !== current) return;
       if (current.error?.code === MediaError.MEDIA_ERR_NETWORK) recoverNetworkPlayback(current);
+      else if (!motion.matches && !document.hidden &&
+        (current.error?.code === MediaError.MEDIA_ERR_DECODE || current.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) &&
+        recoverAlternateFormat(current)) {
+        armStartupWatchdog();
+        void current.play().then(() => markPlaybackStarted(current)).catch(error => handlePlayFailure(current, error));
+      }
       else {
         if (networkFailure === current) networkFailure = null;
         clearRetry();
@@ -213,18 +233,41 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     let retryTimer: number | null = null;
     let retryCount = 0;
     let networkFailure: HTMLVideoElement | null = null;
-    const networkReloaded = new WeakSet<HTMLVideoElement>();
+    // Bound media reloads per shot. A new offline → online transition grants
+    // another recovery window without navigating or discarding the page.
+    let sawOffline = !navigator.onLine;
+    const formatRetried = new WeakSet<HTMLVideoElement>();
+    const disabledSources: { source: HTMLSourceElement; media: string }[] = [];
     const clearRetry = () => {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       retryTimer = null;
     };
     const recoverNetworkPlayback = (video: HTMLVideoElement) => {
       failPlayback();
-      if (networkReloaded.has(video) || networkFailure === video) return;
       networkFailure = video;
       clearRetry();
-      if (navigator.onLine && !document.hidden && !motion.matches)
-        retryTimer = window.setTimeout(resumeActivePlayback, NETWORK_RELOAD_DELAY_MS);
+      const attempts = networkReloads.get(video) ?? 0;
+      if (!navigator.onLine) sawOffline = true;
+      if (attempts < 3 && navigator.onLine && !document.hidden && !motion.matches)
+        retryTimer = window.setTimeout(resumeActivePlayback, [NETWORK_RELOAD_DELAY_MS, 1500, 3500][attempts]);
+    };
+    const recoverAlternateFormat = (video: HTMLVideoElement) => {
+      if (formatRetried.has(video) || !video.currentSrc) return false;
+      const current = new URL(video.currentSrc);
+      const alternatePath = current.pathname.replace(/\.(mp4|webm)$/i, (_, extension: string) =>
+        extension.toLowerCase() === "mp4" ? ".webm" : ".mp4");
+      if (alternatePath === current.pathname) return false;
+      const sources = [...video.querySelectorAll("source")];
+      const selected = sources.find(source => new URL(source.src).pathname === current.pathname);
+      const alternate = sources.find(source => new URL(source.src).pathname === alternatePath);
+      if (!selected || !alternate || !video.canPlayType(alternate.type)) return false;
+      // Some browsers report a decode error after selecting a supported
+      // container and never try the next <source> themselves.
+      formatRetried.add(video);
+      disabledSources.push({ source: selected, media: selected.media });
+      selected.media = "not all";
+      video.load();
+      return true;
     };
     const handlePlayFailure = (video: HTMLVideoElement, error: unknown) => {
       if (activeVideoRef.current !== video) return;
@@ -242,15 +285,20 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     const resumeActivePlayback = () => {
       const video = activeVideoRef.current;
       if (!video || document.hidden || motion.matches || retrying === video) return;
-      const needsReload = networkFailure === video && !networkReloaded.has(video);
+      const needsReload = networkFailure === video && (networkReloads.get(video) ?? 0) < 3;
+      if (networkFailure === video && !needsReload) return;
+      const needsAlternate = !!video.error &&
+        (video.error.code === MediaError.MEDIA_ERR_DECODE || video.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) &&
+        recoverAlternateFormat(video);
       if (needsReload && !navigator.onLine) return;
-      if (!needsReload && (!video.paused || video.ended || video.error)) return;
+      if (!needsReload && !needsAlternate && (!video.paused || video.ended || video.error)) return;
       clearRetry();
       retrying = video;
+      if (needsAlternate) armStartupWatchdog();
       if (needsReload) {
         // A terminal network error leaves no native buffer request to resume.
         networkFailure = null;
-        networkReloaded.add(video);
+        networkReloads.set(video, (networkReloads.get(video) ?? 0) + 1);
         armStartupWatchdog();
         video.load();
       }
@@ -269,7 +317,14 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       if (event.currentTarget === activeVideoRef.current) resumeActivePlayback();
     };
     document.addEventListener("visibilitychange", resumeActivePlayback);
-    window.addEventListener("online", resumeActivePlayback);
+    const onOffline = () => { sawOffline = true; };
+    const onOnline = () => {
+      if (sawOffline && networkFailure) networkReloads.delete(networkFailure);
+      sawOffline = false;
+      resumeActivePlayback();
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
     c1.addEventListener("canplay", onCanPlay);
     c2.addEventListener("canplay", onCanPlay);
     loopV.addEventListener("canplay", onCanPlay);
@@ -300,6 +355,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       void c1.play().then(() => markPlaybackStarted(c1)).catch(error => handlePlayFailure(c1, error));
     }
     return () => {
+      for (const { source, media } of disabledSources) source.media = media;
       c1.removeEventListener("timeupdate", onTime);
       c1.removeEventListener("ended", toC2);
       c2.removeEventListener("ended", toLoop);
@@ -316,8 +372,10 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       c2.removeEventListener("stalled", showBufferingFallback);
       loopV.removeEventListener("stalled", showBufferingFallback);
       document.removeEventListener("visibilitychange", resumeActivePlayback);
-      window.removeEventListener("online", resumeActivePlayback);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
       clearRetry();
+      clearStablePlaybackTimer();
       c1.removeEventListener("canplay", onCanPlay);
       c2.removeEventListener("canplay", onCanPlay);
       loopV.removeEventListener("canplay", onCanPlay);
@@ -337,6 +395,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
 
   return (
     <>
+      <div data-testid="hero-media-frame" className="hero-media-frame">
       {/* Keep the native player eligible for autoplay without letting an
           unready video surface cover the still. Once playback starts the
           same still stays behind the crossfading clips. */}
@@ -346,8 +405,6 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         style={{ zIndex: stillOnTop ? 1 : undefined }}
         aria-hidden
       />
-      <picture>
-        {!portraitPosterFailed && <source media="(orientation: portrait)" srcSet="/intro-mobile-portrait-poster.webp" type="image/webp" />}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           ref={posterRef}
@@ -360,7 +417,6 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
           style={{ zIndex: stillOnTop ? 2 : undefined }}
           onError={recoverPoster}
         />
-      </picture>
       {/* Keep the previous frame visible until each next clip can play. */}
       <video
         ref={c1Ref}
@@ -490,13 +546,14 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         })}
         {categoryCallouts ?? <HeroCategoryCounts categories={categories} />}
       </svg>
+      </div>
 
       {/* The booking links are usable while the browser is still loading scripts and video. */}
       <h1 className="sr-only">
         Camera Hire in London — rent cinema cameras, lenses, lighting, audio and drones from Db Cinema Rentals
       </h1>
       <div
-        className="hero-actions-stack absolute inset-x-0 bottom-[4%] z-20 flex flex-col items-center px-3 text-center sm:bottom-[5%] sm:px-6 md:bottom-[10%] lg:bottom-[9%]"
+        className="hero-actions-stack relative z-20 flex flex-col items-center px-3 py-4 text-center sm:px-6 [@media(min-width:1024px)_and_(orientation:landscape)]:absolute [@media(min-width:1024px)_and_(orientation:landscape)]:inset-x-0 [@media(min-width:1024px)_and_(orientation:landscape)]:bottom-[9%] [@media(min-width:1024px)_and_(orientation:landscape)]:py-0"
       >
         <p
           className="hero-tagline serif-accent text-[clamp(1.05rem,5vw,1.5rem)] text-white/90 lg:text-5xl"

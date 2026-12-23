@@ -48,7 +48,7 @@ Object.assign(process.env, {
   SHARED_STOCK_WEBSITE_SECRET: 'fixture-stock-authority-secret-12345678901234567890',
   RMV2_WEBHOOK_URL: 'https://fixture-manager.convex.site/dbcinema/booking-sync', RMV2_WEBHOOK_SECRET: 'fixture-private-read',
   RENTAL_CHECKOUT_ENABLED: 'true', DIDIT_API_KEY: 'test', DIDIT_WORKFLOW_ID: 'test', DIDIT_WEBHOOK_SECRET: 'test', DIDIT_APPLICATION_ID: 'test', DIDIT_ENVIRONMENT: 'sandbox',
-  STRIPE_WEBHOOK_SECRET: 'test', STRIPE_SECRET_KEY: 'test', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'test',
+  STRIPE_WEBHOOK_SECRET: 'test', STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'pmc_fixture',
   INVOICE_SECRET: 'test', APP_URL: 'https://example.invalid', BUSINESS_LEGAL_NAME: 'Test supplier',
   BUSINESS_INVOICE_ADDRESS: 'Test address', RESEND_API_KEY: 'test', RESEND_FROM: 'DB Cinema Rentals <bookings@dbcinemarentals.com>',
   INBOUND_REPLY_ADDRESS: 'gaffer@example.invalid', PRIVATE_VERIFICATION_EMAIL_ENABLED: 'false',
@@ -296,10 +296,10 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   assert.doesNotMatch(failedFollowUp,/flag.*team|have sent/i,'a failed call cannot claim that the team was notified or delivery succeeded');
   await priceTool.clientTools.send_follow_up({email:'person@example.invalid',summary:'Requested details'});
   const attemptedFollowUps = toolActions.filter(action=>action.ref==='followUp:send');
-  assert.equal(attemptedFollowUps.length, 4);
+  assert.equal(attemptedFollowUps.length, 2, 'identical uncertain drafts are not sent again');
   assert.match(attemptedFollowUps[0].args.requestKey, /^[a-f0-9]{24}$/);
   assert.equal(attemptedFollowUps[0].args.requestKey, attemptedFollowUps[1].args.requestKey, 'same invocation retry preserves outbox identity');
-  assert.notEqual(attemptedFollowUps[0].args.requestKey, attemptedFollowUps[2].args.requestKey, 'distinct invocations do not silently suppress each other');
+
   failFollowUp=false;
   priceTool.noteCustomerMessage('My budget is £550');
   assert.match(await priceTool.clientTools.request_better_price(),/has not asked/);assert.equal(cart.promo,null);
@@ -361,6 +361,9 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   priceTool.noteAgentMessage('Should I switch your basket to Sony FX3 for £100.00?');
   priceTool.noteCustomerMessage('Yes.');
   assert.match(await priceTool.clientTools.switch_unavailable(switchArgs),/keeping 2026-12-07 to 2026-12-09/);assert.equal(cart.items[0].start,'2026-12-07');assert.equal(cart.items[0].end,'2026-12-09');assert.equal(cart.items[0].pickupTime,'10:00');assert.equal(cart.items[0].returnTime,'18:00');
+  assert.match(await priceTool.clientTools.email_checkout_cart({email:'person@example.invalid'}),/Before emailing/);
+  priceTool.noteAgentMessage('Shall I email Sony FX3 to person@example.invalid?');
+  priceTool.noteCustomerMessage('Yes.');
   assert.match(await priceTool.clientTools.email_checkout_cart({email:'person@example.invalid'}),/was emailed/);assert.equal(toolActions.at(-1).ref,'checkoutCarts:email');assert.equal(toolActions.at(-1).args.lines[0].listingId,'fx3');assert.match(toolActions.at(-1).args.shareKey,/^[A-Za-z0-9_-]{43}$/);
   assert.match(await priceTool.clientTools.setup_account({email:'person@example.invalid',name:'Person',phone:'07700123456'}),/Never ask.*code or password/);assert.equal(toolActions.at(-1).args.cartKey,toolActions.find(action=>action.ref==='checkoutCarts:email').args.shareKey);assert(toolRoutes.at(-1).startsWith('/account/setup?challenge='));
   assert.match(await priceTool.clientTools.reset_password({email:'person@example.invalid'}),/choose a new password/);assert.equal(toolActions.at(-1).args.purpose,'reset');
@@ -417,6 +420,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   },{Date:{now:()=>now},navigator:{mediaDevices:{getUserMedia:()=>getMicrophone()}},localStorage:{getItem:()=>null,removeItem(){},setItem(){}},setTimeout:()=>1,clearTimeout:()=>{},console:{warn(){},error(){}}});
   const voiceCallContext = formatLiveCallContext('/gear',{basket_count:'1'});
   assert.match(voiceCallContext,/one settled, concise answer/i);
+  assert.match(voiceCallContext,/transport only.*does not set up.*follow-up questions/i,"Realtime voice context keeps the delivery scope in force across turns");
   assert.match(voiceCallContext,/Public pickup area: in Trafalgar Square/);
   assert.match(voiceCallContext,/paid, verified and confirmed/);
   assert.match(voiceCallContext,/do not disclose any exact address, postcode, specific meeting landmark, directions link or contact number/);

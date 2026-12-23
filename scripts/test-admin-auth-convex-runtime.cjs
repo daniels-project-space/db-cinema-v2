@@ -24,6 +24,9 @@ const base64 = value => Buffer.from(JSON.stringify(value)).toString("base64url")
 
 async function main() {
   for (const name of ["convex", "shared", "src/lib"]) fs.cpSync(path.join(root, name), path.join(workspace, name), { recursive: true });
+  // This fixture qualifies Convex admin authorization, not the Next route
+  // dispatcher. Its isolated copy deliberately has no public HTTP routes.
+  fs.writeFileSync(path.join(workspace, "convex/siteHttpNode.ts"), 'import { internalAction } from "./_generated/server"; import { v } from "convex/values"; export const handleSiteRequest = internalAction({ args: { request: v.any() }, handler: async () => ({ status: 404 }) });\n');
   const adminComponentFixture = path.join(workspace, "src/components/admin");
   fs.mkdirSync(adminComponentFixture, { recursive: true });
   fs.copyFileSync(path.join(root, "src/components/admin/accountControlSearch.ts"), path.join(adminComponentFixture, "accountControlSearch.ts"));
@@ -83,9 +86,9 @@ async function main() {
   const starred = makeFunctionReference("accountAdmin:setStarred"), directoryAccess = makeFunctionReference("accountAdmin:directoryAccess"), inspectAccount = makeFunctionReference("admin_auth_qualify:inspectAccount");
   assert.equal(await client.query(directoryAccess, { token: result.token }), true);
   await assert.rejects(other.query(directoryAccess, { token: result.token }));
-  await assert.rejects(other.mutation(starred, { token: result.token, accountId, starred: true }));
+  await assert.rejects(other.mutation(starred, { token: result.token, accountId, starred: true, expectedRevision: 0, requestId: "12345678-1234-4234-8234-123456789012" }));
   assert.deepEqual(await client.query(inspectAccount, { accountId }), { starred: false, successfulStars: 0 });
-  await client.mutation(starred, { token: result.token, accountId, starred: true });
+  await client.mutation(starred, { token: result.token, accountId, starred: true, expectedRevision: 0, requestId: "12345678-1234-4234-8234-123456789012" });
   assert.deepEqual(await client.query(inspectAccount, { accountId }), { starred: true, successfulStars: 1 });
   const grant = makeFunctionReference("accountCredits:grantAdmin"), creditStatus = makeFunctionReference("accountCredits:grantStatus");
   const grantArgs = { token: result.token, accountId, amount: 10, requestId: "synthetic-credit-request-12345", expectedRevision: 0, reason: "Synthetic authorization regression" };
@@ -115,7 +118,7 @@ async function main() {
   assert.equal(await client.query(inspectMembership, { accountId: billingAccount }), "canceled");
   execFileSync(cli, ["env", "set", "--force", "ADMIN_SESSION_SCOPES_V2", JSON.stringify({ [tokenIdentifier]: ["customers:read", "verification:read"] })], { cwd: workspace, env, stdio: "pipe" });
   await assert.rejects(client.action(refreshCommit, refreshArgs), "Removing the payment scope must prevent the membership update");
-  await assert.rejects(client.mutation(starred, { token: result.token, accountId, starred: false }), "Removed scope must take effect for an existing session");
+  await assert.rejects(client.mutation(starred, { token: result.token, accountId, starred: false, expectedRevision: 1, requestId: "22345678-1234-4234-8234-123456789012" }), "Removed scope must take effect for an existing session");
   assert.deepEqual(await client.query(inspectAccount, { accountId }), { starred: true, successfulStars: 1 });
   const site = config.match(/^NEXT_PUBLIC_CONVEX_SITE_URL=(http:\/\/127\.0\.0\.1:\d+)$/m)?.[1];
   if (!site) throw Error("The document test requires a loopback-only HTTP endpoint.");
@@ -159,20 +162,20 @@ async function main() {
     const raceAccount = await client.mutation(makeFunctionReference("admin_auth_qualify:seedAccount"), {});
     const before = await client.query(inspectAccount, { accountId: raceAccount });
     const [change, revoke] = await Promise.allSettled([
-      client.mutation(starred, { token: raceSession.token, accountId: raceAccount, starred: true }),
+      client.mutation(starred, { token: raceSession.token, accountId: raceAccount, starred: true, expectedRevision: 0, requestId: "12345678-1234-4234-8234-123456789012" }),
       client.mutation(signOut, { token: raceSession.token }),
     ]);
     assert.equal(revoke.status, "fulfilled");
     const after = await client.query(inspectAccount, { accountId: raceAccount });
     assert.equal(after.starred, change.status === "fulfilled", "The write only commits if it wins against revocation");
     assert.equal(after.successfulStars, before.successfulStars + (change.status === "fulfilled" ? 1 : 0));
-    await assert.rejects(client.mutation(starred, { token: raceSession.token, accountId: raceAccount, starred: false }));
+    await assert.rejects(client.mutation(starred, { token: raceSession.token, accountId: raceAccount, starred: false, expectedRevision: 1, requestId: "22345678-1234-4234-8234-123456789012" }));
   }
   await client.mutation(signOut, { token: result.token });
   await client.mutation(signOut, { token: httpSession.token });
   await assert.rejects(client.query(check, { token: result.token, scope: "customers:read" }));
   const beforeRevokedAttempt = await client.query(inspectAccount, { accountId });
-  await assert.rejects(client.mutation(starred, { token: result.token, accountId, starred: false }));
+  await assert.rejects(client.mutation(starred, { token: result.token, accountId, starred: false, expectedRevision: 1, requestId: "22345678-1234-4234-8234-123456789012" }));
   await assert.rejects(client.mutation(grant, grantArgs));
   await assert.rejects(client.mutation(disable, { token: result.token, deviceId: "synthetic-device" }));
   await assert.rejects(client.action(billingTarget, { token: result.token, accountId: billingAccount }));

@@ -41,7 +41,8 @@ async function suppressed(id) {
   assert.equal(handover.row.state, 'scheduled', 'handover correction also rearms the midpoint');
   await reminders.deliver.handler(ctx, {reminderId:handover.row._id});
   const prior = await suppressed('midpoint-prior-sent');
-  put('rental_chat_reminders', {bookingId:prior.rental._id,key:'older-plan',kind:'halfway',dueAt:clock-1000,state:'sent',finishedAt:clock-1000});
+  const priorMessage = put('messages', {accountId:account._id,bookingId:prior.rental._id,sender:'system',text:'Earlier check-in',at:clock-1000,meta:{kind:'rental_chat_reminder',reminderKind:'halfway'}});
+  put('rental_chat_reminders', {bookingId:prior.rental._id,key:'older-plan',kind:'halfway',dueAt:clock-1000,state:'sent',finishedAt:clock-1000,messageId:priorMessage._id});
   await db.patch(prior.rental._id, {status:'active',pickedUpAt:clock});
   await reminders.scheduleRentalChatReminders(ctx, prior.rental);
   await reminders.rearmCorrectedPickup.handler(ctx, {bookingId:prior.rental._id});

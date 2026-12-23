@@ -21,6 +21,11 @@ async function cleanup() {
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) process.once(signal, () => cleanup().finally(() => process.exit(code)));
 async function main() {
   for (const name of ["convex", "shared", "src/lib"]) fs.cpSync(path.join(root, name), path.join(workspace, name), { recursive: true });
+  // This fixture tests the independent attachment HTTP route, not the unrelated
+  // website API router. Keep its temporary deployment self-contained without
+  // copying unrelated application routes or any deployment credentials.
+  fs.mkdirSync(path.join(workspace, "src/server"), { recursive: true });
+  fs.writeFileSync(path.join(workspace, "src/server/siteDispatch.ts"), `export async function dispatchSiteRequest(){return new Response("Not available in attachment fixture", {status:404});}`);
   fs.mkdirSync(path.join(workspace, "src/components/admin"), { recursive: true });
   fs.copyFileSync(path.join(root, "src/components/admin/accountControlSearch.ts"), path.join(workspace, "src/components/admin/accountControlSearch.ts"));
   for (const name of ["package.json", "tsconfig.json"]) fs.copyFileSync(path.join(root, name), path.join(workspace, name));

@@ -14,19 +14,7 @@ import { bookingVerificationProvenance, isPaidPendingVerificationBooking, paidPe
 import { queuePaidRentalConfirmation } from "./lib/paidRentalConfirmation";
 import { openStockQuarantine, stockQuarantineEnabled } from "./lib/sharedStockQuarantine";
 import { bookingStockLines, rentalWindow } from "../shared/rentalWindow";
-
-function swapConfirmationDetail(swap: any) {
-  const changes = Array.isArray(swap.changes) && swap.changes.length
-    ? swap.changes
-    : [{ oldLine: swap.oldLine, newLine: swap.newLine }];
-  return changes.map((change: any) => {
-    const oldLine = change.oldLine;
-    if (change.action === "remove" || !change.newLine) {
-      return `${oldLine?.qty ?? 1} × ${oldLine?.title ?? "Rental item"} → removed`;
-    }
-    return `${oldLine?.qty ?? 1} × ${oldLine?.title ?? "Rental item"} → ${change.newLine.qty ?? oldLine?.qty ?? 1} × ${change.newLine.title ?? "Replacement item"}`;
-  }).join("; ").slice(0, 1200);
-}
+import { swapConfirmationDetail } from "./lib/swapConfirmationDetail";
 
 const rmv2RetryingBody = "Auto-retrying this rental update. Confirm stock in both systems before handover.";
 const rmv2ExhaustedBody = "Sync stopped after 12 attempts. Resolve the cause and confirm stock before handover.";
@@ -197,9 +185,9 @@ export const record = internalMutation({ args: { bookingId: v.id("bookings"), re
         await ctx.db.patch(receipt._id,{deliveryState:"acknowledged",acknowledgedAt:Date.now(),auditInitializedAt:Date.now(),auditDueAt:Date.now()+3600000});
         const account=await ctx.db.get(swap.accountId);
         const safe=receipt.stockRisk!==true&&swapConfirmationReady(booking)&&await rentalVerificationSourceAllowed(ctx,booking)&&!booking.cancellationDecision&&!booking.returnDecision&&!!account&&account.blockedAt==null&&belongsToRentalAccount(booking,account);
-        if(!safe){
+        if(!safe||!["applied","refund_pending"].includes(swap.status)){
           await queueOwnerNotification(ctx,{eventKey:`swap-acknowledgement-review:${swap._id}`,kind:"checkout_failure",accountId:swap.accountId,bookingId:booking._id,title:"Equipment change needs review",body:"Rental Manager confirmed the stock change, but the rental or account changed. The rental remains locked; review verification and inventory before handover."});
-        }else if(["applied","refund_pending"].includes(swap.status)){
+        }else{
           if(swap.status==="applied")await ctx.db.patch(booking._id,{activeItemSwapId:undefined});
           const confirmationSentAt=Date.now();
           await ctx.db.patch(receipt._id,{confirmationSentAt});

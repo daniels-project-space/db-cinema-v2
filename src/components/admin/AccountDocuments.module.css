@@ -195,3 +195,16 @@
 .retentionTask>p{color:#c6c6bf;font-size:12px;line-height:1.5}
 .retentionReviewBody>details.retentionTask button{min-height:44px;max-width:100%;padding:9px 14px;border:1px solid #d8b07a66;border-radius:9px;background:linear-gradient(125deg,#c79b68,#9a704e);color:#171410;font-weight:700;overflow-wrap:anywhere}
 .retentionReviewBody>details.retentionTask button:disabled{background:#ffffff0b;border-color:#ffffff16;color:#b5aaa0;opacity:.65;cursor:not-allowed}
+
+/* The customer workspace already supplies account and verification status. */
+.embedded .retentionStrip{display:grid;grid-template-columns:30px minmax(0,1fr);align-items:start;gap:8px 10px;padding:12px;border-radius:14px;background:linear-gradient(135deg,#ffffff0b,#c59a5b0a);border-color:#ffffff20}
+.embedded .retentionStrip>.shield{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:#cda57117;color:#e3ba84}
+.embedded .retentionStrip>.shield svg{width:17px;height:17px}
+.embedded .retentionStrip strong{font:600 13px/1.35 var(--font-inter,Arial),sans-serif}
+.embedded .retentionStrip p{font-size:11px;line-height:1.45;margin-top:3px}
+.retentionTimelineDisclosure{grid-column:2;min-width:0}
+.retentionTimelineDisclosure>summary{cursor:pointer;color:#e1c399;font-size:11px;min-height:32px;display:list-item;align-content:center}
+.retentionTimelineDisclosure>summary:focus-visible{outline:2px solid #e6c094;outline-offset:2px}
+.embedded .retentionTimelineDisclosure ol{width:100%;margin:0;padding:4px 0 0}
+.embedded .documentCount{display:inline-grid;place-items:center;min-width:22px;height:22px;margin-left:4px;border:1px solid #d6aa7050;border-radius:999px;background:#d6aa7016;color:#e4c293;font:600 11px/1 var(--font-inter,Arial),sans-serif;vertical-align:middle}
+.embedded .library>header h3{line-height:1.35}

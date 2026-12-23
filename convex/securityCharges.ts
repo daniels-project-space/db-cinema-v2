@@ -125,7 +125,16 @@ async function settlePaidExcessInvoice(ctx:any, invoiceClient:Stripe, invoice:St
   if (payments.has_more || uniquePayments.length !== payments.data.length || paidPence !== r.excessInvoicePence) {
    return false;
   }
-  await ctx.runMutation(internal.securityChargeState.markExcessInvoicePaid,{id:r._id,invoiceId:invoice.id,paidAt:invoice.status_transitions?.paid_at?invoice.status_transitions.paid_at*1000:Date.now()});
+  const paymentEvidence=uniquePayments.map(payment=>{
+   const intent=payment.payment.type==='payment_intent'?payment.payment.payment_intent:undefined;
+   const paymentIntentId=typeof intent==='string'?intent:intent?.id;
+   const paidAt=payment.status_transitions?.paid_at;
+   return paymentIntentId&&/^pi_[A-Za-z0-9_]+$/.test(paymentIntentId)&&typeof paidAt==='number'&&Number.isSafeInteger(paidAt)&&paidAt>0
+    ?{paymentId:payment.id,paymentIntentId,amountPence:payment.amount_paid!,paidAt:paidAt*1000,livemode:payment.livemode}:null;
+  });
+  const evidence=paymentEvidence.every(p=>p!==null)&&new Set(paymentEvidence.map(p=>p!.paymentIntentId)).size===paymentEvidence.length
+    ?paymentEvidence as NonNullable<(typeof paymentEvidence)[number]>[]:undefined;
+  await ctx.runMutation(internal.securityChargeState.markExcessInvoicePaid,{id:r._id,invoiceId:invoice.id,paidAt:invoice.status_transitions?.paid_at?invoice.status_transitions.paid_at*1000:Date.now(),...(evidence?{payments:evidence}:{})});
   await sendExcessInvoiceReceipt(ctx,r._id);
   return true;
 }
@@ -185,7 +194,8 @@ export const createExcessInvoice=internalAction({args:idArgs,handler:async(ctx,{
   else{
    invoice=await invoiceClient.invoices.create({customer:r.customerId,collection_method:'send_invoice',days_until_due:EXCESS_INVOICE_DAYS_UNTIL_DUE,auto_advance:false,pending_invoice_items_behavior:'exclude',description:`DB Cinema rental claim ${String(r._id).slice(-8)} — documented return assessment`,metadata:{purpose:'rental_saved_card_excess_invoice',bookingId:String(r.bookingId),securityChargeId:String(r._id)}} as any,{idempotencyKey:`dbc-security-excess-invoice-${r._id}`});
    assertExcessInvoice(invoice,r);
-   await ctx.runMutation(internal.securityChargeState.recordExcessInvoice,{id,status:'creating',invoiceId:invoice.id,createdAt:invoice.created*1000,retryAt:Date.now()});
+   const recorded=await ctx.runMutation(internal.securityChargeState.recordExcessInvoice,{id,status:'creating',invoiceId:invoice.id,createdAt:invoice.created*1000,retryAt:Date.now()});
+   if(recorded==='attention')return {status:'attention'};
    r={...r,excessInvoiceId:invoice.id};
   }
   if(invoice.status==='draft'){
@@ -227,14 +237,14 @@ export const createExcessInvoice=internalAction({args:idArgs,handler:async(ctx,{
   if(finalizedAt==null||!Number.isSafeInteger(finalizedAt)||finalizedAt<=0||Math.abs(dueAt-(finalizedAt*1000+EXCESS_INVOICE_DAYS_UNTIL_DUE*86400000))>5*60000)throw Error('The Stripe invoice due date does not match the agreed seven-day period after issue.');
   const now=Date.now();
   const recorded=await ctx.runMutation(internal.securityChargeState.recordExcessInvoice,{id,status:'open',invoiceId:invoice.id,hostedUrl:invoice.hosted_invoice_url,dueAt,createdAt:invoice.created*1000,retryAt:now});
-  if(recorded==='paid')return {status:'paid'};
+  if(recorded==='paid'||recorded==='attention')return {status:recorded};
   await sendExcessInvoiceEmail(ctx,id);
   return {status:'open'};
  }catch(error:any){
   latest=await matchingContext(ctx,id).catch(()=>latest);r=latest.charge;
   const permanent=[400,401,403,404].includes(error?.statusCode);
   const recorded=await ctx.runMutation(internal.securityChargeState.recordExcessInvoice,{id,status:permanent?'attention':'uncertain',...(r.excessInvoiceId?{invoiceId:r.excessInvoiceId}:{}),retryAt:permanent?undefined:Date.now()+5*60000,error:'The excess invoice needs reconciliation before another attempt.'});
-  if(recorded==='paid')return {status:'paid'};
+  if(recorded==='paid'||recorded==='attention')return {status:recorded};
   console.error('Saved-card excess invoice needs reconciliation',String(error));return {status:permanent?'attention':'uncertain'};
  }
 }});
@@ -243,7 +253,8 @@ export const reconcileExcessInvoicePayment = internalAction({
  handler: async (ctx, { invoiceId }): Promise<void> => {
   const charge = await ctx.runQuery(internal.securityChargeState.byExcessInvoice, { invoiceId });
   if (!charge || !charge.excessInvoicePence) return;
-  if (charge.excessInvoiceStatus === 'paid') {
+  try {
+  if (charge.excessInvoiceStatus === 'paid' && charge.excessInvoicePayments) {
    await sendExcessInvoiceReceipt(ctx,charge._id);
    return;
   }
@@ -252,6 +263,9 @@ export const reconcileExcessInvoicePayment = internalAction({
   const invoice = await invoiceClient.invoices.retrieve(invoiceId);
   assertExcessInvoice(invoice, current);
   if (invoice.status === 'paid') await settlePaidExcessInvoice(ctx, invoiceClient, invoice, current);
+  } finally {
+   await ctx.runMutation(internal.securityChargeState.deferExcessInvoiceEvidence,{id:charge._id});
+  }
  },
 });
 const returnAssessmentArg=v.optional(v.object({damageAmountPence:v.number(),damageOffsetPence:v.number(),damageReason:v.string(),lateAmountPence:v.number(),lateReason:v.string()}));
@@ -374,7 +388,7 @@ export const collect=action({args:{token:v.string(),...idArgs},handler:async(ctx
  const r:any=await ctx.runMutation(internal.securityChargeState.claim,{id});const sb=client();let requestStarted=false;
  try{
   const current=await matchingContext(ctx,id);
-  if(current.collectionPaused){if(r.state==='notice_sent'&&!r.intentId){await ctx.runMutation(internal.securityChargeState.record,{id,state:'failed',paidPence:0,error:'Disputed before the bank request; collection stopped.'});return {status:'failed'};}return {status:(await ctx.runAction(internal.securityCharges.reconcile,{id})).status};}
+  if(current.collectionPaused){if(r.state==='notice_sent'&&!r.intentId){await ctx.runMutation(internal.securityChargeState.record,{id,state:'failed',paidPence:0,error:'A dispute or claim-history review paused collection before the bank request.'});return {status:'failed'};}return {status:(await ctx.runAction(internal.securityCharges.reconcile,{id})).status};}
   if(r.intentId)return {status:(await observe(ctx,id,await sb.paymentIntents.retrieve(r.intentId))).status};
   if(r.state==='uncertain'){const found=await findAttempt(sb,r);if(found)return {status:(await observe(ctx,id,found)).status};}
   const method=await sb.paymentMethods.retrieve(r.paymentMethodId);
@@ -391,8 +405,32 @@ export const collect=action({args:{token:v.string(),...idArgs},handler:async(ctx
  }
 }});
 export const reconcile=internalAction({args:idArgs,handler:async(ctx,{id}):Promise<{status:string}>=>{
- const {charge:r}=await matchingContext(ctx,id);if(!r.attemptedAt)return {status:r.state};const sb=client();const pi=r.intentId?await sb.paymentIntents.retrieve(r.intentId):await findAttempt(sb,r);if(!pi){await ctx.runMutation(internal.securityChargeState.record,{id,state:'uncertain',paidPence:0,error:'No bank outcome has been located. No second charge is created automatically.'});return {status:'uncertain'};}return {status:(await observe(ctx,id,pi)).status};
+ const {charge:r}=await matchingContext(ctx,id);if(!r.attemptedAt)return {status:r.state};const sb=client();const pi=r.intentId?await sb.paymentIntents.retrieve(r.intentId):await findAttempt(sb,r);if(!pi){await ctx.runMutation(internal.securityChargeState.record,{id,state:'uncertain',paidPence:0,error:'No bank outcome has been located. No second charge is created automatically.'});return {status:'uncertain'};}
+ const result=await observe(ctx,id,pi);
+ if(result.status==='paid'&&!r.paymentEvidence&&!r.paymentBalanceEvidence)
+  try{await recoverAssessmentBalance(ctx,id,pi.id);}catch{console.error('Assessment balance evidence will be checked separately.');}
+ return {status:result.status};
 }});
+
+// Read the existing Stripe capture and its balance transaction. Never create
+// or retry a payment to recover reporting evidence.
+async function recoverAssessmentBalance(ctx:any,id:any,intentId:string):Promise<void>{
+ const {charge:r}=await matchingContext(ctx,id);
+ if(r.state!=='paid'||r.intentId!==intentId||r.paymentEvidence||r.paymentBalanceEvidence)return;
+ const intent=await client().paymentIntents.retrieve(intentId,{expand:['latest_charge.balance_transaction']});
+ assertPayment(intent,r);
+ const charge=typeof intent.latest_charge==='object'?intent.latest_charge:null;
+ const tx=charge&&typeof charge.balance_transaction==='object'?charge.balance_transaction:null;
+ const source=charge&&(typeof charge.payment_intent==='string'?charge.payment_intent:charge.payment_intent?.id);
+ const txSource=tx&&(typeof tx.source==='string'?tx.source:tx.source?.id);
+ if(intent.id!==intentId||intent.status!=='succeeded'||intent.amount_received!==r.paidPence||
+   !charge||charge.object!=='charge'||!charge.paid||!charge.captured||charge.disputed||charge.livemode!==intent.livemode||
+   source!==intentId||charge.currency!=='gbp'||charge.amount_captured!==r.paidPence||
+   !tx||tx.object!=='balance_transaction'||tx.type!=='charge'||tx.currency!=='gbp'||tx.amount!==r.paidPence||
+   txSource!==charge.id||!Number.isSafeInteger(tx.created)||tx.created<=0)return;
+ await ctx.runMutation(internal.securityChargeState.capturePaymentBalanceEvidence,{id,bookingId:r.bookingId,intentId,
+   chargeId:charge.id,transactionId:tx.id,occurredAt:tx.created*1000,amountPence:tx.amount,livemode:intent.livemode});
+}
 export const refresh=action({args:{token:v.string(),...idArgs,admin:v.optional(v.boolean())},handler:async(ctx,a):Promise<{status:string;clientSecret?:string}>=>{
  if(a.admin)await ctx.runMutation(internal.securityChargeState.authorizeAdminPayment,{token:a.token,operation:'securityCharges.refresh'});
  else{const account:any=await ctx.runQuery(internal.accounts._byToken,{token:a.token}),data=await matchingContext(ctx,a.id);if(!account||data.charge.accountId!==account._id||!await ctx.runQuery(internal.accounts._ownsRental,{token:a.token,bookingId:data.charge.bookingId}))throw Error('Rental charge access denied.');}
@@ -403,13 +441,36 @@ export const reconcileReference=action({args:{token:v.string(),...idArgs,payment
  if(!/^pi_[A-Za-z0-9_]+$/.test(a.paymentIntentId))throw Error('Enter the existing Stripe payment reference.');
  // Read-only recovery: all immutable rental, amount, customer and card checks
  // in observe must pass before this existing bank reference can be attached.
- const result=await observe(ctx,a.id,await client().paymentIntents.retrieve(a.paymentIntentId));return {status:result.status};
+ const result=await observe(ctx,a.id,await client().paymentIntents.retrieve(a.paymentIntentId));
+ if(result.status==='paid')await recoverAssessmentBalance(ctx,a.id,a.paymentIntentId);
+ return {status:result.status};
 }});
 export const reconcileWebhook=internalAction({args:{id:v.string(),intentId:v.string()},handler:async(ctx,{id,intentId}):Promise<void>=>{
  const data:any=await ctx.runQuery(internal.securityChargeState.context,{id:id as any});if(!data?.charge?.attemptedAt)return;
  await observe(ctx,id,await client().paymentIntents.retrieve(intentId));
 }});
+
+// Only called from the signature-verified payment_intent.succeeded webhook.
+export const capturePaymentSuccessEvidence=internalAction({args:{
+ id:v.string(),bookingId:v.string(),intentId:v.string(),eventId:v.string(),succeededAt:v.number(),amountPence:v.number(),livemode:v.boolean(),
+},handler:async(ctx,a):Promise<void>=>{
+ const data:any=await ctx.runQuery(internal.securityChargeState.context,{id:a.id as any});
+ if(!data?.charge||String(data.charge.bookingId)!==a.bookingId)return;
+ const r=data.charge, intent=await client().paymentIntents.retrieve(a.intentId);
+ assertPayment(intent,r);
+ if(intent.id!==a.intentId||intent.status!=='succeeded'||intent.livemode!==a.livemode||intent.amount_received!==a.amountPence)return;
+ await ctx.runMutation(internal.securityChargeState.capturePaymentEvidence,{...a,id:r._id,bookingId:r.bookingId});
+}});
 export const processPending=internalAction({args:{},handler:async(ctx):Promise<void>=>{
+ const balanceIds:any[]=await ctx.runQuery(internal.securityChargeState.missingAssessmentBalanceEvidence,{});
+ for(const id of balanceIds){
+  try{
+   if(await ctx.runMutation(internal.securityChargeState.claimAssessmentBalanceCheck,{id})){
+    const data:any=await ctx.runQuery(internal.securityChargeState.context,{id});
+    if(data?.charge?.intentId)await recoverAssessmentBalance(ctx,id,data.charge.intentId);
+   }
+  }catch{console.error('Assessment balance evidence needs another read.');}
+ }
  const receiptIds=await ctx.runQuery(internal.securityChargeState.pendingPaymentReceipts,{});
  for(const id of receiptIds){
   try{await ctx.runAction(internal.securityCharges.sendReceipt,{id});}
@@ -423,6 +484,8 @@ export const processPending=internalAction({args:{},handler:async(ctx):Promise<v
  for(const noticeId of notices){try{await ctx.runAction(internal.securityCharges.sendRefundNotice,{noticeId});}catch(error){console.error('Assessment refund notice retry failed',String(error));}}
   const excessInvoices:any[]=await ctx.runQuery(internal.securityChargeState.pendingExcessInvoices,{});
   for(const id of excessInvoices){try{await ctx.runAction(internal.securityCharges.createExcessInvoice,{id});}catch(error){console.error('Excess rental claim invoice reconciliation requires attention',String(error));}}
+ const missing:any[]=await ctx.runQuery(internal.securityChargeState.missingExcessInvoiceEvidence,{});
+ for(const row of missing){try{await ctx.runAction(internal.securityCharges.reconcileExcessInvoicePayment,{invoiceId:row.invoiceId});}catch(error){console.error('Excess rental invoice evidence requires review',String(error));}}
 }});
 async function refundTotals(sb:Stripe,r:any){
  const refunds=await sb.refunds.list({payment_intent:r.intentId,limit:100});if(refunds.has_more)throw new RefundReviewRequired('Refund history needs manual review. No new refund was requested.');

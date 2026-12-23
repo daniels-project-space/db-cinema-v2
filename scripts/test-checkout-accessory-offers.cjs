@@ -16,8 +16,12 @@ const recommendations=load('convex/liveRecommendations.ts');
 const start=Date.UTC(2027,0,1), end=Date.UTC(2027,0,1);
 const camera=put('listings',{active:true,title:'Sony FX3 camera body',itemType:'camera-body',category:'Cameras',pricing:{daily:200},depositAmount:50,
   components:[{inventoryUnitId:'unit-camera',qty:1}],stockMappingStatus:'complete',inventoryFacts:{owned:true,reviewRequired:false},sourceImages:['https://images.example.test/fx3.jpg']});
-const addon=(title,price,demandScore=0,type='accessory')=>put('listings',{active:true,title,itemType:type,category:'Accessories',pricing:{daily:price},depositAmount:0,
-  components:[{inventoryUnitId:`unit-${title}`,qty:1}],stockMappingStatus:'complete',inventoryFacts:{owned:true,reviewRequired:false},sourceImages:[`https://images.example.test/${encodeURIComponent(title)}.jpg`],demandScore});
+const addon=(title,price,demandScore=0,type='accessory')=>{
+  const unitId=`unit-${title}`, sku=`sku-${title}`;
+  put('inventory_units',{_id:unitId,sku,name:title,active:true,checkoutAccessoryReview:{kind:'accessory',sku,name:title,reviewedAt:Date.now()-1000,reviewedBy:'fixture-admin',reason:'Physical accessory reviewed'}});
+  return put('listings',{active:true,title,itemType:type,category:'Accessories',pricing:{daily:price},depositAmount:0,
+    components:[{inventoryUnitId:unitId,qty:1}],stockMappingStatus:'complete',inventoryFacts:{owned:true,reviewRequired:false},sourceImages:[`https://images.example.test/${encodeURIComponent(title)}.jpg`],demandScore});
+};
 const addOns=[addon('SmallRig FX3 camera cage',40,5),addon('FX3 camera monitor mount',35,4),addon('FX3 camera side handle',30,3),addon('FX3 camera top handle',25,2),addon('FX3 camera cable clamp',22,1),addon('FX3 camera battery',20,0,'battery')];
 const namedAccessory=addon('Universal camera cage',28,100);
 const unverifiedAccessory=addon('Universal body mount',27,90);
@@ -216,6 +220,7 @@ const priceInput={items:[
   delete offerCtx.unavailableWindow;
   const partialCamera=put('listings',{...camera,_id:'listings-a7v-partial',title:'Sony A7 V camera body',components:[{inventoryUnitId:'a7v-body',qty:1},{inventoryUnitId:'shared-part',qty:1}]});
   const fullCamera=put('listings',{...camera,_id:'listings-a7v-full',title:'Sony A7 V complete camera package',components:[{inventoryUnitId:'a7v-body',qty:1},{inventoryUnitId:'shared-part',qty:2}]});
+  put('inventory_units',{_id:'shared-part',sku:'shared-part',name:'Reviewed accessory part',active:true,checkoutAccessoryReview:{kind:'accessory',sku:'shared-part',name:'Reviewed accessory part',reviewedAt:Date.now()-1000,reviewedBy:'fixture-admin',reason:'Physical accessory reviewed'}});
   const repeatedAccessory=put('listings',{...addOns[0],_id:'listings-a7v-accessory',title:'A7 V camera accessory',components:[{inventoryUnitId:'shared-part',qty:1},{inventoryUnitId:'shared-part',qty:1}],demandScore:1000});
   const partialLine={...basket[0],listingId:partialCamera._id};
   const fullLine={...basket[0],listingId:fullCamera._id};
@@ -242,6 +247,27 @@ const priceInput={items:[
   const coveredOffers=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[coveringCamera,{...partialLine,start:laterStart,end:laterStart}]});
   assert.ok(!coveredOffers.offers.some(item=>item.listingId===repeatedAccessory._id),'a kit covering the complete requested period still suppresses its included accessory');
   await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:[{...priceInput.items[0],listingId:fullCamera._id,start:laterStart,end:laterEnd},{...priceInput.items[0],listingId:partialCamera._id,start:laterStart,end:laterStart},{...offerLine,start:laterStart,end:laterStart}]}),/no longer qualifies/,'pricing also rejects an accessory already included for the entire requested period');
+  // Production-shaped risk: 954078 is classified as accessory but its reviewed
+  // contents include a BMPCC camera. Even an erroneous unit review must not
+  // turn that camera kit into a discounted accessory.
+  const camUnit=put('inventory_units',{_id:'risk-camera',sku:'risk-camera',name:'BMPCC 6K Pro',active:true,checkoutAccessoryReview:{kind:'accessory',sku:'risk-camera',name:'BMPCC 6K Pro',reviewedAt:Date.now()-1000,reviewedBy:'fixture-admin',reason:'Mistaken review'}});
+  const tripodUnit=put('inventory_units',{_id:'risk-tripod',sku:'risk-tripod',name:'SmallRig tripod',active:true,checkoutAccessoryReview:{kind:'accessory',sku:'risk-tripod',name:'SmallRig tripod',reviewedAt:Date.now()-1000,reviewedBy:'fixture-admin',reason:'Physical tripod checked'}});
+  const baseBlackmagic=put('listings',{...camera,_id:'risk-base',title:'Blackmagic BMPCC6K 6K Pro Camera Sony Video Digital Mirrorless Camera SSD Tilta',components:[{inventoryUnitId:camUnit._id,qty:1}]});
+  const mixedKit=put('listings',{...addOns[0],_id:'risk-mixed-kit',title:'Blackmagic BMPCC6K Pro | Nucleus Nano / 24-105mm Digital Cinema Camera SSD Video',itemType:'accessory',components:[{inventoryUnitId:camUnit._id,qty:1},{inventoryUnitId:tripodUnit._id,qty:1}],inventoryFacts:{version:1,contents:['1 × BMPCC 6K Pro','1 × Small rig tripod'],optionalContents:[],owned:true,reviewRequired:false},demandScore:100000});
+  const blackmagicLine={...priceInput.items[0],listingId:baseBlackmagic._id};
+  const mixedLine={...priceInput.items[1],listingId:mixedKit._id};
+  assert.equal(policy.checkoutAccessoryCompatible(mixedKit,[baseBlackmagic],[]),true,'the production-shaped kit would pass the old title/type compatibility check');
+  await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:[blackmagicLine,mixedLine]}),/no longer qualifies/,'forged accessory marker must not discount a camera-containing kit');
+  const blackmagicOffers=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[{...basket[0],listingId:baseBlackmagic._id}]});
+  assert.ok(!blackmagicOffers.offers.some(item=>String(item.listingId)===String(mixedKit._id)),'the shelf must also exclude the camera-containing kit');
+  const selectedBad=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[{...basket[0],listingId:baseBlackmagic._id},{...basket[0],listingId:mixedKit._id,offerType:policy.CHECKOUT_ACCESSORY_OFFER}]});
+  assert.equal(selectedBad.status,'not_eligible','a selected camera kit cannot leave the shelf in a ready state');
+  const review=load('convex/lib/checkoutAccessoryReview.ts');
+  for(const name of ['Sony FX30','Canon C70','RED Komodo','Nikon Z8','Sony 24-70mm GM lens'])
+    assert.equal(review.clearlyPrimaryEquipment(name),true,`${name} is negative evidence even after mistaken review`);
+  for(const name of ['Sony FX3 camera cage','24-70mm lens filter','FX3 camera tripod'])
+    assert.equal(review.clearlyPrimaryEquipment(name),false,`${name} can be classified after a real physical review`);
+  assert.equal(review.clearlyPrimaryEquipment('DJI RS4 gimbal + 24-70 lens'),true,'a composite is not an accessory merely because it includes a gimbal');
   offerCtx.stockFresh=false;
   const stale=await recommendations.checkoutAccessoryOffers.handler(offerCtx,queryInput);
   assert.equal(stale.status,'refresh_required');

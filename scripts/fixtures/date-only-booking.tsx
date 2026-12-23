@@ -273,6 +273,8 @@ function App() {
   const [page, setPage] = useState<"browse" | "cart" | "checkout">("browse");
   const [start, setStart] = useState<string | null>(null);
   const [end, setEnd] = useState<string | null>(null);
+  const [pricesReady, setPricesReady] = useState(true);
+  (window as any).fixture.setPricesReady = setPricesReady;
   (window as any).fixture.setSelectedDates = (from: string, to: string) => { setStart(from); setEnd(to); };
   const [month, setMonth] = useState(londonCalendarMonth);
   (window as any).fixture.setCalendarMonth = (year: number, month: number) => setMonth(new Date(year, month - 1, 1));
@@ -286,7 +288,7 @@ function App() {
       <button data-testid="open-cart" onClick={() => setPage("cart")}>Open kit</button>
       <button data-testid="open-checkout" onClick={() => setPage("checkout")}>Continue to checkout</button>
     </nav>
-    {page === "browse" && <BookingPanel listing={listing as any} start={start} end={end} month={month} onPick={pick} onEndChange={setEnd} onMonthChange={setMonth} unavailable={new Set()} touchFriendlyCalendar />}
+    {page === "browse" && <BookingPanel listing={listing as any} start={start} end={end} month={month} onPick={pick} onEndChange={setEnd} onMonthChange={setMonth} unavailable={new Set()} touchFriendlyCalendar pricesReady={pricesReady} />}
     {page === "cart" && <section aria-label="Kit review">{basket.map(item => <article key={item.key} data-testid="cart-line">{item.title} · {item.start} – {item.end}</article>)}</section>}
     {page === "checkout" && <section aria-label="Checkout times">{basket.map(item => <CartItemTimes key={item.key} item={item} quoteEnabled />)}</section>}
   </main>;

@@ -27,7 +27,7 @@ export const claim=internalMutation({args:{...args,generation:v.number()},handle
 }});
 export const finish=internalMutation({args:{...args,generation:v.number(),status:v.string(),managerReview:v.boolean()},handler:async(ctx,input)=>{
   const job=await find(ctx,input);if(!job||job.state!=="running"||job.generation!==input.generation)return {recorded:false};
-  if(input.status==="succeeded"&&!input.managerReview){await ctx.db.patch(job._id,{state:"complete",leaseUntil:undefined,lastStatus:input.status});return {recorded:true,state:"complete"};}
+  if(input.status==="superseded"||input.status==="succeeded"&&!input.managerReview){await ctx.db.patch(job._id,{state:"complete",leaseUntil:undefined,lastStatus:input.status});return {recorded:true,state:"complete"};}
   if(!enabled()||input.status==="failed"||input.status==="review"||job.attempts>=maxAttempts){await ctx.db.patch(job._id,{state:"review",leaseUntil:undefined,lastStatus:input.status});return {recorded:true,state:"review"};}
   const generation=job.generation+1,delay=Math.min(3600000,30000*2**(job.attempts-1)),dueAt=Date.now()+delay;
   await ctx.db.patch(job._id,{state:"scheduled",generation,dueAt,leaseUntil:undefined,lastStatus:input.status});await schedule(ctx,{...job,generation},delay);return {recorded:true,state:"scheduled"};

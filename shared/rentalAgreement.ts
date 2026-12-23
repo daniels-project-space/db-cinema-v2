@@ -19,7 +19,7 @@ export type AgreementSnapshot = {
   documents: (Accepted & { text: LegalDoc })[];
   replacementAcceptance?: { quoteId: string; acceptedAt: number; offer: Record<string, unknown> };
   particulars: {
-    customerName: string; email: string; billingAddress: string; phone?: string;
+    customerName: string; email: string; billingAddress: string; billingPostcode?: string; phone?: string;
     fulfilment: string; address: string | null; pickupArea: string | null; deliveryLegs?: "one_way" | "round_trip"; deliveryTermsAccepted: boolean; pickupTime: string; returnTime: string;
     timeZone: "Europe/London";
     lineItems: { listingId: string; title: string; start: number; end: number; qty: number; lineTotal: number; dailyRate?: number;pickupTime?:string|null;returnTime?:string|null }[];
@@ -63,7 +63,7 @@ export function snapshotAgreement(a: any, acceptedAt: number, chargedTotal: numb
     documents:a.agreementDocs.map((d:Accepted) => ({...d,text:d.kind === "delivery-disclaimer"
       ? {title:"Delivery arrangements",updated:"October 2026",sections:[{h:"Delivery",p:deliveryQuoteTerms(DELIVERY_ACCEPTANCE_TEXT,a.deliveryLegs === "one_way" ? "one_way" : "round_trip")}]}
       : d.kind === "privacy" ? CURRENT_PRIVACY_NOTICE : d.kind === "referrals" || d.kind === "credit-funding" ? LEGAL_ARCHIVE[d.version]?.[d.kind] : docs[d.kind]})),
-    particulars:{customerName:a.customerName.trim(),email:a.customerEmail.trim().toLowerCase(),billingAddress:a.billingAddress,...(a.phone?.trim() ? {phone:a.phone.trim()} : {}),
+    particulars:{customerName:a.customerName.trim(),email:a.customerEmail.trim().toLowerCase(),billingAddress:a.billingAddress,...(a.billingPostcode?.trim() ? {billingPostcode:a.billingPostcode.trim()} : {}),...(a.phone?.trim() ? {phone:a.phone.trim()} : {}),
       fulfilment:a.fulfilment,address:a.address??null,pickupArea:a.fulfilment === "pickup" ? TRAFALGAR_PICKUP_AREA : null,
       ...(a.fulfilment === "delivery" ? {deliveryLegs:a.deliveryLegs === "one_way" ? "one_way" : "round_trip"} : {}),
       deliveryTermsAccepted:a.fulfilment === "delivery" && a.deliveryAccepted === true,pickupTime:a.pickupTime,returnTime:a.returnTime,timeZone:"Europe/London",

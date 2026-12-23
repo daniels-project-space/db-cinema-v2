@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict');
+const {load}=require('./lib/rentalTestHarness.cjs');
+const router=load('convex/http.ts').default;
+const record=router.lookup('/dbcinema/manager-handover','POST')?.[0];
+const cancel=router.lookup('/dbcinema/manager-handover-cancel','POST')?.[0];
+const secret='fixture-manager-handover-secret-32-characters';
+const body={protocolVersion:1,bookingId:'bookings-fixture',requestId:'rmh_abcdefghijklmnopqrstuvwx',expectedRevision:9,items:[{lineInstanceId:'line-fixture',quantity:1}]};
+const req=(value,token=secret,contentType='application/json',path='/dbcinema/manager-handover')=>new Request(`https://fixture.convex.site${path}`,{method:'POST',headers:{...(token?{'x-dbcinema-handover-token':token}:{}),...(contentType?{'content-type':contentType}:{})},body:typeof value==='string'?value:JSON.stringify(value)});
+(async()=>{const previous=process.env.RMV2_HANDOVER_SECRET;try{
+ assert.equal(typeof record,'function');assert.equal(typeof cancel,'function');assert.equal(router.lookup('/dbcinema/manager-handover','GET'),null);
+ let calls=0; const rejectCtx={runMutation:async()=>{calls++;}};
+ process.env.RMV2_HANDOVER_SECRET='';assert.equal((await record(rejectCtx,req(body))).status,403);
+ process.env.RMV2_HANDOVER_SECRET=secret;
+ for(const [request,status] of [[req(body,'wrong'),403],[req(body,secret,'text/plain'),415],[req('bad-json'),400],[req({...body,extra:'x'}),400],[req({...body,requestId:'bad'}),400],[req({...body,expectedRevision:0}),400],[req({...body,items:[body.items[0],body.items[0]]}),400],[req({...body,items:[{...body.items[0],extra:true}]}),400],[req('x'.repeat(17000)),413]]) assert.equal((await record(rejectCtx,request)).status,status);
+ assert.equal((await cancel(rejectCtx,req(body,'wrong','application/json','/dbcinema/manager-handover-cancel'))).status,403);
+ assert.equal((await cancel(rejectCtx,req({...body,items:[]},secret,'application/json','/dbcinema/manager-handover-cancel'))).status,400);
+ assert.equal(calls,0,'Authentication and input validation precede mutation access');
+ let reference,args;const invoke={runMutation:async(ref,input)=>{reference=ref;args=input;return {status:'recorded',...input,recordedAt:100,replayed:false};}};
+ const response=await record(invoke,req(body));assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'private, no-store');assert.equal(reference,'bookings.managerRecordHandover');assert.deepEqual(args,{bookingId:body.bookingId,requestId:body.requestId,expectedRevision:body.expectedRevision,items:body.items});assert.deepEqual(await response.json(),{status:'recorded',...args,recordedAt:100,replayed:false});
+ const cancelled=await cancel({runMutation:async(ref,input)=>{assert.equal(ref,'bookings.managerCancelHandover');return {status:'cancelled',...input,replayed:false};}},req(body,secret,'application/json','/dbcinema/manager-handover-cancel'));assert.equal(cancelled.status,200);assert.equal((await cancelled.json()).status,'cancelled');
+ const failed=await record({runMutation:async()=>{throw Error('private fixture error');}},req(body));assert.equal(failed.status,503);assert.deepEqual(await failed.json(),{status:'unknown',requestId:body.requestId});
+ console.log('PASS Manager handover HTTP: dedicated authentication, bounded inputs, internal-only dispatch, cancellation and non-disclosing ambiguous errors.');
+ }finally{if(previous===undefined)delete process.env.RMV2_HANDOVER_SECRET;else process.env.RMV2_HANDOVER_SECRET=previous;}})().catch(error=>{console.error(error);process.exitCode=1});

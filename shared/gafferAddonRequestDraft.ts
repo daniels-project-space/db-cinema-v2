@@ -36,6 +36,11 @@ export function buildGafferAddonRequestDraft(item: GafferAddonRequestItem): { bo
   const returnTime = typeof item.addonReturnTime === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.addonReturnTime)
     ? item.addonReturnTime
     : null;
+  // The chat response intentionally omits saved handover times. Preserve the
+  // item and dates in the editable request; the rental team confirms timing.
+  if (bookingId && title && start && end && end >= start && item.addonPickupTime === undefined && item.addonReturnTime === undefined) {
+    return { bookingId, text: `Could you check whether ${title} can be added to my rental for ${start} to ${end}? Please confirm the current rental times, availability and added price before anything changes. I understand this is only a request.` };
+  }
   if (!bookingId || !title || !start || !end || end < start || !pickupTime || !returnTime) return null;
   try {
     const days = rentalPricingDays(Date.parse(`${start}T00:00:00.000Z`), Date.parse(`${end}T00:00:00.000Z`), pickupTime, returnTime);

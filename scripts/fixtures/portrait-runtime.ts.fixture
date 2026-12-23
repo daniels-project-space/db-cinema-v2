@@ -22,6 +22,7 @@ export const seed = mutation({ args: {}, handler: async ctx => {
     if (kind.startsWith("selfie")) selfieId = id;
   }
   if (!selfieId) throw Error("Missing fixture");
+  await ctx.db.patch(accountId, { privateVerificationPortraitDocumentId: selfieId, privateVerificationPortraitActivatedAt: now, privateVerificationPortraitActivatedRevision: 0 });
   return { accountId, otherId, newId, bookingId, selfieId };
 } });
 export const expire = mutation({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => ctx.db.patch(bookingId, { status: "returned", returnedAt: Date.now() - 91 * 86400000 }) });

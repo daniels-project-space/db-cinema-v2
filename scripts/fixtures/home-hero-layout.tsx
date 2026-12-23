@@ -13,7 +13,7 @@ createRoot(root).render(
     </header>
     <section
       data-testid="home-hero"
-      className="section-window relative isolate min-h-[clamp(24rem,68svh,38rem)] overflow-hidden sm:min-h-[54svh] lg:min-h-[calc(100vh-93px)]"
+      className="section-window relative isolate min-h-[clamp(24rem,68svh,38rem)] overflow-hidden sm:min-h-[max(54svh,min(56.25vw,75svh))] lg:min-h-[calc(100vh-93px)]"
     >
       <HeroCinematic
         rating={{ ratingValue: 4.73, reviewCountLabel: "1,300+" }}

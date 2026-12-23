@@ -208,8 +208,21 @@ export async function consumeCheckoutCredit(ctx:any,booking:any,account:any){
   if(debtPence)await ctx.db.patch(account._id,{membershipCreditDebtPence:nextDebt});
 }
 
+/** Debit and mark the checkout in the same mutation, including on confirmation retries. */
+export async function settleCheckoutCreditOnce(ctx:any,bookingId:any,account:any){
+  const booking=await ctx.db.get(bookingId);
+  if(!booking)throw Error("Checkout credit booking needs reconciliation.");
+  if(booking.checkoutCreditState==="spent")return false;
+  if(booking.paidConfirmedAt||!["pending_payment","pending_verification"].includes(booking.status)||
+      booking.checkoutCreditState!==undefined&&booking.checkoutCreditState!=="unspent")
+    throw Error("Checkout credit settlement needs reconciliation.");
+  await consumeCheckoutCredit(ctx,booking,account);
+  await ctx.db.patch(bookingId,{checkoutCreditState:"spent"});
+  return true;
+}
+
 export async function reconcileReleasedCredit(ctx:any,booking:any){
-  if(!booking.creditAllocations?.length)return;
+  if(!booking.creditAllocations?.length&&!(booking.creditApplied>0))return;
   const account=booking.accountId?await ctx.db.get(booking.accountId):await ctx.db.query("accounts").withIndex("by_email",(q:any)=>q.eq("email",(booking.guestEmail??"").trim().toLowerCase())).first();
   if(!account)return;
   const groups=await Promise.all([
@@ -225,12 +238,25 @@ export async function reconcileReleasedCredit(ctx:any,booking:any){
   try{reserved=await reservedOperationAmounts(ctx,account._id,operations);}catch{return;}
   let legacy:number;
   try{legacy=await addCheckoutReservations(ctx,account._id,open,reserved);}catch{return;}
-  for(const id of new Set<string>(booking.creditAllocations.map((a:any)=>String(a.creditId)))){
-    const allocation=booking.creditAllocations.find((a:any)=>String(a.creditId)===id),source=await ctx.db.get(allocation.creditId);
-    if(!source||source.accountId!==account._id)continue;
-    const frozen=source.revokedPendingPence??0,remaining=Math.round(source.remaining*100);
-    if(!Number.isSafeInteger(frozen)||!Number.isSafeInteger(remaining)||frozen<0||remaining<frozen)continue;
-    const release=Math.max(0,frozen-(reserved.get(id)??0)-legacy);if(!release)continue;
-    await ctx.db.patch(source._id,{remaining:(remaining-release)/100,revokedPendingPence:frozen-release,...(remaining===release&&source.status==="active"?{status:"spent"}:{})});
+  // Legacy checkouts have no per-source allocation. Account for their total once
+  // across all frozen sources, after protecting exact reservations. Restricting
+  // the scan to the released booking's sources strands legacy reversals forever.
+  const sources=await ctx.db.query("credits").withIndex("by_account_status",(q:any)=>q.eq("accountId",account._id).eq("status","active")).take(501);
+  if(sources.length>500)return;
+  const balances:any[]=[];
+  try{
+    for(const source of sources){
+      const remaining=creditRemainingPence(source),frozen=source.revokedPendingPence??0;
+      if(frozen>0)balances.push({source,remaining,frozen,exact:Math.min(frozen,Math.max(0,(reserved.get(String(source._id))??0)-(remaining-frozen)))});
+    }
+  }catch{return;}
+  // A legacy reservation can protect frozen credit only once, even when it
+  // spans several sources. Keep the unassigned portion protected conservatively.
+  const updates:any[]=[];
+  for(const {source,remaining,frozen,exact} of balances){
+    const legacyProtected=Math.min(legacy,frozen-exact);legacy-=legacyProtected;
+    const release=frozen-exact-legacyProtected;
+    if(release>0)updates.push({id:source._id,patch:{remaining:(remaining-release)/100,revokedPendingPence:frozen-release,...(remaining===release?{status:"spent"}:{})}});
   }
+  for(const update of updates)await ctx.db.patch(update.id,update.patch);
 }

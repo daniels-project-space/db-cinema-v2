@@ -259,11 +259,14 @@ async function build(entry, plugins, define = {}) {
     await until(`!!document.querySelector('input[aria-label="Email"]')`, "sign-in form renders");
     assert.equal(await browser.evaluate(`document.querySelector('input[name="password"]').getAttribute('minlength')`), null, "Legacy accounts can still enter passwords created before the new minimum");
     const out = "/tmp/dbc-account-mobile-audit"; fs.mkdirSync(out, { recursive: true });
-    for (const width of [320, 390, 430, 768]) {
+    await browser.evaluate(`(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;for(const [name,value] of [['email','riley@example.invalid'],['password','synthetic-pass-123']]){const input=document.querySelector('input[name="'+name+'"]');set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}))}})()`);
+    for (const width of [320, 390, 430, 768, 1440]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: width < 768 }); await wait(80);
       const geometry = await browser.evaluate(`(()=>{const nodes=[...document.querySelectorAll('main,form,input,button,iframe,[role="alert"]')].filter(e=>e.getBoundingClientRect().width>0);return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,outside:nodes.filter(e=>{const r=e.getBoundingClientRect();return r.left < -1 || r.right > innerWidth+1}).map(e=>({tag:e.tagName,text:e.innerText?.slice(0,30),left:e.getBoundingClientRect().left,right:e.getBoundingClientRect().right})).slice(0,6)}})()`);
       assert(geometry.scrollWidth <= width, `Sign-in fits ${width}px: ${JSON.stringify(geometry)}`); assert.deepEqual(geometry.outside, [], `Sign-in controls stay within ${width}px`);
-      await wait(100); if (width === 320 || width === 768) { const shot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false }); fs.writeFileSync(path.join(out, `account-${width}-signin.png`), Buffer.from(shot.data, "base64")); }
+      const labels = await browser.evaluate(`(()=>['email','password'].map(name=>{const input=document.querySelector('input[name="'+name+'"]'),label=input.closest('label'),text=label?.querySelector('span'),a=text?.getBoundingClientRect(),b=input.getBoundingClientRect();return {text:text?.innerText,visible:!!input.value&&!!a&&a.width>0&&a.height>0&&a.bottom<=b.top}}))()`);
+      assert.deepEqual(labels,[{text:'Email',visible:true},{text:'Password',visible:true}],`Sign-in labels remain visible at ${width}px`);
+      await wait(100); if (width === 320 || width === 1440) { const shot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false }); fs.writeFileSync(path.join(out, `account-${width}-signin.png`), Buffer.from(shot.data, "base64")); }
     }
     await browser.evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()==='Create one')?.click()`);
     await until(`!!document.querySelector('input[name="termsAndPrivacyAcknowledged"]')`, "signup form renders");
@@ -290,7 +293,7 @@ async function build(entry, plugins, define = {}) {
     await browser.evaluate(`document.querySelector('[data-testid="account-verification-retention"]').open=false`);
     assert.equal(await browser.evaluate(`document.querySelector('button[type="submit"]').disabled`), true, "Account creation waits for current terms acceptance");
     assert.equal(await browser.evaluate(`document.querySelector('iframe[title="Google Sign In"]')?.parentElement.classList.contains('hidden')`), true, "Google signup remains hidden until current terms acceptance");
-    for (const width of [320, 390, 430, 768]) {
+    for (const width of [320, 390, 430, 768, 1440]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: width < 768 }); await wait(100);
       const geometry = await browser.evaluate(`(()=>({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,form:document.querySelector('form').getBoundingClientRect().toJSON(),checkbox:document.querySelector('input[name="termsAndPrivacyAcknowledged"]').getBoundingClientRect().toJSON()}))()`);
       assert(geometry.scrollWidth <= width, `Signup fits ${width}px: ${JSON.stringify(geometry)}`);
@@ -302,6 +305,13 @@ async function build(entry, plugins, define = {}) {
     assert.equal(await browser.evaluate(`document.querySelector('button[type="submit"]').disabled`), false, "Consent enables local signup submit");
     await browser.evaluate(`(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;const email=document.querySelector('input[name="email"]'),password=document.querySelector('input[name="password"]'),name=document.querySelector('input[name="name"]');set.call(email,'riley@example.invalid');email.dispatchEvent(new Event('input',{bubbles:true}));set.call(password,'synthetic-pass-123');password.dispatchEvent(new Event('input',{bubbles:true}));set.call(name,'Riley Chen');name.dispatchEvent(new Event('input',{bubbles:true}));window.__signupShouldFail=true;document.querySelector('form').requestSubmit()})()`);
     await until(`!!document.querySelector('[role="alert"]')`, "safe signup error is displayed");
+    for (const width of [320, 1440]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: width < 768 });
+      const labels=await browser.evaluate(`(()=>['name','email','password'].map(name=>{const input=document.querySelector('input[name="'+name+'"]'),text=input.closest('label')?.querySelector('span'),a=text?.getBoundingClientRect(),b=input.getBoundingClientRect();return {text:text?.innerText,filled:!!input.value,visible:!!a&&a.width>0&&a.height>0&&a.bottom<=b.top&&b.right<=innerWidth}}))()`);
+      assert.deepEqual(labels,[{text:'Name',filled:true,visible:true},{text:'Email',filled:true,visible:true},{text:'Password',filled:true,visible:true}],`Filled signup labels remain visible after an error at ${width}px`);
+      const shot=await browser.cmd("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});fs.writeFileSync(path.join(out,`account-${width}-filled-error.png`),Buffer.from(shot.data,"base64"));
+    }
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
     assert.equal(await browser.evaluate(`document.querySelector('[role="alert"]').innerText.includes("We couldn't create your account")`), true, "Unexpected signup failures use concise safe copy");
     assert.equal(await browser.evaluate(`window.__signupCalled`), 1, "Synthetic form error reaches only the mocked signup action");
     await browser.evaluate(`window.__signupShouldFail=false;window.__signupFailureCode='SIGNUP_TERMS_UPDATED';document.querySelector('form').requestSubmit()`);
@@ -338,7 +348,7 @@ async function build(entry, plugins, define = {}) {
     assert.equal(await browser.evaluate(`window.__requestSignInArgs.email`), "riley@example.invalid", "signup recovery targets the normalized signup email");
     assert.match(await browser.evaluate(`document.querySelector('[data-testid="existing-account-signin-link-sent"]').innerText`), /private sign-in link/i, "signup recovery does not expose account existence");
     assert.equal(await browser.evaluate(`window.__signupCalled`), 4, "Email verification notice is only local synthetic UI; no email service is called");
-    await browser.evaluate(`window.scrollTo(0,document.documentElement.scrollHeight)`);
+    await browser.evaluate(`window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'})`);
     const signupBottom = await browser.evaluate(`(()=>{const frame=document.querySelector('iframe[title="Google Sign In"]'),r=frame.getBoundingClientRect();return{scrollY,scrollHeight:document.documentElement.scrollHeight,height:innerHeight,frameBottom:r.bottom,frameWidth:r.width}})()`);
     assert(signupBottom.frameBottom <= signupBottom.height + 1, `Google action remains fully visible after signup confirmation: ${JSON.stringify(signupBottom)}`);
     await browser.evaluate(`window.__gsiConfig.callback({credential:'synthetic-google-credential'})`); await wait(60);

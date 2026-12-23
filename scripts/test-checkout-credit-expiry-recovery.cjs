@@ -85,5 +85,22 @@ async function fixture(label) {
     assert.equal(recordedHold.status, 'hold');
     assert.equal(await recorded.available(), 0);
   }
+  // A stale status must never override a committed payment or credit receipt.
+  for (const [label, marker] of [
+    ['confirmed', { paidConfirmedAt: Date.now() }],
+    ['spent', { checkoutCreditState: 'spent' }],
+    ['draft-credit', { draftCreditSettlement: { state: 'reserved' } }],
+  ]) for (const method of ['expire', 'rejected']) {
+    const stale = await fixture('stale-' + label + '-' + method);
+    await h.db.patch(stale.booking._id, { ...marker, ...(method === 'rejected' ? { stripeCheckoutSessionId: undefined } : {}) });
+    const hold = h.put('reservations', { bookingId: stale.booking._id, source: 'site', status: 'hold' });
+    if (method === 'expire') assert.equal(await bookings.expireUnpaidPending.handler(ctx, {
+      bookingId: stale.booking._id, sessionId: stale.booking.stripeCheckoutSessionId, sessionStatus: 'expired', paymentStatus: 'unpaid',
+    }), false);
+    else await bookings.checkoutCreationRejected.handler(ctx, { bookingId: stale.booking._id });
+    assert.equal(stale.booking.status, 'pending_payment', 'Recorded settlement evidence preserves the booking');
+    assert.equal(hold.status, 'hold', 'Recorded settlement evidence preserves inventory');
+    assert.equal(await stale.available(), 0, 'Recorded settlement evidence prevents credit release');
+  }
   console.log('PASS checkout credit expiry: terminal evidence, released unpaid credit, idempotency and paid/pending-verification reservation safety.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

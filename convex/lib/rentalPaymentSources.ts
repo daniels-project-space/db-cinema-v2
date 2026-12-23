@@ -28,12 +28,27 @@ export async function activeExchangePaymentEvidence(ctx: Pick<QueryCtx, "db">, b
     const operation = await ctx.db.query("active_exchange_settlement_operations").withIndex("by_proposal", q => q.eq("proposalId", proposal._id)).unique();
     const observed = forRevenue ? await ctx.db.query("active_exchange_checkout_attempts")
       .withIndex("by_proposal", q => q.eq("proposalId", proposal._id)).unique() : null;
-    if (forRevenue) {
-      const downgrade = await ctx.db.query("active_exchange_downgrade_operations")
-        .withIndex("by_proposal", q => q.eq("proposalId", proposal._id)).unique();
-      // Refund attempts on the draft downgrade have no committed rental ledger settlement yet.
-      if (downgrade?.refundAttempts?.length) throw Error("Active exchange downgrade revenue needs review.");
+    const downgrade = await ctx.db.query("active_exchange_downgrade_operations")
+      .withIndex("by_proposal", q => q.eq("proposalId", proposal._id)).unique();
+    if (downgrade?.state === "applied") {
+      const [refund, note, stage, conflict] = await Promise.all([
+        downgrade.refundId ? ctx.db.get(downgrade.refundId) : null,
+        ctx.db.query("active_exchange_downgrade_adjustment_receipts").withIndex("by_operation",q=>q.eq("operationId",downgrade._id)).unique(),
+        ctx.db.query("active_exchange_downgrade_conversion_staging").withIndex("by_operation",q=>q.eq("operationId",downgrade._id)).unique(),
+        ctx.db.query("active_exchange_downgrade_conflicts").withIndex("by_operation",q=>q.eq("operationId",downgrade._id)).unique(),
+      ]);
+      if (operation?.state === "applied" || conflict || downgrade.bookingId !== booking._id || downgrade.accountId !== booking.accountId ||
+          proposal.accountId !== booking.accountId || proposal.status !== "accepted" || !recordedReturns.delete(proposal.oldLine?.lineInstanceId) ||
+          !downgrade.conversionReceipt || stage?.receipt !== downgrade.conversionReceipt || !note || note.managerConversionReceipt !== downgrade.conversionReceipt ||
+          note.proposalId !== proposal._id || note.bookingId !== booking._id || note.accountId !== booking.accountId || note.refundId !== downgrade.refundId ||
+          note.cardRefundPence !== downgrade.refundPence || note.originalInvoiceNumber !== booking.invoiceSnapshot?.number ||
+          !refund || refund.bookingId !== booking._id || refund.status !== "succeeded" || refund.refundAmbiguity || refund.refundStatusConflict ||
+          refund.amountPence !== downgrade.refundPence || refund.stripeRefundId !== downgrade.refundAttempts?.[0]?.stripeRefundId ||
+          downgrade.refundAttempts?.length !== 1 || downgrade.refundAttempts[0].status !== "succeeded")
+        throw Error("Active exchange downgrade revenue needs review.");
+      continue; // Refund is in rental_refunds; it is not an additional payment source.
     }
+    if (forRevenue && downgrade?.refundAttempts?.length) throw Error("Active exchange downgrade revenue needs review.");
     if (operation?.state !== "applied") {
       if (!forRevenue || (!observed?.paymentIntentId && observed?.state !== "paid" &&
           !observed?.compensationRefund && !operation?.paymentIntentId)) continue;

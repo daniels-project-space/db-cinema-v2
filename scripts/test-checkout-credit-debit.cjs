@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const {load,db,put}=require('./lib/rentalTestHarness.cjs');
-const {consumeCheckoutCredit}=load('convex/lib/checkoutCredit.ts');
+const {consumeCheckoutCredit,settleCheckoutCreditOnce}=load('convex/lib/checkoutCredit.ts');
 const now=Date.now();
 const account=put('accounts',{email:'checkout-debit@example.invalid'});
 const source=(remaining,kind='refund')=>put('credits',{accountId:account._id,status:'active',kind,remaining,createdAt:now-1000,expiresAt:now+10000});
@@ -21,5 +21,13 @@ const booking=(allocations,total)=>({accountId:account._id,_creationTime:now,cre
  await assert.rejects(consumeCheckoutCredit({db},booking([{creditId:safe._id,kind:'refund',amount:2},{creditId:safe._id,kind:'refund',amount:2}],4),account),/source/);
  await assert.rejects(consumeCheckoutCredit({db},booking([{creditId:safe._id,kind:'refund',amount:2}],3),account),/incomplete/);
  assert.equal(safe.remaining,10);
+ const persisted=put('bookings',{...booking([{creditId:safe._id,kind:'refund',amount:3}],3),status:'pending_verification',checkoutCreditState:'unspent'});
+ assert.equal(await settleCheckoutCreditOnce({db},persisted._id,account),true);
+ assert.equal(safe.remaining,7);assert.equal(persisted.checkoutCreditState,'spent');
+ assert.equal(await settleCheckoutCreditOnce({db},persisted._id,account),false);
+ assert.equal(safe.remaining,7,'replayed settlement cannot debit the same credit twice');
+ const invalid=put('bookings',{...booking([{creditId:safe._id,kind:'refund',amount:2}],2),status:'cancelled',checkoutCreditState:'unspent'});
+ await assert.rejects(settleCheckoutCreditOnce({db},invalid._id,account),/settlement needs reconciliation/);
+ assert.equal(safe.remaining,7,'a cancelled booking cannot consume credit');
  console.log('checkout credit debit checks passed');
 })().catch(error=>{console.error(error);process.exitCode=1});

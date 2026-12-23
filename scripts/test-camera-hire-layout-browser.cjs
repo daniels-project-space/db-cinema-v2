@@ -117,6 +117,7 @@ const connect = new Function('require', helper.slice(0, helper.indexOf('const { 
       for (let attempt = 0; attempt < 100 && !await browser.evaluate(loaded); attempt++) await new Promise(resolve => setTimeout(resolve, 50));
       assert(await browser.evaluate(loaded), 'The current viewport renders a fresh camera catalogue document');
       await browser.evaluate('document.fonts.ready');
+      assert.doesNotMatch(await browser.evaluate(`getComputedStyle(document.querySelector('header img')).filter`), /blur\(/i, 'the featured kit remains sharp while its entrance animation runs');
       assert(await browser.evaluate(`location.pathname===${JSON.stringify(route)}&&document.title.includes('DB Cinema Rentals')&&document.querySelector('h1').textContent.includes('Camera hire London')&&getComputedStyle(document.querySelector('h1')).fontFamily.includes('Space Grotesk')&&document.fonts.check('700 36px "Space Grotesk"')&&document.fonts.check('500 14px Inter')`), 'the camera route and its production font roles are present in the fixture');
       assert.equal(await browser.evaluate(`document.querySelector('header p')?.textContent`), 'Compare cinema and mirrorless camera kits for hire in London.', 'the route-specific camera-hire description is visible in the hero at every viewport');
       assert(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'));

@@ -773,7 +773,7 @@ assert.match(JSON.stringify(LEGAL_ARCHIVE["2026-12-08"]?.privacy), /dbcinemarent
     automaticThread.latestInboundMessageId = automaticInbound._id;
     const payloads = [];
     let failFinishOnce = failFinish;
-    const send = (text, humanRequested = false) => inbox.sendAssistantReply.handler({
+    const send = (text, humanRequested = false, hoursEvidence) => inbox.sendAssistantReply.handler({
       runQuery: async (ref, args) => {
         assert.match(String(ref), /automaticReplyDispatchSafe$/);
         await beforeDispatch?.(automaticThread, automaticInbound);
@@ -810,6 +810,7 @@ assert.match(JSON.stringify(LEGAL_ARCHIVE["2026-12-08"]?.privacy), /dbcinemarent
       inboundId: automaticInbound._id,
       text,
       humanRequested,
+      ...(hoursEvidence !== undefined ? {hoursEvidence} : {}),
     });
     return { automaticThread, automaticInbound, payloads, send };
   }
@@ -818,6 +819,47 @@ assert.match(JSON.stringify(LEGAL_ARCHIVE["2026-12-08"]?.privacy), /dbcinemarent
   await assert.rejects(gatedDispatch.send("A reply."), /handover access changed/);
   assert.equal(gatedDispatch.payloads.length, 0, "a changed handover gate prevents provider dispatch");
   assert.equal(gatedDispatch.automaticInbound.state, "processing", "the failed preflight leaves the inbound claim available for human escalation");
+  const { NO_HOURS_USED, safeOpeningHours } = load("shared/gafferHours.ts");
+  const { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } = load("src/lib/holidayHours.ts");
+  const holiday = isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null;
+  const hoursSettings = put("settings", { openingHours: "09:00–22:00" });
+  const oldHours = safeOpeningHours({ hours: hoursSettings.openingHours, hoursVerified: true, holidayHours: holiday });
+  const voiceHoursArgs = { email:"voice-hours@example.invalid", name:"Renter", subject:"Following up", text:"Usual hours: 09:00–22:00.", replyKey:"aabbcc0123456789abcdef77", hoursEvidence:oldHours };
+  const voiceHours = await inbox.prepareGafferFollowUp.handler({db}, voiceHoursArgs);
+  await db.patch(hoursSettings._id, { openingHours:"10:00–19:00" });
+  assert.equal(await inbox.beginFollowUpDispatch.handler({db}, { email:voiceHoursArgs.email, threadId:voiceHours.threadId, outboundId:voiceHours.outboundId, claimToken:voiceHours.claimToken }), 'hours_changed', 'A voice follow-up cannot cross the send boundary on stale hours');
+  await assert.rejects(() => inbox.prepareGafferFollowUp.handler({db}, {...voiceHoursArgs,replyKey:"aabbcc0123456789abcdef78"}), /Business hours changed/, 'Stale voice hours are also rejected before a new claim');
+  await db.patch(hoursSettings._id, { openingHours:"09:00–22:00" });
+  const changedBeforeClaim = automaticReplyFixture("hours-before-claim", "sent");
+  await db.patch(hoursSettings._id, { openingHours: "10:00–19:00" });
+  assert.equal((await changedBeforeClaim.send("Old hours.", false, oldHours)).regenerate, true, "A changed setting before claim requests regeneration");
+  assert.equal(changedBeforeClaim.payloads.length, 0);
+  await db.patch(hoursSettings._id, { openingHours: "09:00–22:00" });
+  const changedAtDispatch = automaticReplyFixture("hours-before-dispatch", "sent", false, false, async () => { await db.patch(hoursSettings._id, { openingHours: "10:00–19:00" }); });
+  await assert.rejects(changedAtDispatch.send("Old hours.", false, oldHours), /handover access changed/);
+  assert.equal(changedAtDispatch.payloads.length, 0, "A changed setting after claim prevents the provider call");
+  const newHours = safeOpeningHours({ hours: "10:00–19:00", hoursVerified: true, holidayHours: holiday });
+  assert.equal((await changedAtDispatch.send("New hours.", false, newHours)).ok, true, "A verified preflight-only failure may regenerate safely");
+  assert.equal(changedAtDispatch.payloads.length, 1, "Regeneration sends only the fresh email once");
+  const uncertainHours = automaticReplyFixture("hours-uncertain", "ambiguous");
+  assert.equal((await uncertainHours.send("New hours.", false, newHours)).uncertain, true);
+  await db.patch(hoursSettings._id, { openingHours: "11:00–18:00" });
+  assert.equal((await uncertainHours.send("Different hours.", false, oldHours)).uncertain, true, "An uncertain provider result is never regenerated into a second send");
+  assert.equal(uncertainHours.payloads.length, 1);
+  process.env.GAFFER_HOURS_EVIDENCE_REQUIRED = "enabled";
+  const missingHours = automaticReplyFixture("hours-evidence-missing", "sent");
+  await assert.rejects(missingHours.send("A legacy reply."), /no opening-hours evidence/i, "Enabled rollout holds legacy rows with missing evidence");
+  assert.equal(missingHours.payloads.length, 0);
+  const noHours = automaticReplyFixture("hours-not-used", "sent");
+  assert.equal((await noHours.send("I can help with that.", false, NO_HOURS_USED)).ok, true, "Explicit no-hours evidence permits unrelated mail");
+  assert.equal(noHours.payloads.length, 1);
+  assert.equal((await uncertainHours.send("Different hours.")).uncertain, true, "Missing evidence must not turn an uncertain prior send into a retry");
+  assert.equal(uncertainHours.payloads.length, 1);
+  await assert.rejects(() => inbox.prepareGafferFollowUp.handler({db}, {...voiceHoursArgs, replyKey:"aabbcc0123456789abcdef79", hoursEvidence:undefined}), /no opening-hours evidence/i);
+  const noHoursVoice = await inbox.prepareGafferFollowUp.handler({db}, {...voiceHoursArgs, replyKey:"aabbcc0123456789abcdef80", text:"I can help with that.", hoursEvidence:NO_HOURS_USED});
+  assert.equal(await inbox.beginFollowUpDispatch.handler({db}, {email:voiceHoursArgs.email,threadId:noHoursVoice.threadId,outboundId:noHoursVoice.outboundId,claimToken:noHoursVoice.claimToken}), 'ready', 'Explicit no-hours voice follow-up is not blocked');
+  delete process.env.GAFFER_HOURS_EVIDENCE_REQUIRED;
+  await db.delete(hoursSettings._id);
   function appendQuoteCorrection(thread, previous, options = {}) {
     const correction = put("email_messages", {
       threadId: thread._id,

@@ -20,6 +20,9 @@ const h = (s) => JSON.stringify(s);
     stdin: { contents: `import React from "react";import{createRoot}from"react-dom/client";import{RentalVerificationMessageCard}from"./src/components/rentals/RentalVerificationMessageCard";const day=86400000,now=Date.now(),current={approvedAt:now-day,expiresAt:now+89*day};const cases=[
       {id:"checking-result",status:"processing",providerChecking:true,detail:""},
       {id:"open-failure",status:"processing",checks:{identity:"approved",selfie:"approved",address:"waiting"},detail:"Verification could not open. Try again or contact the team from your rental conversation. Your payment and saved progress are unchanged."},
+      {id:"load-failure",status:"processing",detail:"The verification page failed to load."},
+      {id:"blank-page",status:"processing",detail:"The verification page is blank."},
+      {id:"crashed-page",status:"requires_input",detail:"The secure check keeps crashing."},
       {id:"replace-address",status:"requires_input",checks:{identity:"approved",selfie:"approved",address:"requires_input"},failureNote:"Your proof of address is too old or has expired. Please use a recent, valid document.",detail:"Didit requested an update to your proof of address."},
       {id:"expired-session",status:"requires_input",checks:{identity:"approved",selfie:"approved",address:"requires_input"},failureNote:"The verification link expired. Start a new check before handover."},
       {id:"abandoned-session",status:"requires_input",checks:{identity:"approved",selfie:"approved",address:"waiting"},failureNote:"The verification was not completed. Start a new check before handover.",detail:"The secure check could not open."},
@@ -70,6 +73,28 @@ const h = (s) => JSON.stringify(s);
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect();
     await client.cmd("Page.enable");
+    if (process.env.DBC_VERIFICATION_REFERENCE_ONLY === "1") {
+      for (const width of [390, 1280]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+        await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?reference=${width}` });
+        for (let i = 0; i < 80 && !await client.evaluate(`location.search.includes('reference=${width}') && !!document.querySelector('[data-fixture="verified"] h4')`); i++) await wait(30);
+        const layout = await client.evaluate(`(() => {
+          const fixtures = [...document.querySelectorAll('.fixture')];
+          fixtures.forEach(f => { f.style.display = ['checking-result','verified'].includes(f.dataset.fixture) ? 'block' : 'none'; });
+          return ['checking-result','verified'].map(id => {
+            const card = document.querySelector('[data-fixture="' + id + '"]');
+            const title = card.querySelector('h4').getBoundingClientRect();
+            const art = card.querySelector('[data-art]').getBoundingClientRect();
+            return { fits: title.right <= art.left + 1 && art.top <= title.bottom && art.bottom >= title.top, width: art.width };
+          });
+        })()`);
+        assert(layout.every(row => row.fits && row.width >= 58), `Reference shield beside heading at ${width}: ${JSON.stringify(layout)}`);
+        const screenshot = await client.cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(`/tmp/dbc-verification-reference-${width}.png`, Buffer.from(screenshot.data, "base64"));
+      }
+      console.log("PASS verification reference composition at 390px and 1280px");
+      return;
+    }
     if (process.env.DBC_DIDIT_EMBEDDED_RECOVERY_ONLY === "1") {
       for (const [width,height,bubble] of [[320,420,212],[390,460,260],[768,540,435],[1280,720,680]]) {
         await client.cmd("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:width<600});
@@ -82,18 +107,24 @@ const h = (s) => JSON.stringify(s);
           fixture.style.width='${bubble}px';
           checks.scrollIntoView({block:'center',behavior:'instant'});
           return {
+            headerAlign:getComputedStyle(card.querySelector('header')).textAlign,
+            hasArtwork:!!card.querySelector('[data-testid="verification-centered-artwork"]'),
             rows:[...checks.querySelectorAll('li')].map(row=>{
               const label=row.children[1],status=row.querySelector('strong'),labelBox=label.getBoundingClientRect(),pill=status.getBoundingClientRect(),box=row.getBoundingClientRect();
               const range=document.createRange();range.selectNodeContents(label);
-              return {label:label.textContent,status:status.textContent,width:labelBox.width,lines:new Set([...range.getClientRects()].map(part=>Math.round(part.top))).size,fits:labelBox.left>=box.left&&pill.right<=box.right+1&&row.scrollWidth<=row.clientWidth+1};
+              return {label:label.textContent,status:status.textContent,pillBorder:getComputedStyle(status).borderTopStyle,pillBackground:getComputedStyle(status).backgroundColor,pillRadius:parseFloat(getComputedStyle(status).borderTopLeftRadius),width:labelBox.width,lines:new Set([...range.getClientRects()].map(part=>Math.round(part.top))).size,fits:labelBox.left>=box.left&&pill.right<=box.right+1&&row.scrollWidth<=row.clientWidth+1};
             }),
             href:link.getAttribute('href'),
             actionHeight:link.getBoundingClientRect().height,
             overflow:card.scrollWidth>card.clientWidth+1,
           };
         })()`);
-        fs.writeFileSync(`/tmp/dbc-chat-verification-embedded-${width}.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+        const bounds=await client.evaluate(`(()=>{const box=document.querySelector('[data-fixture="replace-address"]').getBoundingClientRect();return {x:Math.max(0,box.x+scrollX-8),y:Math.max(0,box.y+scrollY-8),width:box.width+16,height:box.height+16,scale:1}})()`);
+        fs.writeFileSync(`/tmp/dbc-chat-verification-embedded-${width}.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png",captureBeyondViewport:true,clip:bounds})).data,"base64"));
         assert(!layout.overflow&&layout.actionHeight>=44&&layout.rows.every(row=>row.fits&&row.width>=90&&row.lines<=2),`Document checks remain readable in a ${bubble}px chat card: ${JSON.stringify(layout)}`);
+        assert.equal(layout.headerAlign,'left','The status board heading aligns with the document rows');
+        assert.equal(layout.hasArtwork,true,'The status board includes the framed aperture from the reference');
+        assert(layout.rows.every(row=>row.pillRadius>=8&&row.pillBackground!=='rgba(0, 0, 0, 0)'),'Document statuses remain distinct pills');
         assert.equal(layout.href,"/account/verification/replace-address");
         assert.deepEqual(layout.rows.map(row=>row.status),["Passed","Passed","Upload needed"]);
       }
@@ -103,13 +134,13 @@ const h = (s) => JSON.stringify(s);
     for (const width of [320, 390, 768, 1280, 1440]) {
       await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 1100, deviceScaleFactor: 1, mobile: width <= 430 });
       await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?width=${width}` });
-      const addressHero = '[data-fixture="replace-address"] [data-testid="verification-hero"]';
+      const addressHero = '[data-fixture="replace-address"] [data-testid="verification-requires_input-card"]';
       for (let attempt = 0; attempt < 160 && !await client.evaluate(`location.search === '?width=${width}' && !!document.querySelector(${JSON.stringify(addressHero)})`); attempt++) await wait(50);
       assert.equal(await client.evaluate(`location.search`), `?width=${width}`);
       const recoveryArt = `document.querySelector(${JSON.stringify(addressHero)})`;
-      assert(await client.evaluate(`(()=>{const art=${recoveryArt};return !!art.querySelector('[data-testid="chat-aperture-orbit"]') && art.getBoundingClientRect().height <= 60 && !art.querySelector('img')})()`), "The compact recovery mark uses the approved aperture");
+      assert(await client.evaluate(`(()=>{const card=${recoveryArt},header=card.querySelector('header'),art=header.querySelector('[data-testid="verification-centered-artwork"]'),heading=card.querySelector('h4'),rows=card.querySelector('[data-testid="chat-verification-checks"]'),c=card.getBoundingClientRect(),h=heading.getBoundingClientRect(),r=rows.getBoundingClientRect(),a=art?.getBoundingClientRect();return card.hasAttribute('data-status-board') && !!a && a.bottom<=h.top && h.bottom<=r.top && h.right<=c.right && h.left>=c.left && Math.abs((a.left+a.right)-(c.left+c.right))<=2 && getComputedStyle(header).textAlign==='left' && !!art.querySelector('[data-testid="chat-aperture-blades"]')})()`), "The status board centers the aperture and keeps the heading aligned with document rows");
       await client.cmd("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"reduce"}]});
-      assert.equal(await client.evaluate(`getComputedStyle(${recoveryArt}.querySelector('[data-testid="chat-aperture-orbit"]')).animationName`), "none");
+      assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="verification-checking-artwork"] .artOrbit')).animationName`), "none");
       await client.cmd("Emulation.setEmulatedMedia", {features:[]});
       const state = await client.evaluate(`(()=>{const card=id=>document.querySelector('[data-fixture="'+id+'"] [data-testid^="verification-"]');const summarize=id=>{const c=card(id);return {title:c?.querySelector("h4")?.textContent,badge:c?.querySelector('[class*="badge"]')?.textContent,description:c?.querySelector('[class*="description"]')?.textContent,reason:c?.querySelector('[data-testid="verification-recovery-reason"]')?.innerText,timeline:c?.querySelector('[aria-label="Verification validity"]')?.innerText,links:[...c?.querySelectorAll("a")??[]].map(a=>({text:a.innerText,href:a.getAttribute("href")})),buttons:[...c?.querySelectorAll("button")??[]].map(b=>b.innerText),text:c?.innerText,overflow:c?c.scrollWidth>c.clientWidth:false}};return {width:innerWidth,documentWidth:document.documentElement.scrollWidth,open:summarize("open-failure"),address:summarize("replace-address"),id:summarize("replace-id"),retry:summarize("retry-allowed"),blocked:summarize("retry-blocked"),closed:summarize("window-closed"),review:summarize("manual-review"),verified:summarize("verified")}})()`);
       assert(state.documentWidth <= width, `No page overflow at ${width}px`);
@@ -149,7 +180,7 @@ const h = (s) => JSON.stringify(s);
         const art = card.querySelector('[data-testid="verification-checking-artwork"]');
         const heading = card.querySelector('h4')?.getBoundingClientRect();
         const action = card.querySelector('a');
-        return { copy: card.innerText, overlap: heading.right > art.getBoundingClientRect().left,
+        return { copy: card.innerText, overlap: art.getBoundingClientRect().left < heading.right - 1,
           artHidden: art.getAttribute('aria-hidden'), tall: action.getBoundingClientRect().height >= 44,
           href: action.getAttribute('href'), links: card.querySelectorAll('a,button').length };
       })()`);
@@ -189,13 +220,18 @@ const h = (s) => JSON.stringify(s);
         assert(card.fits && card.copyBeforeAction && card.primaryHeight >= 44, `Restart guidance and its main touch target fit at ${width}px`);
       }
       assert.equal(restart.closedLinks, 0, "Expired paid rentals past their cutoff cannot restart online");
+      assert.equal(await client.evaluate(`document.querySelector('[data-fixture="load-failure"] h4')?.innerText`), "Verification page didn’t open");
+      assert.equal(await client.evaluate(`document.querySelector('[data-fixture="load-failure"] [data-testid="verification-open-retry"]')?.getAttribute("href")`), "/account/verification/load-failure");
+      for (const id of ["blank-page", "crashed-page"]) {
+        assert.equal(await client.evaluate(`document.querySelector('[data-fixture="${id}"] [data-testid="verification-open-retry"]')?.getAttribute("href")`), `/account/verification/${id}`);
+        assert.match(await client.evaluate(`document.querySelector('[data-fixture="${id}"]').innerText`), /(?:ask|message) the team/i);
+      }
       assert.equal(state.open.title, "Verification page didn’t open");
-      assert.match(state.open.description, /saved progress is unchanged/i);
+      assert.match(state.open.description, /open the secure check again/i);
       assert.equal(state.open.links[0].text.replace("↗", "").trim(), "Open verification again");
       assert.equal(state.open.links[0].href, "/account/verification/open-failure");
       assert(state.open.buttons.some(text => /message the team/i.test(text)));
-      assert.match(state.address.title, /Proof of address needed/i);
-      assert.equal(state.address.badge, "Action needed", "The header names the overall action and each document retains its own status");
+      assert.equal(state.address.title, "Verification status");
       assert.match(state.address.reason, /too old or has expired/i);
       assert(await client.evaluate(`(() => {
         const card = document.querySelector('[data-fixture="replace-address"]');
@@ -203,7 +239,15 @@ const h = (s) => JSON.stringify(s);
         const passed = card.querySelector('li[data-check="approved"]');
         const nextStep = card.querySelector('[data-testid="verification-resubmit-link"]');
         const checks = card.querySelector('[data-testid="chat-verification-checks"]');
-        return passed.getBoundingClientRect().top < requested.getBoundingClientRect().top &&
+        const title = card.querySelector('h4');
+        const reason = card.querySelector('[data-testid="verification-recovery-reason"]');
+        const artwork = card.querySelector('[data-testid="verification-centered-artwork"]');
+        return !!artwork && artwork.getBoundingClientRect().bottom <= title.getBoundingClientRect().top &&
+          title.getBoundingClientRect().bottom <= passed.getBoundingClientRect().top &&
+          requested.getBoundingClientRect().bottom <= reason.getBoundingClientRect().top &&
+          reason.getBoundingClientRect().bottom <= nextStep.getBoundingClientRect().top &&
+          title.textContent === 'Verification status' &&
+          passed.getBoundingClientRect().top < requested.getBoundingClientRect().top &&
           requested.getBoundingClientRect().bottom < nextStep.getBoundingClientRect().top &&
           [...checks.querySelectorAll('li')].map(row => row.children[1].textContent).join('|') === 'Photo ID|Selfie & face match|Proof of address' &&
           card.querySelectorAll('[data-testid="chat-verification-checks"]').length === 1;

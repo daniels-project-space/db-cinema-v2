@@ -43,15 +43,21 @@ let basket=[cartItem(ef),cartItem(bag)];
 class Rows{
  rows:any[];constructor(table:string){this.rows=[...(tables.get(table)??[])];}
  withIndex(_:string,build:any){const conditions:any[]=[];const q:any={eq:(k:string,v:any)=>{conditions.push([k,v]);return q;}};build?.(q);this.rows=this.rows.filter(r=>conditions.every(([k,v])=>r[k]===v));return this;}
+ async *[Symbol.asyncIterator](){yield* this.rows;}
  async collect(){return this.rows;}async first(){return this.rows[0]??null;}async take(n:number){return this.rows.slice(0,n);}order(){return this;}
 }
 const ctx={db:{get:async(id:any)=>records.get(String(id))??null,query:(table:string)=>new Rows(table)}};
 put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',cursor:JSON.stringify({checkedAt:Date.now()}),lastSyncedAt:Date.now()});
 let queryDelay=0,extensionUnavailable=false,availabilityVersion=0,changeStockDuringQuote=false,disableListingDuringQuote=false,corruptNextQuote=false,pauseStock=0,stockPaused=false,resumeStock:(()=>void)|null=null,recommendationsFail=false;
 let nextQuoteRates: Record<string, number> | null = null;
+let lastDiscoveryWindows: any[] = [];
 let pauseCartAdd = false, resumeCartAdd: (()=>void) | null = null;
 let pauseKitReceipt = false;
 async function runFixtureQuery(path:any,args:any){
+ // Keep this healthy stock-provider fixture fresh throughout long browser suites.
+ const stockState = tables.get('rmv2_sync_state')?.[0];
+ if (stockState) { const now = Date.now(); stockState.cursor = JSON.stringify({ checkedAt: now }); stockState.lastSyncedAt = now; }
+ if (String(path) === 'liveRecommendations.options') lastDiscoveryWindows = args.groups.map((group:any) => ({start:group.start,end:group.end}));
  if (String(path) === 'settings.get') return {rentalCheckoutEnabled:true,checkoutEnabled:true};
  if (String(path) === 'catalog.getListingBySlug') return records.get(String(args.slug)) ?? null;
  const isLineStock = String(path) === 'availability.forCartLines';
@@ -128,6 +134,7 @@ export function useFixtureCart(){
 const card=(l:any)=>({kind:'add',reason:'Original planned choice',item:{...cartItem(l),image:null,itemType:l.itemType,available:true}});
 const requestCounts={model:0};const originalFetch=window.fetch;window.fetch=(input:any,args:any)=>String(input)==='/api/assemble'?(requestCounts.model++,Promise.resolve(new Response(JSON.stringify({reply:'Build your kit',stages:mode==='assembly-constraint'||mode==='assembly-constraint-empty'?[{key:'camera',label:'camera',recommendedId:mode==='assembly-constraint-empty'?'':fxBody._id,cameraPreferredId:fxBody._id,cameraConstraint:{model:'fx3',brief:'FX3 camera body only, no lens or gimbal',strict:true,count:1},options:[],note:'Choose your equipment'}]:mode==='assembly-lens-constraint'?[{key:'camera',label:'camera',recommendedId:plCamera._id,cameraConstraint:{model:'',brief:'Blazar Remus 45mm PL lens',strict:false,count:1,requiresLens:true,requestedLens:remus},options:[],note:'Choose your equipment'},{key:'lens',label:'lens',recommendedId:remus._id,briefPreferredId:remus._id,briefConstraint:{tokens:['blazar','remus','45mm','pl']},options:[],note:'Choose your equipment'}]:mode==='assembly-battery-copy'?[{key:'camera',label:'Camera',recommendedId:includedBattery._id,options:[],note:'Choose your equipment'},{key:'battery',label:'Battery',recommendedId:spareBattery._id,options:[],note:'Choose your equipment'}]:['camera','lens','light','monitor'].map(key=>({key,label:key,recommendedId:key==='camera'?ef._id:undefined,options:[],note:'Choose your equipment'})),compatibilityKits:[]})))):String(input)==='/api/bot'?(requestCounts.model++,Promise.resolve(new Response(JSON.stringify({reply:'Here are choices for your kit.',cards:[card(light),card(efLens)]})))):originalFetch(input,args);
 (window as any).fixture={
+ discoveryWindows:()=>lastDiscoveryWindows,
  counts:requestCounts,
  setQueryDelay:(value:number)=>{queryDelay=value;},
  setRecommendationFailure:(value:boolean)=>{recommendationsFail=value;dbVersion++;notify();},

@@ -1,4 +1,7 @@
 import { ConvexHttpClient } from "convex/browser";
+import { asksContextualEquipmentSetup, asksWhetherDbCinemaSetsUpEquipment, enforceDeliveryScope } from "../../shared/deliveryScope";
+import { NO_HOURS_USED, safeOpeningHours } from "../../shared/gafferHours";
+import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "./holidayHours";
 import { api } from "@cvx/_generated/api";
 import { z } from "zod";
 import { generateBotObject } from "@/lib/ai";
@@ -12,20 +15,22 @@ import { listingImageSources } from "../../shared/listingImages";
 import { buildGafferMembershipContext, buildGafferRenterBookingFacts, emailBookedKitQuestionText, focusGafferRenterBookings, gafferBookedKitQuestion, gafferHandoverClarificationKind, gafferHandoverDisclosureReady, gafferIsRenterHistoryQuestion, gafferNeedsRenterBookingContext, gafferRentalClarificationQuestion, hasExplicitGafferRentalReference, selectGafferRenterBooking } from "../../shared/gafferBookingContext";
 import { redactRenterHandoverText } from "../../shared/pickupLocation";
 import { cancellationEligibilityRecovery, cancellationRentalClarification } from "../../shared/gafferCancellationGuidance";
+import { gafferMembershipReply } from "../../shared/gafferMembershipGuidance";
 import { expiredVerificationLinkRequest, gafferVerificationNeedsRenewal, verificationRecovery, verificationFollowUpMessage } from "../../shared/gafferVerificationGuidance";
 import { personalDocumentCheckReply, requestedPersonalDocumentCheck } from "../../shared/gafferVerificationFacts";
 import { explicitlyRequestsHuman, requiresImmediateNonCancellationReview, requiresUrgentHumanReview, hasImmediateSafetyRisk } from "../../convex/lib/gafferHumanIntent";
 import { stockReviewRecovery } from "../../shared/gafferStockReview";
+import { gafferQuoteAnchor } from "../../shared/gafferQuoteContinuity";
 import { gafferCheckoutDetailsHelp } from "../../shared/gafferCheckoutDetails";
 import { rentalDocumentLibraryAction, requestedRentalDocument } from "../../shared/gafferRentalDocuments";
 import { parseRentalExtensionIntent } from "../../shared/rentalExtensionConversation";
 import { faqsForPolicy, type CurrentFaq } from "./currentFaqs";
 import { EQUIPMENT_QUOTE_QUESTIONS, equipmentModelsMatch, equipmentRequest, equipmentRequestDisplayLabel, equipmentRequestLabel, explicitCategoryQuantities, explicitEquipmentQuantityNearModel, normalizeEquipmentName, normalizeEquipmentQuantityAnswers, relativeEquipmentQuantity, unresolvedEquipmentQuoteFields, type EquipmentQuoteField } from "../../shared/equipmentIdentity";
 import { rentalPricingDays } from "../../shared/rentalDuration";
-import { bestBenefit, memberRentalBenefitCandidates } from "../../shared/rentalBenefits";
+import { bestBenefit, eligibleEncorePercent, memberRentalBenefitCandidates } from "../../shared/rentalBenefits";
 import { weekendDays } from "../../shared/membership";
 import { alternativeBudgetNeedsBasis, alternativesAllowedForSubject, clarifiedCategoryQuantities, clarifiedRelativeEquipmentQuantity, explicitAddedLensInConversation, explicitModelAdditionChain, explicitSingleModelReaddition, explicitSingleModelRemoval, explicitSingleModelReplacement, explicitlyNoOptionalAddOns, gafferEmailQuoteIntro, gafferQuotePriceBreakdown, isExplicitAdditiveModelFollowUp, lensRemovedInConversation, minimumRentalOfferText, optionalAddOnBudget, optionalAddOnBudgetInConversation, optionalAddOnsAllowedInConversation, requestedOptionalAddOnTypes, removedLensFocals, sanitizeQuoteSupplementalAnswer, type GafferEmailQuote } from "../../shared/gafferEmailQuote";
-import { sameDayRentalFeePence } from "../../shared/sameDayRentalFee";
+import { isSameLondonRentalDay, sameDayRentalFeePence } from "../../shared/sameDayRentalFee";
 import { alternativeBudgetCapsInConversation, alternativeBudgetConsentHistory, alternativeQuoteWithinBudget } from "../../shared/gafferEmailQuote";
 import { rentalEnquiryWindow } from "./rentalEnquiryWindow";
 import { coverageCompat, kitWarnings } from "@/lib/compat";
@@ -944,6 +949,7 @@ type Ctx = {
   cartTitles: string[];
   cartIds: string[];
   publicFacts?: string[];
+  hoursGuidance?: string;
   cartStock?:any[];
   basketDatesMissing?:boolean;
   pickupTime?: string;
@@ -1192,6 +1198,7 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
     today, estimated: false, start: "", end: "", pricePref: "any",
     commercialShoot: false, partnerMentioned: false,
   };
+  ctx.hoursGuidance = safeOpeningHours({ hoursVerified: false, holidayHours: null });
   ctx.publicFacts = [
     "PICKUP AREA: In-person collection is in Trafalgar Square. Do not disclose the exact handover address, Waterstones meeting instructions, or Leo's phone in general chat. Show those only when the selected booking facts explicitly include handover details cleared by its payment, Didit approval, and confirmed/active status. A reused verification must remain valid at the new rental's pickup; never promise it will cover a later pickup without the selected booking's clearance. Expiry of the account badge alone does not undo a rental already approved for its own pickup.",
     "BOOKING BASICS: Adding equipment to a basket does not reserve stock. Gaffer can show recommendation cards, add selected kit to the basket, and check date availability. Exact pickup and return times are chosen at checkout, not while adding an item. A quote or basket is not a confirmed booking; use the rental status shown in the customer's account as the source of truth. See [how it works](https://dbcinemarentals.com/how-it-works) and [FAQs](https://dbcinemarentals.com/faq).",
@@ -1200,9 +1207,11 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
   if (ctx.rentalPricingLinked) ctx.publicFacts.push("EXISTING RENTAL PRICING: Catalogue rates are standalone estimates, not prices to add or extend this booking. Member savings for an existing rental must be calculated by its rental-change quote; never apply or promise a fresh weekend allowance from catalogue estimates.");
   try {
     const settings = await c.query(api.settings.get, {});
-    ctx.faqFacts = faqsForPolicy(settings);
+    const hoursGuidance = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null });
+    ctx.hoursGuidance = hoursGuidance;
+    ctx.faqFacts = faqsForPolicy(settings).map(faq => faq.q === "What are your opening hours?" ? { ...faq, a: hoursGuidance } : faq);
     ctx.deliveryTimedTripPricing = settings.deliveryTimedTripPricing === true;
-    ctx.publicFacts.push(`CURRENT OPENING HOURS: ${settings.openingHours}. Delivery is offered within ${settings.deliveryMaxKm} km; the customer's address, delivery cost and slot must be checked before confirmation.`);
+    ctx.publicFacts.push(`CURRENT OPENING HOURS: ${hoursGuidance} Delivery is offered within ${settings.deliveryMaxKm} km; the customer's address, delivery cost and slot must be checked before confirmation.`);
     ctx.publicFacts.push(`CHECKOUT: ${settings.rentalCheckoutEnabled ? "Online checkout is enabled; a quote does not reserve equipment or confirm a booking." : "Online rental payment is currently paused. Help prepare the kit and answer questions, but do not promise an immediately confirmed online booking."}`);
   } catch { /* Keep the verified public location; never guess live business settings. */ }
   const camSet = new Set<string>();
@@ -1216,7 +1225,7 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
         ctx.membershipContext = buildGafferMembershipContext(me);
         ctx.memberAccount = me;
         const tier = me.membershipActive ? tierByKey(me.membershipTier) : null;
-        ctx.memberPct = me.loyaltyEligible === true && Number.isFinite(me.loyaltyPercent) ? Math.max(0, Math.min(100, me.loyaltyPercent)) : 0;
+        ctx.memberPct = eligibleEncorePercent(me);
         ctx.memberName = tier?.name ?? null;
         ctx.favorites = (me.favorites ?? []).map((x: any) => String(x));
         if (ctx.favorites.length) {
@@ -2353,6 +2362,7 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
   if (optionalAddOnsAllowed && enquiry.complete && enquiry.stockVerified && sourceCard && preferredAddOnTypes.length && enquiry.total !== null &&
       !enquiry.availabilityIssue && !sourceCard.item.inventoryReviewRequired && !enquiry.estimated && pickupTime && returnTime) {
     try {
+      const addOnSameDay = isSameLondonRentalDay(dayMs(start), Date.now());
       const groupKey = "gaffer-compatible-add-on";
       const recommendationResult: any = await ctx.c.query(api.liveRecommendations.options, {
         groups: [{ key: groupKey, types: preferredAddOnTypes, start: dayMs(start), end: dayMs(end), pickupTime, returnTime }],
@@ -2365,7 +2375,12 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
         option?.pricing && Number.isFinite(option.pricing.daily) && (() => {
           if (!ctx.addOnBudget) return ctx.addOnBudget !== null;
           const price = quote(option.pricing, enquiry.days);
-          const amount = ctx.addOnBudget.basis === "day" ? price.total / enquiry.days : price.total;
+          // Use an upper bound for the incremental same-day fee: checkout rounds
+          // across all gear after discounts, so a separate item's exact share can
+          // be a penny lower and eligible benefits may reduce it further.
+          const pricePence = Math.round(price.total * 100);
+          const maximumPence = pricePence + (addOnSameDay ? Math.ceil(pricePence / 10) : 0);
+          const amount = (maximumPence / 100) / (ctx.addOnBudget.basis === "day" ? enquiry.days : 1);
           return ctx.addOnBudget.inclusive ? amount <= ctx.addOnBudget.limit : amount < ctx.addOnBudget.limit;
         })())).find(Boolean);
       if (compatible) {
@@ -2374,7 +2389,7 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
         const recommendation = {
           listingId: compatible.listingId, title: compatible.title, slug: compatible.slug, itemType: compatible.itemType,
           label: details.label, fitNote: details.fitNote, quantity: 1,
-          perDay: price.perDay, total: price.total, days: enquiry.days, start, end, pickupTime, returnTime,
+          perDay: price.perDay, total: price.total, ...(addOnSameDay ? { sameDayFeeApplies: true } : {}), days: enquiry.days, start, end, pickupTime, returnTime,
           compatibility: details.fitNote, includedInTotal: false as const,
         };
         enquiry.recommendedAddOn = recommendation;
@@ -2386,8 +2401,8 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
           tier: compatible.specs?.tier ?? null, pricing: compatible.pricing, quoteTimed: true, rateTier: price.tier.label,
           saved: price.saved, savedPct: price.savedPct, rateLadder: price.ladder, inventoryReviewRequired: false,
         };
-        cards.push({ kind: "add", reason: `Optional ${details.label}; separately priced`, item });
-        facts.push(`OPTIONAL ${details.label.toUpperCase()}: ${compatible.title} (${compatible.slug}) ${details.fitNote} and passed a live combined-basket stock check for ${start} ${pickupTime} pickup to ${end} ${returnTime} return in London. Its gear-hire price is £${price.total.toFixed(2)} for ${enquiry.days} rental day${enquiry.days === 1 ? "" : "s"}. This is an optional addition, is not included in the requested-item total, is not reserved, and must be added by the customer if wanted.`);
+        cards.push({ kind: "add", reason: `Optional ${details.label}; separately priced${addOnSameDay ? "; same-day fee applies" : ""}`, item });
+        facts.push(`OPTIONAL ${details.label.toUpperCase()}: ${compatible.title} (${compatible.slug}) ${details.fitNote} and passed a live combined-basket stock check for ${start} ${pickupTime} pickup to ${end} ${returnTime} return in London. Its equipment price is £${price.total.toFixed(2)} for ${enquiry.days} rental day${enquiry.days === 1 ? "" : "s"}${addOnSameDay ? ", before the same-day fee and any eligible savings" : ""}. This is an optional addition, is not included in the requested-item total, is not reserved, and must be added by the customer if wanted.`);
       }
     } catch {
       // A recommendation lookup failure must never change the confirmed quote.
@@ -2447,7 +2462,7 @@ const NarrateSchema = z.object({
   resolvedInquiry: z.boolean().optional().describe("True only when the customer's latest substantive question or rental request is fully answered using supplied verified facts, with no need for another answer, a human decision, missing dates or times, or unconfirmed availability. False for thanks or acknowledgement-only messages and whenever uncertain."),
 });
 
-async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "chat" | "email" = "chat"): Promise<{ reply: string; suggestions: string[]; humanRequested: boolean; resolvedInquiry:boolean; supportActionsEligible:boolean; additionalAnswer?: string }> {
+async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "chat" | "email" = "chat", observeRentalFacts?: (ids: string[], facts: string[]) => void): Promise<{ reply: string; suggestions: string[]; humanRequested: boolean; resolvedInquiry:boolean; supportActionsEligible:boolean; additionalAnswer?: string }> {
   const lastUser = String([...history].reverse().find((message: any) => message?.role === "user")?.content ?? "");
   const cardLines = result.cards.map((cd) => `- ${cd.item.title} — £${cd.item.perDay}/day${cd.item.favorite ? " (their saved favourite)" : ""}${cd.item.needsTimes ? " (availability unconfirmed: dates/times needed)" : Number.isSafeInteger(cd.item.availableUnits) ? ` (${cd.item.availableUnits} available for selected dates/times)` : " (availability not confirmed)"}${cd.item.inventoryReviewRequired ? " (packing review needed: describe only owner-verified contents)" : ""}`).join("\n") || "(no cards)";
   const channelRules = channel === "email"
@@ -2461,8 +2476,12 @@ async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "c
   const renterBookingFacts = gafferNeedsRenterBookingContext(history)
     ? buildGafferRenterBookingFacts(focusedRenterBooking ? [focusedRenterBooking] : renterHistoryQuestion ? ctx.renterBookings : [])
     : [];
+  if (renterBookingFacts.length) {
+    const sources = focusedRenterBooking ? [focusedRenterBooking] : renterHistoryQuestion ? ctx.renterBookings : [];
+    observeRentalFacts?.(sources.map((booking: any) => String(booking._id ?? "")), renterBookingFacts);
+  }
   const membershipFact = ctx.membershipContext
-    ? `VERIFIED MEMBERSHIP SNAPSHOT: ${JSON.stringify(ctx.membershipContext)}. Tier details describe the plan, not necessarily current entitlements: if rentalBenefitsActive is false, do not promise its rental or delivery perks. Plan credit is a plan benefit, not the available account-credit balance. Only the separately supplied account credit or quote totals establish an available amount. Delivery perks are not proof that a one-off delivery has been quoted or paid; don't claim a monthly delivery benefit has been unused or applied.`
+    ? `VERIFIED MEMBERSHIP SNAPSHOT: ${JSON.stringify(ctx.membershipContext)}. Tier details describe the plan, not necessarily current entitlements: if rentalBenefitsActive is false, do not promise its rental or delivery perks. Weekend deals require weekendDealsActive, which also requires a paid subscription. Plan credit is a plan benefit, not the available account-credit balance. Only the separately supplied account credit or quote totals establish an available amount. Delivery perks are not proof that a one-off delivery has been quoted or paid; don't claim a monthly delivery benefit has been unused or applied.`
     : "No verified membership snapshot is available for this conversation. Do not assume a tier, discount, subscription or delivery entitlement.";
   const quoteBenefitFact = result.enquiry?.memberBenefit
     ? `SIGNED-IN QUOTE BENEFIT: this quote uses exactly one eligible benefit (${result.enquiry.memberBenefit.label}), saving £${result.enquiry.memberBenefit.saving.toFixed(2)} on equipment. The total due is £${result.enquiry.memberBenefit.total.toFixed(2)}${result.enquiry.memberBenefit.sameDayFee ? ` after adding £${result.enquiry.memberBenefit.sameDayFee.toFixed(2)} same-day fee` : ""}. State the exact discounted amount, never add another member discount, and keep plan/account credit separate unless checkout gives an exact available amount.`
@@ -2538,7 +2557,7 @@ Write a concise, natural reply, plus 2-3 useful suggestion chips in the customer
   const latestCustomerText = String([...history].reverse().find((message: any) => message.role === "user")?.content || "")
     .replace(/^Email subject \(customer text\):[^\n]*\n\n/, "");
   const rawAdditionalAnswer = sanitizeQuoteSupplementalAnswer(object.additionalAnswer, latestCustomerText);
-  const additionalAnswer = safeHandoverText(rawAdditionalAnswer);
+  const additionalAnswer = enforceDeliveryScope(safeHandoverText(rawAdditionalAnswer), latestCustomerText);
   const resolvedInquiry = object.resolvedInquiry===true&&object.humanRequested!==true&&!result.askDates&&!result.askTimes&&!result.enquiry;
   const requestedModels = [...new Set((result.enquiry?.requests ?? []).flatMap((request) =>
     namedEquipmentModels(`${request.subject} ${request.displaySubject ?? ""}`)))];
@@ -2561,7 +2580,7 @@ Write a concise, natural reply, plus 2-3 useful suggestion chips in the customer
         : null
     : null;
   const narratedReply = typeof object.reply === "string" ? object.reply.trim() : "How can I help with your shoot?";
-  const safeNarratedReply = safeHandoverText(narratedReply);
+  const safeNarratedReply = enforceDeliveryScope(safeHandoverText(narratedReply), latestCustomerText);
   return {
     reply: result.enquiry ? [gafferEmailQuoteIntro(result.enquiry), additionalAnswer].filter(Boolean).join("\n\n") : timingClarification || safeNarratedReply,
     suggestions,
@@ -2605,7 +2624,21 @@ function uncertainEquipmentQuantity(messages: { role?: string; content?: unknown
   return uncertain.size > 0;
 }
 
-export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRentalContext): Promise<{ reply: string; cards: any[]; suggestions: string[]; booking: any; resolvedInquiry?:boolean; humanRequested?: boolean; enquiry?: GafferEmailQuote; additionalAnswer?: string; quoteClarification?: EquipmentQuoteField; deliveryQuote?: Record<string, any> }> {
+function asksOpeningHours(text: string): boolean {
+  return /\b(?:opening\s+(?:hours?|times?)|business\s+hours?|what\s+(?:are\s+)?(?:your|the)\s+hours?|what\s+hours?\s+(?:do|are)\s+you\b|(?:when|what\s+time)\b.{0,50}\b(?:open|close|closing|collect|pick\s+up)|(?:are|is)\s+(?:you|the\s+(?:shop|store|business))\s+(?:open|closed))\b/i.test(text);
+}
+
+function asksPickupTime(text: string): boolean {
+  return /\b(?:(?:when|what\s+time)\b.{0,70}\b(?:pickup|pick\s*up|collection|collect)\b|(?:can|could|may)\s+i\s+(?:collect|pick\s*up)\b.{0,35}\bat\b)/i.test(text);
+}
+
+function safeRecordedPickup(booking: any): string | null {
+  if (!booking || booking.fulfilment !== "pickup" || booking.lineItemsComplete === false || !Array.isArray(booking.lineItems) || !booking.lineItems.length || booking.lineItems.length > 50) return null;
+  const times = booking.lineItems.map((line: any) => line && (line.pickupTime === undefined ? booking.pickupTime : line.pickupTime));
+  return times.every((time: unknown) => typeof time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) && time === times[0]) ? times[0] : null;
+}
+
+async function handleChatWithHoursWitness(body: any, trustedEmailContext: TrustedEmailRentalContext | undefined, observeHours: (guidance: string) => void, observePickup: (id: string, time: string) => void, observeRentalFacts: (ids: string[], facts: string[]) => void): Promise<{ reply: string; cards: any[]; suggestions: string[]; booking: any; resolvedInquiry?:boolean; humanRequested?: boolean; enquiry?: GafferEmailQuote; additionalAnswer?: string; quoteClarification?: EquipmentQuoteField; deliveryQuote?: Record<string, any> }> {
   const suppliedMessages: any[] = Array.isArray(body?.messages) ? body.messages : [];
   const newestUserText = String([...suppliedMessages].reverse().find((message: any) => message?.role === "user")?.content || "");
   if (requiresImmediateNonCancellationReview(newestUserText, !!trustedEmailContext?.booking)) {
@@ -2615,6 +2648,9 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
       : `${safety ? "If anyone is in immediate danger, call 999 immediately. " : ""}Please [contact the team](/contact) so they can review this. Nothing has been charged or changed.`;
     return { reply, cards: [], suggestions: [], booking: null, resolvedInquiry: false, ...(body?.channel === "email" ? { humanRequested: true } : {}) };
   }
+  if ((asksWhetherDbCinemaSetsUpEquipment(newestUserText) || asksContextualEquipmentSetup(suppliedMessages)) && !explicitlyRequestsHuman(newestUserText) && !asksOpeningHours(newestUserText) && !/\b(?:quote|price|cost|rent|hire|book|availability|available)\b/i.test(newestUserText)) {
+    return { reply: "DB Cinema transports the equipment but does not set it up, assemble, install, rig or operate it. Setup and operation are the renter’s responsibility.", cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+  }
   const checkoutDetailsHelp = body?.channel !== "email" && !body?.rentalBookingId && !explicitlyRequestsHuman(newestUserText)
     ? gafferCheckoutDetailsHelp(newestUserText) : null;
   if (checkoutDetailsHelp) return { reply: checkoutDetailsHelp, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
@@ -2622,36 +2658,11 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
     return { reply: "Open Invoices in your account to find documents for your rentals. Sign in with the email you used to book.\n\n" + rentalDocumentLibraryAction(), cards: [], suggestions: [], booking: null, resolvedInquiry: false };
   }
   const recentMessages = suppliedMessages.slice(-12);
-  const firstEmailUser = body?.channel === "email" ? suppliedMessages.find((message: any) => message?.role === "user") : null;
-  const recentUserHasNamedGear = recentMessages.some((message: any) => message?.role === "user" && namedEquipmentModels(String(message.content || "")).length > 0);
   const recentStart = Math.max(0, suppliedMessages.length - recentMessages.length);
-  // Keep the original gear anchor when a renter returns only with the dates or
-  // pickup times Gaffer asked for. The full message list still drives explicit
-  // preferences and date parsing below; this bounded carry prevents a 12-message
-  // model window from turning that follow-up into an unrelated catalogue query.
-  const canRetainEarlierGear = !body?.channel || body.channel === "chat" || body.channel === "email";
-  const priorGearRequest = canRetainEarlierGear && !recentUserHasNamedGear
-    ? suppliedMessages.slice(Math.max(0, suppliedMessages.length - 100), recentStart)
-      .map((message: any, index: number) => ({ message, index: index + Math.max(0, suppliedMessages.length - 100), text: String(message?.content || "") }))
-      .reverse()
-      .find(({ message, text }: { message: any; text: string }) => message?.role === "user" && text.length <= 500 &&
-        namedEquipmentModels(text).length > 0 && !/\b(?:remove|exclude|cancel|forget|skip|replace)\b/i.test(text))
-    : null;
-  const priorGearFollowUpMessages = priorGearRequest
-    ? suppliedMessages.slice(priorGearRequest.index + 1).filter((message: any) => message?.role === "user").map((message: any) => String(message.content || ""))
-    : [];
-  const hasDateOrTimeFollowUp = (text: string) =>
-    /\b(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december)\b|\b\d{1,2}(?:st|nd|rd|th)?(?:\s*[-/.]\s*\d{1,2})?(?:\s*[-/.]\s*\d{2,4})?\b|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(text) &&
-    /\b(?:pickup|pick\s*up|return|drop\s*off|from|until|to|at|on|for|between)\b/i.test(text);
-  const hasTopicSwitch = (text: string) => /\b(?:verification|verify|identity|document|sign\s*in|login|password|invoice|refund|cancel(?:lation)?|damage|late\s*fee|payment|human|support|complaint|call\s+me|email\s+address|phone\s+number|remove|exclude|replace|skip|forget|instead)\b/i.test(text);
-  const canCarryPriorGear = !!priorGearRequest && priorGearFollowUpMessages.length > 0 &&
-    priorGearFollowUpMessages.every(text => !hasTopicSwitch(text)) &&
-    hasDateOrTimeFollowUp(priorGearFollowUpMessages.at(-1)!);
-  const retainedMessages = [...new Set([
-    ...(firstEmailUser && !recentMessages.includes(firstEmailUser) ? [firstEmailUser] : []),
-    ...(canCarryPriorGear ? [priorGearRequest!.message] : []),
-  ])];
-  const history: any[] = [...retainedMessages, ...recentMessages.slice(retainedMessages.length)]
+  const priorGearRequest = gafferQuoteAnchor(suppliedMessages, text => namedEquipmentModels(text).length > 0, recentStart);
+  // Keep the anchor in addition to the complete recent window. Removing recent
+  // turns here loses the renter's latest corrections and instructions.
+  const history: any[] = [...(priorGearRequest ? [priorGearRequest.message] : []), ...recentMessages]
     .map((message: any) => ({
       ...message,
       ...(body?.channel === "email" && message.role === "user" && typeof message.content === "string"
@@ -2668,6 +2679,9 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   }
   if (!process.env.OPENROUTER_API_KEY && !deliveryQuotePreflight) return { reply: body?.channel === "email" ? "The assistant isn't configured yet." : "The assistant isn't configured yet. Please try again shortly, or [open the contact form](/contact).", cards: [], suggestions: body?.channel === "email" ? [] : ["Try again"], booking: null, resolvedInquiry: false, ...(body?.channel === "email" ? { humanRequested: requiresUrgentHumanReview(newestUserText, !!trustedEmailContext?.booking) || explicitlyRequestsHuman(newestUserText) } : {}) };
   const ctx = await loadContext(body, trustedEmailContext);
+  observeHours(ctx.hoursGuidance ?? safeOpeningHours({ hoursVerified: false, holidayHours: null }));
+  const membershipReply = gafferMembershipReply(lastUser, ctx.membershipContext);
+  if (membershipReply) return { reply: membershipReply, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
   if (deliveryQuotePreflight && "cart" in deliveryQuotePreflight) {
     try {
       const deliveryQuote = await createGafferDeliveryQuote(ctx, deliveryQuotePreflight);
@@ -2689,11 +2703,13 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   ctx.commercialShoot = COMMERCIAL_RE.test(allUserText);
   ctx.partnerMentioned = history.some((m: any) => m.role !== "user" && PARTNER_MENTIONED_RE.test(String(m.content || "")));
 
-  ctx.requestText = canCarryPriorGear ? `${lastUser}\n${priorGearRequest!.text}` : lastUser;
+  ctx.requestText = priorGearRequest ? `${lastUser}\n${priorGearRequest.text}` : lastUser;
   ctx.singleLensRequested = /\b(?:(?:exactly|only)\s+)?one\s+(?:compatible\s+)?lens\b|\b(?:a\s+)?single\s+(?:compatible\s+)?lens\b/i.test(lastUser);
   const recentUserContext = history.filter((message: any) => message.role === "user").slice(-5)
     .map((message: any) => String(message.content || "")).join("\n");
   const cancellationBooking = selectGafferRenterBooking(ctx.renterBookings, history);
+  const pickupTime = safeRecordedPickup(cancellationBooking);
+  if (pickupTime && cancellationBooking?._id) observePickup(String(cancellationBooking._id), pickupTime);
   const handoverClarification = gafferHandoverClarificationKind(history);
   if (handoverClarification && !cancellationBooking) {
     const reply = ctx.renterBookings.length > 1
@@ -2833,6 +2849,10 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
         : typeof cancellationBooking.verificationExpiresAt !== "number" || cancellationBooking.verificationExpiresAt <= Date.now(),
       lateApprovalBlocked: cancellationBooking.verificationLateApprovalBlocked === true,
       providerPending: cancellationBooking.diditProviderPendingRevision != null,
+      approvalProven: cancellationBooking.verificationApprovalProven === true,
+      source: typeof cancellationBooking.idVerificationSource === "string" ? cancellationBooking.idVerificationSource : null,
+      checks: cancellationBooking.verificationChecks && typeof cancellationBooking.verificationChecks === "object" ? cancellationBooking.verificationChecks as Record<string, string> : null,
+      pickupIssue: cancellationBooking.verificationPickupIssue === "expires" || cancellationBooking.verificationPickupIssue === "unknown" ? cancellationBooking.verificationPickupIssue : null,
     },
     cancellation: {
       termsVersion: typeof cancellationBooking.cancellation?.termsVersion === "string" ? cancellationBooking.cancellation.termsVersion : undefined,
@@ -3136,7 +3156,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
     if (fallback.enquiry?.requests.some(request => request.minimumRentalOffer?.alternative) && !overBudget(fallback)) result = fallback;
     else return { reply: "I can’t confirm an alternative within that budget yet. Would you like me to check fewer items or a different budget?", cards: [], suggestions: [], booking: ctx.activeBooking, resolvedInquiry: false };
   }
-  const { reply: narratedReply, suggestions, humanRequested, resolvedInquiry, supportActionsEligible, additionalAnswer } = await narrate(history, result, ctx, body?.channel === "email" ? "email" : "chat");
+  const { reply: narratedReply, suggestions, humanRequested, resolvedInquiry, supportActionsEligible, additionalAnswer } = await narrate(history, result, ctx, body?.channel === "email" ? "email" : "chat", observeRentalFacts);
   let reply = narratedReply;
   const dateOnlyQuote = result.enquiry;
   const minimumPeriodRequests = dateOnlyQuote?.requests.filter(request => request.minimumRentalOffer) ?? [];
@@ -3225,4 +3245,105 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
     ...(body?.channel === "email" ? { humanRequested } : {}),
     ...(body?.channel === "email" && additionalAnswer ? { additionalAnswer } : {}),
   };
+}
+
+/** Recheck the public hours used during generation before returning the answer.
+ * Email delivery remains a separate operation and must independently fence its send. */
+export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRentalContext): Promise<{ reply: string; cards: any[]; suggestions: string[]; booking: any; resolvedInquiry?:boolean; humanRequested?: boolean; enquiry?: GafferEmailQuote; additionalAnswer?: string; quoteClarification?: EquipmentQuoteField; deliveryQuote?: Record<string, any>; hoursEvidence?: string }> {
+  let witnessedHours: string | null = null;
+  let pickupWitness: { id: string; time: string } | null = null;
+  let rentalWitness: { ids: string[]; facts: string[] } | null = null;
+  const generated = await handleChatWithHoursWitness(body, trustedEmailContext, value => { witnessedHours = value; }, (id, time) => { pickupWitness = { id, time }; }, (ids, facts) => { rentalWitness = { ids, facts }; });
+  // Narrated rental facts include the renter's selected clocks. Re-read the
+  // owner-scoped projection after generation so changed times, status or lost
+  // access cannot escape in free-form prose. Email has its own pre-send fence.
+  const observedRental = rentalWitness as { ids: string[]; facts: string[] } | null;
+  if (observedRental && body?.channel !== "email") {
+    let current = false;
+    if (body?.channel !== "rental-planner" && typeof body?.token === "string" && observedRental.ids.every(Boolean)) {
+      try {
+        const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+        const me = await client.query(api.accounts.me, { token: body.token });
+        const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
+        const scoped = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined) as any[];
+        const records = observedRental.ids.map(id => scoped.find(booking => String(booking._id) === id));
+        current = records.every(Boolean) && JSON.stringify(buildGafferRenterBookingFacts(records)) === JSON.stringify(observedRental.facts);
+      } catch { /* Fail closed when ownership or freshness cannot be checked. */ }
+    }
+    if (!current) return { reply: "Your rental details may have changed. Please open your account or ask again so I can check the current details.", cards: [], suggestions: [], booking: null, resolvedInquiry: false, hoursEvidence: NO_HOURS_USED };
+  }
+  // Booking snapshots are internal quote inputs, not a public response. They can
+  // become stale during generation and contain gated handover times. Add-on
+  // cards keep their booking link, but must fetch times in the account instead.
+  // Re-read the renter's own bookings after generation. Only a still-current
+  // matching item period may carry selected times back on an add-on card.
+  // Other channels retain the date-only fallback and their existing fences.
+  let currentAddonBookings: any[] = [];
+  if (body?.channel !== "email" && body?.channel !== "rental-planner" && typeof body?.token === "string" && generated.cards.some((card: any) => card?.item?.addonBookingId)) {
+    try {
+      const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+      const me = await client.query(api.accounts.me, { token: body.token });
+      const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
+      currentAddonBookings = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined) as any[];
+    } catch { /* Fail closed to date-only cards when ownership cannot be checked. */ }
+  }
+  const cards = generated.cards.map((card: any) => {
+    if (!card || typeof card !== "object" || !card.item || typeof card.item !== "object") return card;
+    const { addonPickupTime, addonReturnTime, addonStart, addonEnd, ...item } = card.item;
+    const start = gafferBookingDateKey(addonStart), end = gafferBookingDateKey(addonEnd);
+    const booking = currentAddonBookings.find((candidate: any) => String(candidate._id) === String(item.addonBookingId));
+    const currentPeriod = booking && isGafferAddonBookingStatus(booking.status) && booking.lineItemsComplete !== false && Array.isArray(booking.lineItems) && booking.lineItems.some((line: any) =>
+      gafferBookingDateKey(line.start) === start && gafferBookingDateKey(line.end) === end &&
+      gafferBookingLineTimeKey(booking, line, "pickupTime") === addonPickupTime &&
+      gafferBookingLineTimeKey(booking, line, "returnTime") === addonReturnTime && gafferBookingPeriodValid(booking, line));
+    return { ...card, item: { ...item, ...(addonStart !== undefined ? { addonStart: start } : {}), ...(addonEnd !== undefined ? { addonEnd: end } : {}), ...(currentPeriod ? { addonPickupTime, addonReturnTime } : {}) } };
+  });
+  const result = { ...generated, cards, booking: null };
+  if (witnessedHours === null) return { ...result, hoursEvidence: NO_HOURS_USED };
+  let current = safeOpeningHours({ hoursVerified: false, holidayHours: null });
+  try {
+    const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+    const settings = await client.query(api.settings.get, {});
+    current = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null });
+  } catch { /* An unavailable recheck cannot confirm previously available hours. */ }
+  if (current === witnessedHours) {
+    const lastQuestion = String(Array.isArray(body?.messages) ? [...body.messages].reverse().find((message: any) => message?.role === "user")?.content ?? "" : "");
+    const asksPickup = asksPickupTime(lastQuestion);
+    const asksHours = asksOpeningHours(lastQuestion);
+    if (asksPickup && !/\b(?:opening\s+hours?|business\s+hours?|when\s+(?:are|do)\s+you\s+open)\b/i.test(lastQuestion)) {
+      const humanRequested = explicitlyRequestsHuman(lastQuestion) || result.humanRequested === true;
+      const teamAction = humanRequested ? " You can also [contact the team](/contact)." : "";
+      let verifiedTime: string | null = null;
+      const observed = pickupWitness as { id: string; time: string } | null;
+      // Only the inbound-email route supplies this trusted, booking-bound
+      // context; its claim and pre-send checks fence the complete snapshot.
+      // Voice follow-ups have no such context and stay on the account path.
+      if (body?.channel === "email" && trustedEmailContext?.booking && observed && String(trustedEmailContext.booking._id) === observed.id && safeRecordedPickup(trustedEmailContext.booking) === observed.time) verifiedTime = observed.time;
+      if (body?.channel !== "email" && body?.channel !== "rental-planner" && typeof body?.token === "string" && observed) {
+        try {
+          const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+          const me = await client.query(api.accounts.me, { token: body.token });
+          const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
+          const focused = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined);
+          const selected: any = selectGafferRenterBooking(focused, body.messages);
+          if (selected && String(selected._id) === observed.id && safeRecordedPickup(selected) === observed.time) verifiedTime = observed.time;
+        } catch { /* No current scoped evidence: direct the renter to their account. */ }
+      }
+      return { ...result, reply: `${verifiedTime ? `Your selected rental’s recorded pickup time is ${verifiedTime} London time. This time alone does not confirm the booking. ` : ""}Open [your account](/account) and select the rental to check its handover details, including any delivery or collection arrangements. A requested change is not confirmed until the team approves it.${teamAction}`, ...(result.additionalAnswer ? { additionalAnswer: "" } : {}), ...(body?.channel === "email" && humanRequested ? { humanRequested: true } : {}), resolvedInquiry: false, hoursEvidence: NO_HOURS_USED };
+    }
+    if (asksHours) {
+      // Free-form prose cannot be reliably separated from invented hours.
+      // Keep authoritative structured cards and offer safe paths for other intents.
+      const setupAnswer = asksWhetherDbCinemaSetsUpEquipment(lastQuestion) || asksContextualEquipmentSetup(Array.isArray(body?.messages) ? body.messages : []) ? "Delivery and collection cover transport only. Equipment setup is not included." : "";
+      const humanRequested = explicitlyRequestsHuman(lastQuestion) || result.humanRequested === true;
+      const teamAction = humanRequested ? "You can [contact the team](/contact) for personal help." : "";
+      const collectionAction = /\b(?:when|what\s+time)\b.{0,50}\b(?:collect|pick\s+up)\b/i.test(lastQuestion) ? "For an existing rental, open [your account](/account) to check its pickup details." : "";
+      const gearAction = /\b(?:camera|cameras|gear|equipment|lens|lenses|lighting|quote|price|availability)\b/i.test(lastQuestion) ? "Browse current equipment and dates in the [catalogue](/gear)." : "";
+      const companyAnswer = /\bwhat\s+(?:does|do)\s+(?:your\s+)?(?:business|company)\s+do\b/i.test(lastQuestion) ? "DB Cinema rents cameras, lenses, lighting and audio equipment." : "";
+      const otherAction = /\b(?:and|also|but)\b/i.test(lastQuestion) ? "For anything else in your question, ask me here and I’ll help." : "";
+      return { ...result, reply: [setupAnswer, current, companyAnswer, collectionAction, gearAction, teamAction, otherAction].filter(Boolean).join("\n\n"), ...(result.additionalAnswer ? { additionalAnswer: "" } : {}), ...(body?.channel === "email" && humanRequested ? { humanRequested: true } : {}), resolvedInquiry: false, hoursEvidence: witnessedHours };
+    }
+    return { ...result, hoursEvidence: witnessedHours };
+  }
+  return { reply: "Business information changed while I was preparing this. Please ask again so I can check the current details.", cards: [], suggestions: [], booking: null, resolvedInquiry: false, hoursEvidence: NO_HOURS_USED, ...(result.humanRequested ? { humanRequested: true } : {}) };
 }

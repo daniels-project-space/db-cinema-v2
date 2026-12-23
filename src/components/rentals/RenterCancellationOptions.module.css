@@ -69,10 +69,13 @@
   text-align: center;
 }
 .card[data-selectable="true"] .aperture {
-  width: 68px;
-  border-radius: 17px;
-  box-shadow: 0 0 30px rgb(224 174 104 / .25), inset 0 1px rgb(255 255 255 / .16);
+  width: 112px;
+  border: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(225 167 88 / .11), transparent 70%);
+  box-shadow: 0 0 35px rgb(224 174 104 / .12);
 }
+.card[data-selectable="true"] .terms { display: flex; margin-inline: auto; }
 .card[data-selectable="true"] .options { margin-top: 16px; }
 .card[data-selectable="true"] .options legend { margin-bottom: 8px; }
 .card[data-selectable="true"] .timeline { margin-top: 17px; }
@@ -178,17 +181,16 @@
   animation: currentWindowGlow 3.2s ease-in-out infinite;
 }
 .timeline [aria-current] .range {
-  border: 1px solid #ffdfa9a6;
-  border-radius: 9px;
-  padding: 6px 8px;
-  background: linear-gradient(140deg, #ffdda1, #e1ad62);
-  box-shadow: 0 1px 9px #e6b24e2b;
+  border: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
 }
-.timeline [aria-current] .range strong,
-.timeline [aria-current] .range span { color: #2d2117; }
+.timeline [aria-current] .range strong { color: #fff3df; }
+.timeline [aria-current] .range span { color: #f5d399; }
 .timeline [aria-current] .range .activeLabel {
-  border-color: #50351475;
-  background: #fff1c78c;
+  border-color: #e8bd7775;
+  background: #e7ae5730;
 }
 @keyframes currentWindowGlow {
   0%, 100% { box-shadow: 0 0 0 3px #151619, 0 0 10px color-mix(in srgb, var(--window-accent), transparent 55%); }
@@ -242,6 +244,14 @@
   border-radius: 15px;
   background: linear-gradient(142deg, #fff1, #fff0 67%, #e8ac6720);
   box-shadow: inset 0 1px #fff1;
+}
+@container (min-width: 520px) {
+  .optionList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: hidden;
+  }
+  .options label { min-height: 68px; }
+  .options label + label { border-top: 0; border-left: 1px solid #fff3; }
 }
 .options label {
   display: grid;
@@ -406,3 +416,121 @@
   .options label { transition: none; }
   .timeline [aria-current] .number { animation: none; }
 }
+
+/* The cancellation guide leads with the timing windows, followed by the
+   booking-specific result and the available settlement choices. */
+.card[data-timeline="true"] .header {
+  display: block;
+  text-align: left;
+}
+.card[data-timeline="true"] .terms {
+  display: inline-flex;
+  margin: 3px 0 0;
+}
+.card[data-timeline="true"] .timeline { margin-top: 12px; }
+.card[data-timeline="true"] .options { margin-top: 17px; }
+.card[data-timeline="true"] .options legend { margin-bottom: 8px; }
+@container (min-width: 620px) {
+  .card[data-timeline="true"] .timeline { gap: 14px; }
+  .card[data-timeline="true"] .window {
+    min-height: 184px;
+    grid-template-rows: minmax(0, 1fr) auto;
+    border-color: #a7a5a04d;
+    background: linear-gradient(145deg, #ffffff0b, #ffffff03);
+  }
+  .card[data-timeline="true"] .range .windowGlyph {
+    width: 35px;
+    height: 35px;
+    border: 0;
+    background: transparent;
+  }
+  .card[data-timeline="true"] .range strong { font-size: clamp(16px, 2.7cqw, 21px); }
+  .card[data-timeline="true"] .timeline [aria-current] .window {
+    border-color: #f3cb80;
+    background: linear-gradient(145deg, #aa773c4a, #9a6d2e17);
+    box-shadow: inset 0 1px #ffdfa84a, 0 0 20px #daa34720;
+  }
+  .card[data-timeline="true"] .timeline [aria-current] .range {
+    align-self: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .card[data-timeline="true"] .timeline [aria-current] .range strong,
+  .card[data-timeline="true"] .timeline [aria-current] .range span { color: #f6e8d0; }
+  .card[data-timeline="true"] .timeline [aria-current] .range .activeLabel {
+    border-color: #e9b86c80;
+    background: #d7a45520;
+  }
+  .card[data-timeline="true"] .window p {
+    color: #f0c983;
+    font-size: clamp(14px, 2.4cqw, 18px);
+  }
+}
+.card[data-timeline="true"] .header > div {
+  width: 100%;
+  text-align: left;
+}
+@container (max-width: 380px) {
+  .card[data-timeline="true"] .window {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    padding: 11px 12px;
+  }
+  .card[data-timeline="true"] .range {
+    display: grid;
+    grid-template-columns: 19px minmax(0, 1fr);
+    gap: 3px 7px;
+    align-items: start;
+  }
+  .card[data-timeline="true"] .range .windowGlyph {
+    grid-row: 1 / span 3;
+    margin: 0;
+  }
+  .card[data-timeline="true"] .range strong { font-size: 13px; }
+  .card[data-timeline="true"] .range span { font-size: 11px; }
+  .card[data-timeline="true"] .timeline [aria-current] .range {
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .card[data-timeline="true"] .window p {
+    padding: 5px 0 0;
+    border: 0;
+    border-top: 1px solid #fff2;
+    font-size: 13px;
+  }
+}
+.card[data-timeline="true"] .timeline [aria-current] .range strong,
+.card[data-timeline="true"] .timeline [aria-current] .range span {
+  color: #f6e8d0;
+}
+@container (min-width: 620px) {
+  .card[data-timeline="true"] .number {
+    width: 19px;
+    height: 19px;
+    margin-top: 6px;
+    font-size: 0;
+    background: #e9bc73;
+    border-color: #ffe2aa;
+    box-shadow: 0 0 0 3px #d59a4c36, 0 0 14px #f4bc6c8c;
+  }
+  .card[data-timeline="true"] .timeline::before { top: 15px; }
+  .card[data-timeline="true"] .range .windowGlyph {
+    width: 44px;
+    height: 44px;
+    margin: 0 auto 9px;
+    color: #ffd28b;
+  }
+  .card[data-timeline="true"] .windowGlyph svg {
+    width: 34px;
+    height: 34px;
+    stroke-width: 1.65;
+    filter: drop-shadow(0 0 5px #f6bf6930);
+  }
+}
+
+.securityNote { margin: 12px 0 0; color: #b6b2ac; font-size: 12px; line-height: 1.5; }

@@ -268,6 +268,8 @@ const addition = { id: "fixture-addition", status: "awaiting_payment", title: "S
     await client.evaluate(`(${continueButton}).click()`);
     await wait(240);
     assert.match(await client.evaluate('document.body.innerText'), /payment status needs checking/i);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Message the team').click()`);
+    assert.match(await client.evaluate('window.replyDraft'), /check the status of the equipment/i);
     const currentUrl = await client.evaluate('location.href');
     await client.cmd("Network.enable");
     await client.cmd("Network.setBlockedURLs", { urls: ["https://checkout.stripe.com/*"] });

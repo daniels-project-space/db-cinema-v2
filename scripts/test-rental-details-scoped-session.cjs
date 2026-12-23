@@ -38,6 +38,11 @@ const flags = ["ADMIN_SESSION_CUSTOMER_READ_V2", "ADMIN_SESSION_CUSTOMER_WRITE_V
     await sessions.createSession.handler(ctx, { tokenDigest: hash(limited), principalId: `admin:${hash(identity)}`, scopes: scopes.filter(scope => scope !== missing), expiresAt: Date.now() + 60_000 });
     await assert.rejects(details.handler(ctx, { ...args, token: limited }), /unauthorized/);
   }
+  assert.equal((await details.handler(ctx, args)).verificationReuseNeedsReview, false);
+  booking.idVerificationSource = "reused_didit";
+  booking.verificationReusedFrom = "bookings:missing-source";
+  assert.equal((await details.handler(ctx, args)).verificationReuseNeedsReview, true, "unverifiable reused source needs review");
+  await assert.rejects(details.handler(ctx, { ...args, token: "renter-token" }), /unauthorized/, "renter cannot read admin warning");
   await sessions.revoke.handler(ctx, { tokenDigest: hash(token) });
   await assert.rejects(details.handler(ctx, args), /unauthorized/);
   console.log("PASS rental details scoped sessions: migration flags, scopes, identity, legacy rejection and revocation (readiness mocked)");

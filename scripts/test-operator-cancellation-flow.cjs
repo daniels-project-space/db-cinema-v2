@@ -130,6 +130,15 @@ async function addConsumedOperationCredit(f,operationType,operationId,amountPenc
  const pendingVerificationIssueCount=(h.tables.get('credit_issues')??[]).filter(i=>i.bookingId===pendingBooking._id).length;
  await call('bookings._finalizeCancellation',{bookingId:pendingBooking._id,accountId:pendingVerification.account._id,mode:'refund',refundAmount:100,creditAmount:0,currency:'GBP'});
  assert.equal((h.tables.get('credit_issues')??[]).filter(i=>i.bookingId===pendingBooking._id).length,pendingVerificationIssueCount,'Finalization replay does not issue credit twice');
+ const sourceChanged=booking();
+ sourceChanged.b.idVerificationSource='reused_didit';sourceChanged.b.verificationReusedFrom='missing-source-after-booking';
+ const sourceChangedOffer=await start(sourceChanged),beforeSourceRefund=refundCreates;
+ now=sourceChangedOffer.decisionAfter;await call('operatorCancellation.reconcile',{});
+ const sourceChangedLink=await deliver(sourceChangedOffer);
+ await call('operatorCancellation.choose',{...sourceChangedLink,choice:'refund',confirmed:true});
+ await settleChosen(sourceChangedOffer);
+ assert.equal(refundCreates,beforeSourceRefund+1,'A missing verification source cannot trap an administrator-authorised refund');
+ assert.equal(sourceChanged.b.status,'cancelled','Cancellation completes even when the previous verification source is missing');
  const legacySpent=booking(10);delete legacySpent.b.checkoutCreditState;assert.equal((await call('bookings.getForCancel',{bookingId:legacySpent.b._id})).spentCreditPence,1000,'Legacy signed rentals without the new state keep their spent-credit treatment');
  for(const [spent,cancellationVersion] of [[0,'2026-10-v15'],[10,'2026-11-v24'],[0,'2026-12-v35']]){
   const f=booking(spent,cancellationVersion);f.b.paidConfirmedAt=now;

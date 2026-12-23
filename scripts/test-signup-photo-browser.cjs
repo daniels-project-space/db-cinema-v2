@@ -28,9 +28,20 @@ const stubs = {
     assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; browser = await connect();
     await browser.cmd("Page.enable"); await browser.cmd("Runtime.enable");
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?challenge=fixture&purpose=setup` });
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?purpose=setup` });
     const until = async expression => { for (let attempt = 0; attempt < 100; attempt++) { if (await browser.evaluate(expression)) return; await wait(50); } throw Error(`Timed out: ${expression}`); };
+    await until(`!!document.querySelector('input[aria-label="Phone"]')`);
+    await browser.evaluate(`(()=>{for(const [label,value] of [['Email','renter@example.invalid'],['Name','Riley Chen'],['Phone','07123456789']]){const input=document.querySelector('input[aria-label="'+label+'"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}))}})()`);
+    for (const width of [320, 390, 1440]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: width < 600 });
+      const labels=await browser.evaluate(`(()=>['Email','Name','Phone'].map(name=>{const input=document.querySelector('input[aria-label="'+name+'"]'),text=input.closest('label')?.querySelector('span'),a=text?.getBoundingClientRect(),b=input.getBoundingClientRect();return {text:text?.innerText,filled:!!input.value,visible:!!a&&a.width>0&&a.height>0&&a.bottom<=b.top&&b.right<=innerWidth}}))()`);
+      assert.deepEqual(labels,['Email','Name','Phone'].map(text=>({text,filled:true,visible:true})),`Filled setup fields keep labels at ${width}px`);
+      fs.writeFileSync(`/tmp/dbc-setup-fields-${width}.png`,Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+    }
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?challenge=fixture&purpose=setup` });
     await until(`!!document.querySelector('input[aria-label="One-time code"]')`);
+    assert.equal(await browser.evaluate(`document.querySelector('input[aria-label="One-time code"]').closest('label')?.querySelector('span')?.innerText`),"One-time code");
     await browser.evaluate(`(()=>{const input=document.querySelector('input[aria-label="One-time code"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'123456');input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('form').requestSubmit()})()`);
     await until(`!!document.querySelector('img[alt="Proposed account profile"]')`);
     await until(`document.querySelector('img[alt="Proposed account profile"]')?.naturalWidth>0`);
@@ -44,6 +55,12 @@ const stubs = {
     await until(`window.calls.some(call=>call.ref==='accountCodes.complete')`);
     assert.equal(await browser.evaluate(`window.calls.filter(call=>call.ref==='accountCodes.complete').at(-1).args.acceptPendingAvatar`), false, "completion without photo consent discards the proposed image");
     await until(`!!document.querySelector('[role="alert"]')`);
+    for(const width of [320,1440]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: width < 600 });
+      const labels=await browser.evaluate(`(()=>['New password','Confirm password'].map(name=>{const input=document.querySelector('input[aria-label="'+name+'"]'),text=input.closest('label')?.querySelector('span'),a=text?.getBoundingClientRect(),b=input.getBoundingClientRect();return {text:text?.innerText,filled:!!input.value,visible:!!a&&a.width>0&&a.bottom<=b.top&&b.right<=innerWidth}}))()`);
+      assert.deepEqual(labels,['New password','Confirm password'].map(text=>({text,filled:true,visible:true})),`Password labels remain visible after an error at ${width}px`);
+      fs.writeFileSync(`/tmp/dbc-setup-error-${width}.png`,Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+    }
     await browser.evaluate(`document.querySelector('img[alt="Proposed account profile"]').previousElementSibling.click()`);await wait(100);
     await browser.evaluate(`document.querySelector('form').requestSubmit()`);
     await until(`window.calls.filter(call=>call.ref==='accountCodes.complete').length===2`);

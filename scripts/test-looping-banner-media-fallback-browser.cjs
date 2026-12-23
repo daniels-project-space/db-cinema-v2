@@ -21,7 +21,7 @@ let browserProcess;
 
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: "utf8", timeout: 30_000 });
-  assert.equal(result.status, 0, command + " failed:\n" + (result.stderr || result.stdout));
+  assert.equal(result.status, 0, command + " failed" + (result.signal ? ` (${result.signal})` : "") + ":\n" + (result.error?.message || result.stderr || result.stdout || "no output"));
   return result.stdout;
 }
 
@@ -34,30 +34,11 @@ async function getJson(url) {
 }
 
 async function startBrowser(url) {
-  const process = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: path.join(tempDir, "chrome-profile"), binary: chrome, extraFlags: ["--autoplay-policy=no-user-gesture-required"] })).chrome;
+  const profile = fs.mkdtempSync(path.join(tempDir, "chrome-profile-"));
+  const launch = await launchHeadlessChrome({ userDataDir: profile, binary: chrome, extraFlags: ["--autoplay-policy=no-user-gesture-required"] });
+  const process = launch.chrome;
+  const port = launch.port;
   browserProcess = process;
-  let stderr = "";
-  let port;
-  const exitPromise = new Promise((resolve) => process.once("exit", resolve));
-  const readyDeadline = Date.now() + 15_000;
-  while (!port && Date.now() < readyDeadline) {
-    if (process.exitCode !== null) throw new Error("Chrome exited before DevTools started:\n" + stderr);
-    await new Promise((resolve) => {
-      const onData = (chunk) => {
-        stderr += chunk.toString();
-        const match = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
-        if (match) port = Number(match[1]);
-        process.stderr.removeListener("data", onData);
-        resolve();
-      };
-      process.stderr.once("data", onData);
-      setTimeout(() => {
-        process.stderr.removeListener("data", onData);
-        resolve();
-      }, 100);
-    });
-  }
-  assert(port, "Chrome did not expose DevTools:\n" + stderr);
 
   let targets;
   const targetDeadline = Date.now() + 10_000;
@@ -106,14 +87,7 @@ async function startBrowser(url) {
     },
     async close() {
       socket.close();
-      if (process.exitCode === null) {
-        process.kill("SIGTERM");
-        await Promise.race([exitPromise, delay(2_000)]);
-      }
-      if (process.exitCode === null) {
-        process.kill("SIGKILL");
-        await Promise.race([exitPromise, delay(2_000)]);
-      }
+      await launch.close();
     },
   };
 }
@@ -242,6 +216,19 @@ async function main() {
     } else if (pathname === "/banner") {
       response.setHeader("Content-Type", "text/html; charset=utf-8");
       response.end(`<!doctype html><main></main><pre id="result"></pre><script>
+        if (location.search === "?retry") {
+          const play = HTMLMediaElement.prototype.play;
+          let attempts = 0;
+          HTMLMediaElement.prototype.play = function() {
+            if (this.dataset.activeSrc?.endsWith("/valid.webm") && ++attempts === 1) {
+              this.autoplay = false;
+              this.pause();
+              return Promise.reject(new DOMException("Temporary autoplay failure", "NotAllowedError"));
+            }
+            return play.call(this);
+          };
+          document.addEventListener("playing", () => { if (attempts < 2) document.documentElement.dataset.result = "failed"; }, true);
+        }
         const native = HTMLMediaElement.prototype.canPlayType;
         HTMLMediaElement.prototype.canPlayType = function(type) {
           return type.includes("avc1") ? "probably" : native.call(this, type);
@@ -305,6 +292,15 @@ async function main() {
   }
   assert.equal(result?.state, "passed", "banner resumes using its working source");
   assert.equal(bannerMp4Requests, 1, "visibility resync does not reload the known broken MP4");
+  await browser.close();
+  browser = await startBrowser(url + "banner?retry");
+  result = null;
+  for (let attempt = 0; attempt < 120; attempt++) {
+    result = await browser.readResult();
+    if (result?.state) break;
+    await delay(100);
+  }
+  assert.equal(result?.state, "passed", "a transient autoplay rejection recovers without a user gesture");
 }
 
 main()

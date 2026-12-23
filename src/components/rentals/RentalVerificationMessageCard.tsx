@@ -99,6 +99,24 @@ function VerificationDocumentGlyph() {
   </svg>;
 }
 
+function VerificationArtwork({ kind }: { kind: "secure" | "shield" | "approved" | "document" | "review" }) {
+  return <div className={styles.artwork} data-art={kind} aria-hidden="true">
+    <span className={styles.artHalo} />
+    <span className={styles.artOrbit} />
+    <span className={styles.artDust} />
+    <span className={styles.artCore}>
+      {kind === "document" ? <VerificationDocumentGlyph /> : kind === "review" ?
+        <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8 20v-9h9m30 0h9v9M8 44v9h9m30 0h9v-9" />
+          <circle cx="32" cy="26" r="8" /><path d="M18 46c1-8 7-12 14-12s13 4 14 12" />
+        </svg> : <VerificationShield />}
+    </span>
+    {kind === "approved" && <span className={styles.artApproved}>
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="m4 10 4 4 8-8" /></svg>
+    </span>}
+  </div>;
+}
+
 function VerificationActionGlyph({ kind }: { kind: "open" | "review" | "message" }) {
   return <svg className={styles.actionIcon} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {kind === "open" ? <path d="M7 4h9v9m0-9L6.5 13.5M13 16H4V7" />
@@ -144,18 +162,18 @@ export function RentalVerificationHistoryCard({ currentHref }: { currentHref?: s
   </section>;
 }
 
-export function RentalVerificationMessageCard({ bookingId, status, windowClosed, providerChecking = false, paidPendingVerification = false, bookingConfirmationPending = false, pickupAttention, checks, failureNote, detail, onReply, handoverActions, approval, senderArtwork = false }: Props) {
+export function RentalVerificationMessageCard({ bookingId, status, windowClosed, providerChecking = false, paidPendingVerification = false, bookingConfirmationPending = false, pickupAttention, checks, failureNote, detail, onReply, handoverActions, approval }: Props) {
   const href = `/account/verification/${encodeURIComponent(bookingId)}`;
   if (providerChecking && !windowClosed) {
     return <section className={`${styles.card} renter-chat-glass`} data-tone="gold" data-testid="verification-result-checking-card" aria-label="Verification update pending">
-      <header className={`${styles.header} ${styles.checkingHeader}`}>
+      <header className={`${styles.header} ${styles.visualHeader} ${styles.referenceComposition}`}>
         <div className={styles.heading}>
-          <p className={styles.eyebrow}>Verification</p>
+          <p className={styles.eyebrow}>Gaffer · Verification</p>
           <h4>We’re checking your latest result</h4>
           <span className={styles.badge}>In progress</span>
           <p className={styles.description}>We’ll post an update here if you need to do anything.</p>
         </div>
-        <div className={styles.checkingArtwork} aria-hidden="true" data-testid="verification-checking-artwork"><VerificationShield /></div>
+        <div className={styles.referenceArt} data-testid="verification-checking-artwork" aria-hidden="true"><VerificationArtwork kind="shield" /></div>
       </header>
       <footer className={styles.footer} data-layout="checking"><a className={styles.primary} href={href}>View verification status<span aria-hidden="true">↗</span></a></footer>
     </section>;
@@ -183,7 +201,7 @@ export function RentalVerificationMessageCard({ bookingId, status, windowClosed,
   const processingProviderCheck = status === "processing" && checkRows.find(row => row.state === "review");
   const renterDetail = typeof detail === "string" && detail.trim() ? detail : null;
   const canReopenAfterLoadFailure = status === "processing" || status === "requires_input";
-  const verificationOpenFailed = canReopenAfterLoadFailure && !restartRequired && !!renterDetail && /(?:\bverification\b|\bupload page\b|\bsecure check\b).{0,80}\b(?:could not|couldn't|cannot|can't|unable to|failed to|wouldn't|won't)\s+open\b|\b(?:could not|couldn't|cannot|can't|unable to|failed to|wouldn't|won't)\s+open\b.{0,80}(?:\bverification\b|\bupload page\b|\bsecure check\b)/i.test(renterDetail);
+  const verificationOpenFailed = canReopenAfterLoadFailure && !restartRequired && !!renterDetail && /(?:\bverification\b|\bupload page\b|\bsecure check\b).{0,80}\b(?:could not|couldn't|cannot|can't|unable to|failed to|did not|didn't|wouldn't|won't)\s+(?:open|load)\b|\b(?:could not|couldn't|cannot|can't|unable to|failed to|did not|didn't|wouldn't|won't)\s+(?:open|load)\b.{0,80}(?:\bverification\b|\bupload page\b|\bsecure check\b)|(?:\bverification\b|\bupload page\b|\bsecure check\b).{0,80}\b(?:blank|crash(?:ed|es|ing)?)\b/i.test(renterDetail);
   const retryAvailable = customerDiditRetryAvailable(status, safeFailureNote);
   const requestedLabels = flaggedChecks.map(row => row.label);
   const replacementAction = replacementCheck?.key === "identity" ? "Replace photo ID"
@@ -202,7 +220,7 @@ export function RentalVerificationMessageCard({ bookingId, status, windowClosed,
     : status === "manual_review" ? { title: "Verification under review", badge: "In review", description: "We’ll post an update here. No action needed now." }
     : status === "rejected" && !retryAvailable ? { title: "Didit needs team help", badge: "No retry available", description: safeFailureNote ?? "Didit did not approve this check. Message the team for next steps." }
     : status === "rejected" ? { title: "Didit did not approve verification", badge: "Try again", description: "Review Didit’s reason and retry only if the secure check offers another attempt." }
-    : verificationOpenFailed ? { title: "Verification page didn’t open", badge: "Progress saved", description: replacementRequested ? "Your progress is unchanged. Reopen the secure check to replace only " + requestedLabels.map(label => label.toLowerCase()).join(" and ") + "." : "Your saved progress is unchanged. Open the secure check again; if it still fails, message our team here." }
+    : verificationOpenFailed ? { title: "Verification page didn’t open", badge: "Try again", description: replacementRequested ? "Reopen the secure check to update " + requestedLabels.map(label => label.toLowerCase()).join(" and ") + ". If it still fails, ask the team for help." : "Open the secure check again. If it still fails, message our team here." }
     : renewalRequired ? { title: "Renew your verification", badge: "New check needed", description: VERIFICATION_APPROVAL_EXPIRED_NOTE }
     : freshCheckRequired ? { title: "Complete a new verification check", badge: "New check needed", description: "The team has requested a new check for this rental." }
     : restartRequired ? {
@@ -210,7 +228,7 @@ export function RentalVerificationMessageCard({ bookingId, status, windowClosed,
       badge: "New check needed",
       description: "Have your photo ID and proof of address ready for the new check.",
     }
-    : replacementRequested ? { title: flaggedChecks.length === 1 ? (replacementCheck?.label ?? "Document") + " needed" : "Documents need updates", badge: "Update needed", description: flaggedChecks.length === 1 ? "Update only the step Didit marked. Your other passed checks stay saved." : "Update only the steps Didit marked. Your other passed checks stay saved." }
+    : replacementRequested ? { title: flaggedChecks.length === 1 ? (replacementCheck?.label ?? "Document") + " needed" : "Documents need updates", badge: "Update needed", description: "Open the secure check and follow Didit’s current instructions." }
     : status === "requires_input" ? { title: "Continue verification", badge: "Step required", description: resubmissionNote ?? "Didit requested another step. Continue in the secure check." }
     : processingAttention ? { title: flaggedChecks.length === 1 ? `${flaggedChecks[0].label} needs attention` : "Documents need attention", badge: "Check status", description: safeFailureNote ?? renterDetail ?? "Open the secure check for the current instruction." }
     : processingProviderCheck ? { title: "Didit is checking a document", badge: "Awaiting result", description: renterDetail ?? `Didit is checking your ${processingProviderCheck.label.toLowerCase()}. We’ll update you when the result is ready.` }
@@ -232,43 +250,50 @@ export function RentalVerificationMessageCard({ bookingId, status, windowClosed,
 
   const testId = status === "processing" ? actionClosed ? "verification-window-closed-card" : "verification-continue-card" : `verification-${status}-card`;
   const replacementView = replacementRequested && !actionClosed && !passed && !pickupAttention;
+  const statusBoard = replacementView && checkRows.length > 1;
   const documentCheckingView = !!processingProviderCheck && !actionClosed && !verificationOpenFailed && !processingAttention;
   const reviewView = status === "manual_review" && !actionClosed;
+  const referenceHeader = passed || replacementView || documentCheckingView;
   const compact = replacementView || reviewView;
   const renderChecks = (rows: typeof checkRows, label: string) => rows.length > 0 && (
     <ul aria-label={label} data-testid="chat-verification-checks" className={styles.checks}>
       {rows.map(({ key, label: checkLabel, state }) => <li key={key} data-check={state}>
         <span className={styles.checkIcon} aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            {state === "approved" ? <path d="m4 10 4 4 8-8" /> : state === "requires_input" || state === "rejected"
+            {state === "approved" ? <path d="m4 10 4 4 8-9" /> : state === "requires_input" || state === "rejected"
               ? <><circle cx="10" cy="10" r="7" /><path d="M10 6.5v4m0 3h.01" /></>
               : <><circle cx="10" cy="10" r="7" /><path d="M10 6v4l2.5 1.5" /></>}
           </svg>
         </span>
-        <span>{checkLabel}</span><strong>{status === "processing" && state === "review" ? "Awaiting result" : checkLabels[state]}</strong>
+        <span>{checkLabel}</span><strong>{statusBoard && state === "requires_input" && key === "address" && /clear|read|blur/i.test(safeFailureNote ?? "") ? "Needs a clearer photo" : status === "processing" && state === "review" ? "Awaiting result" : checkLabels[state]}</strong>
       </li>)}
     </ul>
   );
 
-  return <section className={`${styles.card} renter-chat-glass`} data-tone={passed ? "approved" : status === "manual_review" || documentCheckingView ? "pending" : "gold"} data-composition={replacementView ? "document" : documentCheckingView ? "document-checking" : reviewView ? "review" : startPaidVerification ? "paid-start" : undefined} data-recovery={restartRequired && !actionClosed && !passed ? "fresh_link" : undefined} data-testid={testId} aria-label={display.title}>
-    {!passed && !reviewView && !documentCheckingView && !startPaidVerification && !(replacementView && senderArtwork) && <div className={styles.hero} data-testid="verification-hero" aria-hidden="true">
-      <div className={styles.heroMark}><ChatAperture small /></div>
-    </div>}
-    <header className={styles.header}>
+  return <section className={`${styles.card} renter-chat-glass`} data-tone={passed ? "approved" : status === "manual_review" || documentCheckingView ? "pending" : "gold"} data-composition={replacementView ? "document" : documentCheckingView ? "document-checking" : reviewView ? "review" : startPaidVerification ? "paid-start" : undefined} data-status-board={statusBoard || undefined} data-recovery={restartRequired && !actionClosed && !passed ? "fresh_link" : undefined} data-testid={testId} aria-label={display.title}>
+    <header className={`${styles.header} ${styles.visualHeader} ${referenceHeader ? styles.referenceHeader : ""} ${passed ? styles.referenceComposition : ""}`}>
+      {!passed && !documentCheckingView && !startPaidVerification && <div className={styles.centeredArtwork} data-testid="verification-centered-artwork" aria-hidden="true">
+        <ChatAperture />
+        {passed && <span className={styles.artApproved}><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="m4 10 4 4 8-8" /></svg></span>}
+      </div>}
       <div className={styles.heading}>
-        {startPaidVerification && <p className={styles.eyebrow}>{display.badge}</p>}
-        {(passed || replacementView || documentCheckingView) && <div className={styles.statusHeader}>
-          <p className={styles.eyebrow}>{passed ? "Verification" : replacementView ? "Verification update" : "Document check"}</p>
+        {passed && <p className={styles.eyebrow}>Automatic update</p>}
+        {startPaidVerification && <span className={styles.eyebrow}>Payment received</span>}
+        <h4>{statusBoard ? "Verification status" : display.title}</h4>
+        {referenceHeader && (currentApproval || replacementView || documentCheckingView) && <div className={styles.statusHeader}>
           {currentApproval && <span className={styles.approvalBadge} data-testid="verification-approval-badge">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5" /><path d="m6.8 10 2.2 2.2 4.2-4.4" /></svg>
             Approved
           </span>}
-          {(replacementView || documentCheckingView) && <span className={styles.badge} role="status">{replacementView ? "Action needed" : display.badge}</span>}
+          {(replacementView || documentCheckingView) && !statusBoard && <span className={styles.badge} role="status">{statusBoard ? "Didit requested an update" : replacementView ? "Action needed" : display.badge}</span>}
         </div>}
-        <h4>{reviewView && <VerificationActionGlyph kind="review" />}{display.title}</h4>
         {!passed && !replacementRequested && !documentCheckingView && !startPaidVerification && (!restartRequired || actionClosed) && <span className={styles.badge}>{display.badge}</span>}
         {!compact && <div className={styles.description}>{display.description}</div>}
+        {replacementView && !statusBoard && <div className={styles.description} data-testid={recoveryReason ? "verification-recovery-reason" : undefined} role={recoveryReason ? "note" : undefined}>{recoveryReason ?? display.description}</div>}
+        {statusBoard && <div className={styles.description}>Complete the requested checks to continue.</div>}
+        {reviewView && <div className={styles.description}>{display.description}</div>}
       </div>
+      {passed && <div className={styles.referenceArt} data-testid="verification-approved-artwork" aria-hidden="true"><VerificationArtwork kind="approved" /></div>}
     </header>
     {currentApproval && <ol className={styles.timeline} aria-label="Verification validity">
       <li>
@@ -280,12 +305,15 @@ export function RentalVerificationMessageCard({ bookingId, status, windowClosed,
         <span>Verify again by</span><time dateTime={new Date(currentApproval.expiresAt).toISOString()}>{londonDate.format(currentApproval.expiresAt)}</time>
       </li>
     </ol>}
-    {replacementView && !recoveryReason && <div className={styles.description}>{display.description}</div>}
-    {replacementView && recoveryReason && <div className={styles.description} data-testid="verification-recovery-reason" role="note">{recoveryReason}</div>}
     {documentCheckingView && <div data-testid="verification-document-scanner" className={styles.documentScanner} aria-hidden="true"><ChatAperture /></div>}
     {!actionClosed && !passed && renderChecks(documentCheckingView ? checkRows.filter(row => row.state !== "approved") : checkRows, "Current document checks")}
-    {reviewView && <div className={styles.description}>{display.description}</div>}
-    {replacementView && recoveryReason && <div className={styles.description}>{display.description}</div>}
+    {statusBoard && <div className={styles.boardNotes}>
+      {!recoveryReason && <p>Complete the requested checks to continue.</p>}
+      {recoveryReason && <div className={styles.reason} role="note" data-testid="verification-recovery-reason">
+        <span className={styles.reasonGlyph} aria-hidden="true"><VerificationDocumentGlyph /></span>
+        <div className={styles.reasonCopy}><span className={styles.reasonLabel}>Didit’s requested update</span><p>{recoveryReason}</p></div>
+      </div>}
+    </div>}
     {recoveryReason && !replacementView && !actionClosed && !passed && <div className={styles.reason} data-testid="verification-recovery-reason" role="note">
       <span className={styles.reasonGlyph} aria-hidden="true"><VerificationDocumentGlyph /></span>
       <div className={styles.reasonCopy}><span className={styles.reasonLabel}>{status === "rejected" ? "Didit’s reason" : "Why this step is needed"}</span><p>{recoveryReason}</p></div>

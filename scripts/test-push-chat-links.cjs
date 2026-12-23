@@ -43,6 +43,14 @@ function client(url,{focused=false,navigable=true,failed=false}={}){const record
  const stockReview=ownerRentalWorkspaceUrl('rental-123','stock-review');
  assert.deepEqual(parseOwnerRentalWorkspaceUrl(stockReview,origin),{bookingId:'rental-123',action:'stock-review'});
  windows=[];await click(stockReview);assert.equal(opened.at(-1),origin+stockReview);
+ const pickupAlert={kind:'reminder_failure',bookingId:'rental-123',eventKey:'missing-pickup-record:rental-123:1800000000000'};
+ const pickup=ownerAlertUrl(pickupAlert);
+ assert.equal(pickup,'/admin?rental=rental-123&action=record-pickup');
+ assert.deepEqual(parseOwnerRentalWorkspaceUrl(pickup,origin),{bookingId:'rental-123',action:'record-pickup'});
+ assert.equal(ownerAlertUrl({...pickupAlert,eventKey:'missing-pickup-record:rental-other:1800000000000'}),rental);
+ assert.equal(ownerAlertUrl({...pickupAlert,eventKey:'missing-pickup-record:rental-123:invalid'}),rental);
+ assert.equal(ownerAlertUrl({...pickupAlert,kind:'email_failure'}),rental);
+ windows=[];await click(pickup);assert.equal(opened.at(-1),origin+pickup);
  const accessAlert={kind:'email_failure',bookingId:'rental-123',eventKey:'rental-access-email-uncertain:rental-123:claim-456'};
  const signInHelp=ownerAlertUrl(accessAlert);
  assert.equal(signInHelp,'/admin?rental=rental-123&action=rental-access-email');

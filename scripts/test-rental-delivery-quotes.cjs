@@ -10,11 +10,17 @@ const rentalToolsSource = source("src/components/admin/RentalOrderTools.tsx");
 const renterConversationSource = source("src/components/rentals/RentalConversation.tsx");
 const renterApprovalSource = source("src/components/rentals/RentalDeliveryQuoteApproval.tsx");
 const deliveryActionSource = source("convex/rentalDelivery.ts");
+const scope = load("shared/deliveryScope.ts").DELIVERY_SCOPE_NOTE;
+assert.match(scope, /transport only.*setup is not included/i, "delivery scope clearly excludes equipment setup");
+for (const file of ["src/app/checkout/page.tsx", "src/app/legal/[slug]/page.tsx", "src/components/legal/LegalAlternate.tsx", "src/components/rentals/GafferDeliveryQuoteCard.tsx", "src/components/rentals/RentalDeliveryQuoteApproval.tsx"]) {
+  assert.match(source(file), /DELIVERY_SCOPE_NOTE/, `${file} displays the delivery scope`);
+}
 assert.match(adminPanelSource, /api\.rentalDelivery\.createQuote/, "admins create delivery quotes through the server calculator");
 assert.match(adminPanelSource, /value="one_way"/, "admins can quote one-way delivery");
 assert.match(adminPanelSource, /value="round_trip"/, "admins can quote delivery and collection");
-assert.match(adminPanelSource, /const deliveryAddress = addressDraft\.bookingId === booking\._id/, "the quote address is keyed to the selected rental before effects run");
-assert.match(adminPanelSource, /setAddressDraft\(\{ bookingId: booking\._id, sourceAddress: booking\.address \?\? "", value: booking\.address \?\? "" \}\)/, "switching rentals resets the delivery address instead of leaking the prior renter's address");
+assert.match(adminPanelSource, /const deliveryAddress = addressDraft !== null && addressDraft\.bookingId === booking\._id && addressDraft\.sourceAddress === \(booking\.address \?\? ""\) && addressDraft\.requestId === approvedDeliveryRequest\?\._id/, "the quote address is keyed to the selected rental and request before effects run");
+assert.match(adminPanelSource, /requestedAddress \?\? booking\.address \?\? ""/, "approved request addresses prefill the quote with a booking-address fallback");
+assert.match(adminPanelSource, /useEffect\(\(\) => \{ setAddressDraft\(null\); \}, \[booking\._id, booking\.address\]\)/, "switching rentals resets the delivery address instead of leaking the prior renter's address");
 assert.match(adminPanelSource, /requestRef\.current\?\.key === requestKey \? requestRef\.current\.id : crypto\.randomUUID\(\)/, "retrying an unchanged admin quote reuses its idempotency key instead of creating a second quote");
 assert.match(adminPanelSource, /!booking\.activeItemSwapId/, "the admin quote control is disabled while an item swap is pending");
 assert.match(adminPanelSource, /requestAllowsQuote = !latestDeliveryRequest \|\| latestDeliveryRequest\.status === "approved"/, "a typed renter request must be manually approved before its quote can be prepared");
@@ -124,7 +130,19 @@ assert.match(oneWayTerms, /exact meeting point after payment, verification and b
 assert.doesNotMatch(oneWayTerms, /Waterstones|Grand Building|WC2N 5EJ/i, "checkout quote terms do not disclose the exact handover point before booking confirmation");
 assert.doesNotMatch(roundTripTerms, /Waterstones|Trafalgar Square/i, "courier collection quotes do not imply an in-person return leg");
 assert.match(roundTripTerms, /courier collection/);
-assert.equal(quoteMath.deliveryQuoteTermsVersion("delivery-v2"), "delivery-v2+2026-11-chat-delivery-v3");
+assert.equal(quoteMath.deliveryQuoteTermsVersion("delivery-v2"), "delivery-v2+2026-11-chat-delivery-v4");
+for (const [leg, originalLegText] of [
+  ["one_way", "This quote covers delivery to your address only. Return the equipment at the agreed time in Trafalgar Square. We will share the exact meeting point after payment, verification and booking confirmation."],
+  ["round_trip", "This quote covers courier delivery to your address and courier collection at the agreed return time."],
+  ["collection_only", "This quote covers courier collection from your existing delivery address at the agreed return time. Your existing delivery remains unchanged."],
+]) {
+  const current = quoteMath.deliveryQuoteTerms(agreement.DELIVERY_ACCEPTANCE_TEXT, leg);
+  const original = `${agreement.DELIVERY_ACCEPTANCE_TEXT} ${originalLegText}`;
+  assert.match(current, /Equipment setup is not included\./);
+  assert(quoteMath.supportsDeliveryQuoteTerms("2026-10-delivery-v2", agreement.DELIVERY_ACCEPTANCE_TEXT, "2026-10-delivery-v2+2026-11-chat-delivery-v3", original, leg), "previously issued v3 terms remain valid unchanged");
+  assert(!quoteMath.supportsDeliveryQuoteTerms("2026-10-delivery-v2", agreement.DELIVERY_ACCEPTANCE_TEXT, quoteMath.deliveryQuoteTermsVersion("2026-10-delivery-v2"), original, leg), "new quotes require the no-setup wording");
+  assert(!quoteMath.supportsDeliveryQuoteTerms("2026-10-delivery-v2", agreement.DELIVERY_ACCEPTANCE_TEXT, "2026-10-delivery-v2+2026-11-chat-delivery-v3", `${original} altered`, leg), "historical terms cannot be modified");
+}
 assert(quoteMath.supportsDeliveryQuoteTerms("2026-10-delivery-v2", agreement.DELIVERY_ACCEPTANCE_TEXT, quoteMath.deliveryQuoteTermsVersion("2026-10-delivery-v2"), oneWayTerms, "one_way"), "new one-way terms are accepted for the correct delivery leg");
 assert(quoteMath.supportsDeliveryQuoteTerms("2026-10-delivery-v2", agreement.DELIVERY_ACCEPTANCE_TEXT, "2026-10-delivery-v2+2026-11-chat-delivery-v2", `${agreement.DELIVERY_ACCEPTANCE_TEXT} This quote covers delivery to your address only. You must return the equipment at the agreed return time to The Grand Building, Trafalgar Square, London, WC2N 5EJ. Please meet us at the confirmed time outside the Waterstones bookstore in Trafalgar Square.`, "one_way"), "previously issued v2 agreements remain valid without rewriting their exact accepted wording");
 assert(quoteMath.supportsDeliveryQuoteTerms("2026-10-delivery-v2", agreement.DELIVERY_ACCEPTANCE_TEXT, "2026-10-delivery-v2+2026-11-chat-delivery-v1", `${agreement.DELIVERY_ACCEPTANCE_TEXT} This quote covers delivery to your address only. Return the equipment at the agreed time in Trafalgar Square. The exact meeting point is shared after payment, verification and booking confirmation.`, "one_way"), "previously issued one-way terms remain acceptable without being rewritten");
@@ -1206,8 +1224,8 @@ async function assertPendingSwapBlocksQuoteAction() {
   assert.equal(previousOneWayCard.historical, true, "the settled one-way quote becomes historical when collection supersedes its return instructions");
   assert.deepEqual(Object.keys(previousOneWayCard).sort(), ["historical", "id", "serverNow", "status"], "superseded one-way quotes cannot display an active route, current items or a payment link");
   const currentCollectionCard = await state.customerQuote.handler(context, { token: account.sessionToken, id: collectionQuote._id });
-  assert.equal(currentCollectionCard.historical, false, "the current paid collection quote still displays its confirmed details");
-  assert.equal(currentCollectionCard.deliveryLegs, "collection_only");
+  assert.equal(currentCollectionCard.historical, true, "an active rental without proven remaining-pickup clearance only exposes the paid receipt status");
+  assert.equal(currentCollectionCard.deliveryLegs, undefined, "protected current details require the remaining-pickup fence");
   assert.equal(tables.get("rental_delivery_receipts").filter(row => row.quoteId === collectionQuote._id && row.deliveryLegs === "collection_only").length, 1);
   await state.markPaid.handler(context, { id: collectionQuote._id, sessionId: "cs_test_collection", paymentIntentId: "pi_collection_test", amountPence: 4400 });
   assert.equal(booking.total, 188, "payment replay cannot charge or add the leg twice");
@@ -1231,6 +1249,16 @@ async function assertPendingSwapBlocksQuoteAction() {
   assert.equal(creditTopup.remaining, 0);
   await state.accept.handler(context, { token: fullCreditAccount.sessionToken, id: creditCollection.id, accepted: true, useAccountCredit: true });
   assert.equal(creditTopup.remaining, 0, "credit acceptance replay does not spend credit twice");
+
+  const restrictedOwner = put("accounts", { email: "restricted-after-payment-start@rental.invalid", blockedAt: null, sessionToken: "restricted-after-start" });
+  const restrictedRental = makeBooking(restrictedOwner);
+  const restrictedQuote = await prepare(restrictedRental, "restricted-after-start", "one_way");
+  await state.accept.handler(context, { token: restrictedOwner.sessionToken, id: restrictedQuote._id, accepted: true });
+  await state.bindSession.handler(context, { id: restrictedQuote._id, sessionId: "cs_test_restricted_after_start", url: "https://checkout.stripe.com/c/pay/cs_test_restricted_after_start", sessionParams: checkoutParams(restrictedQuote) });
+  restrictedOwner.blockedAt = Date.now();
+  await assert.rejects(() => state.markPaid.handler(context, { id: restrictedQuote._id, sessionId: "cs_test_restricted_after_start", paymentIntentId: "pi_restricted_after_start", amountPence: 4400 }), /no longer eligible/i, "a restriction made while checkout is open must prevent delivery fulfilment on a later payment event");
+  assert.equal(restrictedRental.fulfilment, "pickup");
+  assert.equal(tables.get("rental_delivery_receipts").filter(row => row.quoteId === restrictedQuote._id).length, 0);
 
   async function collectionFixture(label) {
     const stripeLabel = label.replaceAll("-", "_");

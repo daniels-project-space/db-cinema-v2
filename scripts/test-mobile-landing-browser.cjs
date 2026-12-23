@@ -2,6 +2,10 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const root = path.resolve(__dirname, '..'), source = fs.readFileSync(root + '/scripts/test-membership-browser.cjs', 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + ';return connect;')(require);
 const homePageSource = fs.readFileSync(root + '/src/app/page.tsx', 'utf8');
+const fixtureSource = fs.readFileSync(root + '/scripts/fixtures/mobile-landing.tsx', 'utf8');
+const homeHeroClasses = homePageSource.match(/data-testid="home-hero"\s+className="([^"]+)"/)?.[1];
+const fixtureHeroClasses = fixtureSource.match(/data-testid="mobile-landing-hero"\s+className="([^"]+)"/)?.[1];
+assert(homeHeroClasses && fixtureHeroClasses === homeHeroClasses, 'The mobile fixture must use the real homepage hero layout');
 const homeHeroPosition = homePageSource.indexOf('data-testid="home-hero"');
 const homeCategoriesPosition = homePageSource.indexOf('<HomeCategoryGrid categories={categories} />');
 const homeReviewsPosition = homePageSource.indexOf('<section id="reviews"');
@@ -75,8 +79,12 @@ assert(homeHeroPosition >= 0 && homeCategoriesPosition > homeHeroPosition && hom
     res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;background:#08080a}</style></head><body><div id="root"></div>${blockScript}<script src="/fixture.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  let browser;
+  let browser, chrome;
   try {
+    if (!process.env.DBC_CDP_URL) {
+      chrome = await require('./lib/headlessChrome.cjs').launchHeadlessChrome();
+      process.env.DBC_CDP_URL = `http://localhost:${chrome.port}`;
+    }
     browser = await connect('about:blank');
     await browser.cmd('Page.enable'); await browser.cmd('Runtime.enable'); await browser.cmd('Page.bringToFront');
     const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -182,8 +190,7 @@ assert(homeHeroPosition >= 0 && homeCategoriesPosition > homeHeroPosition && hom
       : [[320,640],[320,560],[390,844],[390,640],[430,932],...compactLandscape,[639,800],[640,800],[768,900],[1024,600],[1024,844],[1280,600],[1280,844],[1440,600],[1440,844],[2560,1440]];
     for (const [width,height] of dimensions) {
       const mobileViewport = width <= 768 || compactLandscape.some(([w,h]) => w === width && h === height);
-      const portraitVideoSource = height > width;
-      const compactVideoSource = width < 1024 && height <= width;
+      const compactVideoSource = !(width >= 1024 && width > height);
       await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobileViewport ? 3 : 1, mobile: mobileViewport }); await wait(100);
       await browser.cmd('Emulation.setTouchEmulationEnabled', { enabled: mobileViewport });
       await navigateToFreshDocument('http://127.0.0.1:' + server.address().port);
@@ -261,12 +268,9 @@ assert(homeHeroPosition >= 0 && homeCategoriesPosition > homeHeroPosition && hom
       if (width <= 430) assert(Math.abs(layout.reviewCard.center - layout.reviewTrackX - width / 2) <= 2, `The first mobile card starts centered before its continuous marquee motion at ${width}px: ${JSON.stringify({ card: layout.reviewCard, trackX: layout.reviewTrackX })}`);
       assert(layout.video && !layout.video.paused && layout.video.time > 0.35 && layout.video.muted && layout.video.inline && layout.video.autoplay, `The landing film autoplays muted and inline at ${width}px`);
       assert(/\/(?:intro|intro2|loop)(?:-mobile(?:-portrait)?|)\.mp4$/.test(layout.video.src), `An expected cinematic clip is active at ${width}px: ${layout.video.src}`);
-      if (portraitVideoSource) {
-        assert(layout.video.src.endsWith('-mobile-portrait.mp4'), `A portrait viewport selects the crop matched to the hero frame at ${width}x${height}: ${layout.video.src}`);
-        assert(layout.video.width >= 740 && layout.video.height >= 1060, `Portrait playback avoids upscaling the old 480p horizontal crop at ${width}x${height}: ${JSON.stringify(layout.video)}`);
-      } else if (compactVideoSource) {
-        assert(layout.video.src.endsWith('-mobile.mp4'), `A tablet-width viewport selects the compact landscape encode at ${width}px: ${layout.video.src}`);
-        assert(layout.video.width >= 1260 && layout.video.height >= 700 && layout.video.height <= 740, `The tablet fallback uses the sharper 1280x720 landscape encode at ${width}px: ${JSON.stringify(layout.video)}`);
+      if (compactVideoSource) {
+        assert(layout.video.src.endsWith('-mobile.mp4'), `A compact viewport selects the landscape encode at ${width}x${height}: ${layout.video.src}`);
+        assert(layout.video.width >= 1260 && layout.video.height >= 700 && layout.video.height <= 740, `Compact playback uses the sharper 1280x720 landscape encode at ${width}x${height}: ${JSON.stringify(layout.video)}`);
       } else {
         assert(!layout.video.src.includes('-mobile'), `A desktop viewport selects the full-resolution master at ${width}px: ${layout.video.src}`);
         assert(layout.video.width >= 1920 && layout.video.height >= 1080, `Desktop playback retains the full-resolution master at ${width}px: ${JSON.stringify(layout.video)}`);
@@ -468,6 +472,7 @@ assert(homeHeroPosition >= 0 && homeCategoriesPosition > homeHeroPosition && hom
     console.log('LAYOUTS', JSON.stringify(layouts));
   } finally {
     if (browser) { browser.close(); await fetch((process.env.DBC_CDP_URL || 'http://localhost:9224') + '/json/close/' + browser.tabId).catch(() => {}); }
+    if (chrome) await chrome.close();
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -76,6 +76,39 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const ready = kitHistoryOnly ? "!!window.setRequests" : '!!document.querySelector("[data-testid=rental-action-reschedule]")';
     for (let attempt = 0; attempt < 100 && !await client.evaluate(ready); attempt++) await wait(50);
     const waitFor = async expression => { for (let attempt = 0; attempt < 100; attempt++) { if (await client.evaluate(expression)) return; await wait(25); } assert.fail(`Timed out waiting for ${expression}`); };
+    if (process.env.DBC_ADMIN_NO_HANDOVER_DATES_ONLY === "1") {
+      await client.evaluate(`window.fixtureOriginalLines=window.fixtureBooking.lineItems;window.fixtureNoHandover={paymentRecorded:true,deadline:'passed',rentalEnd:'passed',lateOverride:false,handoverHistory:'none_recorded',changeOrSettlementOpen:false,caseHistory:'none_recorded',diditStatus:'rejection_recorded',closure:{ready:true,staged:null}};window.setBooking({...window.fixtureBooking,status:'pending_verification',verificationWindowClosed:true})`);
+      await waitFor('!!document.querySelector("[data-testid=verification-closed-notice] details")');
+      await client.evaluate(`document.querySelector('[data-testid=verification-closed-notice] details').open=true`);
+      const value = `document.querySelector('section[aria-label="Booked equipment and handover"] dl dd')?.textContent`;
+      await waitFor(`!!(${value})`);
+      assert.doesNotMatch(await client.evaluate(value), /Dates need review|Invalid Date/);
+      for (const lines of ['[]', '[{...window.fixtureOriginalLines[0],start:NaN}]', '[{...window.fixtureOriginalLines[0],start:window.fixtureOriginalLines[0].end+1}]']) {
+        await client.evaluate(`window.setBooking({...window.fixtureBooking,lineItems:${lines}})`);
+        await waitFor(`${value} === 'Dates need review'`);
+        assert.equal(await client.evaluate(value), 'Dates need review');
+      }
+      console.log('PASS no-handover summary handles valid, missing, invalid and reversed dates');
+      return;
+    }
+    if (process.env.DBC_ADMIN_MISSING_RENTAL_DATES_ONLY === "1") {
+      await client.evaluate('window.fixtureOriginalLines=window.fixtureBooking.lineItems;window.fixtureActionCalls=[];window.setBooking({...window.fixtureBooking,lineItems:[]})');
+      await waitFor('!!document.querySelector("[data-testid=rental-action-reschedule]")');
+      await client.evaluate('document.querySelector("[data-testid=rental-action-reschedule]").closest("details").open=true;document.querySelector("[data-testid=rental-action-reschedule]").click()');
+      await waitFor('document.body.innerText.includes("Rental dates are unavailable")');
+      assert.equal(await client.evaluate('window.fixtureActionCalls.length'), 0);
+      await client.evaluate('window.setBooking({...window.fixtureBooking,lineItems:window.fixtureOriginalLines})');
+      await waitFor('window.fixtureBooking.lineItems.length > 0');
+      await client.evaluate('document.querySelector("[data-testid=rental-action-reschedule]").click()');
+      await waitFor('!!document.querySelector("[data-testid=rental-change-submit]")');
+      await client.evaluate('document.querySelector("[data-testid=rental-action-reschedule]").click();window.setBooking({...window.fixtureBooking,lineItems:window.fixtureOriginalLines.map(line=>({...line,start:Date.parse("2030-07-01T23:30:00Z"),end:Date.parse("2030-07-02T18:00:00Z")}))})');
+      await waitFor('window.fixtureBooking.lineItems[0].start===Date.parse("2030-07-01T23:30:00Z")');
+      await client.evaluate('document.querySelector("[data-testid=rental-action-reschedule]").click()');
+      await waitFor('!!document.querySelector("[data-testid=rental-reschedule-start]")');
+      assert.equal(await client.evaluate('document.querySelector("[data-testid=rental-reschedule-start]").value'), '2030-07-02', 'Prefill uses the London rental date during British Summer Time');
+      console.log('PASS missing rental dates recover without a write and normal rescheduling still opens');
+      return;
+    }
     if (process.env.DBC_ADMIN_CANCEL_CONTROL_LAYOUT_ONLY === "1") {
       for (const [width, height] of [[320,420],[390,460],[768,500],[1280,720]]) {
         await client.cmd("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:width<600});
@@ -388,6 +421,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       const creditReason = "The production team approved this adjustment. ".repeat(9).slice(0, 400).trim();
       assert.equal(await client.evaluate('document.querySelector("[data-testid=rental-operation-reason]").maxLength'), 400);
       await client.evaluate(`(()=>{const set=(selector,value)=>{const input=document.querySelector(selector);Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value").set.call(input,value);input.dispatchEvent(new Event("input",{bubbles:true}));input.dispatchEvent(new Event("change",{bubbles:true}));};set("[data-testid=refund-item-settlement]","credit");const reason=document.querySelector("[data-testid=rental-operation-reason]");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(reason,${JSON.stringify(creditReason)});reason.dispatchEvent(new Event("input",{bubbles:true}));reason.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+      await waitFor('document.querySelector("[data-testid=refund-item-settlement]")?.value === "credit" && document.querySelector("[data-testid=refund-item-credit-amount]")?.value === "100.00"');
       await waitFor('document.querySelector("[data-testid=rental-change-submit]")?.textContent.trim()==="Review adjustment"');
       await client.evaluate('document.querySelector("[data-testid=rental-change-submit]").click()');
       await waitFor('!!document.querySelector("[data-testid=admin-rental-refund-review]")');
@@ -436,6 +470,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       await waitFor('!!document.querySelector("[data-testid=refund-item-choice]")');
       assert.equal(await client.evaluate('document.querySelector("[data-testid=refund-item-choice]").value'),'','Staff must reselect a current line after the server detects stale terms');
       assert.match(await client.evaluate('document.body.textContent'),/The rental changed. Select the current item/);
+      assert.equal(await client.evaluate(`localStorage.getItem('dbc-item-credit-attempt:'+${JSON.stringify(String(booking._id))})`),null,"A definitive stale-review rejection releases its own saved attempt");
       assert.equal(await client.evaluate('window.fixtureActionCalls.some(call=>call.ref==="checkout.refundRental"||call.ref==="checkout.registerRentalRefund")'),false,"The failed split credit cannot start its card refund");
 
       await client.evaluate('document.querySelector("[data-testid=rental-action-refund]").click()');
@@ -499,6 +534,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       await waitFor(`document.body.innerText.includes(${JSON.stringify(copy)})`);
     }
     await client.evaluate('window.fixtureAdditions=[];window.fixtureActionCalls=[];window.setBooking({...window.fixtureBooking,activeAdditionId:undefined})');
+
+    await client.evaluate('window.fixtureOriginalLines=window.fixtureBooking.lineItems;window.setBooking({...window.fixtureBooking,lineItems:[]})');
+    await waitFor('!!document.querySelector("[data-testid=rental-action-reschedule]")');
+    await client.evaluate('document.querySelector("[data-testid=rental-action-reschedule]").closest("details").open=true;document.querySelector("[data-testid=rental-action-reschedule]").click()');
+    await waitFor('document.body.innerText.includes("Rental dates are unavailable")');
+    assert.equal(await client.evaluate('window.fixtureActionCalls.length'), 0, 'Missing rental lines do not submit a date change');
+    await client.evaluate('window.setBooking({...window.fixtureBooking,lineItems:window.fixtureOriginalLines,activeAdditionId:undefined})');
+    await waitFor('!document.body.innerText.includes("Rental dates are unavailable") || window.fixtureBooking.lineItems.length > 0');
 
     await waitFor('!!document.querySelector("[data-testid=rental-action-reschedule]") && !!document.querySelector("[data-testid=rental-action-cancel]")');
     assert.equal(await client.evaluate('document.querySelector("[data-testid=rental-action-add-item]").textContent.trim()'), 'Add an item to this rental');

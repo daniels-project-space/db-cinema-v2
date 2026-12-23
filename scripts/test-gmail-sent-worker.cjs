@@ -17,6 +17,12 @@ global.fetch = async url => {
   if (path.includes("/messages/sent1/attachments/body")) return Response.json({ data: Buffer.from([163, 53, 48]).toString("base64url"), size: 3 });
   if (path.includes("/messages/sent1?")) return Response.json({ id: "sent1", threadId: "thread1", labelIds: ["SENT"], internalDate: "123456", payload: { mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", headers: [{ name: "Content-Type", value: 'text/plain; charset="windows-1252"' }], body: { attachmentId: "body", size: 3 } }], headers: [{ name: "From", value: "info@dbcinemarentals.com" }, { name: "To", value: "renter@example.com" }, { name: "Message-ID", value: "<sent@example.com>" }, { name: "In-Reply-To", value: "<parent@example.com>" }] } });
   if (path.includes("/messages/unnamed-sent?")) return Response.json({ id: "unnamed-sent", labelIds: ["SENT"], internalDate: String(Date.now()), payload: { mimeType: "multipart/mixed", parts: [{mimeType: 'text/plain', body: {data: Buffer.from('See attached').toString('base64url')}}, {mimeType: 'application/pdf', headers: [{name: 'Content-Disposition', value: 'inline'}]}], headers: [{name: 'From', value: 'info@dbcinemarentals.com'}, {name: 'To', value: 'renter@example.com'}, {name: 'Message-ID', value: '<unnamed@example.com>'}, {name: 'In-Reply-To', value: '<parent@example.com>'}] } });
+  for (const id of ["confirmed-pdf", "uncertain-pdf"]) {
+    if (path.includes(`/messages/${id}?`)) return Response.json({ id, labelIds: ["SENT"], internalDate: String(Date.now()), payload: { mimeType: "multipart/mixed", parts: [
+      { mimeType: "text/plain", body: { data: Buffer.from("Your return statement").toString("base64url") } },
+      { mimeType: "application/pdf", filename: "return.pdf", body: { attachmentId: "do-not-fetch", size: 100 } },
+    ], headers: [{ name: "From", value: "info@dbcinemarentals.com" }, { name: "To", value: "renter@example.com" }, { name: "Message-ID", value: `<${id}@example.com>` }] } });
+  }
   if (path.includes("/messages/wrong?")) return Response.json({ id: "different-id", labelIds: ["SENT"] });
   if (path.includes("/messages/large-sent?")) return Response.json({ id: "large-sent", labelIds: ["SENT"], internalDate: String(Date.now()), payload: { mimeType: "multipart/mixed", parts: Array.from({length: 3}, () => ({mimeType: 'text/plain', body: {data: Buffer.from('hello '.repeat(10000)).toString('base64url')}})), headers: [{name: 'From', value: 'info@dbcinemarentals.com'}, {name: 'To', value: 'renter@example.com'}, {name: 'Message-ID', value: '<large@example.com>'}, {name: 'In-Reply-To', value: '<parent@example.com>'}] } });
   if (path.includes("/messages/unlabelled?")) return Response.json({ id: "unlabelled" });
@@ -70,6 +76,18 @@ global.fetch = async url => {
   await sync.handler(ctx);
   assert.equal(unnamed.triageReason, "Message needs manual matching", "unread unnamed attachments must not be imported as complete sent replies");
   assert.equal(await db.query("email_messages").withIndex("by_provider", q => q.eq("providerId", "gmail:unnamed-sent")).unique(), null);
+  const confirmed = put("email_messages", { threadId: thread._id, direction: "out", sender: mailbox, recipient: thread.email, subject: "Return statement", text: "Your return statement", state: "sent", providerId: "return-statement:confirmed", transport: "gmail", gmailMessageId: "confirmed-pdf", messageId: "<confirmed-pdf@example.com>", at: 11 });
+  const confirmedStage = put("gmail_sent_staging", { mailbox, messageId: "confirmed-pdf", stagedAt: Date.now(), dueAt: Date.now() - 1 });
+  counter.count++;
+  await sync.handler(ctx);
+  assert.equal(await db.get(confirmedStage._id), null, "an already-confirmed Gmail PDF receipt is removed from replay without downloading its attachment");
+  assert.equal(confirmed.state, "sent");
+  const uncertain = put("email_messages", { threadId: thread._id, direction: "out", sender: mailbox, recipient: thread.email, subject: "Return statement", text: "Your return statement", state: "uncertain", providerId: "return-statement:uncertain", transport: "gmail", gmailMessageId: "uncertain-pdf", messageId: "<uncertain-pdf@example.com>", at: 11 });
+  const uncertainStage = put("gmail_sent_staging", { mailbox, messageId: "uncertain-pdf", stagedAt: Date.now(), dueAt: Date.now() - 1 });
+  counter.count++;
+  await sync.handler(ctx);
+  assert.equal(uncertainStage.triageReason, "Message needs manual matching", "an unread PDF cannot prove an uncertain statement was delivered");
+  assert.equal(uncertain.state, "uncertain");
   const large = put("gmail_sent_staging", { mailbox, messageId: "large-sent", stagedAt: Date.now(), dueAt: Date.now() - 1 });
   counter.count++;
   await sync.handler(ctx);
@@ -92,7 +110,7 @@ global.fetch = async url => {
     assert.equal((await db.query("gmail_connections").first()).syncLeaseUntil, undefined, "bad staged mail does not starve history processing");
   }
   assert.equal(inboundCalls, 1, "a malformed staged SENT message must not prevent a real inbound message from reaching the worker");
-  assert.equal((await db.query("email_messages").collect()).length, 2, "untrusted mismatched bodies are never imported");
+  assert.equal((await db.query("email_messages").collect()).length, 4, "untrusted mismatched bodies are never imported");
   historyWithDeliveryReports = true;
   await sync.handler(ctx);
   await sync.handler(ctx);
@@ -105,6 +123,6 @@ global.fetch = async url => {
   assert.equal(inboundCalls, 2, "only the ordinary message is sent to the inbound reply handler");
   const finalConnection = await db.query("gmail_connections").first();
   assert.equal(finalConnection.historyId, "300", "delivery and automatic reply notices do not stall the checkpoint");
-  assert.equal((await db.query("email_messages").collect()).length, 2, "reply bodies and delivery reports remain isolated");
+  assert.equal((await db.query("email_messages").collect()).length, 4, "reply bodies and delivery reports remain isolated");
   console.log("Gmail SENT worker fetch and atomic reconciliation passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

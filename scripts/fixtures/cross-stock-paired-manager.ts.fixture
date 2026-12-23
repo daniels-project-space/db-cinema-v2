@@ -1,0 +1,11 @@
+import { mutation, query } from "./_generated/server";
+import { v } from "convex/values";
+
+export const seed = mutation({ args: { name: v.string() }, handler: async (ctx, { name }) =>
+  ctx.db.insert("items", { name_canonical: name, name_input: name, slug: name.toLowerCase().replace(/ /g, "-"),
+    kind: "camera_body", qty: 1, unit_kind: "unit", is_marketing_only: false, status: "active", created_at: 1, updated_at: 1 }) });
+export const inspect = query({ args: {}, handler: async ctx => ({
+  claims: (await ctx.db.query("dbcinema_shared_stock_claims").collect()).map(row =>
+    ({ ...row, requestId: row.request_id, holdsStock: row.holds_stock })),
+  reservations: await ctx.db.query("reservations").collect(),
+}) });

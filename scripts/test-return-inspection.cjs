@@ -155,6 +155,12 @@ const ctx={db,scheduler:{runAfter:async()=>{}},storage:{delete:async()=>{}}};
  assert.deepEqual(custodyInspection.map(item=>item.inventoryUnitId),[unit._id],'Only one collected camera is presented for return inspection.');
  await assert.rejects(returnInspectionSchedule(ctx,custody,[{...custodyReservations[0],lineInstanceId:undefined},custodyReservations[1]]),/custody.*inventory/i,
   'A partial pickup with ambiguous physical stock cannot silently remove inspection items.');
+ const declinedSource=put('bookings',{idVerifyStatus:'verified',diditProviderStatus:'Declined'});
+ const returnedDespiteSource=put('bookings',{status:'active',lineItems:[],idVerificationSource:'reused_didit',verificationReusedFrom:declinedSource._id});
+ const returnedStock=put('reservations',{bookingId:returnedDespiteSource._id,status:'active'});
+ await bookings.markReturnedStatus.handler(ctx,{bookingId:returnedDespiteSource._id});
+ assert.equal(returnedDespiteSource.status,'returned','A changed verification source must not prevent recording physical return');
+ assert.equal(returnedStock.status,'returned','Returned equipment is released even when its verification source is adverse');
  const fenced=put('bookings',{status:'confirmed',lineItems:[]}),fencedSwap=put('rental_item_swaps',{bookingId:fenced._id,status:'applied'}),fencedReservation=put('reservations',{bookingId:fenced._id,status:'confirmed'});fenced.activeItemSwapId=fencedSwap._id;
  await assert.rejects(bookings.markReturnedStatus.handler(ctx,{bookingId:fenced._id}),/stock reconciliation/);assert.equal(fenced.status,'confirmed');assert.equal(fencedReservation.status,'confirmed','An in-flight equipment settlement cannot free booked stock');
  for(const field of ['activeAdditionId','activeDeliveryQuoteId','activePriceAdjustmentId','cancellationDecision']){

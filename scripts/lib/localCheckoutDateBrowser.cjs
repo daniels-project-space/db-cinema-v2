@@ -45,6 +45,10 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
         location: location.origin + location.pathname,
         width: innerWidth,
         scrollWidth: document.documentElement.scrollWidth,
+        overflowElements: document.documentElement.scrollWidth > innerWidth ? Array.from(document.querySelectorAll('body *')).map(element => {
+          const rect = element.getBoundingClientRect();
+          return { tag: element.tagName, className: typeof element.className === 'string' ? element.className.slice(0, 130) : '', testId: element.getAttribute('data-testid'), left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) };
+        }).filter(rect => rect.right > innerWidth + 1 && rect.width > 0).sort((a, b) => b.right - a.right).slice(0, 12) : [],
         bounds,
         labelFont: label && getComputedStyle(label).fontFamily,
         headingFont: heading && getComputedStyle(heading).fontFamily,
@@ -59,13 +63,13 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
     const description = `${name} at ${width}px`;
     assert.equal(layout.location, origin + "/checkout", description);
     assert.equal(layout.width, width, description);
-    assert(layout.scrollWidth <= width, `${description} page overflows: ${layout.scrollWidth}px`);
+    assert(layout.scrollWidth <= width, `${description} page overflows: ${layout.scrollWidth}px; elements: ${JSON.stringify(layout.overflowElements)}`);
     for (const [selector, rect] of Object.entries(layout.bounds)) {
       assert(rect && rect.width > 0 && rect.left >= -1 && rect.right <= width + 1,
         `${description} has an offscreen control ${selector}: ${JSON.stringify(rect)}`);
     }
     assert.match(layout.labelFont ?? "", /\bInter\b/, description);
-    assert.match(layout.headingFont ?? "", /\bInter\b/, description);
+    assert.match(layout.headingFont ?? "", width >= 1120 ? /Instrument Serif/ : /\bInter\b/, description);
     assert.match(layout.amountFont ?? "", /\bInter\b/, description);
     assert.match(layout.amountNumerals ?? "", /\btabular-nums\b/, `${description} keeps the total aligned with tabular figures`);
     assert(layout.fonts.includes("Inter"), `${description} is missing the actual Inter font face`);
@@ -253,11 +257,22 @@ globalThis.fetch = async (input, init) => {
     await browser.cmd("Page.navigate", {url:base + "/checkout"});
     const formattedTotal = new Intl.NumberFormat("en-GB", {style:"currency",currency:"GBP"}).format(expectedTotal);
     await until(() => browser.evaluate(`document.querySelector('[data-testid=checkout-due]')?.textContent?.trim()===${JSON.stringify(formattedTotal)}`), "Checkout did not price the new three-day basket", 40_000);
-    const formattedEnd = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Europe/London"}).format(new Date(end + "T12:00:00Z"));
-    const checkout = await browser.evaluate(`({title:document.title,path:location.pathname,dates:document.querySelector('[data-testid=checkout-summary-item]')?.textContent,paid:!document.querySelector('[data-testid=checkout-pay-button]')?.disabled})`);
+    // Server and browser ICU versions can use different spacing around the range dash.
+    const normalizeDateRange = value => value.replace(/\s*([–—-])\s*/gu, "$1").replace(/\s+/gu, " ").trim();
+    const formattedDates = normalizeDateRange(new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Europe/London"}).formatRange(new Date(first + "T12:00:00Z"), new Date(end + "T12:00:00Z")));
+    const readDates = `(() => {
+      const item = document.querySelector('[data-testid=checkout-summary-item]');
+      const dates = document.querySelector('[data-testid=checkout-summary-dates]');
+      return item ? (dates?.textContent ?? item.textContent) : null;
+    })()`;
+    await until(() => browser.evaluate(`(() => {
+      const dates = ${readDates};
+      return typeof dates === 'string' && dates.replace(/\\s*([–—-])\\s*/gu, '$1').replace(/\\s+/gu, ' ').trim().includes(${JSON.stringify(formattedDates)});
+    })()`), "Checkout did not display the edited rental date range " + formattedDates);
+    const checkout = await browser.evaluate(`({title:document.title,path:location.pathname,dates:${readDates},paid:!document.querySelector('[data-testid=checkout-pay-button]')?.disabled})`);
     assert.equal(checkout.path, "/checkout");
     assert.match(checkout.title, /DB Cinema/i);
-    assert(checkout.dates?.includes(formattedEnd), "Checkout shows the edited return date " + formattedEnd);
+    assert(checkout.dates && normalizeDateRange(checkout.dates).includes(formattedDates), "Checkout shows the edited rental date range " + formattedDates);
     assert.equal(checkout.paid, false, "Without payment details or consent the payment button must stay disabled");
     console.log("PASS real browser and local Convex: changed cart dates carried into checkout with the authoritative three-day total of " + formattedTotal + ".");
     const checkoutGaffer = '[data-testid="checkout-gaffer-help"]';
@@ -283,10 +298,10 @@ globalThis.fetch = async (input, init) => {
         await browser.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}))`);
         await until(() => browser.evaluate(`!document.querySelector('[role="dialog"][aria-label="Chat with Gaffer"]') && document.activeElement?.matches(${JSON.stringify(checkoutGaffer)})`), "Escape did not close Gaffer chat and restore focus");
       } else {
-        assert(help.inlineHeight === 0 && help.floatingVisible, "Desktop keeps the floating launcher and hides the phone shortcut");
+        assert(help.inlineHeight >= 44 && !help.floatingVisible, "Desktop checkout uses the inline help target without covering checkout controls");
       }
     }
-    console.log("PASS real checkout: narrow help stays in flow, opens Gaffer and restores focus on Escape; desktop keeps its launcher.");
+    console.log("PASS real checkout: inline help stays in flow on phone and desktop, opens Gaffer and restores focus on Escape.");
     const widths = [320, 390, 768, 1024, 1440];
     await checkLayout(browser, {
       origin, name: "checkout-details", widths, anchor: '[data-testid="checkout-step-heading-01"]', label: 'label[for="co-email"]',

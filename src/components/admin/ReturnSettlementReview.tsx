@@ -10,6 +10,9 @@ export function ReturnSettlementReview({ data, busy, enabled, onReview, paymentS
   const source = data?.pdf?.base64;
   const pdfUrl = pdf?.source === source ? pdf?.url ?? "" : "";
   const deliveryStatus = !data?.draft ? returnEmailDeliveryStatus(data?.emailDelivery) : null;
+  const reviewInvitationText = data?.reviewInvitation === "disabled" ? "Disabled for this return" :
+    data?.reviewInvitation === "already_requested" ? "An earlier request was recorded or attempted. No duplicate will be sent." :
+    data?.reviewInvitation === "subject_to_eligibility" ? "Requested once the return and payment checks pass. Usually due 24 hours after return." : null;
   const refundState = data?.statement?.depositRefundState;
   const assessmentPolicy = data?.statement?.securityPolicyVersion === ASSESSMENT_SECURITY_POLICY_VERSION;
   const refundLabel = refundState === "succeeded" && data.financial.depositRefund > 0 ? "Cash refund confirmed by Stripe" : refundState === "pending" ? "Cash refund processing" : refundState === "awaiting_approval" ? "Cash refund awaiting approval" : refundState === "failed" ? "Cash refund needs attention" : data?.financial?.depositRefund === 0 && refundState === "succeeded" ? "No cash refund due" : "Expected cash deposit refund";
@@ -18,8 +21,9 @@ export function ReturnSettlementReview({ data, busy, enabled, onReview, paymentS
   const holdRefundLabel = data?.draft ? "Captured hold refund to request on confirmation" : holdRefundState === "succeeded" ? "Captured hold refund confirmed by Stripe" : holdRefundState === "pending" || holdRefundState === "processing" ? "Captured hold refund processing" : holdRefundState === "awaiting_approval" ? "Captured hold refund awaiting Stripe approval" : holdRefundState === "failed" ? "Captured hold refund needs attention" : "Captured hold refund status unavailable";
   const holdRefundRow = holdRefund > 0 && <div data-testid="return-hold-refund"><dt>{holdRefundLabel}</dt><dd>{formatGbp(holdRefund)}</dd></div>;
   const returnTimeLabel = data?.statement?.returnTimeEstimate ? "Scheduled return time estimate" : "Actual return time";
-  const returnTimeValue = Number(data?.statement?.actualReturnedAt);
-  const returnTimeText = Number.isFinite(returnTimeValue) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date(returnTimeValue)) : null;
+  const returnTimeValue = data?.statement?.actualReturnedAt;
+  const returnTimeDate = typeof returnTimeValue === "number" && Number.isSafeInteger(returnTimeValue) && returnTimeValue > 0 ? new Date(returnTimeValue) : null;
+  const returnTimeText = returnTimeDate && Number.isFinite(returnTimeDate.getTime()) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(returnTimeDate) : null;
   useEffect(() => {
     if (!source) { setPdf(null); return; }
     const bytes = Uint8Array.from(atob(source), c => c.charCodeAt(0));
@@ -52,6 +56,6 @@ export function ReturnSettlementReview({ data, busy, enabled, onReview, paymentS
       {data.financial.holdRetainedForLate > 0 && <p>{formatGbp(data.financial.holdRetainedForLate)} remains authorised for the separate late-rental notice and dispute process. It is not charged now.</p>}
       <p>{data.draft ? assessmentPolicy ? "Draft only. Previewing sends no email and moves no money." : "Draft only. Current card balances are checked again at confirmation; previewing sends no email and moves no money." : "This is the issued return statement. Check the refund and claim status for settlement updates."}</p>
     </> : <p>Complete the inspection to prepare the review. Editing any return decision requires a fresh review.</p>}</section></div>
-    {data && <div className={styles.previewCards}><section><h4>Return statement</h4><p>{data.draft ? "Draft settlement statement" : "Issued settlement statement"}</p>{pdfUrl && <a href={pdfUrl} target="_blank" rel="noopener noreferrer">View {data.draft ? "draft " : ""}return statement PDF ↗</a>}</section><section><h4>Renter email</h4><p className={styles.emailRecipient}>To: {data.email.to || "email address unavailable"}</p><p>Subject: {data.email.subject}</p>{deliveryStatus && <p role="status" aria-live="polite" className={styles.emailDelivery} data-state={deliveryStatus.state}>{deliveryStatus.label}</p>}<details><summary>View renter email preview</summary><iframe title="Return statement email preview" sandbox="" srcDoc={`<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:16px;background:#18191c;color:#f1efec;font:14px/1.6 Arial,sans-serif">${data.email.html}</body></html>`}/></details></section></div>}
+    {data && <div className={styles.previewCards}><section><h4>Return statement</h4><p>{data.draft ? "Draft settlement statement" : "Issued settlement statement"}</p>{pdfUrl && <a href={pdfUrl} target="_blank" rel="noopener noreferrer">View {data.draft ? "draft " : ""}return statement PDF ↗</a>}</section><section><h4>Renter email</h4><p className={styles.emailRecipient}>To: {data.email.to || "email address unavailable"}</p><p>Subject: {data.email.subject}</p>{deliveryStatus && <p role="status" aria-live="polite" className={styles.emailDelivery} data-state={deliveryStatus.state}>{deliveryStatus.label}</p>}<details><summary>View renter email preview</summary><iframe title="Return statement email preview" sandbox="" srcDoc={`<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:16px;background:#18191c;color:#f1efec;font:14px/1.6 Arial,sans-serif">${data.email.html}</body></html>`}/></details></section>{reviewInvitationText && <section><h4>Review invitation</h4><p>{reviewInvitationText}</p></section>}</div>}
   </section>;
 }

@@ -37,9 +37,11 @@ export async function rentalRevenueSnapshot(ctx: any, recordId: any) {
     const record = await ctx.db.get(recordId);
     if (!record) return null;
     const { status, state, amountPence, paidPence, refundedPence, attemptedAt, intentId, paymentIntentId,
-      stripeRefundId, allocations, parts, refundReceipts, refundReceipt, refundHistory, refundAmbiguity, refundStatusConflict, delta } = record;
+      stripeRefundId, allocations, parts, refundReceipts, refundReceipt, refundHistory, refundAmbiguity, refundStatusConflict, delta,
+      excessInvoiceStatus, excessInvoicePayments } = record;
     return JSON.stringify({ status, state, amountPence, paidPence, refundedPence, attemptedAt, intentId, paymentIntentId,
-      stripeRefundId, allocations, parts, refundReceipts, refundReceipt, refundHistory, refundAmbiguity, refundStatusConflict, delta });
+      stripeRefundId, allocations, parts, refundReceipts, refundReceipt, refundHistory, refundAmbiguity, refundStatusConflict, delta,
+      excessInvoiceStatus, excessInvoicePayments });
   } catch {
     return undefined;
   }

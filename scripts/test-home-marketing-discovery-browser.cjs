@@ -210,13 +210,13 @@ async function main() {
   const modules = {
     "next/link": `import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
     "next/navigation": `export function useRouter(){return{push(){}}}`,
-    "convex/react": `export function useMutation(){return async()=>{throw new Error("Unexpected fixture mutation")}}export function useQuery(ref,args){return ref==="catalog.getListingBySlug"&&args.slug==="red-komodo"?${JSON.stringify(redListing)}:null}export function useQueries(requests){window.__searchRequests.push(requests);const entry=Object.entries(requests)[0];if(!entry)return{};const[key,request]=entry;if(request.query==="catalog.getListingBySlug")return{[key]:window.__quickBookFailure&&!request.args.readAttempt?(window.__quickBookFailure==="stalled"?undefined:new Error("Private listing fixture error")):request.args.slug==="red-komodo"?${JSON.stringify(redListing)}:{pricing:{daily:100},displayOnly:false,marketingOnly:true,bookable:true}};if(window.__failHomeSearch&&request.args.search==="red"&&!request.args.readAttempt)return{[key]:window.__failHomeSearch==="stalled"?undefined:new Error("Private catalogue fixture error")};if(request.args.search==="2x sony fx3 24-70mm gm tripod"&&!request.args.category)return{[key]:${JSON.stringify(mixedKit)}};if(request.args.search==="Cameras"&&request.args.category==="Cameras")return{[key]:${JSON.stringify(cameraCategory)}};if(request.args.search==="classicstudiofixture"&&request.args.category==="Cameras")return{[key]:${JSON.stringify(aliasResult)}};if(request.args.search!=="red"||request.args.category!=="Cameras")return{[key]:{mode:"empty",category:"Cameras",listings:[]}};return{[key]:${JSON.stringify(backendResult)}}}`,
+    "convex/react": `export function useMutation(){return window.__trackFixtureMutation??=(async(event)=>{window.__searchEvents.push(event)})}export function useQuery(ref,args){return ref==="catalog.getListingBySlug"&&args.slug==="red-komodo"?${JSON.stringify(redListing)}:null}export function useQueries(requests){window.__searchRequests.push(requests);const entry=Object.entries(requests)[0];if(!entry)return{};const[key,request]=entry;if(request.query==="catalog.getListingBySlug")return{[key]:window.__quickBookFailure&&!request.args.readAttempt?(window.__quickBookFailure==="stalled"?undefined:new Error("Private listing fixture error")):request.args.slug==="red-komodo"?${JSON.stringify(redListing)}:{pricing:{daily:100},displayOnly:false,marketingOnly:true,bookable:true}};if(window.__failHomeSearch&&request.args.search==="red"&&!request.args.readAttempt)return{[key]:window.__failHomeSearch==="stalled"?undefined:new Error("Private catalogue fixture error")};if(request.args.search==="2x sony fx3 24-70mm gm tripod"&&!request.args.category)return{[key]:${JSON.stringify(mixedKit)}};if(request.args.search==="Cameras"&&request.args.category==="Cameras")return{[key]:${JSON.stringify(cameraCategory)}};if(request.args.search==="classicstudiofixture"&&request.args.category==="Cameras")return{[key]:${JSON.stringify(aliasResult)}};if(request.args.search!=="red"||request.args.category!=="Cameras")return{[key]:{mode:"empty",category:"Cameras",listings:[]}};return{[key]:${JSON.stringify(backendResult)}}}`,
     "@cvx/_generated/api": `export const api={catalog:{searchHomeGear:"catalog.searchHomeGear",getListingBySlug:"catalog.getListingBySlug"},analytics:{track:"analytics.track"}}`,
     "@/components/SmartImage": `import React from "react";export function SmartImage({src,fallbackSources,alt,className}){return <img src={src??fallbackSources?.[0]??""} alt={alt} className={className} data-testid="listing-photo"/>}`,
     "@/components/icons": `import React from "react";const Icon=props=><span aria-hidden="true" {...props}/>;export const IconArrowRight=Icon,IconSearch=Icon,IconX=Icon,IconHeart=Icon,IconCheck=Icon`,
     "@/components/account/AccountProvider": `export function useAccount(){return{me:null}}`,
     "@/components/gaffer/GafferFocus": `export function useGafferFocus(){return{focusedId:null,suggestedIds:[]}}`,
-    "@/lib/firstPartyAnalytics": `export function trackFirstPartyEvent(){throw new Error("Unexpected fixture tracking")}`,
+    "@/lib/firstPartyAnalytics": `export function firstPartySessionId(){return window.__analyticsConsent?"fixture-session":null}export async function trackFirstPartyEvent(track,event){if(!firstPartySessionId())return false;await track(event);return true}export function onAnalyticsConsentChange(listener){window.addEventListener("dbc:analytics-consent",listener);return()=>window.removeEventListener("dbc:analytics-consent",listener)}`,
     "@/lib/analytics": `export function trackGenerateLead(){throw new Error("Unexpected fixture tracking")}`,
     "@/components/Reveal": `import React from "react";export function Reveal({children,className}){return <div className={className}>{children}</div>}`,
     "@/components/booking/BookingPanel": `import React from "react";export function BookingPanel({listing,onAdded}){return <div data-testid="fixture-rental-options">{listing.title}<button type="button" data-testid="fixture-add-to-kit" onClick={onAdded}>Add to kit</button></div>}`,
@@ -246,7 +246,7 @@ async function main() {
     if (/^\/fonts\/[\w.-]+\.woff2$/.test(request.url)) { response.setHeader("Content-Type", "font/woff2"); return response.end(fs.readFileSync(path.join(root, "public", request.url))); }
     if (request.url === redListing.heroImage) { response.setHeader("Content-Type", "image/webp"); return fs.createReadStream(path.join(root, "public", redListing.heroImage.slice(1))).pipe(response); }
     response.setHeader("Content-Type", "text/html");
-    response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema rental gear search</title><link rel="stylesheet" href="/fixture.css"><link rel="stylesheet" href="/site-fonts.css"></head><body><div id="root"></div><script>window.__searchRequests=[]</script><script src="/fixture.js"></script></body></html>`);
+    response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema rental gear search</title><link rel="stylesheet" href="/fixture.css"><link rel="stylesheet" href="/site-fonts.css"></head><body><div id="root"></div><script>window.__searchRequests=[];window.__searchEvents=[]</script><script src="/fixture.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-marketing-chrome-"));
@@ -296,6 +296,8 @@ async function main() {
       assert.deepEqual(await browser.evaluate(`(()=>{const example=document.querySelector('[class*="examplePlaceholder"]');return{text:example.textContent.trim(),animation:getComputedStyle(example.querySelector('span')).animationName}})()`),reducedBefore,`Changing to reduced motion freezes the example at ${width}px`);
       assert.equal(reducedBefore.text,'Sony FX3 kits');assert.equal(reducedBefore.animation,'none');
       await browser.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});await wait(500);
+      const rim = await browser.evaluate(`(()=>{const root=document.querySelector('input[type="search"]').closest('[class*="root"]'),edge=getComputedStyle(root,'::before'),inner=getComputedStyle(root,'::after');return{width:parseFloat(edge.paddingTop),opacity:Number(edge.opacity),animation:edge.animationName,innerBorder:parseFloat(inner.borderTopWidth),pointer:edge.pointerEvents}})()`);
+      assert(rim.width>=2&&rim.opacity>=0.9&&rim.animation.includes('search-rim-turn')&&rim.innerBorder>=1&&rim.pointer==='none',`The search card has a visible animated lighting rim without intercepting input at ${width}px: ${JSON.stringify(rim)}`);
       const builder = await browser.evaluate(`document.querySelector('a[aria-label="Have AI assemble your kit"]')?.getAttribute('href')`);
       assert.equal(builder, "/gear#ai-item-assembly", `The AI kit-builder pill opens its real destination at ${width}px`);
       const builderBox=await browser.evaluate(`(()=>{const r=document.querySelector('a[aria-label="Have AI assemble your kit"]').getBoundingClientRect();return{width:r.width,height:r.height}})()`);
@@ -446,6 +448,25 @@ async function main() {
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,'Orion');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
       assert.equal(await browser.evaluate(`document.querySelector('[aria-label="Gear search results carousel"]')?.children.length`), 0, `Changing a query immediately hides old listings while the new search loads at ${width}px`);
     }
+    // Search outcomes are only recorded after consent and a complete response.
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+    for (let attempt=0;attempt<80&&!await browser.evaluate(`!!document.querySelector('input[type="search"]')`);attempt++) await wait(40);
+    const setSearch = value => browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await setSearch("RED cameras");
+    await wait(1200);
+    assert.deepEqual(await browser.evaluate("window.__searchEvents"), [], "No search is recorded without consent");
+    await browser.evaluate(`window.__analyticsConsent=true;window.dispatchEvent(new Event("dbc:analytics-consent"))`);
+    for(let i=0;i<60&&!await browser.evaluate("window.__searchEvents.length===1");i++)await wait(50);
+    assert.deepEqual(await browser.evaluate("window.__searchEvents"), [{type:"search_with_results",path:"RED cameras"}], "The completed homepage search records one result");
+    await wait(900);
+    assert.equal(await browser.evaluate("window.__searchEvents.length"),1,"Reactive rerenders do not duplicate the search");
+    await setSearch("unmatched gear");
+    for(let i=0;i<60&&!await browser.evaluate("window.__searchEvents.length===2");i++)await wait(50);
+    assert.deepEqual((await browser.evaluate("window.__searchEvents"))[1],{type:"search_without_results",path:"unmatched gear"},"A completed empty result records a miss");
+    await browser.evaluate(`window.__failHomeSearch="stalled";const schedule=window.setTimeout.bind(window);window.setTimeout=(run,delay,...args)=>schedule(run,delay===15000?150:delay,...args)`);
+    await setSearch("RED cameras");
+    await wait(1500);
+    assert.equal(await browser.evaluate("window.__searchEvents.length"),2,"A stalled search is never recorded as a miss");
     for (const width of [390, 1440]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 768 });
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?featured=1` });

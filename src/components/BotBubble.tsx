@@ -1,6 +1,7 @@
 "use client";
 import { useLiveRecommendations } from "@/components/useLiveRecommendations";
 import { SmartImage } from "@/components/SmartImage";
+import { useLondonRentalDay } from "./cart/useLondonRentalDay";
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -67,6 +68,7 @@ import { approvedCheckoutCartPath } from "@/lib/chatLinks";
 import { formatGbp } from "../lib/pricing";
 import { roundGbp } from "../../shared/rentalPricing";
 import { rentalDateLabel } from "../../shared/rentalDateLabel";
+import { rentalDate } from "@/lib/rentalPresentation";
 import { availableRenterRequestActions, isRenterVerificationChatAction, normalizeRenterChatAction, renterRequestActionAvailable, RENTER_CHAT_ACTIONS } from "../../shared/renterChatAction";
 
 type Card = any;
@@ -191,7 +193,12 @@ export function BotBubble() {
   } = useGafferSession();
   const onCall = callState === "live" || callState === "connecting";
   const isCheckout = pathname === "/checkout";
-  const useInlineCheckoutTrigger = isCheckout && !onCall;
+  const useInlineCheckoutTrigger = isCheckout;
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("dbc:gaffer-chat-open", { detail: { open } }));
+    return () => { if (open) window.dispatchEvent(new CustomEvent("dbc:gaffer-chat-open", { detail: { open: false } })); };
+  }, [open]);
 
   useEffect(() => {
     let frame = 0;
@@ -201,7 +208,8 @@ export function BotBubble() {
         const search = document.querySelector("#home-gear-search");
         const checkout = pathname === "/checkout";
         if (useInlineCheckoutTrigger && window.innerWidth < 640) { setLauncherBottom(null); return; }
-        if ((!checkout && window.innerWidth >= 640) || !search && !checkout) { setLauncherBottom(null); return; }
+        const content = document.querySelector("#main-content");
+        if (!checkout && !search && !content) { setLauncherBottom(null); return; }
         const launcher = launcherRef.current;
         if (!launcher) return;
         const rect = launcher.getBoundingClientRect();
@@ -210,30 +218,39 @@ export function BotBubble() {
         const defaultTop = window.innerHeight - margin - rect.height;
         const elements = checkout
           ? document.querySelectorAll('main [data-testid="checkout-summary"], main button, main a, main input, main select, main textarea, main h1, main h2, main h3, main p, main label, main summary, main span, main strong, main small')
-          : search!.querySelectorAll("h2, form, nav, button, a, input");
-        const targets = Array.from(elements, element => element.getBoundingClientRect())
-          .filter(rect => rect.width > 0 && rect.height > 0 && rect.left < window.innerWidth - margin && rect.right > launcherLeft);
+          : content ? content.querySelectorAll("button, a[href], input, select, textarea, summary, [role='button']")
+            : search!.querySelectorAll("h2, form, nav, button, a, input");
+        const consent = document.querySelector('[data-testid="cookie-consent-container"]:not([aria-hidden="true"])');
+        const targets = [...Array.from(elements), ...(consent ? [consent] : [])].map(element => element.getBoundingClientRect())
+          .filter(rect => rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth - margin && rect.right > launcherLeft);
         const intersects = (top: number) => targets.some(target => target.top < top + rect.height + 8 && target.bottom > top - 8);
         if (!intersects(defaultTop)) { setLauncherBottom(null); return; }
         let top = defaultTop;
         while (top > 72 && intersects(top)) top -= 8;
-        if (checkout && intersects(Math.max(72, top))) { setLauncherBottom("flow"); return; }
+        if (intersects(Math.max(72, top))) { setLauncherBottom("flow"); return; }
         setLauncherBottom(Math.ceil(window.innerHeight - Math.max(72, top) - rect.height));
       });
     };
     measure();
     window.addEventListener("scroll", measure, { passive: true });
     window.addEventListener("resize", measure);
+    window.addEventListener("dbc:cookie-consent-layout", measure);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     const search = document.querySelector("#home-gear-search");
     if (search) observer?.observe(search);
     const checkout = pathname === "/checkout" ? document.querySelector("main") : null;
     if (checkout) observer?.observe(checkout);
     else if (pathname === "/checkout") observer?.observe(document.body);
-    const changes = pathname === "/checkout" ? new MutationObserver(measure) : null;
-    changes?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
-    return () => { cancelAnimationFrame(frame); observer?.disconnect(); changes?.disconnect(); window.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); };
+    const changes = new MutationObserver(measure);
+    const content = document.querySelector("#main-content");
+    if (content) changes.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "open"] });
+    else if (pathname === "/checkout") changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+    return () => { cancelAnimationFrame(frame); observer?.disconnect(); changes.disconnect(); window.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); window.removeEventListener("dbc:cookie-consent-layout", measure); };
   }, [pathname, open, useInlineCheckoutTrigger]);
+
+  useEffect(() => {
+    if ((pathname === "/account" || pathname === "/admin") && open) setOpen(false);
+  }, [pathname, open]);
 
   // The call panel and the chat panel both sit at bottom-24 right-5, so they'd
   // stack on top of each other. Talking beats typing: fold the chat away when a
@@ -243,6 +260,12 @@ export function BotBubble() {
   }, [onCall]);
   useEffect(() => {
     const openGafferChat = (event: Event) => {
+      if (onCall) {
+        const detail = (event as CustomEvent<{ returnFocus?: unknown }>).detail;
+        window.dispatchEvent(new CustomEvent("dbc:focus-gaffer-call", { detail: { returnFocus: detail?.returnFocus } }));
+        setDockOpen(true);
+        return;
+      }
       setOpen(true);
       const detail = (event as CustomEvent<{ prompt?: unknown; bookingId?: unknown; returnFocus?: unknown }>).detail;
       if (detail?.returnFocus instanceof HTMLElement) returnFocusRef.current = detail.returnFocus;
@@ -274,7 +297,7 @@ export function BotBubble() {
     };
     window.addEventListener("dbc:open-gaffer-chat", openGafferChat);
     return () => window.removeEventListener("dbc:open-gaffer-chat", openGafferChat);
-  }, [draftAccountId]);
+  }, [draftAccountId, onCall, setDockOpen]);
   useEffect(() => {
     if (open) {
       closeChatRef.current?.focus({ preventScroll: true });
@@ -282,7 +305,8 @@ export function BotBubble() {
       const opener = returnFocusRef.current;
       if (!opener) return;
       returnFocusRef.current = null;
-      (opener.isConnected ? opener : launcherRef.current)?.focus({ preventScroll: true });
+      const checkoutHelp = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="checkout-gaffer-help"]')).find(element => element.getClientRects().length > 0);
+      (opener.isConnected && opener.getClientRects().length ? opener : checkoutHelp ?? launcherRef.current)?.focus({ preventScroll: true });
     }
   }, [open]);
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -349,11 +373,16 @@ export function BotBubble() {
     return action ? [action.kind] : [];
   });
   const hasRentalRequest = savedRequestActions?.some(kind => kind !== "extension");
+  const hasCancellationRequest = accountThread?.some(message => message.sender === "renter" &&
+    message.meta?.type === "rental_change_request" && message.meta.kind === "cancel");
   const hasExtensionRequest = savedRequestActions?.includes("extension") ||
     accountThread?.some(message => message.sender === "bot" && !!message.meta?.extensionOffer);
-  const requestedRentalScope = requestScope && hasRentalRequest ? requestScope : "skip";
+  const requestedRentalScope = requestScope && (hasRentalRequest || hasCancellationRequest) ? requestScope : "skip";
   const requestedExtensionScope = requestScope && hasExtensionRequest ? requestScope : "skip";
   const { data: requestContext, failed: requestQueryFailed } = useOptionalConvexQuery(api.rentalRequests.context, requestedRentalScope);
+  const cancellationRentalDates = requestContext && Number.isFinite(requestContext.start) && Number.isFinite(requestContext.end) &&
+    requestContext.start <= requestContext.end && Number.isFinite(new Date(requestContext.start).getTime()) && Number.isFinite(new Date(requestContext.end).getTime())
+    ? rentalDate(requestContext.start, requestContext.end) : undefined;
   const { data: extensionContext, failed: extensionQueryFailed } = useOptionalConvexQuery(api.rentalExtensions.state, requestedExtensionScope);
   const requestReadTimedOut = useChatReadTimeout(requestedRentalScope !== "skip" && requestContext === undefined && !requestQueryFailed ? JSON.stringify(requestedRentalScope) : null);
   const extensionReadTimedOut = useChatReadTimeout(requestedExtensionScope !== "skip" && extensionContext === undefined && !extensionQueryFailed ? JSON.stringify(requestedExtensionScope) : null);
@@ -862,10 +891,10 @@ export function BotBubble() {
         }
         data-on-call={onCall ? "true" : undefined}
         data-speaking={onCall && gafferSpeaking ? "true" : undefined}
-        style={launcherBottom === "flow" ? { position: "relative", bottom: "auto", right: "auto", margin: "12px 12px 12px auto" } : launcherBottom !== null ? { bottom: launcherBottom } : undefined}
+        style={launcherBottom === "flow" ? { position: "relative", bottom: "auto", right: "auto", width: "max-content", margin: "12px 12px 12px auto" } : launcherBottom !== null ? { bottom: launcherBottom } : undefined}
         // colours live in globals.css keyed on data-on-call, so amber→red is a
         // slow crossfade rather than a class swap that snaps
-        className={`group launcher fixed bottom-3 right-3 z-50 h-12 w-12 items-center justify-center gap-0 rounded-full border p-0 hover:scale-105 active:scale-95 sm:bottom-5 sm:right-5 sm:h-14 sm:w-14 ${useInlineCheckoutTrigger ? "hidden sm:flex" : "flex"} ${isCheckout ? "" : "lg:w-auto lg:justify-start lg:gap-2.5 lg:px-4"}`}
+        className={`group launcher fixed bottom-3 right-3 z-50 h-12 w-12 items-center justify-center gap-0 rounded-full border p-0 hover:scale-105 active:scale-95 sm:bottom-5 sm:right-5 sm:h-14 sm:w-14 ${useInlineCheckoutTrigger ? "hidden" : "flex"} ${isCheckout ? "" : "lg:w-auto lg:justify-start lg:gap-2.5 lg:px-4"}`}
       >
         {(!open || onCall) && <span className="launcher-ring" aria-hidden />}
         {onCall ? (
@@ -904,7 +933,7 @@ export function BotBubble() {
           onClick={() => setOpen(false)}
           className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm sm:hidden"
         />
-        <div ref={widgetRef} role="dialog" aria-modal="true" aria-label="Chat with Gaffer" onKeyDown={(event) => {
+        <div ref={widgetRef} role="dialog" aria-modal="true" aria-label="Chat with Gaffer" data-chat-idle={msgs.length === 0 && !account.token && !chatReadFailed && !waitingForChat ? "true" : undefined} onKeyDown={(event) => {
           if (event.defaultPrevented) return;
           if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
@@ -1000,7 +1029,7 @@ export function BotBubble() {
                 <Chips
                   opts={IDLE_CHIPS}
                   onPick={(v) => send(v)}
-                  className="pl-10"
+                  className="sm:pl-10"
                   compactMobile
                 />
               </>
@@ -1019,7 +1048,7 @@ export function BotBubble() {
                       setBrief((b) => ({ ...b, shoot: v }));
                       setOnb(1);
                     }}
-                    className="pl-10"
+                    className="sm:pl-10"
                     compactMobile
                   />
                 )}
@@ -1038,7 +1067,7 @@ export function BotBubble() {
                       setBrief((b) => ({ ...b, size: v }));
                       setOnb(2);
                     }}
-                    className="pl-10"
+                    className="sm:pl-10"
                     compactMobile
                   />
                 )}
@@ -1236,7 +1265,7 @@ export function BotBubble() {
                   : swapConfirmed
                   ? <RentalSwapConfirmationCard confirmation={m.rentalSwapConfirmation ?? { current: false }} />
                   : equipmentSwap && account.token && rentalBookingId
-                  ? <RentalSwapApproval token={account.token} bookingId={rentalBookingId} swapId={equipmentSwap} />
+                  ? <RentalSwapApproval token={account.token} bookingId={rentalBookingId} swapId={equipmentSwap} onReply={() => composerRef.current?.focus()} />
                   : priceProposal && account.token && rentalBookingId
                   ? <RentalPricePanel token={account.token} bookingId={rentalBookingId} expectedPriceAdjustmentId={priceProposal} />
                   : exchangeEstimate && account.token && rentalBookingId
@@ -1312,7 +1341,7 @@ export function BotBubble() {
                   : equipmentEnquiry
                   ? <div className="ml-auto w-full max-w-[24rem]"><EquipmentAdditionEnquiryCard metadata={m.meta ?? {}} replacement={replacementEnquiry} original={<p className="whitespace-pre-line [overflow-wrap:anywhere]">{m.content}</p>} /></div>
                   : scheduleRequest
-                  ? <div className="ml-auto w-full max-w-[24rem]"><RentalChangeRequestCard request={scheduleRequest} detail={<p className="whitespace-pre-line [overflow-wrap:anywhere]">{m.content}</p>} decision={requestDecision?.status} appliedUpdate={appliedDateUpdateId ? "dates" : appliedHandoverId ? "handover" : undefined} onDecision={requestUpdateId ? () => focusRentalUpdate(requestUpdateId) : undefined} /></div>
+                  ? <div className="ml-auto w-full max-w-[24rem]"><RentalChangeRequestCard request={scheduleRequest} rentalDates={scheduleRequest.kind === "cancel" ? cancellationRentalDates : undefined} rentalItems={scheduleRequest.kind === "cancel" ? requestContext?.items : undefined} rentalDetailsState={scheduleRequest.kind === "cancel" && !cancellationRentalDates ? requestQueryFailed || requestReadTimedOut || requestContext === null || requestedRentalScope === "skip" ? "unavailable" : "loading" : undefined} detail={<p className="whitespace-pre-line [overflow-wrap:anywhere]">{m.content}</p>} decision={requestDecision?.status} appliedUpdate={appliedDateUpdateId ? "dates" : appliedHandoverId ? "handover" : undefined} onDecision={requestUpdateId ? () => focusRentalUpdate(requestUpdateId) : undefined} /></div>
                   : account.token && m.sender === "system" && m.meta?.kind === "rental_chat_reminder" && ["pickup", "return", "halfway"].includes(m.meta.reminderKind ?? "")
                   ? <RentalChatReminderCard kind={m.meta.reminderKind} text={m.content} handover={m.meta.reminderHandover} dueAt={m.meta.reminderDueAt} sentAt={m.sentAt} historical={m.reminderNeedsChecking} serverNow={reminderClock} onReply={() => {
                     composerRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
@@ -1646,6 +1675,7 @@ function CardView({
   cardError,
   delay = 0,
 }: any) {
+  const londonDay = useLondonRentalDay();
   if (state === "declined") return null;
   const added = state === "added";
   const swap = card.kind === "swap";
@@ -1730,6 +1760,7 @@ function CardView({
               {card.item.days > 0 && <>{card.item.days} rental {card.item.days === 1 ? "day" : "days"} · </>}
               {price.start && price.end && recommendationDate.formatRange(new Date(price.start), new Date(price.end))}
             </div>}
+            {!swap && !addonItem?.addonBookingId && price.total !== null && price.start === londonDay && <p className="mt-1 text-[10px] leading-relaxed text-amber-100/80">Same-day fee applies at checkout</p>}
             {card.reason && <div className="mt-1.5 line-clamp-2 text-[10px] leading-relaxed text-white/50">{card.reason}</div>}
             {includedPreview.length > 0 && <div className="mt-1 line-clamp-1 text-[9px] leading-relaxed text-white/35">Includes {includedPreview.join(" · ")}</div>}
           </div>

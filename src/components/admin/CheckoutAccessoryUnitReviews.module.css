@@ -1,0 +1,29 @@
+.panel { color:#f7f1e9; background:linear-gradient(145deg,#242322,#111313); border:1px solid #675641; border-radius:20px; padding:clamp(16px,3vw,26px); max-width:760px; min-width:0; box-shadow:0 16px 42px #0005; }
+.panel * { box-sizing:border-box; }
+.panel h2,.panel h3,.panel p { margin:0; overflow-wrap:anywhere; }
+.panel h2 { font-size:1.35rem; margin:5px 0; }
+.panel p { line-height:1.45; color:#c8c0b7; }
+.eyebrow { color:#e7bc82; font-size:.68rem; letter-spacing:.16em; font-weight:700; }
+.heading { margin-bottom:16px; }
+.note,.message { border:1px solid #6b593e; border-radius:12px; padding:11px 13px; margin-bottom:14px !important; background:#d49d4d0d; }
+.list { display:grid; gap:10px; }
+.unit { min-width:0; padding:14px; border:1px solid #ffffff1e; background:#ffffff08; border-radius:14px; }
+.unitTop { display:flex; flex-wrap:wrap; align-items:start; justify-content:space-between; gap:8px; margin-bottom:12px; }
+.unitTop > div { min-width:0; }
+.unit h3 { font-size:1rem; }
+.unitTop p { font-size:.75rem; margin-top:4px; }
+.status { color:#ecd0a4; background:#e8bc8116; border:1px solid #cda86d50; border-radius:99px; padding:5px 9px; font-size:.72rem; }
+.panel button { background:#e3ba86; color:#19130d; border:1px solid #e6c399; border-radius:10px; font:inherit; font-size:.85rem; font-weight:650; padding:9px 14px; cursor:pointer; }
+.panel button:disabled { opacity:.45; cursor:not-allowed; }
+.panel .secondary,.paging button { background:#ffffff08; color:#f0d7b6; border-color:#a88b6755; }
+.form { border-top:1px solid #ffffff1c; padding-top:12px; }
+.form fieldset { border:0; padding:0; margin:0 0 12px; display:grid; gap:8px; }
+.form legend,.reason { font-size:.85rem; font-weight:650; margin-bottom:8px; }
+.form label { display:flex; gap:8px; align-items:center; }
+.form input { accent-color:#dbb17a; }
+.form .reason { display:grid; gap:8px; }
+.reason textarea { width:100%; min-width:0; min-height:72px; resize:vertical; border:1px solid #ffffff30; border-radius:10px; background:#111313; color:#fff; font:inherit; font-weight:400; padding:10px; }
+.actions,.paging { display:flex; flex-wrap:wrap; gap:8px; }
+.paging { justify-content:flex-end; margin-top:14px; }
+.panel :focus-visible { outline:2px solid #f4c884; outline-offset:3px; }
+@media (max-width:400px) { .panel { padding:15px; } .actions button { flex:1 1 120px; } }

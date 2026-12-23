@@ -29,6 +29,20 @@ function paidDiditBooking(overrides = {}) {
 }
 
 (async () => {
+  const owner = h.put("accounts", { email: "fixture-renter@example.invalid" });
+  const foreign = h.put("accounts", { email: "other-renter@example.invalid" });
+  const selected = paidDiditBooking({ accountId: owner._id });
+  const { selectedPaidConfirmationRetry } = h.load("convex/adminGafferScope.ts");
+  const scope = { token: process.env.ADMIN_TOKEN, accountId: owner._id, bookingId: selected._id };
+  await assert.rejects(() => selectedPaidConfirmationRetry.handler(ctx, { ...scope, token: "bad" }), /unauthorized/);
+  await assert.rejects(() => selectedPaidConfirmationRetry.handler(ctx, { ...scope, accountId: foreign._id }), /Conversation unavailable/);
+  const preview = await selectedPaidConfirmationRetry.handler(ctx, scope);
+  assert.equal(preview.retryAt, selected.verificationConfirmationRetryAvailableAt);
+  const confirm = { token: scope.token, bookingId: selected._id, expectedAccountId: owner._id, expectedRetryAt: preview.retryAt };
+  assert.deepEqual(await adminRetryPaidDiditConfirmation.handler(ctx, { ...confirm, expectedAccountId: foreign._id }), { status: "unavailable" });
+  assert.deepEqual(await adminRetryPaidDiditConfirmation.handler(ctx, { ...confirm, expectedRetryAt: preview.retryAt + 1 }), { status: "unavailable" });
+  assert.deepEqual(await adminRetryPaidDiditConfirmation.handler(ctx, { ...confirm, expectedRetryAt: undefined }), { status: "unavailable" });
+  assert.equal(jobs.length, 0);
   const valid = paidDiditBooking();
   await assert.rejects(
     adminRetryPaidDiditConfirmation.handler(ctx, { token: "renter-token", bookingId: valid._id }),

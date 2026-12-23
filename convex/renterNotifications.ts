@@ -180,9 +180,9 @@ async function qualifyPushDelivery(ctx: MutationCtx, d: Doc<"renter_push_deliver
     if (statementStatus !== "succeeded" || projected.state !== "succeeded" ||
         statementAmount !== amountPence / 100 || projected.amount !== amountPence / 100) return null;
   }
-  if (messageKind === "security_refund_failed") {
+  if (messageKind === "security_refund_failed" || n.notice === "security_refund_failed") {
     const statement = booking?.returnStatement, decision = booking?.returnDecision;
-    if (message?.sender !== "system" || booking?.status !== "returned" || !statement || !decision ||
+    if (messageKind !== "security_refund_failed" || message?.sender !== "system" || booking?.status !== "returned" || !statement || !decision ||
         !Number.isSafeInteger(decision.startedAt) || decision.startedAt <= 0 || decision.startedAt > now ||
         message.meta.returnStartedAt !== decision.startedAt || !Number.isSafeInteger(message.meta.amountPence) || message.meta.amountPence <= 0) return null;
     const { source, amountPence, refundReference } = message.meta;
@@ -249,7 +249,7 @@ async function qualifyPushDelivery(ctx: MutationCtx, d: Doc<"renter_push_deliver
     if (!path) return null;
     const carts = await ctx.db.query("checkout_carts").withIndex("by_share", q => q.eq("shareKey", path.slice("/cart/quote/".length))).take(2);
     const [cart] = carts;
-    if (carts.length !== 1 || cart.accountId !== n.accountId || cart.email !== a.email ||
+    if (carts.length !== 1 || cart.accountId !== n.accountId || !cart.email?.trim() || !a.email?.trim() || cart.email.trim().toLowerCase() !== a.email.trim().toLowerCase() ||
         !Number.isSafeInteger(cart.expiresAt) || cart.expiresAt <= now || !cart.lines.length || cart.lines.length > 100 ||
         (message.meta.expiresAt !== undefined && (!Number.isSafeInteger(message.meta.expiresAt) || message.meta.expiresAt <= now)) ||
         (message.sender === "owner" ? cart.adminChatMessageId !== message._id : cart.adminChatMessageId != null)) return null;
@@ -461,6 +461,7 @@ async function qualifyPushDelivery(ctx: MutationCtx, d: Doc<"renter_push_deliver
       : additionNotice ? { ...n, notice: additionNotice }
       : handoverUpdated ? { ...n, notice: handoverNotice }
       : cancellation ? { ...n, notice: "rental_cancelled" as const }
+      : messageKind === "security_refund_failed" ? { ...n, notice: "security_refund_failed" as const }
       : refundNotice ? { ...n, notice: refundNotice }
       : priceProposalNotice ? { ...n, notice: "rental_price" as const }
       : gafferExtensionNotice ? { ...n, notice: gafferExtensionNotice }

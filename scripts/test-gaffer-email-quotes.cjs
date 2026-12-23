@@ -174,6 +174,8 @@ let intent, finalRace = false, stockFailure = false, finalReadFailures = 0, stoc
 let minimumStockMode = "available", minimumCombinedConflict = false, stockQueries = [], stockRefreshItems = [], understandingPrompt = "";
 let recommendationAvailable = true, recommendationEligible = true, lensRecommendationUnavailable = false, legacyCatalogMode = false;
 let accountBookingsForTest = null;
+let addonRaceBookings = undefined;
+let addonRaceReads = 0;
 let stockRefreshUnavailable = false;
 const recommendationCalls = [];
 setMock("convex/browser", { ConvexHttpClient: class {
@@ -183,7 +185,10 @@ setMock("convex/browser", { ConvexHttpClient: class {
     if (name === "accounts.me" && args.token === "synthetic-other") return {email:"other@example.invalid",name:"Other",favorites:[]};
     if (name === "accounts.myBookings" && args.token === "synthetic-other") return [];
     if (name === "accounts.me" && accountBookingsForTest) return {email:"renter@example.invalid",name:"Renter",favorites:[]};
-    if (name === "accounts.myBookings" && accountBookingsForTest) return accountBookingsForTest;
+    if (name === "accounts.myBookings" && accountBookingsForTest) {
+      if (addonRaceBookings !== undefined && ++addonRaceReads > 1) return addonRaceBookings;
+      return accountBookingsForTest;
+    }
     if (name === "catalog.getListingBySlug") return listings.find(x => x.slug === args.slug) ?? null;
     if (name === "catalog.listListings") return listings.slice(0, args.limit ?? 500);
     if (name === "catalog.byItemType") {
@@ -1192,6 +1197,31 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     assert(eligibleCard.cards.some(card=>card.item?.addonBookingId===eligibleBooking._id),`${channel} preserves add-on linking for ${status} rentals`);
   }
   for (const channel of ['chat','email']) {
+    const embeddedClockBooking={_id:`embedded-clock-${channel}`,status:'confirmed',lineItems:[{title:'Sony FX3 camera body',start:Date.parse('2030-11-10T09:17:00Z'),end:Date.parse('2030-11-13T18:43:00Z'),pickupTime:'09:00',returnTime:'18:00'}]};
+    accountBookingsForTest=channel==='chat'?[embeddedClockBooking]:null;
+    const embeddedClockCard=await handleChat({channel,token:channel==='chat'?'synthetic-renter':undefined,messages:[{role:'user',content:'Please suggest a lens for my Sony FX3 rental.'}]},channel==='email'?{customerName:'Renter',booking:embeddedClockBooking}:undefined);
+    const embeddedItem=embeddedClockCard.cards.find(card=>card.item?.addonBookingId===embeddedClockBooking._id)?.item;
+    assert(embeddedItem,`${channel} retains the add-on action for the matched rental`);
+    assert.equal(embeddedItem.addonStart,'2030-11-10');
+    assert.equal(embeddedItem.addonEnd,'2030-11-13');
+    if (channel === 'chat') {
+      assert.equal(embeddedItem.addonPickupTime, '09:00');
+      assert.equal(embeddedItem.addonReturnTime, '18:00');
+      for (const [label, replacement] of [
+        ['ownership revoked', []],
+        ['foreign booking', [{...embeddedClockBooking, _id:'other-booking'}]],
+        ['changed time', [{...embeddedClockBooking, lineItems:[{...embeddedClockBooking.lineItems[0], pickupTime:'10:00'}]}]],
+        ['pending rental', [{...embeddedClockBooking, status:'pending_verification'}]],
+      ]) {
+        addonRaceReads = 0; addonRaceBookings = replacement;
+        const raced = await handleChat({channel,token:'synthetic-renter',messages:[{role:'user',content:'Please suggest a lens for my Sony FX3 rental.'}]});
+        assert.deepEqual(raced.cards, [], `${label} must not retain cards based on a stale rental snapshot`);
+        assert.match(raced.reply, /rental details may have changed/i, `${label} asks the renter to recheck`);
+        assert.doesNotMatch(JSON.stringify(raced), /PRIVATE ADDRESS|PRIVATE PHONE/);
+      }
+      addonRaceBookings = undefined;
+    }
+    assert.doesNotMatch(JSON.stringify(embeddedClockCard),new RegExp(`${embeddedClockBooking.lineItems[0].start}|${embeddedClockBooking.lineItems[0].end}`),`${channel} never returns timestamp-encoded handover clocks`);
     const splitPeriodBooking={_id:`split-period-${channel}`,status:'confirmed',lineItems:[
       {title:'Canon RF 24-70mm lens',start:'2030-11-07',end:'2030-11-08',pickupTime:'09:00',returnTime:'18:00'},
       {title:'Sony FX3 camera body',start:'2030-11-10',end:'2030-11-13',pickupTime:'09:00',returnTime:'18:00'},
@@ -1216,9 +1246,9 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     const dateOnlyTimeChoice=await handleChat({channel,token:channel==='chat'?'synthetic-renter':undefined,messages:[{role:'user',content:'Please suggest a lens for my rental from 10 November 2030 to 13 November 2030.'}]},channel==='email'?{customerName:'Renter',booking:splitTimeBooking}:undefined);
     assert(dateOnlyTimeChoice.cards.every(card=>!card.item?.addonBookingId),`${channel} does not treat a date-only match as selecting between same-date lines with different times`);
     const selectedTimeLine=await handleChat({channel,token:channel==='chat'?'synthetic-renter':undefined,messages:[{role:'user',content:'Please suggest a Canon RF 24-70mm lens for my Sony FX3 rental.'}]},channel==='email'?{customerName:'Renter',booking:splitTimeBooking}:undefined);
-    assert(selectedTimeLine.cards.some(card=>card.item?.addonBookingId===splitTimeBooking._id&&card.item?.addonPickupTime==='09:00'&&card.item?.addonReturnTime==='18:00'),`${channel} preserves the selected rental line's exact pickup and return times`);
+    assert(selectedTimeLine.cards.some(card=>card.item?.addonBookingId===splitTimeBooking._id&&card.item?.addonPickupTime===(channel==='chat'?'09:00':undefined)&&card.item?.addonReturnTime===(channel==='chat'?'18:00':undefined)),`${channel} selects the line without exposing its handover times`);
     const exactTimeChoice=await handleChat({channel,token:channel==='chat'?'synthetic-renter':undefined,messages:[{role:'user',content:'Please suggest a lens for my rental from 10 November 2030 to 13 November 2030, pickup at 09:00 and return at 18:00.'}]},channel==='email'?{customerName:'Renter',booking:splitTimeBooking}:undefined);
-    assert(exactTimeChoice.cards.some(card=>card.item?.addonBookingId===splitTimeBooking._id&&card.item?.addonPickupTime==='09:00'&&card.item?.addonReturnTime==='18:00'),`${channel} resolves a same-date booking period only when the renter supplies its exact times`);
+    assert(exactTimeChoice.cards.some(card=>card.item?.addonBookingId===splitTimeBooking._id&&card.item?.addonPickupTime===(channel==='chat'?'09:00':undefined)&&card.item?.addonReturnTime===(channel==='chat'?'18:00':undefined)),`${channel} resolves the requested period without returning saved handover times`);
     const conflictingTimeChoice=await handleChat({channel,token:channel==='chat'?'synthetic-renter':undefined,messages:[{role:'user',content:'Please suggest a lens for my Sony FX3 rental from 10 November 2030 to 13 November 2030, pickup at 11:00 and return at 17:00.'}]},channel==='email'?{customerName:'Renter',booking:splitTimeBooking}:undefined);
     assert(conflictingTimeChoice.cards.every(card=>!card.item?.addonBookingId),`${channel} does not attach the selected FX3 line to a different item's time window`);
     const inheritedTimeBooking={_id:`inherited-time-${channel}`,status:'confirmed',pickupTime:'10:00',returnTime:'17:00',lineItems:[
@@ -1227,7 +1257,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     ]};
     accountBookingsForTest=channel==='chat'?[inheritedTimeBooking]:null;
     const inheritedTimeCard=await handleChat({channel,token:channel==='chat'?'synthetic-renter':undefined,messages:[{role:'user',content:'Please suggest a lens for my Sony FX3 rental.'}]},channel==='email'?{customerName:'Renter',booking:inheritedTimeBooking}:undefined);
-    assert(inheritedTimeCard.cards.some(card=>card.item?.addonBookingId===inheritedTimeBooking._id&&card.item?.addonPickupTime==='10:00'&&card.item?.addonReturnTime==='17:00'),`${channel} inherits booking-level clocks only when line clocks are absent`);
+    assert(inheritedTimeCard.cards.some(card=>card.item?.addonBookingId===inheritedTimeBooking._id&&card.item?.addonPickupTime===(channel==='chat'?'10:00':undefined)&&card.item?.addonReturnTime===(channel==='chat'?'17:00':undefined)),`${channel} can select inherited clocks without exposing them`);
     for (const [label, start, pickupTime, returnTime] of [
       ['reversed same-day clocks', '2030-11-10', '18:00', '09:00'],
       ['nonexistent London DST clock', '2030-03-31', '01:30', '04:00'],
@@ -1268,7 +1298,8 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     assert(uniformPeriodCard.cards.some(card=>card.item?.addonBookingId===uniformPeriodBooking._id),`${channel} can still link add-ons when every rental line has the same verified period`);
     const uniformAddonItem=uniformPeriodCard.cards.find(card=>card.item?.addonBookingId===uniformPeriodBooking._id)?.item;
     const uniformAddonDraft=buildGafferAddonRequestDraft(uniformAddonItem);
-    assert(uniformAddonDraft?.text.includes(uniformAddonItem.title)&&uniformAddonDraft.text.includes('2030-11-10 to 2030-11-13')&&uniformAddonDraft.text.includes('pickup at 09:00')&&uniformAddonDraft.text.includes('return at 18:00'),`${channel} creates an editable request from the exact handler-selected item and rental window`);
+    assert(uniformAddonDraft?.text.includes(uniformAddonItem.title)&&uniformAddonDraft.text.includes('2030-11-10 to 2030-11-13')&&(channel==='chat'||uniformAddonDraft.text.includes('confirm the current rental times')),`${channel} carries the exact selected item and dates into an editable request without exposing saved handover times`);
+    assert(channel==='chat'||(!uniformAddonDraft.text.includes('09:00')&&!uniformAddonDraft.text.includes('18:00')),`${channel} does not expose saved handover times in the draft`);
     assert(!uniformAddonDraft.text.includes(uniformPeriodBooking._id),`${channel} does not expose an internal booking id in the renter draft`);
   }
   accountBookingsForTest=[{_id:'booking-12345678',status:'confirmed',lineItems:[{title:'Sony FX3 camera body',start:'2026-11-07',end:'2026-11-08',pickupTime:'09:00',returnTime:'18:00'}]},{_id:'booking-87654321',status:'confirmed',lineItems:[{title:'Sony FX3 camera body',start:'2026-11-12',end:'2026-11-13',pickupTime:'09:00',returnTime:'18:00'}]}];
@@ -1800,6 +1831,11 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     assert.match(setupAndCostText,/do not set up equipment/i,`${channel} correctly says setup is not offered`);
     assert.match(setupAndCostText,/Delivery is quoted at checkout/i,`${channel} also answers the separate delivery-cost question`);
     assert.doesNotMatch(setupAndCostText,/both cameras are available|set them up for £18/i,`${channel} does not trust the model's unsupported stock and setup claims`);
+    additionalAnswerForTest="We can set up the camera for you on arrival.";
+    const selfSetup=await run(1,{start:"2030-11-20",end:"2030-11-20",pickupTime:"10:00",returnTime:"18:00",requests:[{subject:"Sony FX3 camera body",itemType:"camera",quantity:1}]},"Please quote one Sony FX3 for 20 November 2030, pickup 10am and return 6pm. How do I set up the camera myself?",channel);
+    const selfSetupText=channel==='email'?selfSetup.email:selfSetup.reply;
+    assert.match(selfSetupText,/set up the equipment yourself.*manufacturer.s guide.*specific step/i,`${channel} retains a safe self-setup next step alongside the quote`);
+    assert.doesNotMatch(selfSetupText,/we can set up the camera for you/i,`${channel} cannot promise an on-site service`);
     stockFailure=true;
     const mixedUnknown = await run(1, {start:"2030-11-20",end:"2030-11-20",pickupTime:"10:00",returnTime:"18:00",requests:[{subject:"Sony FX3 camera body",itemType:"camera",quantity:1}]}, "Please quote one Sony FX3 for 20 November 2030, pickup 10am and return 6pm. Do you offer delivery?",channel);
     stockFailure=false;
@@ -1902,6 +1938,24 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
   assert.equal(result.enquiry.total, 60, "contextual upsells stay outside the requested gear total");
   assert(result.email.includes("If useful") && result.email.includes("isn't included above"), "the email labels the extra optional and prices it separately");
   assert.equal(recommendationCalls.length, 1, "a contextual quote checks only one relevant add-on group");
+  const realClockForSameDayAddOn = Date.now;
+  try {
+    Date.now = () => Date.parse("2030-11-20T08:00:00Z");
+    putFreshSharedStock();
+    const sameDayIntent = {
+      start: "2030-11-20", end: "2030-11-20", pickupTime: "10:00", returnTime: "18:00",
+      requests: [{ subject: "Sony FX3 camera body", itemType: "camera", quantity: 1 }],
+    };
+    const sameDayAddOn = await run(1, sameDayIntent,
+      "Please quote one Sony FX3 camera body for an interview on 20 November 2030, pickup at 10:00 and return at 18:00. Recommend a lens up to £20 total.", "email");
+    assert.equal(sameDayAddOn.enquiry.recommendedAddOn?.listingId, lens._id, `the add-on can fit the budget with its same-day fee: ${JSON.stringify(sameDayAddOn.enquiry)}`);
+    assert.equal(sameDayAddOn.enquiry.recommendedAddOn.sameDayFeeApplies, true);
+    assert.match(sameDayAddOn.email, /before the same-day fee and any eligible savings/i, "email does not present the equipment-only price as the final additional cost");
+    assert(sameDayAddOn.cards.some(card => card.item?.listingId === lens._id && /same-day fee applies/i.test(card.reason)));
+    const tooTight = await run(1, sameDayIntent,
+      "Please quote one Sony FX3 camera body for an interview on 20 November 2030, pickup at 10:00 and return at 18:00. Recommend a lens up to £19 total.", "email");
+    assert.equal(tooTight.enquiry.recommendedAddOn, undefined, "an £18 add-on cannot be offered as within £19 when its same-day charge may reach £1.80");
+  } finally { Date.now = realClockForSameDayAddOn; putFreshSharedStock(); }
   recommendationCalls.length = 0;
   const revisedSubjectPreference = await handleChat({
     channel: "email",

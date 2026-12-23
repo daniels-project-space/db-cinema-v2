@@ -16,7 +16,7 @@ aliases.set('@/components/cart/CartProvider', `export function useCart(){return{
 aliases.set('@/components/account/AccountProvider', `export function useAccount(){return{me:window.fixture.account,token:window.fixture.account||window.fixture.pendingToken?'fixture-token':null,loading:false,signOut(){}}}`);
 const plugin = {name:'header-fixture',setup(build){for(const [specifier] of aliases){const escaped=specifier.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');build.onResolve({filter:new RegExp('^'+escaped+'$')},()=>({path:specifier,namespace:'fixture'}));}build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'jsx',resolveDir:root,contents:aliases.get(args.path)}));}};
 (async()=>{
- const entry=`import React from 'react';import{createRoot}from'react-dom/client';import{SiteHeader}from './src/components/SiteHeader';import{ManagementShell}from './src/components/management/ManagementShell';window.fixture={path:'/',items:[],account:null,role:null,avatar:null};const root=createRoot(document.getElementById('root'));window.renderFixture=()=>root.render(window.fixture.role?<ManagementShell role={window.fixture.role} avatarUrl={window.fixture.avatar} title="My rentals" name="Fixture Renter" nav={[]} active="rentals" onNavigate={()=>{}}>Account fixture</ManagementShell>:<SiteHeader/>);window.renderFixture();`;
+ const entry=`import React from 'react';import{createRoot}from'react-dom/client';import{SiteHeader}from './src/components/SiteHeader';import{ManagementShell}from './src/components/management/ManagementShell';window.fixture={path:'/',items:[],account:null,role:null,avatar:null};const root=createRoot(document.getElementById('root'));window.renderFixture=()=>root.render(window.fixture.role?<ManagementShell role={window.fixture.role} avatarUrl={window.fixture.avatar} title="My rentals" name="Fixture Renter" actions={window.fixture.showActions?<div style={{display:"flex",alignItems:"center",gap:4}} data-testid="account-top-actions"><a href="/gear" aria-label="Browse gear">Gear</a><a href="/account#credits" data-testid="account-credit-shortcut">{window.fixture.credit||'£12.00'}</a><button type="button" aria-label="Notifications">Bell</button></div>:null} nav={[]} active="rentals" onNavigate={()=>{}}>Account fixture</ManagementShell>:<SiteHeader/>);window.renderFixture();`;
  const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:root,sourcefile:'fixture.tsx',loader:'tsx'},bundle:true,write:false,outdir:'/tmp/dbc-resume-header-bundle',platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(root,'tsconfig.json'),plugins:[plugin],define:{'process.env.NODE_ENV':'"production"','process.env':'{}'}});
  const css=await require('postcss')([require('@tailwindcss/postcss')({base:root})]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
  const photoRequests={};const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=','base64');
@@ -131,7 +131,24 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
   await run(`fixture.avatar='/avatar-other.png';renderFixture()`);assert(await browser.evaluate(`document.querySelector('[data-testid="account-header-avatar"]')?.naturalWidth>0`));
   await run(`fixture.avatar='/avatar-fail.png';renderFixture()`);await wait(1800);
   assert.equal(photoRequests['/avatar-fail.png'],4,'A→B→A starts a fresh retry lifecycle');
-  for(const width of [320,390,1440]){await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await wait(100);const geometry=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="continue-checkout"]').getBoundingClientRect(),header=document.querySelector('header').getBoundingClientRect();return{left:button.left,right:button.right,top:button.top,headerBottom:header.bottom,pageWidth:document.documentElement.scrollWidth}})()`);assert(geometry.left>=0&&geometry.right<=width&&geometry.top>=geometry.headerBottom&&geometry.pageWidth<=width,JSON.stringify({width,geometry}));const image=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-resume-account-${width}.png`,Buffer.from(image.data,'base64'));}
+  for (const showActions of [false, true]) {
+    for (const credit of ['£12.00', '£12,345.67']) {
+      await run(`fixture.showActions=${showActions};fixture.credit=${JSON.stringify(credit)};renderFixture()`);
+      for (const width of [320, 390, 640, 641, 768, 1440]) {
+        await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<641}); await wait(100);
+        const geometry=await browser.evaluate(`(()=>{
+          const selectors=['[data-testid="continue-checkout"]','[data-testid="account-profile-menu-trigger"]','[data-testid="account-top-actions"] > a','[data-testid="account-top-actions"] > button'];
+          const controls=selectors.flatMap(s=>Array.from(document.querySelectorAll(s))).map(el=>{const r=el.getBoundingClientRect();return {label:el.textContent,left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}});
+          const overlap=controls.some((a,i)=>controls.slice(i+1).some(b=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top));
+          return {controls,overlap,pageWidth:document.documentElement.scrollWidth};
+        })()`);
+        assert(!geometry.overlap && geometry.pageWidth<=width && geometry.controls.every(c=>c.left>=0 && c.right<=width),JSON.stringify({width,showActions,credit,geometry}));
+        if(width<=640) assert(geometry.controls.every(c=>c.width>=44&&c.height>=44),JSON.stringify({width,showActions,geometry}));
+        { const image=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-resume-account-${width}-${showActions?'actions':'simple'}-${credit === '£12.00'?'normal':'long'}.png`,Buffer.from(image.data,'base64')); }
+      }
+    }
+  }
+  await run(`fixture.showActions=false;renderFixture()`);
   for (const width of [320, 640, 641, 1440]) {
     await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:700,deviceScaleFactor:1,mobile:width<641});
     const result = await browser.evaluate(`new Promise(resolve => {

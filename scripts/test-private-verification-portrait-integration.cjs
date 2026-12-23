@@ -22,6 +22,8 @@ const ctx = { db }, args = { token: "fixture-admin", accountId: account._id, ref
  account.rentalVerification.verifiedAt = now - 25 * 60 * 60 * 1000;
  booking.idVerifiedAt = account.rentalVerification.verifiedAt;
  account.rentalVerification.expiresAt = now + 90 * 86400000 - 25 * 60 * 60 * 1000;
+ process.env.PRIVATE_VERIFICATION_PHOTO_NOTICE_ENABLED = "true";
+ await portrait.activate.handler(ctx, { accountId: account._id });
  assert.deepEqual(await portrait.selected.handler(ctx, args), { documentId: selfie._id });
  put("sessions", { token: "portrait-owner", accountId: account._id, createdAt: now, expiresAt: now + 60000 });
  const renterProfile = await accounts.me.handler({ db, storage: { getUrl: async () => "https://storage.example.invalid/profile" } }, { token: "portrait-owner" });

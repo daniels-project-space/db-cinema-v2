@@ -23,7 +23,7 @@ function OperatorCancellationStatusForRental({token,bookingId}:{token:string;boo
  }
  if(statusReadFailed||statusReadTimedOut||(status===undefined&&readAttempt>0)){
   const canRetry=statusReadFailed||statusReadTimedOut;
-  return <section aria-label="Operator cancellation settlement" className="my-3 rounded-xl border border-amber-300/20 bg-amber-300/5 p-3 text-xs text-amber-100">
+  return <section data-testid="operator-cancellation-settlement" tabIndex={-1} aria-label="Operator cancellation settlement" className="my-3 rounded-xl border border-amber-300/20 bg-amber-300/5 p-3 text-xs text-amber-100">
    <p role="status">{canRetry?"Couldn’t load the cancellation status.":"Checking cancellation status…"}</p>
    <button type="button" disabled={!canRetry} onClick={checkStatus} className="mt-2 min-h-11 rounded-xl border border-amber-200/30 px-3 disabled:opacity-40">{canRetry?"Retry status check":"Checking…"}</button>
   </section>;

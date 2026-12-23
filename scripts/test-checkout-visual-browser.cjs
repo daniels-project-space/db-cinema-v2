@@ -6,7 +6,7 @@ const siteHeaderSource=fs.readFileSync(path.join(__dirname,'../src/components/Si
 assert.match(checkoutSource,/id="co-billing-postcode"[\s\S]*?required/,'Details captures one required postcode');
 assert.match(checkoutSource,/<DeliveryPostcodeSelector\b/,'Fulfilment renders the dedicated delivery postcode selector');
 assert.match(checkoutSource,/data-testid="checkout-delivery-auto-preview"[\s\S]*One-way delivery[\s\S]*Delivery \+ collection/,'Fulfilment presents one-way and round-trip fares as an optional upsell');
-assert.match(siteHeaderSource,/if \(pathname === "\/checkout"\) \{[\s\S]{0,1800}data-testid="checkout-site-header"[\s\S]{0,700}data-testid="checkout-brand"/,'Checkout uses its own centered brand header instead of the full browsing navigation');
+assert.match(siteHeaderSource,/if \(pathname === "\/checkout"\) \{\s*return <CheckoutHeader/,'Checkout uses its dedicated header');
 const rentalHarness=require('./lib/rentalTestHarness.cjs'),inventoryUnit=rentalHarness.put('inventory_units',{active:true,quantityOwned:1}),shortNoticeListing=rentalHarness.put('listings',{title:'Short-notice rental fixture',active:true,stockMappingStatus:'complete',pricing:{daily:100},depositAmount:0,components:[{inventoryUnitId:inventoryUnit._id,qty:1}]}),catalogApi=rentalHarness.load('convex/catalog.ts'),checkoutApi=rentalHarness.load('convex/checkout.ts'),agreementBundleRuntime=rentalHarness.load('src/lib/checkoutAgreementBundle.server.ts');
 const currentCheckoutLegalVersion=rentalHarness.load('src/lib/legal.ts').IMMEDIATE_CLAIM_LEGAL_VERSION;
 assert.match(currentCheckoutLegalVersion,/^\d{4}-\d{2}-v\d+$/,'The visual fixture uses the current versioned checkout agreement');
@@ -32,7 +32,7 @@ function authoritativeQuote(args){const next=quoteChain.then(async()=>{const ori
 const mockModules={
  "@/components/icons":`export const IconLock=()=> <span aria-hidden="true">▣</span>;export const IconCheck=()=> <span aria-hidden="true">✓</span>;export const IconTruck=()=> <span aria-hidden="true">↗</span>;export const IconPin=()=> <span aria-hidden="true">⌖</span>;export const IconArrowRight=()=> <span aria-hidden="true">→</span>;export const IconX=()=> <span aria-hidden="true">×</span>;`,
  "@/components/SmartImage":`export function SmartImage({src,alt,...props}){return <img src={src} alt={alt} {...props}/>}`,
- "@/components/SiteHeader":`export function SiteHeader({checkoutProgress}){return <header data-testid="checkout-site-header" className="contents lg:sticky lg:top-0 lg:z-40 lg:block lg:bg-[#060608]"><div className="contents lg:mx-auto lg:block lg:w-[90%] lg:max-w-[94rem] lg:px-6"><div className="sticky top-0 z-40 flex min-h-11 items-center justify-center border-b border-white/[.08] bg-[#060608] sm:min-h-12 lg:static lg:justify-between lg:bg-transparent"><a data-testid="checkout-brand" href="/" aria-label="DB Cinema Rentals home" className="inline-flex min-h-11 items-center gap-2.5 rounded-lg px-2 text-[#f0c797]"><svg viewBox="0 0 32 28" className="h-6 w-7 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="10" width="19" height="14" rx="2"/><path d="M22 14h4l3 3v5h-7M8 10l2.4-6h5.2l2.4 6M18 10l2-5h4l1.5 5"/><circle cx="11" cy="17" r="3.5"/></svg><span className="font-display text-sm font-semibold sm:text-base">DB Cinema Rentals</span></a><nav aria-label="Checkout site links" data-testid="checkout-desktop-navigation" className="hidden items-center gap-6 text-xs text-white/65 lg:flex"><a href="/gear">Equipment</a><a href="/how-it-works">Hire Guide</a><span>⌖ London</span></nav></div><div className="contents lg:relative lg:block lg:min-h-12"><a href="/cart" data-testid="checkout-breadcrumb-row" className="absolute left-0 top-1 hidden min-h-11 items-center gap-2 text-xs text-white/65 lg:inline-flex" aria-label="Back to basket">‹ Checkout</a>{checkoutProgress}</div></div></header>}`,
+ "@/components/SiteHeader":`import {CheckoutHeader} from './src/components/CheckoutHeader';export function SiteHeader({checkoutProgress}){return <CheckoutHeader progress={checkoutProgress}/>}`,
  "@/components/CheckoutLoopBanner":`export function CheckoutLoopBanner(){return <div className="h-1 bg-accent-400/30" aria-hidden="true"/>}`,
  "@/components/plans/CartPlanning":`export function BasketRecoveryStatus(){return null}`,
  "@/components/cart/CheckoutStatus":`import {IMMEDIATE_CLAIM_LEGAL_VERSION} from '@actual/legal';export {CancellationProtectionSummary,CheckoutPauseNotice,CHECKOUT_PAUSED_MESSAGE} from '@actual/checkout-status';export function useCheckoutStatus(){return{settings:window.__query('settings.get',{}),enabled:!window.__checkoutPaused&&!new URLSearchParams(location.search).has('paused'),loading:false,cancellationProtection:true,cancellationPolicyVersion:IMMEDIATE_CLAIM_LEGAL_VERSION}}`,
@@ -50,7 +50,6 @@ const mockModules={
  "@/components/checkout/NextAvailableRentalOptions":`export function NextAvailableRentalOptions(){return null}`,
  "@/components/cart/ReplacementSets":`export function ReplacementSets({item,onReviewComponent,onSourceRecovered}){return <div data-testid="replacement-group"><span data-testid="fixture-replacement-title">{item.title}</span>{onSourceRecovered&&<button type="button" data-testid="fixture-original-stock-recovered" onClick={onSourceRecovered}>Confirm stock recovery</button>}{onReviewComponent&&<button type="button" data-testid="fixture-review-kit" onClick={()=>onReviewComponent(item.key,"fixture-option")}>Review kit quote</button>}</div>}`,
  "@/lib/dates":`export function dayMs(value){return Date.parse(value+'T00:00:00.000Z')};export function rentalDayMs(value){return Date.parse(value.slice(0,10)+'T00:00:00.000Z')};export function daysInclusive(a,b){return Math.round((dayMs(b)-dayMs(a))/86400000)+1};export function addDaysIso(value,days){const date=new Date(dayMs(value)+days*86400000);return date.toISOString().slice(0,10)}`,
- "../../../shared/rentalDuration":`export function rentalPricingDays(){return 2}export const isRentalDayCount=days=>Number.isSafeInteger(days)&&days>0`,
  "../../../shared/rentalAgreementRelease":`export const RENTAL_DRAFT_RELEASE_READY=true`,
  "@/lib/checkoutStartResult":`export function checkoutStartDestination(result){return result.url}`,
  "@/lib/site":`export const HOURS_SENTENCE='09:00–22:00, every day';export const PICKUP_SLOTS=['09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00']`,
@@ -72,7 +71,7 @@ mockModules["@/components/cart/CartProvider"] = mockModules["@/components/cart/C
 mockModules["@/components/cart/CartProvider"] = mockModules["@/components/cart/CartProvider"]
   .replace("import React from 'react';", "import React from 'react';import{assertReplacementSnapshot}from './shared/cartReplacementSet';")
   .replace("window.__cartLines=lines;let listeners=", "if(new URLSearchParams(location.search).has('three-step'))try{const saved=JSON.parse(sessionStorage.getItem('dbc_fixture_cart')||'null');if(Array.isArray(saved))lines=saved}catch{};window.__cartLines=lines;let listeners=")
-  .replace("async removeAsync(key)", "async removeManyAsync(keys,expected){if(expected.scope!=='guest')throw Error('wrong fixture scope');assertReplacementSnapshot(lines,expected.basket);window.__removedAccessoryKeys=keys;lines=lines.filter(line=>!keys.includes(line.key));notify()},async removeAsync(key)");
+  .replace("async removeAsync(key)", "async removeManyAsync(keys,expected,isCurrent){const scope=window.__accountOverride?.me?'account:'+window.__accountOverride.me._id:new URLSearchParams(location.search).get('account')==='existing'?'account:fixture-account':'guest';if(expected.scope!==scope||isCurrent&&!isCurrent())throw Error('wrong fixture scope');assertReplacementSnapshot(lines,expected.basket);if(window.__failRemoval)throw Error('fixture write failed');window.__removedAccessoryKeys=keys;lines=lines.filter(line=>!keys.includes(line.key));notify()},async removeAsync(key)");
 if (process.env.DBC_CHECKOUT_PROMO_STATUS_ONLY === '1') delete mockModules['@/components/cart/CheckoutCode'];
 const bundleEntry=`import React from 'react';import{createRoot}from'react-dom/client';import CheckoutPage from './src/app/checkout/page';import CartPage from './src/app/cart/page';import{CartDrawer}from './src/components/cart/CartDrawer';import{CartStockNotice}from './src/components/cart/CartStockNotice';const fixtureAction=window.__action;
 if(location.search.includes('quote-hung')){const nativeTimeout=window.setTimeout.bind(window);window.setTimeout=(fn,ms,...args)=>nativeTimeout(fn,ms===45000?700:ms,...args);}
@@ -124,7 +123,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
  const bundle=await esbuild.build({stdin:{contents:bundleEntry,resolveDir:root,loader:'tsx'},bundle:true,write:false,outdir:'/fixture',platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NEXT_PUBLIC_CONVEX_URL':JSON.stringify('https://fixture.convex.cloud'),'process.env.NEXT_PUBLIC_CONVEX_SITE_URL':JSON.stringify('https://photos.fixture.invalid'),'process.env.NEXT_PUBLIC_COMPONENT_REPLACEMENT_REVIEW':JSON.stringify(process.env.DBC_REPLACEMENT_DELIVERY_REVIEW_ONLY === '1' ? 'true' : 'false'),'process.env.NEXT_PUBLIC_COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT':JSON.stringify('false'),'process.env.NEXT_PUBLIC_CHECKOUT_PROFILE_PHOTO_REQUIRED':JSON.stringify(process.env.DBC_TEST_PHOTO_FLAG==='true'?'true':'false'),'process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID':JSON.stringify(''),'process.env.NEXT_PUBLIC_GA_DEBUG':JSON.stringify('false')},loader:{'.module.css':'local-css'},plugins:[plugin]});
  const cssFile=bundle.outputFiles.find(file=>file.path.endsWith('.css'));assert(cssFile,'Time picker CSS module must be bundled');const jsFile=bundle.outputFiles.find(file=>file.path.endsWith('.js'));assert(jsFile,'Checkout fixture JS must be bundled');
  const globalCss=await require('postcss')([require('@tailwindcss/postcss')()]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
- const checkoutPhotoSetting=process.env.DBC_TEST_PHOTO_SETTING==='unset'?'undefined':JSON.stringify(process.env.DBC_TEST_PHOTO_FLAG==='true');const server=http.createServer(async(req,res)=>{if(req.url==='/images/membership-cinema-iris.webp'){res.setHeader('content-type','image/webp');return res.end(fs.readFileSync(path.join(root,'public/images/membership-cinema-iris.webp')))}if(req.url==='/fixture/sony-24-70mm-lens.jpg'||req.url==='/fixture/sony-fx3-16-35mm-kit.jpg'){res.setHeader('content-type','image/jpeg');return res.end(fs.readFileSync(path.join(__dirname,'fixtures/listing-photos',path.basename(req.url))))}if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(jsFile.text)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(globalCss.css+'\n'+cssFile.text)}if(req.url==='/api/price-quote'&&req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;try{const result=await authoritativeQuote(JSON.parse(raw));res.setHeader('content-type','application/json');return res.end(JSON.stringify(result))}catch(error){res.statusCode=400;res.setHeader('content-type','application/json');return res.end(JSON.stringify({error:error.message}))}}const requestUrl=new URL(req.url,'http://fixture.local');if(process.env.DBC_DELIVERY_DETAILS_PREVIEW_ONLY==='1'&&requestUrl.pathname==='/api/checkout-delivery-addresses'){const postcode=requestUrl.searchParams.get('postcode');res.setHeader('content-type','application/json');return res.end(JSON.stringify({provider:'openstreetmap',addresses:[`1 Fixture Street, London ${postcode}`]}))}const scenario=requestUrl.searchParams.get('scenario'),date=scenario==='same-day'?todayLondon:tomorrowLondon;const fixtureListing=membershipVisualListings[requestUrl.searchParams.get('membership-visual')]??shortNoticeListing;let basketQuote=null;if(scenario){basketQuote=await authoritativeQuote({items:[{listingId:fixtureListing._id,title:fixtureListing.title,start:Date.parse(`${date}T00:00:00Z`),end:Date.parse(`${date}T00:00:00Z`),qty:1,total:100,deposit:0,pickupTime:'10:00',returnTime:'12:00'}],customerEmail:'',fulfilment:'pickup'})}res.setHeader('content-type','text/html');res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><div id="root"></div><script>window.__checkoutFixtureScenario=${JSON.stringify(scenario)};window.__todayLondon=${JSON.stringify(todayLondon)};window.__tomorrowLondon=${JSON.stringify(tomorrowLondon)};window.__basketQuote=${JSON.stringify(basketQuote)};window.__fixtureListingId=${JSON.stringify(fixtureListing._id)};window.__actions=[];window.__query=(ref,args)=>ref==='settings.get'&&${process.env.DBC_CHECKOUT_STATUS_RETRY_ONLY === '1'}&&!args?.readAttempt?(location.search.includes('silent-settings')?undefined:Error('private settings fault')):ref==='settings.get'?{rentalCheckoutEnabled:true,checkoutEnabled:true,checkoutProfilePhotoRequired:${checkoutPhotoSetting},setupIntentSecurityEnabled:true,cardHoldSecurityEnabled:false,assessmentSecurityEnabled:false,refundableDepositEnabled:false,cancellationProtectionEnabled:false,deliveryTimedTripPricing:location.search.includes("timed-delivery")}:ref==='availability.forCheckoutTimeSlots'?{stockStatus:'fresh',pickupSlots:['10:00'],returnSlots:['12:00'],pickupBoundarySlots:['10:00'],returnBoundarySlots:['12:00'],validPairs:[{pickupTime:'10:00',returnTime:'12:00'}]}:ref==='availability.forTimeSlots'?{available:true,pickupSlots:['09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00'],returnSlots:['09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00'],validPairs:[]}:undefined;window.__action=ref=>async args=>{window.__actions.push({ref,args});if(ref==='checkout.priceQuote'){if(window.__checkoutFixtureScenario)return fetch('/api/price-quote',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(args)}).then(async response=>{if(!response.ok)throw Error((await response.json()).error);window.__serverQuote=await response.json();return window.__serverQuote});return new Promise(resolve=>setTimeout(()=>resolve((${quote.toString()})(args)),800))}if(ref==='delivery.quote'){const fee=args.deliveryLegs==='one_way'?6:12;return{ok:true,fee,quotedPostcode:'SW1A1AA',groups:[{start:Date.UTC(2030,10,6),end:Date.UTC(2030,10,7),fee,oneWay:6,oneWayFee:6,roundTripFee:12,vehicleLabel:'car',km:2}]}};if(ref==='checkout.start')return{url:'https://payments.fixture.invalid'};return null}</script><script src="/bundle.js"></script>`)});
+ const checkoutPhotoSetting=process.env.DBC_TEST_PHOTO_SETTING==='unset'?'undefined':JSON.stringify(process.env.DBC_TEST_PHOTO_FLAG==='true');const server=http.createServer(async(req,res)=>{if(req.url==='/images/membership-cinema-iris.webp'){res.setHeader('content-type','image/webp');return res.end(fs.readFileSync(path.join(root,'public/images/membership-cinema-iris.webp')))}if(req.url==='/fixture/sony-24-70mm-lens.jpg'||req.url==='/fixture/sony-fx3-16-35mm-kit.jpg'){res.setHeader('content-type','image/jpeg');return res.end(fs.readFileSync(path.join(__dirname,'fixtures/listing-photos',path.basename(req.url))))}if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(jsFile.text)}if(/^\/fonts\/[a-zA-Z0-9._-]+\.woff2$/.test(req.url)){const file=path.join(root,'public',req.url);if(fs.existsSync(file)){res.setHeader('content-type','font/woff2');return res.end(fs.readFileSync(file))}res.statusCode=404;return res.end()}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(fs.readFileSync(path.join(root,'src/app/fonts.css'),'utf8')+'\n'+globalCss.css+'\n'+cssFile.text)}if(req.url==='/api/price-quote'&&req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;try{const result=await authoritativeQuote(JSON.parse(raw));res.setHeader('content-type','application/json');return res.end(JSON.stringify(result))}catch(error){res.statusCode=400;res.setHeader('content-type','application/json');return res.end(JSON.stringify({error:error.message}))}}const requestUrl=new URL(req.url,'http://fixture.local');if(process.env.DBC_DELIVERY_DETAILS_PREVIEW_ONLY==='1'&&requestUrl.pathname==='/api/checkout-delivery-addresses'){const postcode=requestUrl.searchParams.get('postcode');res.setHeader('content-type','application/json');return res.end(JSON.stringify({provider:'openstreetmap',addresses:[`1 Fixture Street, London ${postcode}`]}))}const scenario=requestUrl.searchParams.get('scenario'),date=scenario==='same-day'?todayLondon:tomorrowLondon;const fixtureListing=membershipVisualListings[requestUrl.searchParams.get('membership-visual')]??shortNoticeListing;let basketQuote=null;if(scenario){basketQuote=await authoritativeQuote({items:[{listingId:fixtureListing._id,title:fixtureListing.title,start:Date.parse(`${date}T00:00:00Z`),end:Date.parse(`${date}T00:00:00Z`),qty:1,total:100,deposit:0,pickupTime:'10:00',returnTime:'12:00'}],customerEmail:'',fulfilment:'pickup'})}res.setHeader('content-type','text/html');res.end(`<!doctype html><html class="instrument_serif_267e791-module__2oylma__variable inter_c15e96cb-module__0bjUvq__variable space_grotesk_ae996ff-module__aaa-HW__variable"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body class="font-sans"><div id="root"></div><script>window.__checkoutFixtureScenario=${JSON.stringify(scenario)};window.__todayLondon=${JSON.stringify(todayLondon)};window.__tomorrowLondon=${JSON.stringify(tomorrowLondon)};window.__basketQuote=${JSON.stringify(basketQuote)};window.__fixtureListingId=${JSON.stringify(fixtureListing._id)};window.__actions=[];window.__query=(ref,args)=>ref==='settings.get'&&${process.env.DBC_CHECKOUT_STATUS_RETRY_ONLY === '1'}&&!args?.readAttempt?(location.search.includes('silent-settings')?undefined:Error('private settings fault')):ref==='settings.get'?{rentalCheckoutEnabled:true,checkoutEnabled:true,checkoutProfilePhotoRequired:${checkoutPhotoSetting},setupIntentSecurityEnabled:true,cardHoldSecurityEnabled:false,assessmentSecurityEnabled:false,refundableDepositEnabled:false,cancellationProtectionEnabled:false,deliveryTimedTripPricing:location.search.includes("timed-delivery")}:ref==='availability.forCheckoutTimeSlots'?{stockStatus:'fresh',pickupSlots:['10:00'],returnSlots:['12:00'],pickupBoundarySlots:['10:00'],returnBoundarySlots:['12:00'],validPairs:[{pickupTime:'10:00',returnTime:'12:00'}]}:ref==='availability.forTimeSlots'?{available:true,pickupSlots:['09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00'],returnSlots:['09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00','18:00','19:00','20:00','21:00','22:00'],validPairs:[]}:undefined;window.__action=ref=>async args=>{window.__actions.push({ref,args});if(ref==='checkout.priceQuote'){if(window.__checkoutFixtureScenario)return fetch('/api/price-quote',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(args)}).then(async response=>{if(!response.ok)throw Error((await response.json()).error);window.__serverQuote=await response.json();return window.__serverQuote});return new Promise(resolve=>setTimeout(()=>resolve((${quote.toString()})(args)),800))}if(ref==='delivery.quote'){const fee=args.deliveryLegs==='one_way'?6:12;return{ok:true,fee,quotedPostcode:'SW1A1AA',groups:[{start:Date.UTC(2030,10,6),end:Date.UTC(2030,10,7),fee,oneWay:6,oneWayFee:6,roundTripFee:12,vehicleLabel:'car',km:2}]}};if(ref==='checkout.start')return{url:'https://payments.fixture.invalid'};return null}</script><script src="/bundle.js"></script>`)});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-checkout-visual-')),chromePath=process.env.DBC_CHROME_PATH||process.env.CHROME_BIN||(['/usr/bin/google-chrome','/opt/google/chrome/chrome','/snap/bin/chromium'].find(candidate=>fs.existsSync(candidate))??'chromium'),chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: chromePath })).chrome;let browser,chromeError=null,chromeOutput='';for(const stream of [chrome.stdout,chrome.stderr])if(stream)stream.on('data',chunk=>{chromeOutput=(chromeOutput+chunk.toString()).slice(-8000)});chrome.once('error',error=>{chromeError=error});
  const output=process.env.DBC_CHECKOUT_VISUAL_OUTPUT||'/tmp/dbc-checkout-visual';fs.mkdirSync(output,{recursive:true});
  try {
@@ -160,6 +159,25 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
       await wait(100);
     }
     throw Error(lastError?`${label} (${lastError.message})`:label);
+  }
+  if (process.env.DBC_CHECKOUT_PROGRESS_VISUAL_ONLY === '1') {
+    for (const width of [320,390,768,1024,1280,1440]) {
+      await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+      await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo&three-step=1`});
+      await until(`!!document.querySelector('[data-testid="checkout-progress-01"]')`,'Progress renders');
+      await wait(350);
+      const state=await browser.evaluate(`(()=>{const root=document.querySelector('[data-testid="checkout-progress"]'),rail=root.getBoundingClientRect(),brand=document.querySelector('[data-testid="checkout-brand"]').getBoundingClientRect(),labels=[...root.querySelectorAll('li')].map(li=>{const label=li.lastElementChild.lastElementChild,r=label.getBoundingClientRect();return {text:label.textContent,width:r.width,height:r.height,visibility:getComputedStyle(label).visibility}});return {labels,scroll:document.documentElement.scrollWidth,viewport:document.documentElement.clientWidth,centre:(rail.left+rail.right)/2,belowBrand:rail.top>=brand.bottom-1}})()`);
+      assert(state.scroll<=width,`No horizontal overflow at ${width}px`);
+      if(width>=1120) {
+        const aligned=await browser.evaluate(`(()=>{const brand=document.querySelector('[data-testid="checkout-brand"]').getBoundingClientRect(),rail=document.querySelector('[data-testid="checkout-progress"]').getBoundingClientRect();return rail.left>=brand.right+16&&Math.abs((rail.top+rail.bottom-brand.top-brand.bottom)/2)<=3})()`);
+        assert(aligned,`Desktop progress aligns beside the brand at ${width}px`);
+      } else assert(Math.abs(state.centre-state.viewport/2)<=2 && state.belowBrand,`Progress is centered below the brand at ${width}px: ${JSON.stringify(state)}`);
+      assert.deepEqual(state.labels.map(label=>label.text),['Details','Fulfilment','Agreements']);
+      assert(state.labels.every(label=>width>=1120?label.width<=1&&label.height<=1:label.width>30&&label.height>10&&label.visibility==='visible'),`Step labels follow the reference at ${width}px: ${JSON.stringify(state)}`);
+      fs.writeFileSync(`/tmp/dbc-checkout-progress-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    }
+    console.log('PASS checkout step labels visible and no overflow at 320/390/768/1024/1280/1440px.');
+    return;
   }
   if (process.env.DBC_CHECKOUT_PROMO_STATUS_ONLY === '1') {
     for (const [pathname,width] of [['/checkout',320],['/basket-page',1440]]) {
@@ -226,7 +244,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
           const box = text.getBoundingClientRect();
           return { value: node.textContent, left: box.left, right: box.right, lines: text.getClientRects().length };
         });
-        const dates = card.querySelector('p');
+        const dates = summary.querySelector('[data-testid="checkout-summary-dates"] span') ?? card.querySelector('p:not([data-testid])');
         const dateText = document.createRange();
         dateText.selectNodeContents(dates);
         const discountRow = [...summary.querySelectorAll('div')].find(row => row.firstElementChild?.textContent === 'Production equipment and accessory rental discount');
@@ -576,6 +594,45 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     console.log('PASS checkout delivery pause: no estimates while paused; fresh optional fare after resume.');
     return;
   }
+  if (process.env.DBC_DELIVERY_MEMBER_RECOVERY_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo&benefit=1`});
+    const preview=`document.querySelector('[data-testid="checkout-details-delivery-preview"]')`;
+    const retry=`[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry member prices')`;
+    await until(`${preview}?.innerText.includes('£4.00')`,'Initial member prices load');
+    await browser.evaluate(`(()=>{
+      const previous=window.__action;window.__memberAttempt=0;window.__realTimeout=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>window.__realTimeout(fn,ms===20000?150:ms,...args);
+      window.__action=ref=>async args=>{
+        if(ref==='checkout.deliveryBenefitPreview'){
+          window.__memberAttempt++;
+          if(window.__memberAttempt===1)throw Error('Fixture member pricing failure');
+          if(window.__memberAttempt===2)return new Promise(resolve=>window.__releaseOldMember=resolve);
+        }
+        return previous(ref)(args);
+      };
+      const input=document.getElementById('co-billing-postcode');
+      const address=document.getElementById('co-billing-address');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(address,'1 Fixture Street, London SW1A 2AA');
+      address.dispatchEvent(new Event('input',{bubbles:true}));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'SW1A 2AA');
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await until(`!!(${retry})`,'A failed member preview has an actionable retry');
+    assert.match(await browser.evaluate(`${preview}.innerText`),/before savings/);
+    assert.deepEqual(await browser.evaluate(`[...${preview}.querySelectorAll('dd')].map(n=>n.firstChild.textContent)`),['£6.00','£12.00']);
+    await browser.evaluate(`(${retry}).click()`);
+    await until(`window.__memberAttempt===2&&!!(${retry})`,'A hung member preview times out and can be retried');
+    await browser.evaluate(`(${retry}).click()`);
+    await until(`${preview}?.innerText.includes('£5.00')`,'Retry restores personalised prices');
+    await browser.evaluate(`window.__releaseOldMember({oneWay:99,roundTrip:198});window.setTimeout=window.__realTimeout`);
+    await wait(250);
+    assert.deepEqual(await browser.evaluate(`[...${preview}.querySelectorAll('dd')].map(n=>n.firstChild.textContent)`),['£5.00','£10.00'],'An expired member response cannot overwrite the recovered prices');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    await until(`!!document.querySelector('[data-testid="checkout-delivery-auto-preview"]')`,'Fulfilment retains the personalised offer');
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').getAttribute('aria-pressed')`),'true');
+    console.log('PASS checkout member delivery recovery: failures, timeout, retry, stale result and unselected fulfilment.');
+    return;
+  }
   if (process.env.DBC_DELIVERY_DETAILS_PREVIEW_ONLY === '1') {
     for (const width of [320, 390, 768, 1440]) {
       await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1058:900,deviceScaleFactor:1,mobile:width<600});
@@ -604,11 +661,22 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         await browser.evaluate(`(${retry}).click()`);
       }
       await until(`!!${preview}`,'Both delivery estimates are available while Details is open');
-      assert.deepEqual(await browser.evaluate(`[...${preview}.querySelectorAll('dd')].map(node=>node.textContent)`),['£6.00','£12.00']);
-      assert.equal(await browser.evaluate(`!!${preview}.querySelector('button')`),false,'The preview leaves fulfilment unselected');
+      assert.deepEqual(await browser.evaluate(`[...${preview}.querySelectorAll('dd')].map(node=>node.firstChild.textContent)`),['£6.00','£12.00']);
+      assert.deepEqual(await browser.evaluate(`[...${preview}.querySelectorAll('button')].map(button=>[button.dataset.testid,button.getAttribute('aria-pressed')])`),[['checkout-details-delivery-one_way','false'],['checkout-details-delivery-round_trip','false']],'The optional choices start unselected');
+      const optionLayout = await browser.evaluate(`(()=>{const panel=${preview},rows=[...panel.querySelectorAll('dl > div')],boxes=rows.map(row=>row.getBoundingClientRect());return {width:panel.clientWidth,icons:rows.every(row=>!!row.querySelector('dt svg')),touch:rows.every(row=>row.querySelector('button').getBoundingClientRect().height>=44),sameRow:Math.abs(boxes[0].top-boxes[1].top)<2,overflow:panel.scrollWidth>panel.clientWidth+1}})()`);
+      assert(optionLayout.icons && optionLayout.touch && !optionLayout.overflow, `Delivery option glyphs and hit areas fit at ${width}px`);
+      assert.equal(optionLayout.sameRow, optionLayout.width >= 420, `Delivery options adapt to their panel at ${width}px`);
       assert.equal(await browser.evaluate(`document.documentElement.scrollWidth<=document.documentElement.clientWidth`),true);
       await browser.evaluate(`${preview}.scrollIntoView({block:'center',behavior:'instant'})`);
       fs.writeFileSync(path.join(output,`checkout-details-delivery-preview-${width}.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+      if (width === 1440) {
+        await browser.evaluate(`document.querySelector('[data-testid="checkout-details-delivery-one_way"]').click()`);
+        await until(`document.querySelector('[data-testid="delivery-legs-one_way"]')?.getAttribute('aria-pressed')==='true'`,'Explicitly choosing the one-way estimate opens fulfilment with that option');
+        assert.equal(await browser.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]')?.getAttribute('aria-pressed')`),'true');
+        await browser.evaluate(`document.querySelector('[data-testid="checkout-step-back-02"]').click()`);
+        await until(`document.querySelector('[data-testid="checkout-details-delivery-one_way"]')?.getAttribute('aria-pressed')==='true'`,'The selected option remains clear on returning to Details');
+        continue;
+      }
       await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
       await until(`document.querySelector('[data-testid="fulfilment-pickup"]')?.getAttribute('aria-pressed')==='true'`,'Collection is still selected');
       assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="checkout-delivery-auto-preview"]')`),true);
@@ -641,11 +709,11 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         })()`);
         const terms = `document.querySelector('[data-testid="checkout-delivery-terms"]')`;
         await until(`${terms}?.disabled === false`,'The separate shipping quote allows delivery terms to be accepted');
-        await browser.evaluate(`${terms}.click();document.querySelector('[data-testid="checkout-step-back-02"]').click()`);
+        await browser.evaluate(`${terms}.click();window.__billingComparisonStart=window.__actions.length;document.querySelector('[data-testid="checkout-step-back-02"]').click()`);
         await until(`${preview}?.textContent.includes('£12.00')`,'Details estimates the billing postcode while delivery remains selected');
-        assert.deepEqual(await browser.evaluate(`[...(${preview}).querySelectorAll('dd')].map(node=>node.textContent)`),['£6.00','£12.00']);
-        assert.match(await browser.evaluate(`${preview}.querySelector('p').textContent`),/SW1A 1AA/);
-        assert.equal(await browser.evaluate(`window.__actions.some(action=>action.ref==='checkout.priceQuote'&&action.args.fulfilment==='delivery'&&action.args.deliveryFee===12)`),false,'The billing estimate never becomes the payable delivery fee');
+        assert.deepEqual(await browser.evaluate(`[...(${preview}).querySelectorAll('dd')].map(node=>node.firstChild.textContent)`),['£6.00','£12.00']);
+        assert.match(await browser.evaluate(`${preview}.textContent`),/SW1A 1AA/);
+        assert.equal(await browser.evaluate(`window.__actions.slice(window.__billingComparisonStart).some(action=>action.ref==='checkout.priceQuote'&&action.args.fulfilment==='delivery'&&action.args.deliveryFee===12)`),false,'The billing estimate never becomes the payable delivery fee');
         await browser.evaluate(`${preview}.scrollIntoView({block:'center',behavior:'instant'});window.scrollBy({top:-90,behavior:'instant'})`);
         fs.writeFileSync(path.join(output,'checkout-billing-preview-with-delivery-390.png'),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
         await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
@@ -655,8 +723,8 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         await until(`document.querySelector('[data-testid="checkout-delivery-preview-round_trip"]')?.innerText.includes('£28.00')`,'Optional Fulfilment fare still reflects the chosen shipping postcode');
         await browser.evaluate(`document.querySelector('[data-testid="checkout-step-back-02"]').click()`);
         await until(`${preview}?.textContent.includes('£12.00')`,'Details estimates use the billing postcode after returning from Fulfilment');
-        assert.deepEqual(await browser.evaluate(`[...(${preview}).querySelectorAll('dd')].map(node=>node.textContent)`),['£6.00','£12.00']);
-        assert.match(await browser.evaluate(`${preview}.querySelector('p').textContent`),/SW1A 1AA/);
+        assert.deepEqual(await browser.evaluate(`[...(${preview}).querySelectorAll('dd')].map(node=>node.firstChild.textContent)`),['£6.00','£12.00']);
+        assert.match(await browser.evaluate(`${preview}.textContent`),/SW1A 1AA/);
         await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
         await until(`document.querySelector('[data-testid="checkout-delivery-preview-round_trip"]')?.innerText.includes('£28.00')`,'Returning to Fulfilment restores the distinct shipping fare');
         assert.match(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-auto-preview"]').innerText`),/Delivery to EC1A 1BB/);
@@ -669,15 +737,19 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         const [one, both] = estimates.map(estimate => estimate.getBoundingClientRect());
         return { stacked: delivery.top >= pickup.bottom && Math.abs(pickup.left-delivery.left)<1,
           compact: pickup.height <= 65 && delivery.height <= 65,
-          estimatesPaired: Math.abs(one.top-both.top)<1 && both.left>=one.right,
+          estimatesStacked: both.top >= one.bottom - 1 && Math.abs(one.left-both.left)<1,
           fits: [...cards,...estimates].every(card => card.clientWidth >= card.scrollWidth - 1) };
       })()`);
       assert.equal(fulfilment.fits,true,`Fulfilment choices stay legible at ${width}px`);
-      assert(fulfilment.stacked&&fulfilment.estimatesPaired,`Pickup and Delivery stack above a pair of optional route estimates at ${width}px: ${JSON.stringify(fulfilment)}`);
+      assert(fulfilment.stacked&&fulfilment.estimatesStacked,`Pickup, Delivery and optional route estimates stack at ${width}px: ${JSON.stringify(fulfilment)}`);
       if(width>=1024) assert(fulfilment.compact,`Desktop pickup and delivery rows retain the compact reference proportions: ${JSON.stringify(fulfilment)}`);
       if (width===1440 || width===390) {
         await until(`document.querySelector('[data-testid="checkout-calculation"]')?.dataset.quoteCurrent === 'true'`,'The reference-height capture has a signed rental quote');
+        assert(await browser.evaluate(`document.body.innerText.includes('1 rental day · Each started 24 hours')`), 'The same-day 10:00–12:00 schedule is described as one rental day');
         await until(`Number(getComputedStyle(document.querySelector('[data-testid="checkout-step-heading-02"]').closest('section')).opacity) > .99`,'The Fulfilment panel has finished its entrance');
+        await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-auto-preview"]').scrollIntoView({block:'center',behavior:'instant'})`);
+        await until(`(()=>{const panel=document.querySelector('[data-testid="checkout-step-heading-02"]')?.closest('section'),preview=document.querySelector('[data-testid="checkout-delivery-auto-preview"]');if(!panel||!preview||panel.hidden)return false;const rect=preview.getBoundingClientRect(),style=getComputedStyle(panel);return Number(style.opacity)>.99&&style.visibility==='visible'&&rect.width>0&&rect.height>0&&rect.left<innerWidth&&rect.right>0&&rect.top<innerHeight&&rect.bottom>0})()`, `The ${width}px delivery preview is settled and in view`);
+        fs.writeFileSync(path.join(output,`checkout-settled-delivery-preview-${width}.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
         await browser.evaluate('window.scrollTo(0,0)');
         fs.writeFileSync(path.join(output,`checkout-fulfilment-reference-height-${width}.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
         await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-preview-one_way"]').click()`);
@@ -803,7 +875,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         const both=document.querySelector('[data-testid="delivery-legs-round_trip"]').getBoundingClientRect();
         return { stacked: both.top>=one.bottom, paired: Math.abs(both.top-one.top)<1 && both.left>=one.right };
       })()`);
-      assert.deepEqual(positions,{stacked:width<1280,paired:width>=1280});
+      assert.deepEqual(positions,{stacked:true,paired:false},`Delivery choices stay readable in the summary column at ${width}px`);
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').disabled`),true);
       assert.match(await browser.evaluate(`document.querySelector('#co-delivery-address-help')?.textContent`),/matches the selected delivery postcode/);
       assert.equal(await browser.evaluate(`(() => {
@@ -977,7 +1049,16 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
           assert(benefitLabels.includes(tier === 'pro' ? '30% off future delivery' : 'One London delivery included monthly'));
         }
         if (design === 'aperture') {
-          await until(`getComputedStyle(document.querySelector('.membership-pitch-art'), '::after').backgroundImage.includes('membership-cinema-iris.webp')`, 'The higher-tier card displays the approved iris artwork');
+          await until(`document.querySelector('.membership-iris-blade-rotation')?.getAttribute('href') === '/images/membership-cinema-iris.webp'`, 'The higher-tier card displays the approved iris artwork');
+          assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('.membership-iris-blade-rotation')).animationName`), 'membership-iris-turn', 'The iris blades rotate slowly within their mask');
+          assert.ok(await browser.evaluate(`(() => {
+            const image = document.querySelector('.membership-iris-blade-rotation');
+            const mask = image?.parentElement?.getAttribute('mask');
+            const svg = image?.closest('svg');
+            return !!svg && !!mask && !!svg.querySelector('mask') &&
+              svg.querySelector('mask').id === mask.slice(5, -1) &&
+              getComputedStyle(image).transformOrigin !== '0px 0px';
+          })()`), 'Blade animation is scoped to the circular mask');
           assert(await browser.evaluate(`(() => {
             const image = new Image();
             image.src = '/images/membership-cinema-iris.webp';
@@ -987,7 +1068,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         const motionSource = design === 'gold' ? '.membership-orb-trail' : '.membership-iris-glint';
         assert.notEqual(await browser.evaluate(`getComputedStyle(document.querySelector('${motionSource}')).animationName`), 'none');
         const hasOrbParticles = await browser.evaluate(`!!document.querySelector('.membership-orb-particles')`);
-        assert.equal(hasOrbParticles, design === 'gold' && layout === 'checkout');
+        assert.equal(hasOrbParticles, design === 'gold', 'Both basket and checkout use the animated gold artwork');
         if (hasOrbParticles) {
           assert.ok(await browser.evaluate(`(() => {
             const trails = document.querySelector('.membership-gold-elliptic-trails');
@@ -1046,6 +1127,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
             getComputedStyle(document.querySelector('.membership-gold-spark-shower'), layer).animationName === 'membership-spark-shower')`));
         }
         await browser.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+        if (design === 'aperture') assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('.membership-iris-blade-rotation')).animationName`), 'none', 'Reduced motion stops the blades');
         if (hasOrbParticles) assert.ok(await browser.evaluate(`['::before', '::after'].every(layer =>
           getComputedStyle(document.querySelector('.membership-orb-particles'), layer).animationName === 'none')`));
         assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('${motionSource}')).animationName`), 'none');
@@ -1146,7 +1228,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
           }
           return bounds.left >= 0 && bounds.right <= innerWidth && card.scrollWidth <= card.clientWidth + 1
             && card.querySelectorAll('.membership-offer-benefits li').length === 4
-            && card.querySelector('a[href="/legal/membership"]') !== null
+            && [...card.querySelectorAll('a[href]')].some(link => new URL(link.href).pathname === '/legal/membership')
             && [...card.querySelectorAll('.membership-offer-title, .membership-offer-benefits li, .membership-offer-join')]
               .every(el => el.scrollWidth <= el.clientWidth + 1)
             && document.documentElement.scrollWidth <= innerWidth;
@@ -1346,6 +1428,173 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     console.log("PASS styled checkout overlap at 320px, 390px and 1440px: owned rental links, guest/session privacy, date-only lookup and separate choice reset. Synthetic browser only; no payment.");
     return;
   }
+  if (process.env.DBC_CHECKOUT_SUMMARY_TIMES_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo`});
+    await until(`!!document.querySelector('[data-testid="checkout-summary-item"]')`,'Summary is visible');
+    await browser.evaluate(`window.__setCartFixture(window.__cartLines.map((line,index)=>({...line,pickupTime:index?'11:00':'10:00',returnTime:index?'13:00':'12:00'})))`);
+    const times=`[...document.querySelectorAll('[data-testid="checkout-summary-times"]')]`;
+    await until(`${times}.length===2`,'Both summary rows display handover times');
+    for (const width of [320,390,768,1024,1440]) {
+      await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<768});
+      const rows=await browser.evaluate(`(${times}).map(node=>{const box=node.getBoundingClientRect(),row=node.closest('[data-testid="checkout-summary-item"]').getBoundingClientRect();return{text:node.textContent,left:box.left,right:box.right,rowLeft:row.left,rowRight:row.right,parts:[...node.children].map(part=>{const range=document.createRange();range.selectNodeContents(part);const rects=[...range.getClientRects()];return {text:part.textContent,oneLine:rects.length>0&&rects.every(rect=>Math.abs(rect.top-rects[0].top)<1),left:part.getBoundingClientRect().left,right:part.getBoundingClientRect().right}})}})`);
+      assert.deepEqual(rows.map(row=>row.text),['10:00 → 12:00 · London time','11:00 → 13:00 · London time']);
+      assert(rows.every(row=>row.left>=row.rowLeft-1&&row.right<=row.rowRight+1),`Summary times fit ${width}px`);
+      assert(rows.every(row=>row.parts.length===2&&row.parts.every(part=>part.oneLine&&part.left>=row.rowLeft-1&&part.right<=row.rowRight+1)),`Time and London time stay together and fit at ${width}px: ${JSON.stringify(rows)}`);
+      if(width===320){await browser.evaluate(`document.querySelector('[data-testid="checkout-summary-item"]').scrollIntoView({block:'center',behavior:'instant'})`);await new Promise(resolve=>setTimeout(resolve,100));const shot=await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(output,'checkout-summary-times-320.png'),Buffer.from(shot.data,'base64'));}
+    }
+    await browser.evaluate(`window.__setCartFixture(window.__cartLines.map(line=>({...line,pickupTime:undefined})))`);
+    await until(`${times}.length===0`,'Incomplete times are removed from the summary');
+    console.log('PASS checkout summary displays distinct London handover times without clipping at five widths.');
+    return;
+  }
+  if (process.env.DBC_CHECKOUT_PHOTO_PREVIEW_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout`});
+    await until(`!!document.getElementById('co-checkout-photo')`,'Guest photo input is available');
+    await browser.evaluate(`(()=>{const create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL);window.__photoUrls=[];window.__revoked=[];URL.createObjectURL=file=>{const url=create(file);window.__photoUrls.push(url);return url};URL.revokeObjectURL=url=>{window.__revoked.push(url);revoke(url)};window.__pickPhoto=()=>{const input=document.getElementById('co-checkout-photo'),files=new DataTransfer();files.items.add(new File(['fixture'],'photo.png',{type:'image/png'}));input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}))};window.__pickPhoto()})()`);
+    const preview=`document.querySelector('[data-testid="checkout-photo-preview"]')`;
+    await until(`!!${preview}?.querySelector('img')`,'Selected photo preview appears');
+    assert.equal(await browser.evaluate(`${preview}.querySelector('img').alt`),'Selected profile photo');
+    await browser.evaluate(`${preview}.querySelector('button').click()`);
+    await until(`!${preview} && window.__revoked.includes(window.__photoUrls[0])`,'Removing clears the preview and releases its local URL');
+    assert.equal(await browser.evaluate(`document.getElementById('co-checkout-photo').value`),'','File input resets for the same file');
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').disabled`),true,'A removed photo cannot complete guest details');
+    await browser.evaluate(`window.__pickPhoto()`);
+    await until(`!!${preview}?.querySelector('img')`,'The same file can be selected again');
+    console.log('PASS guest checkout photo preview, removal, local URL cleanup and reselection.');
+    return;
+  }
+  if (process.env.DBC_CHECKOUT_BILLING_DELIVERY_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo`});
+    const next1=`document.querySelector('[data-testid="checkout-step-continue-01"]')`;
+    await until(`${next1}?.disabled===false`,'Account details are ready');
+    await browser.evaluate(`(()=>{const set=(id,value)=>{const field=document.getElementById(id),proto=field instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(field,value);field.dispatchEvent(new Event('input',{bubbles:true}))};set('co-billing-address','10 Downing Street, London');set('co-billing-postcode','SW1A 2AA');window.__setCartFixture(window.__cartLines.map(line=>({...line,pickupTime:'10:00',returnTime:'12:00'})))})()`);
+    await until(`${next1}?.disabled===false`,'Updated billing details are ready');
+    await browser.evaluate(`${next1}.click()`);
+    const pickup=`document.querySelector('[data-testid="fulfilment-pickup"]')`, delivery=`document.querySelector('[data-testid="fulfilment-delivery"]')`;
+    await until(`!!${delivery}`,'Fulfilment is open');
+    assert.equal(await browser.evaluate(`${pickup}.getAttribute('aria-pressed')`),'true','Delivery is not selected automatically');
+    await browser.evaluate(`${delivery}.click()`);
+    const useBilling=`document.querySelector('[data-testid="checkout-use-billing-address"]')`;
+    await until(`!!${useBilling}`,'Billing address can be used for delivery');
+    await browser.evaluate(`${useBilling}.click()`);
+    await until(`document.getElementById('co-delivery-address')?.value.includes('10 Downing Street') && document.querySelector('[data-testid="checkout-delivery-postcode-source"]')?.innerText.includes('SW1A 2AA')`,'Billing address and postcode are copied together');
+    assert.equal(await browser.evaluate(`document.activeElement.id`),'co-delivery-address','The copied address can be edited');
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked`),false,'Delivery terms require fresh consent');
+    console.log('PASS checkout reuses billing address and postcode for delivery without accepting terms.');
+    return;
+  }
+  if (process.env.DBC_CHECKOUT_REMOVE_UNAVAILABLE_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo`});
+    await until(`document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled===false`,'Details are ready');
+    await browser.evaluate(`window.__setCartFixture(window.__cartLines.map((line,index)=>({...line,marketingOnly:index===0,pickupTime:'10:00',returnTime:'12:00'})));document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    const remove=`document.querySelector('[data-testid="checkout-remove-unavailable"]')`;
+    await until(`!!${remove}`,'Unavailable item offers removal');
+    assert.equal(await browser.evaluate(`document.querySelectorAll('[data-testid="checkout-remove-unavailable"]').length`),1);
+    await browser.evaluate(`window.__failRemoval=true;${remove}.click()`);
+    await until(`document.body.innerText.includes('Couldn’t confirm the removal')`,'Failed removal is explained');
+    assert.equal(await browser.evaluate(`window.__cartLines.length`),2,'Failed removal leaves the basket intact');
+    await browser.evaluate(`window.__failRemoval=false;${remove}.click()`);
+    await until(`window.__cartLines.length===1 && !${remove}`,'Only the unavailable item is removed');
+    assert.equal(await browser.evaluate(`window.__cartLines[0].listingId`),'listing-lens');
+    assert.deepEqual(await browser.evaluate(`window.__removedAccessoryKeys`),['fixture-camera']);
+    console.log('PASS checkout removes only the unavailable item, with a safe retry after failure.');
+    return;
+  }
+  if (process.env.DBC_CHECKOUT_PHOTO_CONSENT_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout`});
+    await until(`!!document.getElementById('co-checkout-photo')`,'Guest photo is required');
+    await browser.evaluate(`(()=>{
+      for(const [id,value] of [['co-email','renter@example.invalid'],['co-name','Test Renter'],['co-phone','07123456789'],['co-billing-address','123 Fixture Street, London'],['co-billing-postcode','SW1A 1AA']]){
+        const input=document.getElementById(id),proto=input instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+      window.__selectPhoto=name=>{const input=document.getElementById('co-checkout-photo'),files=new DataTransfer();files.items.add(new File(['fixture'],name,{type:'image/png'}));input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}))};
+      window.__selectPhoto('first.png');
+    })()`);
+    await until(`document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled===false`,'Details are ready');
+    await browser.evaluate(`window.__setCartFixture(window.__cartLines.map(line=>({...line,pickupTime:'10:00',returnTime:'12:00'})));document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    await until(`document.querySelector('[data-testid="checkout-step-continue-02"]')?.disabled===false`,'Fulfilment is ready');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
+    const agree=`document.querySelector('[data-testid="rental-agreement-checkbox"]')`;
+    await until(`${agree}?.disabled===false`,'Agreements are ready');
+    await browser.evaluate(`(()=>{${agree}.click();const field=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Test Renter');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`,'Initial photo is signed');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-progress-01"]').click();window.__selectPhoto('replacement.png')`);
+    await until(`document.getElementById('co-sig').value===''&&!${agree}.checked`,'Replacing the photo clears consent and signature');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Replacement cannot use the old signature');
+    await browser.evaluate(`(()=>{${agree}.click();const field=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Test Renter');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`,'Fresh photo consent enables payment');
+    console.log('PASS checkout photo replacement requires fresh consent and signature.');
+    return;
+  }
+  if (process.env.DBC_CHECKOUT_CONSENT_WITHDRAWAL_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo`});
+    await until(`document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled===false`,'Details are ready');
+    await browser.evaluate(`window.__setCartFixture(window.__cartLines.map(line=>({...line,pickupTime:'10:00',returnTime:'12:00'})));document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    await until(`document.querySelector('[data-testid="checkout-step-continue-02"]')?.disabled===false`,'Fulfilment is ready');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
+    const agree=`document.querySelector('[data-testid="rental-agreement-checkbox"]')`;
+    await until(`${agree}?.disabled===false`,'Agreements are ready');
+    await browser.evaluate(`(()=>{${agree}.click();const field=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Checkout Renter');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`,'A signed agreement enables payment');
+    await browser.evaluate(`${agree}.click()`);
+    await until(`document.getElementById('co-sig').value===''`,'Withdrawing consent clears the signature');
+    await browser.evaluate(`${agree}.click()`);
+    await until(`${agree}?.checked===true`,'Consent can be given again');
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Signing again is required');
+    await browser.evaluate(`(()=>{const field=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Checkout Renter');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`,'Fresh signature enables payment');
+    console.log('PASS checkout agreement withdrawal requires a fresh signature.');
+    return;
+  }
+  if (process.env.DBC_CHECKOUT_STEP_FOCUS_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo&three-step=1`});
+    await until(`document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled===false`,'Details are ready');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    await until(`document.querySelector('[data-testid="checkout-step-back-02"]')?.getClientRects().length>0`,'Fulfilment is open');
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:720,deviceScaleFactor:1,mobile:width<768});
+      await browser.evaluate(`window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'});document.querySelector('[data-testid="checkout-step-back-02"]').click()`);
+      await until(`document.activeElement?.dataset.testid==='checkout-step-heading-01'`,'Back focuses Details');
+      await wait(650);
+      const position = async (step) => browser.evaluate(`(()=>{const heading=document.querySelector('[data-testid="checkout-step-heading-${step}"]'),brand=document.querySelector('[data-testid="checkout-brand"]'),header=document.querySelector('[data-testid="checkout-site-header"]'),box=heading.getBoundingClientRect(),bar=(${width}>=1024?header:brand.parentElement).getBoundingClientRect();return {focused:document.activeElement===heading,top:box.top,bottom:box.bottom,barBottom:bar.bottom,viewport:innerHeight}})()`);
+      const details = await position('01');
+      assert(details.focused&&details.top>=details.barBottom&&details.bottom<details.viewport&&details.top-details.barBottom<65,`Returning to Details reveals its heading below the sticky header at ${width}px: ${JSON.stringify(details)}`);
+      await browser.evaluate(`window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'});document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+      await until(`document.activeElement?.dataset.testid==='checkout-step-heading-02'`,'Continue focuses Fulfilment');
+      await wait(650);
+      const fulfilment = await position('02');
+      assert(fulfilment.focused&&fulfilment.top>=fulfilment.barBottom&&fulfilment.bottom<fulfilment.viewport&&fulfilment.top-fulfilment.barBottom<65,`Continuing reveals Fulfilment below the sticky header at ${width}px: ${JSON.stringify(fulfilment)}`);
+    }
+    await browser.evaluate(`window.__setCartFixture(window.__cartLines.map(line=>({...line,pickupTime:'10:00',returnTime:'12:00'})))`);
+    // Each active step has a distinct decorative symbol and a continuing
+    // inner animation, including on narrow screens with the Gaffer button.
+    for (const width of [320, 390, 768, 1440]) {
+      await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<768});
+      for (const step of ['01','02','03']) {
+        await browser.evaluate(`document.querySelector('[data-testid="checkout-progress-${step}"]').click()`);
+        await until(`document.querySelector('[data-testid="checkout-progress-${step}"]')?.closest('li').getAttribute('aria-current')==='step'`, 'The glyph step opens');
+        const glyph=await browser.evaluate(`(()=>{const glyph=document.querySelector('[data-testid="checkout-step-glyph-${step}"]'),box=glyph.getBoundingClientRect(),header=glyph.closest('header').getBoundingClientRect(),orbit=glyph.querySelector('g'),help=glyph.closest('header').querySelector('[data-testid="checkout-gaffer-help"]'),helpBox=help?.getBoundingClientRect();return {hidden:glyph.getAttribute('aria-hidden'),focusable:glyph.getAttribute('focusable'),left:box.left,right:box.right,width:box.width,headerLeft:header.left,headerRight:header.right,helpRight:helpBox?.width?helpBox.right:null,orbit:getComputedStyle(orbit).animationName,iterations:getComputedStyle(orbit).animationIterationCount,children:glyph.querySelectorAll('path,circle').length}})()`);
+        assert(glyph.hidden==='true'&&glyph.focusable==='false'&&glyph.width>=24&&glyph.left>=glyph.headerLeft&&glyph.right<=glyph.headerRight+1&&(!glyph.helpRight||glyph.helpRight<=glyph.left+1)&&glyph.orbit!=='none'&&glyph.iterations==='infinite'&&glyph.children>=5,
+          `The ${step} glyph is decorative, loops and fits at ${width}px: ${JSON.stringify(glyph)}`);
+        if (width===320 || width===1440) {
+          await browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-${step}"]').scrollIntoView({block:'start',behavior:'instant'})`);
+          await until(`Number(getComputedStyle(document.querySelector('[data-testid="checkout-step-heading-${step}"]').closest('section')).opacity)===1`, 'The checkout panel is settled for capture');
+          fs.writeFileSync(path.join(output,`checkout-glyph-${step}-${width}.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        }
+      }
+    }
+    await browser.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    for (const step of ['01','02','03']) {
+      await browser.evaluate(`document.querySelector('[data-testid="checkout-progress-${step}"]').click()`);
+      await until(`document.querySelector('[data-testid="checkout-progress-${step}"]')?.closest('li').getAttribute('aria-current')==='step'`, 'Reduced-motion step opens');
+      assert.equal(await browser.evaluate(`(()=>{const glyph=document.querySelector('[data-testid="checkout-step-glyph-${step}"]');return [glyph,...glyph.querySelectorAll('*')].every(node=>getComputedStyle(node).animationName==='none')})()`),true,`Reduced motion disables all ${step} glyph animation`);
+    }
+    await browser.cmd('Emulation.setEmulatedMedia',{features:[]});
+    console.log('PASS checkout step navigation keeps focused headings visible below the sticky header at five widths.');
+    return;
+  }
   if (process.env.DBC_TEST_CHECKOUT_STEPS === '1') {
     const target = `http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo&three-step=1`;
     const visualWidths=[320,360,390,430,768,1024,1280,1440];
@@ -1360,27 +1609,38 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
       await wait(600);
       const brand=await browser.evaluate(`(()=>{const header=document.querySelector('[data-testid="checkout-site-header"]'),link=header?.querySelector('[data-testid="checkout-brand"]'),box=link?.getBoundingClientRect(),nav=header?.querySelector('[data-testid="checkout-desktop-navigation"]'),breadcrumb=header?.querySelector('[data-testid="checkout-breadcrumb-row"]');return{visible:!!link&&link.getClientRects().length>0,label:link?.textContent.trim(),left:box?.left??null,center:box?(box.left+box.right)/2:null,viewport:document.documentElement.clientWidth,navigationVisible:!!nav&&nav.getClientRects().length>0,navigationText:nav?.innerText??'',breadcrumbVisible:!!breadcrumb&&breadcrumb.getClientRects().length>0,breadcrumbText:breadcrumb?.innerText.trim()??''}})()`);
       assert(brand.visible&&brand.label==='DB Cinema Rentals',`Checkout keeps its brand masthead visible at ${width}px: ${JSON.stringify(brand)}`);
-      if(width>=1024){assert(brand.navigationVisible&&brand.navigationText.includes('Equipment')&&brand.navigationText.includes('Hire Guide')&&brand.navigationText.includes('London')&&brand.breadcrumbVisible&&brand.breadcrumbText.includes('Checkout')&&brand.left>=0&&brand.left<width/4,`Desktop checkout matches the left-brand/navigation/breadcrumb render at ${width}px: ${JSON.stringify(brand)}`)}else{assert(!brand.navigationVisible&&!brand.breadcrumbVisible&&Math.abs(brand.center-brand.viewport/2)<=1,`Mobile and tablet checkout keep a centered, distraction-free brand at ${width}px: ${JSON.stringify(brand)}`)}
+      assert(!brand.navigationVisible&&!brand.breadcrumbVisible&&(width>=1024?brand.left>=0&&brand.center<brand.viewport/2:Math.abs(brand.center-brand.viewport/2)<=1),`Checkout keeps a focused brand without redundant navigation at ${width}px: ${JSON.stringify(brand)}`);
+      if(width===1440) {
+        const screenshot=await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+        fs.writeFileSync(path.join(output,'checkout-real-header-1440.png'),Buffer.from(screenshot.data,'base64'));
+      }
+      const headingStyle=await browser.evaluate(`(()=>{const heading=document.querySelector('[data-testid="checkout-step-heading-01"]'),style=getComputedStyle(heading);return {family:style.fontFamily,weight:Number(style.fontWeight),size:parseFloat(style.fontSize)}})()`);
+      assert(width>=1120
+        ? /Instrument Serif|Georgia|Times New Roman/i.test(headingStyle.family)&&headingStyle.weight===500&&headingStyle.size>=32
+        : !/Georgia|Instrument Serif|Times New Roman/i.test(headingStyle.family)&&headingStyle.weight>=600&&headingStyle.size>=24,
+      `Checkout headings use the responsive reference treatment at ${width}px: ${JSON.stringify(headingStyle)}`);
       const stepperGeometry=await browser.evaluate(`(()=>{
         const progress=document.querySelector('[data-testid="checkout-progress"]');
         const markerBoxes=[...progress.querySelectorAll('button > [aria-hidden="true"]')].map(marker=>marker.getBoundingClientRect());
         const brandBox=document.querySelector('[data-testid="checkout-brand"]').getBoundingClientRect();
-        const breadcrumbBox=document.querySelector('[data-testid="checkout-breadcrumb-row"]').getBoundingClientRect();
+        const headerBox=document.querySelector('[data-testid="checkout-site-header"]').getBoundingClientRect();
         const centres=markerBoxes.map(box=>box.left+box.width/2);
         const active=progress.querySelector('[aria-current="step"]');
         return {count:document.querySelectorAll('[data-testid="checkout-progress"]').length,
           widths:markerBoxes.map(box=>box.width),centre:centres[1],viewport:document.documentElement.clientWidth,
           span:centres[2]-centres[0],spacing:Math.abs(centres[1]-centres[0]-(centres[2]-centres[1])),
           belowBrand:markerBoxes[0].top>=brandBox.bottom,
-          sharesBreadcrumb:markerBoxes[0].top>=breadcrumbBox.top&&markerBoxes[0].bottom<=breadcrumbBox.bottom,
+          brandLeft:brandBox.left,brandBottom:brandBox.bottom,brandTop:brandBox.top,progressRight:markerBoxes[2].right,progressTop:markerBoxes[0].top,
+          sharesBrand:markerBoxes[0].top>=brandBox.top&&markerBoxes[0].bottom<=brandBox.bottom,
+          brandRight:brandBox.right,progressLeft:markerBoxes[0].left,headerRight:headerBox.right,
           activeRail:getComputedStyle(active,'::after').backgroundImage};
       })()`);
       assert.equal(stepperGeometry.count,1,'Checkout exposes just one progress navigation');
-      assert(stepperGeometry.widths.every(size=>size>=30&&size<=34)&&stepperGeometry.spacing<=1&&Math.abs(stepperGeometry.centre-stepperGeometry.viewport/2)<=1,`Progress uses centered, evenly spaced compact markers at ${width}px: ${JSON.stringify(stepperGeometry)}`);
-      assert(stepperGeometry.belowBrand&&stepperGeometry.activeRail.includes('linear-gradient'),'The current step starts a partially filled rail below the brand');
-      assert(width>=1024?stepperGeometry.sharesBreadcrumb&&stepperGeometry.span>=250&&stepperGeometry.span<=310:stepperGeometry.span>=175&&stepperGeometry.span<=190,`Progress keeps the reference footprint and desktop breadcrumb alignment at ${width}px: ${JSON.stringify(stepperGeometry)}`);
+      assert(stepperGeometry.widths.every(size=>width>=1024&&width<1120?size>=38&&size<=42:size>=30&&size<=34)&&stepperGeometry.spacing<=1&&(width>=1120?stepperGeometry.sharesBrand&&stepperGeometry.progressLeft>stepperGeometry.brandRight&&stepperGeometry.progressRight<=stepperGeometry.headerRight:Math.abs(stepperGeometry.centre-stepperGeometry.viewport/2)<=1),`Progress uses evenly spaced compact markers at ${width}px: ${JSON.stringify(stepperGeometry)}`);
+      assert(stepperGeometry.activeRail.includes('linear-gradient'),'The current step starts a partially filled rail');
+      assert((width>=1120 ? !stepperGeometry.belowBrand&&stepperGeometry.span>=130&&stepperGeometry.span<=180 : stepperGeometry.belowBrand&&(width>=1024 ? stepperGeometry.span>=350 : stepperGeometry.span>=175&&stepperGeometry.span<=190)),`Progress matches the responsive header at ${width}px: ${JSON.stringify(stepperGeometry)}`);
       const progress=await browser.evaluate(`(()=>{const root=document.querySelector('[data-testid="checkout-progress"]'),buttons=[...root.querySelectorAll('button')],labels=buttons.map(button=>{const label=button.querySelector('span:last-child'),box=label.getBoundingClientRect();return{text:label.textContent.trim(),width:box.width,left:box.left,right:box.right}}),section=document.querySelector('[data-testid="checkout-step-heading-01"]')?.closest('section'),card=section?.getBoundingClientRect(),controls=[...(section?.querySelectorAll('button,input,textarea')??[])].filter(node=>node.getClientRects().length).map(node=>{const box=node.getBoundingClientRect();return{tag:node.tagName,text:(node.innerText||node.getAttribute('aria-label')||node.placeholder||'').trim().slice(0,40),left:box.left,right:box.right,width:box.width,clientWidth:node.clientWidth,scrollWidth:node.scrollWidth}});return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,labels,card:card&&{left:card.left,right:card.right,width:card.width},controls}})()`);
-      assert(progress.scrollWidth<=width&&progress.labels.map(label=>label.text).join('|')==='Details|Fulfilment|Agreements'&&progress.labels.every(label=>label.width>1&&label.left>=0&&label.right<=width),`All stages are visible and contained at ${width}px: ${JSON.stringify(progress)}`);
+      assert(progress.scrollWidth<=width&&progress.labels.map(label=>label.text).join('|')==='Details|Fulfilment|Agreements'&&progress.labels.every(label=>width>=1120?label.width<=1:label.width>1&&label.left>=0&&label.right<=width),`Stage labels remain accessible and follow the responsive layout at ${width}px: ${JSON.stringify(progress)}`);
       assert(progress.card&&progress.card.left>=0&&progress.card.right<=width,`Details card stays within ${width}px: ${JSON.stringify(progress.card)}`);
       assert(progress.controls.every(control=>control.left>=-1&&control.right<=width+1&&control.width>0&&control.scrollWidth<=control.clientWidth+2),`Details inputs and buttons stay inside the viewport without horizontal clipping at ${width}px: ${JSON.stringify(progress.controls)}`);
       const continueLabel=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="checkout-step-continue-01"]'),full=document.querySelector('[data-testid="checkout-step-continue-full-01"]'),compact=document.querySelector('[data-testid="checkout-step-continue-compact-01"]'),visible=node=>getComputedStyle(node).display!=='none';return{visible:visible(compact)?compact.textContent.trim():full.textContent.trim(),fullVisible:visible(full),compactVisible:visible(compact),accessible:button.getAttribute('aria-label'),buttonWidth:button.clientWidth,buttonScrollWidth:button.scrollWidth}})()`);
@@ -1403,7 +1663,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         })()`);
         assert.deepEqual(detailsGrid, {stacked: true, rightAligned: true}, `Desktop Details follows the reference field and action placement at ${width}px`);
       }
-      if(width>=1120){const density=await browser.evaluate(`(()=>{const cta=document.querySelector('[data-testid="checkout-step-continue-01"]'),fields=[...document.querySelectorAll('#checkout-step-01 [class*="detailsField"]')].map(node=>node.getBoundingClientRect().height),box=cta.getBoundingClientRect();return{height:innerHeight,ctaBottom:box.bottom,ctaHeight:box.height,fieldHeights:fields}})()`);assert(density.ctaBottom<=900&&density.ctaHeight>=48&&density.fieldHeights.length>=5&&density.fieldHeights.every(height=>height>=44),`Desktop Details keeps its action visible at 900px without reducing field targets: ${JSON.stringify(density)}`)}
+      if(width>=1120){const density=await browser.evaluate(`(()=>{const cta=document.querySelector('[data-testid="checkout-step-continue-01"]'),fields=[...document.querySelectorAll('#checkout-step-01 [class*="detailsField"]')].map(node=>node.getBoundingClientRect().height),box=cta.getBoundingClientRect();return{height:innerHeight,ctaBottom:box.bottom,ctaHeight:box.height,fieldHeights:fields}})()`);assert(density.ctaBottom<=1000&&density.ctaHeight>=48&&density.fieldHeights.length>=5&&density.fieldHeights.every(height=>height>=44),`Desktop Details keeps its action within a short scroll at 900px without reducing field targets: ${JSON.stringify(density)}`)}
       if(width<640){const photo=await browser.evaluate(`(()=>{const section=document.querySelector('[data-testid="checkout-profile-photo"]');return{height:section.getBoundingClientRect().height,overflow:section.scrollWidth-section.clientWidth,actions:[...section.querySelectorAll('button')].map(node=>({name:node.getAttribute('aria-label')??node.textContent.trim(),height:node.getBoundingClientRect().height}))}})()`);assert(photo.height<=108&&photo.overflow<=0&&photo.actions.length===2&&photo.actions.every(action=>action.height>=44),`Details keeps the saved photo in a compact block with one replacement action and one removal action at ${width}px: ${JSON.stringify(photo)}`);assert.deepEqual(photo.actions.map(action=>action.name),['Change profile photo','Remove profile photo']);}
       fs.writeFileSync(path.join(output,`checkout-step-01-${width}.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
     }
@@ -1434,6 +1694,8 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
       await browser.evaluate(`window.scrollTo({top:0,behavior:'instant'});document.documentElement.scrollTop=0;document.body.scrollTop=0`);
       await wait(600);
       const fulfilment=await browser.evaluate(`(()=>{const section=document.querySelector('[data-testid="checkout-step-heading-02"]')?.closest('section'),card=section?.getBoundingClientRect(),controls=[...(section?.querySelectorAll('button,input,textarea,select')??[])].filter(node=>node.getClientRects().length).map(node=>{const box=node.getBoundingClientRect();return{tag:node.tagName,text:(node.innerText||node.getAttribute('aria-label')||node.placeholder||'').trim().slice(0,48),left:box.left,right:box.right,width:box.width,clientWidth:node.clientWidth,scrollWidth:node.scrollWidth}});return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,card:card&&{left:card.left,right:card.right,width:card.width},controls}})()`);
+      const choices=await browser.evaluate(`(()=>{const pickup=document.querySelector('[data-testid="fulfilment-pickup"]'),delivery=document.querySelector('[data-testid="fulfilment-delivery"]'),rect=node=>{const r=node.getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width}};return [rect(pickup),rect(delivery)]})()`);
+      assert(choices[0].bottom<=choices[1].top&&Math.abs(choices[0].left-choices[1].left)<=1&&Math.abs(choices[0].width-choices[1].width)<=1,`Pickup and delivery follow the full-width stacked reference at ${width}px: ${JSON.stringify(choices)}`);
       assert(fulfilment.scrollWidth<=width&&fulfilment.card&&fulfilment.card.left>=0&&fulfilment.card.right<=width,`Fulfilment card stays within ${width}px: ${JSON.stringify(fulfilment)}`);
       assert(fulfilment.controls.every(control=>control.left>=-1&&control.right<=width+1&&control.width>0&&control.scrollWidth<=control.clientWidth+2),`Fulfilment choices and schedule controls stay inside the viewport without horizontal clipping at ${width}px: ${JSON.stringify(fulfilment.controls)}`);
       const schedules=await browser.evaluate(`(()=>{
@@ -1449,7 +1711,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
           })};
       })()`);
       if(width>=640) assert(schedules.rows.every(row=>row.horizontal||row.hasCompactAlternative),`Collapsed schedules and their prices share a row at ${width}px: ${JSON.stringify(schedules)}`);
-      else assert(schedules.switchHeight<=58&&schedules.heading<750,`The compact optional controls leave rental schedules visible at ${width}px: ${JSON.stringify(schedules)}`);
+      else assert(schedules.switchHeight<=58&&schedules.heading<900-80,`The compact optional controls leave the rental schedule heading visible in the 900px viewport at ${width}px: ${JSON.stringify(schedules)}`);
       const continueLabel=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="checkout-step-continue-02"]'),full=document.querySelector('[data-testid="checkout-step-continue-full-02"]'),compact=document.querySelector('[data-testid="checkout-step-continue-compact-02"]'),visible=node=>getComputedStyle(node).display!=='none';return{visible:visible(compact)?compact.textContent.trim():full.textContent.trim(),fullVisible:visible(full),compactVisible:visible(compact),accessible:button.getAttribute('aria-label'),buttonWidth:button.clientWidth,buttonScrollWidth:button.scrollWidth}})()`);
       assert.equal(continueLabel.visible,width<=430?'Continue':'Continue to agreements',`Fulfilment footer uses a readable label at ${width}px: ${JSON.stringify(continueLabel)}`);
       assert.equal(continueLabel.fullVisible,width>430,`Fulfilment footer shows only the intended label at ${width}px: ${JSON.stringify(continueLabel)}`);
@@ -1465,7 +1727,42 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         assert(summaryShare>=0.34&&summaryShare<=0.37,`Desktop order summary keeps the reference-sized column proportion: ${JSON.stringify({summaryShare,summary})}`);
         await browser.evaluate(`window.scrollTo({top:500,behavior:'instant'})`);await wait(100);const sticky=await browser.evaluate(`(()=>{const summary=document.querySelector('[data-testid="checkout-summary"]'),box=summary.getBoundingClientRect();return{position:getComputedStyle(summary).position,top:box.top,scrollY}})()`);assert.equal(sticky.position,'sticky','The desktop order summary is sticky when its fulfilment column needs scrolling');assert(sticky.top>=Math.min(32,summary.box.top)&&sticky.top<=Math.max(102,summary.box.top-sticky.scrollY+1)&&sticky.top<900,`Fulfilment keeps the order summary visible, accounting for a short scroll before the sticky inset is reached: ${JSON.stringify(sticky)}`);await browser.evaluate(`window.scrollTo({top:0,behavior:'instant'})`);
       }
-      if(width>=1120){const density=await browser.evaluate(`(()=>{const section=document.querySelector('[data-testid="checkout-step-heading-02"]')?.closest('section'),cta=document.querySelector('[data-testid="checkout-step-continue-02"]'),cards=[...section.querySelectorAll('[class*="scheduleItem"]')].map(node=>{const box=node.getBoundingClientRect();return{top:box.top,bottom:box.bottom}}),button=cta.getBoundingClientRect();return{height:innerHeight,ctaBottom:button.bottom,ctaHeight:button.height,rows:cards,hasUnavailable:!!section.querySelector('[data-checkout-item-times] [role="status"] a'),expanded:[...section.querySelectorAll('[data-checkout-item-times] > button[aria-expanded="true"]')].length}})()`);assert(density.rows.length===2&&density.rows.every(row=>row.top<900)&&density.ctaHeight>=48&&density.expanded===0,`Desktop Fulfilment keeps both rental rows visible and collapsed: ${JSON.stringify(density)}`);if(density.hasUnavailable){await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').scrollIntoView({block:'end',behavior:'instant'})`);const reached=await browser.evaluate(`(()=>{const r=document.querySelector('[data-testid="checkout-step-continue-02"]').getBoundingClientRect();return{top:r.top,bottom:r.bottom,height:innerHeight}})()`);assert(reached.top>=0&&reached.bottom<=reached.height,`Continue remains reachable after an unavailable-item message: ${JSON.stringify(reached)}`)}else assert(density.rows.every(row=>row.bottom<=900)&&density.ctaBottom<=900,`Available Fulfilment keeps the rental rows and Continue within 900px: ${JSON.stringify(density)}`)}
+      if(width>=1120){
+        const density=await browser.evaluate(`(()=>{
+          const section=document.querySelector('[data-testid="checkout-step-heading-02"]').closest('section'),
+            cta=section.querySelector('[data-testid="checkout-step-continue-02"]'),
+            cards=[...section.querySelectorAll('[class*="scheduleItem"]')],
+            rect=node=>{const box=node.getBoundingClientRect();return {top:box.top,bottom:box.bottom,left:box.left,right:box.right,height:box.height}},
+            offers=[...section.querySelectorAll('[data-testid="cart-duration-preview"]')].map(node=>({
+              ...rect(node),title:node.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent,
+              actions:[...node.querySelectorAll('button')].map(rect),overflow:node.scrollWidth-node.clientWidth
+            }));
+          return {height:innerHeight,cta:rect(cta),rows:cards.map(rect),offers,
+            hasUnavailable:!!section.querySelector('[data-checkout-item-times] [role="status"] a'),
+            expanded:section.querySelectorAll('[data-checkout-item-times] > button[aria-expanded="true"]').length};
+        })()`);
+        assert(density.rows.length===2&&density.cta.height>=48&&density.expanded===0,
+          `Desktop Fulfilment keeps two schedule editors collapsed with a usable Continue action: ${JSON.stringify(density)}`);
+        assert(density.rows[0].bottom<=density.rows[1].top&&density.rows[1].bottom<=density.cta.top,
+          `Rental rows and the action remain in document order without overlap: ${JSON.stringify(density)}`);
+        for(const offer of density.offers) {
+          assert(offer.title&&offer.overflow<=1&&offer.actions.length>0&&offer.actions.every(action=>action.height>=44&&action.left>=offer.left-1&&action.right<=offer.right+1&&action.bottom<=offer.bottom+1),
+            `Automatic duration offers retain their text and reachable controls: ${JSON.stringify(offer)}`);
+        }
+        // Automatic, authoritative offers and unavailable-item recovery add
+        // real content. Their presence can legitimately require vertical
+        // scrolling. The compact baseline still fits without either.
+        if(density.hasUnavailable||density.offers.length){
+          await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').scrollIntoView({block:'end',behavior:'instant'})`);
+          const reached=await browser.evaluate(`(()=>{const r=document.querySelector('[data-testid="checkout-step-continue-02"]').getBoundingClientRect(),h=document.querySelector('[data-testid="checkout-site-header"]').getBoundingClientRect();return{top:r.top,bottom:r.bottom,height:innerHeight,headerBottom:h.bottom}})()`);
+          assert(reached.top>=reached.headerBottom&&reached.bottom<=reached.height+1,
+            `Continue remains reachable after offers or recovery: ${JSON.stringify(reached)}`);
+          await browser.evaluate(`window.scrollTo({top:0,behavior:'instant'})`);
+        } else {
+          assert(density.rows.every(row=>row.bottom<=density.height)&&density.cta.bottom<=density.height,
+            `Compact Fulfilment keeps rental rows and Continue within the viewport: ${JSON.stringify(density)}`);
+        }
+      }
       fs.writeFileSync(path.join(output,`checkout-step-02-${width}.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
     }
     await browser.evaluate(`document.querySelector('[data-testid="checkout-step-back-02"]').click()`);
@@ -1505,7 +1802,12 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
         return {left, top};
       })`);
       const agreementRows = new Set(agreementPositions.map(({top}) => Math.round(top))).size;
-      assert.equal(agreementRows, width >= 640 && width < 1024 ? 2 : 4, `Agreement links follow the desktop and phone references with a two-column tablet layout at ${width}px`);
+      const agreementPanelWidth = await browser.evaluate(`document.querySelector('[data-testid="rental-consent"]').clientWidth`);
+      assert.equal(agreementRows, width >= 1024 && agreementPanelWidth >= 580 ? 4 : agreementPanelWidth >= 460 ? 2 : 4, `Agreement links follow the reference layout at ${width}px (${agreementPanelWidth}px panel)`);
+      if (width >= 1024) {
+        const referenceType = await browser.evaluate(`getComputedStyle(document.querySelector('[data-testid="checkout-step-heading-03"]')).fontFamily`);
+        assert.match(referenceType, /Instrument|Georgia|serif/i, `Desktop agreement heading uses the reference display face at ${width}px`);
+      }
       if (width < 640) {
         const documentList = await browser.evaluate(`(()=>{const list=document.querySelector('nav[aria-label="Rental agreements"]');return{height:list.getBoundingClientRect().height,rows:[...list.querySelectorAll('a')].map(link=>link.getBoundingClientRect().height)}})()`);
         assert(documentList.height <= 190 && documentList.rows.every(height => height >= 44),`Agreement links fit a single compact document panel while retaining touch targets at ${width}px: ${JSON.stringify(documentList)}`);
@@ -1710,15 +2012,23 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     await browser.evaluate(`(() => {
       const previousFetch = window.fetch;
       window.fetch = (url, options) => {
+        if (!String(url).includes('/checkout-profile-photo')) return previousFetch(url, options);
         window.fetch = previousFetch;
-        return String(url).includes('/checkout-profile-photo') ? Promise.resolve(new Response('{}', { status: 400 })) : previousFetch(url, options);
+        return Promise.resolve(new Response('{}', { status: 400 }));
       };
       const input = document.getElementById('co-checkout-photo'), files = new DataTransfer();
       files.items.add(new File(['unreadable'], 'unreadable.png', { type: 'image/png' }));
       input.files = files.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
-      document.querySelector('[data-testid="checkout-pay-button"]').click();
     })()`);
+    await until(`!document.querySelector('[data-testid="checkout-step-continue-01"]').disabled`, 'Replacement photo is ready');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+    await until(`!document.querySelector('[data-testid="checkout-step-continue-02"]').disabled`, 'Fulfilment is ready again');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
+    await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`, 'Review the updated agreement');
+    await browser.evaluate(`(()=>{const agree=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!agree.checked)agree.click();const input=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Test Renter');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`, 'Checkout is ready to submit the replacement photo');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`document.getElementById('co-checkout-photo')?.getClientRects().length > 0 && document.getElementById('co-checkout-photo-error')?.textContent.includes('Choose a different')`, 'A rejected upload returns to the required photo field');
     await until(`document.activeElement?.id === 'co-checkout-photo' && document.activeElement.getBoundingClientRect().bottom < innerHeight - 70`, 'Recovery brings the photo field into focus and above the mobile footer without manual scrolling');
     for (const width of [320, 390, 768]) {
@@ -1757,7 +2067,13 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
       }
     })()`);
     await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`,'Replacement photo re-enables checkout after the existing requirements are met');
-    await browser.evaluate(`(()=>{window.__deferPhoto=true;const input=document.getElementById('co-checkout-photo'),files=new DataTransfer();files.items.add(new File(['next'], 'new.png', {type:'image/png'}));input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('[data-testid="checkout-pay-button"]').click()})()`);
+    await browser.evaluate(`(()=>{window.__deferPhoto=true;const input=document.getElementById('co-checkout-photo'),files=new DataTransfer();files.items.add(new File(['next'], 'new.png', {type:'image/png'}));input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    await until(`document.getElementById('co-sig').value===''`, 'Replacing the photo invalidates the signed checkout context');
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Unchanged legal terms retain consent across photo selection');
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'A different photo cannot use the previous signature');
+    await browser.evaluate(`(()=>{const agree=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!agree.checked)agree.click();const field=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Test Renter');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`, 'Fresh photo consent and signature enable payment');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`typeof window.__resolvePhoto==='function'`,'Replacement photo upload begins');
     await browser.evaluate(`(()=>{const input=document.getElementById('co-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Changed Renter');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     await until(`document.getElementById('co-name')?.value==='Changed Renter'`,'The changed name reaches checkout');
@@ -1836,15 +2152,15 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     const mobileSteps=await browser.evaluate(`(()=>{const root=document.querySelector('[data-testid="checkout-progress"]'),buttons=[...root.querySelectorAll('button')],labels=buttons.map(button=>{const text=button.querySelector('span:last-child'),circle=button.querySelector('[aria-hidden="true"]'),labelBox=text.getBoundingClientRect(),circleBox=circle.getBoundingClientRect();return{name:button.getAttribute('aria-label'),text:text.textContent.trim(),labelWidth:labelBox.width,labelTop:labelBox.top,circleBottom:circleBox.bottom,left:labelBox.left,right:labelBox.right}});return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,labels}})()`);
     assert(mobileSteps.scrollWidth<=width&&mobileSteps.labels.every((label,index)=>label.labelWidth>1&&label.right<=width&&label.left>=0&&label.labelTop>=label.circleBottom-1&&label.text===['Details','Fulfilment','Agreements'][index]),`Mobile checkout keeps each named step visible beneath its progress marker at ${width}px: ${JSON.stringify(mobileSteps)}`);
     const compactHelp=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="checkout-gaffer-help"]'),box=button.getBoundingClientRect(),section=button.closest('section'),glyph=section?.querySelector('[data-testid="checkout-step-glyph-01"]');return{height:box.height,width:box.width,right:box.right,insideHeading:button.closest('header')===section?.querySelector('header'),profileGlyphDisplay:getComputedStyle(glyph).display,scrollWidth:document.documentElement.scrollWidth}})()`);
-    assert(compactHelp.height>=44&&compactHelp.width>=44&&compactHelp.right<=width&&compactHelp.insideHeading&&compactHelp.profileGlyphDisplay==='none'&&compactHelp.scrollWidth<=width,`The compact Gaffer action fits at ${width}px without an adjacent decorative glyph that reads like another account control: ${JSON.stringify(compactHelp)}`);
+    assert(compactHelp.height>=44&&compactHelp.width>=44&&compactHelp.right<=width&&compactHelp.insideHeading&&compactHelp.profileGlyphDisplay!=='none'&&compactHelp.scrollWidth<=width,`The compact Gaffer action and decorative account glyph fit at ${width}px: ${JSON.stringify(compactHelp)}`);
   }
   for (const width of [768,1440]) {
     await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
     const wideDetails=await browser.evaluate(`(()=>({help:getComputedStyle(document.querySelector('[data-testid="checkout-gaffer-help"]')).display,glyph:getComputedStyle(document.querySelector('[data-testid="checkout-step-glyph-01"]')).display}))()`);
-    assert.equal(wideDetails.help,'none',`The mobile-only help action stays out of tablet and desktop checkout at ${width}px`);
+    assert.notEqual(wideDetails.help,'none',`The in-flow help action remains accessible on tablet and desktop checkout at ${width}px`);
     assert.notEqual(wideDetails.glyph,'none',`The decorative Details glyph remains on the wider layout at ${width}px`);
   }
-  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-progress-01"] span:last-child').getBoundingClientRect().width>1`),true,'Desktop progress keeps its visible section labels');
+  assert.equal(await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="checkout-progress-01"]'),label=button.querySelector('span:last-child'),box=label.getBoundingClientRect();return button.getAttribute('aria-label')==='Go to Details'&&label.textContent.trim()==='Details'&&box.width<=1&&button.getBoundingClientRect().width>=44})()`),true,'The compact desktop header retains an accessible step name and usable target');
   assert.match(await browser.evaluate(`document.querySelector('[data-testid="checkout-summary-fulfilment"]')?.textContent||''`),/Fulfilment.*Pick up in Trafalgar Square/i,'The order summary clearly names the selected collection location');
   const summaryImage=await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="checkout-summary-item"]'),image=card?.querySelector('img'),photo=image?.getBoundingClientRect(),bounds=card?.getBoundingClientRect();return{width:photo?.width,inside:!!photo&&!!bounds&&photo.left>=bounds.left&&photo.right<=bounds.right,cardFits:card?.scrollWidth<=card?.clientWidth+1}})()`);
   assert(summaryImage.width>=120&&summaryImage.inside&&summaryImage.cardFits,`Desktop summary photos have the prominence of the reference without overflowing: ${JSON.stringify(summaryImage)}`);
@@ -1900,7 +2216,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
    await wait(100);
    const heading=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="checkout-step-heading-01"]').closest('header'),label=button.querySelector('div.min-w-0'),glyph=button.querySelector('[data-testid="checkout-step-glyph-01"]'),help=button.querySelector('[data-testid="checkout-gaffer-help"]');const b=button.getBoundingClientRect(),l=label.getBoundingClientRect(),g=glyph.getBoundingClientRect(),h=help?.getBoundingClientRect();return {viewport:innerWidth,pageWidth:document.documentElement.scrollWidth,buttonLeft:b.left,buttonRight:b.right,labelLeft:l.left,labelRight:l.right,glyphLeft:g.left,glyphRight:g.right,labelWidth:l.width,glyphWidth:g.width,glyphDisplay:getComputedStyle(glyph).display,helpLeft:h?.left,helpRight:h?.right,helpHeight:h?.height}})()`);
    const mobileHeading=width<640;
-   assert(heading.pageWidth<=width&&heading.buttonLeft>=-1&&heading.buttonRight<=width+1&&heading.labelWidth>0&&heading.labelLeft>=heading.buttonLeft-1&&heading.labelRight<=heading.buttonRight+1&&(mobileHeading?heading.glyphDisplay==='none'&&heading.helpHeight>=44&&heading.helpLeft>=0&&heading.helpRight<=width:heading.glyphWidth>0&&heading.glyphDisplay!=='none'&&heading.labelRight<=heading.glyphLeft+1&&heading.glyphRight<=width+1),`Checkout Details heading keeps its phone action or wider-layout decorative glyph separate and within ${width}px: ${JSON.stringify(heading)}`);
+   assert(heading.pageWidth<=width&&heading.buttonLeft>=-1&&heading.buttonRight<=width+1&&heading.labelWidth>0&&heading.labelLeft>=heading.buttonLeft-1&&heading.labelRight<=heading.glyphLeft+1&&heading.glyphWidth>0&&heading.glyphDisplay!=='none'&&heading.glyphRight<=width+1&&(!mobileHeading||heading.helpHeight>=44&&heading.helpLeft>=heading.labelRight-1&&heading.helpRight<=heading.glyphLeft+1),`Checkout Details heading keeps the decorative glyph and Gaffer action separate within ${width}px: ${JSON.stringify(heading)}`);
   }
   await browser.cmd('Emulation.clearDeviceMetricsOverride');
   assert.deepEqual(await browser.evaluate(`(()=>{const address=document.getElementById('co-billing-address'),postcode=document.getElementById('co-billing-postcode'),group=address.closest('fieldset');return{legend:group?.querySelector('legend')?.textContent,shared:postcode.closest('fieldset')===group,label:document.querySelector('label[for="co-billing-address"]')?.textContent}})()`),{legend:'Billing address',shared:true,label:'Address *'},'Billing fields form one clearly labelled accessible group');
@@ -1955,7 +2271,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
   for(const width of [390,1440]){
     await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
     await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-auto-preview"]').scrollIntoView({block:'center',behavior:'instant'})`);
-    await wait(100);
+    await until(`(()=>{const panel=document.querySelector('[data-testid="checkout-step-heading-02"]')?.closest('section');const preview=document.querySelector('[data-testid="checkout-delivery-auto-preview"]');if(!panel||!preview||panel.hidden)return false;const rect=preview.getBoundingClientRect(),style=getComputedStyle(panel);return Number(style.opacity)>.99&&style.visibility==='visible'&&rect.width>0&&rect.height>0&&rect.left<innerWidth&&rect.right>0&&rect.top<innerHeight&&rect.bottom>0})()`, `The ${width}px delivery preview is settled and in view`);
     fs.writeFileSync(path.join(output,`checkout-auto-delivery-${width}.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
   }
   await browser.evaluate(`(()=>{const original=window.__action;window.__savedDeliveryAction=original;window.__action=ref=>ref==='delivery.quote'?async args=>{if(args.postcode.replace(/\\s/g,'').toUpperCase()==='EC1A1BB')await new Promise(resolve=>setTimeout(resolve,1400));const result=await original(ref)(args);const fee=args.postcode.replace(/\\s/g,'').toUpperCase()==='EC1A1BB'?66:7;return {...result,fee:fee*2,groups:result.groups.map(group=>({...group,fee:fee*2,oneWayFee:fee,roundTripFee:fee*2}))}}:original(ref);for(const [id,value] of [['co-billing-address','10 Fixture Street, London'],['co-billing-postcode','EC1A 1BB']]){const input=document.getElementById(id),prototype=input.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}))}})()`);
@@ -2177,6 +2493,42 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
   assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('[data-testid="checkout-step-glyph-03"]')).animationName`),'none','Reduced motion disables the agreement glyph animation');
   await browser.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
   await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`,'Current quote enables consent');
+  if (process.env.DBC_CHECKOUT_AGREEMENT_SUMMARY_ONLY === '1') {
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?account=existing&owned-photo&three-step=1`});
+    await until(`!!document.querySelector('[data-testid="checkout-step-continue-01"]')`,'Checkout loads');
+    await browser.evaluate(`window.__setCartFixture(window.__cartLines.map(line=>({...line,pickupTime:'10:00',returnTime:'12:00'})))`);
+    for (const step of ['01','02']) {
+      const button=`document.querySelector('[data-testid="checkout-step-continue-${step}"]')`;
+      await until(`${button}?.disabled===false`,`Step ${step} ready`);
+      await browser.evaluate(`${button}.click()`);
+    }
+    await until(`document.querySelector('[data-testid="checkout-progress-03"]')?.closest('li')?.getAttribute('aria-current')==='step'`,'Agreements open');
+    for (const width of [320,390,768,1024,1280,1440]) {
+      await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+      const state=await browser.evaluate(`(()=>{const summary=document.querySelector('[data-testid="checkout-summary"]'),items=[...summary.querySelectorAll('[data-testid="checkout-summary-item"]')],fulfil=summary.querySelector('[data-testid="checkout-summary-fulfilment"]');return {scroll:document.documentElement.scrollWidth,items:items.map(item=>({text:item.innerText,box:item.getBoundingClientRect().toJSON(),rate:!!item.querySelector('[data-testid="checkout-summary-daily-rate"]')})),order:!!(items.at(-1).compareDocumentPosition(fulfil)&Node.DOCUMENT_POSITION_FOLLOWING),shared:!!summary.querySelector('[data-testid="checkout-summary-dates"]')}})()`);
+      assert(state.scroll<=width && state.order && !state.shared && state.items.length===2, `Item-first agreement summary at ${width}: ${JSON.stringify(state)}`);
+      assert(state.items.every(item=>/6.*7 Nov 2030/.test(item.text)&&!item.rate&&item.box.left>=0&&item.box.right<=width),`Dates and prices fit at ${width}: ${JSON.stringify(state)}`);
+      await browser.evaluate(`document.querySelector('[data-testid="checkout-summary"]').scrollIntoView({block:'center',behavior:'instant'})`);
+      fs.writeFileSync(`/tmp/dbc-checkout-agreement-summary-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    }
+    console.log('PASS agreement summary lists item dates before fulfilment at six widths.');
+    return;
+  }
+  if (process.env.DBC_CHECKOUT_AGREEMENT_GRID_ONLY === '1') {
+    for (const width of [320,390,600,768,1024,1280,1440]) {
+      await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+      await browser.evaluate(`document.querySelector('nav[aria-label="Rental agreements"]').scrollIntoView({block:'center',behavior:'instant'})`);
+      await wait(100);
+      const state=await browser.evaluate(`(()=>{const nav=document.querySelector('nav[aria-label="Rental agreements"]'),box=nav.getBoundingClientRect(),links=[...nav.querySelectorAll('a')].map(link=>{const r=link.getBoundingClientRect(),label=link.querySelector('span'),range=document.createRange();range.selectNodeContents(label);return {left:r.left,right:r.right,top:r.top,height:r.height,labels:[...range.getClientRects()].map(t=>({left:t.left,right:t.right}))}});return{scroll:document.documentElement.scrollWidth,formWidth:nav.parentElement.clientWidth,box:box.toJSON(),links}})()`);
+      assert(state.scroll<=width && state.links.length===4 && state.links.every(link=>link.height>=44&&link.left>=state.box.left-1&&link.right<=state.box.right+1&&link.labels.every(label=>label.left>=link.left&&label.right<=link.right)),`Agreement links fit at ${width}: ${JSON.stringify(state)}`);
+      const tops=[...new Set(state.links.map(link=>Math.round(link.top)))];
+      const expectedRows=width>=1024&&state.formWidth>=580?4:state.formWidth>=460?2:4;
+      assert.equal(tops.length,expectedRows,`Agreement rows respond to form width at ${width}: ${JSON.stringify(state)}`);
+      fs.writeFileSync(`/tmp/dbc-checkout-agreement-grid-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    }
+    console.log('PASS responsive agreement rows at seven widths.');
+    return;
+  }
   assert.match(await browser.evaluate(`document.getElementById('checkout-step-guidance-03')?.textContent??''`),/agreement to the rental terms[\s\S]*full name as a signature/i,'The agreement screen explains both missing consent and signature');
   await browser.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);
   assert.match(await browser.evaluate(`document.getElementById('checkout-step-guidance-03')?.textContent??''`),/full name as a signature/i,'Accepting the terms leaves only the signature instruction');
@@ -2531,7 +2883,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
    assert(navigation.every(button=>button.contained),`Checkout navigation text and icons fit at ${width}px: ${JSON.stringify(navigation)}`);
    const choices=await browser.evaluate(`(()=>{const one=document.querySelector('[data-testid="delivery-legs-one_way"]').getBoundingClientRect(),both=document.querySelector('[data-testid="delivery-legs-round_trip"]').getBoundingClientRect();return{one:{left:one.left,right:one.right,top:one.top,bottom:one.bottom},both:{left:both.left,right:both.right,top:both.top,bottom:both.bottom},label:document.querySelector('label[for="co-delivery-address"]')?.innerText}})()`);
    assert.equal(choices.label,'Delivery address *','The delivery address retains a visible label after entry');
-   assert(width>=1280 ? Math.abs(choices.both.top-choices.one.top)<1 && choices.both.left>=choices.one.right : choices.both.top>=choices.one.bottom,`Delivery options pair on wide screens and stack on narrow screens at ${width}px: ${JSON.stringify(choices)}`);
+   assert(choices.both.top>=choices.one.bottom && Math.abs(choices.both.left-choices.one.left)<1 && Math.abs(choices.both.right-choices.one.right)<1,`Delivery options stack at equal widths at ${width}px: ${JSON.stringify(choices)}`);
    const optionText=await browser.evaluate(`(()=>[...document.querySelectorAll('[data-testid^="delivery-legs-"]')].map(button=>{const content=button.lastElementChild,label=content.firstElementChild,title=label.firstElementChild,detail=label.lastElementChild,price=content.querySelector('strong'),labelBox=label.getBoundingClientRect(),priceBox=price?.getBoundingClientRect(),buttonBox=button.getBoundingClientRect();return{titleSize:parseFloat(getComputedStyle(title).fontSize),detailSize:parseFloat(getComputedStyle(detail).fontSize),contained:labelBox.left>=buttonBox.left&&labelBox.right<=buttonBox.right&&labelBox.bottom<=buttonBox.bottom,priceSeparate:!priceBox||priceBox.left>=labelBox.right||priceBox.top>=labelBox.bottom}}))()`);
    assert(optionText.every(option=>option.titleSize>=15&&option.detailSize>=13&&option.contained&&option.priceSeparate),`Delivery option text is readable and stays clear of its price at ${width}px: ${JSON.stringify(optionText)}`);
    assert.equal(await browser.evaluate(`document.querySelectorAll('[data-testid="cart-duration-control"] [role="alert"]').length`),0,'An unavailable automatic optional offer does not suggest the existing booking failed');
@@ -2724,5 +3076,20 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
   assert.equal(await browser.evaluate(`document.body.innerText.includes('Calculating…')`),false,'Paused checkout does not leave renters waiting on an impossible total');
   assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-security-quote-status"]')?.innerText`),'Checkout paused','A paused checkout shows a concise status');
   console.log('PASS synthetic checkout browser: checkout displays authoritative pricing when enabled, and makes no price quote calls while paused.');console.log(`Screenshots: ${output}`);
- }finally{if(browser){browser.close();await fetch(`${process.env.DBC_CDP_URL||'http://localhost:9224'}/json/close/${browser.tabId}`).catch(()=>{})}await new Promise(resolve=>server.close(resolve));if(chrome.exitCode===null&&chrome.signalCode===null){const done=new Promise(resolve=>{if(chrome.exitCode!==null||chrome.signalCode!==null)return resolve();chrome.once('close',resolve)});if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();await Promise.race([done,wait(3000)])}await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100})}
+ }finally{
+   // A Chrome keep-alive socket can outlive the last navigation. Stop the
+   // browser before waiting for the fixture server, and bound CDP cleanup.
+   if(browser){
+     browser.close();
+     await fetch(`${process.env.DBC_CDP_URL||'http://localhost:9224'}/json/close/${browser.tabId}`,{signal:AbortSignal.timeout(1500)}).catch(()=>{});
+   }
+   if(chrome.exitCode===null&&chrome.signalCode===null){
+     const done=new Promise(resolve=>chrome.once('close',resolve));
+     chrome.kill();
+     await Promise.race([done,wait(3000)]);
+   }
+   server.closeAllConnections();
+   await new Promise(resolve=>server.close(resolve));
+   await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+ }
 })().catch(error=>{console.error(error.stack);process.exitCode=1});

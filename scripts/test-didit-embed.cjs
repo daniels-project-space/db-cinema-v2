@@ -63,6 +63,10 @@ for (const providerMessage of ['Your verification link is being checked. Please 
   assert.equal(pending.retryable,true,'checking the existing recovery state remains possible');
 }
 const unknownError = diditRenterOpenFailure(new Error('Sensitive provider response: raw token and document result'));
+const unreadable = diditRenterOpenFailure(new Error('Uncaught Error: Didit returned an unreadable verification result. Refresh the case or contact the team.'));
+assert.equal(unreadable.next, 'check_status', 'an unreadable provider result checks existing status before opening another session');
+assert.equal(unreadable.retryable, false, 'a malformed provider response cannot initiate a fresh check');
+assert.match(unreadable.message, /check verification status/i);
 assert.match(unknownError.message, /No new payment was taken/);
 assert.equal(unknownError.message.includes('raw token'), false, 'unknown provider details stay hidden from renters');
 assert.equal(unknownError.retryable, true, 'unknown transient failures offer a safe retry');

@@ -88,7 +88,7 @@ self.addEventListener("notificationclick", event => {
     return;
   }
   if (action !== null && (!rental || !/^[a-zA-Z0-9_-]{8,100}$/.test(rental) || target.hash ||
-    target.searchParams.getAll("action").length !== 1 || !["deposit-refund-status", "captured-refund-status", "manager-sync", "stock-review", "rental-access-email"].includes(action))) {
+    target.searchParams.getAll("action").length !== 1 || !["record-pickup", "deposit-refund-status", "captured-refund-status", "manager-sync", "stock-review", "rental-access-email"].includes(action))) {
     event.notification.close();
     return;
   }

@@ -176,6 +176,11 @@ assert.match(renterReviewSource, /aria-label="Your rental review"/, "the renter 
     assert.match(receiptLayout.status, /Review received/);
     assert.equal(await client.evaluate("document.documentElement.scrollWidth > innerWidth"), false, "320px must not overflow horizontally");
     const screenshot = await client.cmd("Page.captureScreenshot", { format: "png" }); fs.writeFileSync("/tmp/dbc-review-request-320.png", Buffer.from(screenshot.data, "base64"));
+    for (const width of [320, 390, 768, 1280]) {
+      await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<600});await wait(60);
+      const centering=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="rental-review-receipt"]'),box=card.getBoundingClientRect(),center=(box.left+box.right)/2;return [...card.querySelectorAll('h3,h3 + span,h3 + span + p')].map(node=>{const rect=node.getBoundingClientRect();return Math.abs((rect.left+rect.right)/2-center)})})()`);
+      assert(centering.length===3&&centering.every(offset=>offset<1),`Receipt heading, status and explanation are centered at ${width}px: ${JSON.stringify(centering)}`);
+    }
     await client.cmd('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});await wait(60);
     const desktopReceipt=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="rental-review-receipt"]'),box=card.getBoundingClientRect(),trail=card.querySelector('[data-testid="review-receipt-trail"]').getBoundingClientRect();return{width:document.documentElement.scrollWidth,right:box.right,trailRight:trail.right,trailWidth:trail.width}})()`);
     assert(desktopReceipt.width<=1280&&desktopReceipt.right<=1280&&desktopReceipt.trailRight<=desktopReceipt.right&&desktopReceipt.trailWidth>=200,`The review receipt uses the desktop edge-art layout without overflow: ${JSON.stringify(desktopReceipt)}`);

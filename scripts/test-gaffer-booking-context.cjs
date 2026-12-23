@@ -159,8 +159,8 @@ assert.match(dateIntegrity,/Camera.*pickup date not recorded; return date 2026-1
 assert.match(dateIntegrity,/Lens.*pickup date 2026-11-09; return date not recorded/, 'a missing return date is not presented as a one-day rental');
 assert.match(dateIntegrity,/Light.*rental dates inconsistent; do not guess/, 'reversed dates are clearly marked unreliable');
 assert.doesNotMatch(dateIntegrity,/2026-11-12 to 2026-11-10/, 'reversed dates must not be represented as a valid rental period');
-assert.match(itemTimes,/Camera \(pickup 10:30; due back 17:00\)/);
-assert.match(itemTimes,/Lens \(pickup 13:00; due back 18:30\)/,'Each item retains its own pickup and return time');
+assert.match(itemTimes,/pickup 10:30; due back 17:00.*pickup 13:00; due back 18:30/,'Owner-scoped rental facts include each item’s selected times');
+assert.match(itemTimes,/selected times, not confirmation/,'Selected times alone never imply booking confirmation');
 assert.match(malformedKitFacts, /Only 1 of 3 recorded item lines could be included/,
   "unreadable rental lines must not disappear silently from Gaffer's context");
 const refSecond = { _id: "j1234567qrstuvwx", lineItems: [{ title: "Sony FX3", start: "2026-11-10", end: "2026-11-11" }] };
@@ -472,7 +472,7 @@ const missingPickup = gafferCancellationFacts({
 }, cancellationNow);
 assert.equal(missingPickup.policy, null, "missing pickup time must not silently become midnight when assessing a 48-hour cutoff");
 assert.match(cancellationEligibilityRecovery("Am I eligible for a refund?", {
-  stage: "confirmed", verification: { status: "verified" }, cancellation: missingPickup,
+  stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation: missingPickup,
 }), /can't confirm.*pickup date and time/i, "both Gaffer channels must respond safely when timing is incomplete");
 assert.equal(gafferCancellationFacts({
   agreementDocs: [{ kind: "cancellation", version: "2026-11-v26" }], agreementSnapshot: acceptedSnapshot,
@@ -561,32 +561,38 @@ assert.equal(gafferCancellationFacts({ lineItems: [{ start: Date.UTC(2026, 11, 1
   "unsigned or missing agreement facts do not fall back to a guessed policy");
 const eligibleMessage = cancellationEligibilityRecovery("Am I still eligible for a refund?", {
   stage: "confirmed",
-  verification: { status: "verified", expired: false, lateApprovalBlocked: false },
+  verification: { approvalProven: true, status: "verified", expired: false, lateApprovalBlocked: false },
   cancellation,
 });
 assert.match(eligibleMessage, /full-refund window.*2026-11-v26/i);
 assert.match(eligibleMessage, /either a full refund or 100% account credit; they do not stack/i, "Current signed terms explain both choices without promising both");
-assert.doesNotMatch(cancellationEligibilityRecovery("Am I eligible for a refund?", { stage: "confirmed", verification: { status: "verified" }, cancellation: {...cancellation, termsVersion: "2026-10-v16"} }), /100% account credit/, "Historical terms are not given a newer choice");
+assert.doesNotMatch(cancellationEligibilityRecovery("Am I eligible for a refund?", { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation: {...cancellation, termsVersion: "2026-10-v16"} }), /100% account credit/, "Historical terms are not given a newer choice");
 for (const question of ["What happens if I cancel?", "What if I cancel now?", "So what happens if I cancel today?", "What if I cancel my rental?", "What happens if I cancel my booking today?"]) {
-  assert.match(cancellationEligibilityRecovery(question, { stage: "confirmed", verification: { status: "verified" }, cancellation }), /full-refund window.*nothing has been cancelled or refunded/i, `A current hypothetical uses signed booking terms without executing anything: ${question}`);
+  assert.match(cancellationEligibilityRecovery(question, { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation }), /full-refund window.*nothing has been cancelled or refunded/i, `A current hypothetical uses signed booking terms without executing anything: ${question}`);
 }
-assert.match(cancellationEligibilityRecovery("What happens if I cancel tomorrow?", { stage: "confirmed", verification: { status: "verified" }, cancellation }), /can't confirm a future cancellation outcome/i, "Future timing must not be evaluated using the current cancellation window");
+assert.match(cancellationEligibilityRecovery("What happens if I cancel tomorrow?", { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation }), /can't confirm the cancellation outcome for that date/i, "Future timing must not be evaluated using the current cancellation window");
+for (const question of ["Am I eligible for a refund if I cancel on Dec 24?", "Can I get a refund if I cancel on Fri?", "Am I eligible for a refund if I cancel 24 Dec?"]) {
+  assert.match(cancellationEligibilityRecovery(question, { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation }), /can't confirm the cancellation outcome for that date/i,
+    `An abbreviated future date must not be evaluated using today's window: ${question}`);
+}
+assert.match(cancellationEligibilityRecovery("Can I get a refund if I cancelled last Fri?", { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation }), /past cancellation from today.s window/i,
+  "An abbreviated past weekday is not treated as a future cancellation");
 for (const question of ["Would I get a refund if I cancel Friday?", "Can I get a refund if I cancel in 24h?", "Would I get a refund if I cancel in 1.5 hrs?"]) {
-  assert.match(cancellationEligibilityRecovery(question, { stage: "confirmed", verification: { status: "verified" }, cancellation }), /can't confirm a future cancellation outcome/i, `A future cancellation must not reuse the current window: ${question}`);
+  assert.match(cancellationEligibilityRecovery(question, { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation }), /can't confirm the cancellation outcome for that date/i, `A future cancellation must not reuse the current window: ${question}`);
 }
-assert.equal(cancellationEligibilityRecovery("What happens if I cancel within 48 hours?", { stage: "confirmed", verification: { status: "verified" }, cancellation }), null, "An explicitly different window must not reuse today's result");
-assert.equal(cancellationEligibilityRecovery("Please cancel my booking", { stage: "confirmed", verification: { status: "verified" }, cancellation }), null, "An actual cancellation request is not handled as an informational question");
+assert.equal(cancellationEligibilityRecovery("What happens if I cancel within 48 hours?", { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation }), null, "An explicitly different window must not reuse today's result");
+assert.equal(cancellationEligibilityRecovery("Please cancel my booking", { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation }), null, "An actual cancellation request is not handled as an informational question");
 assert.match(cancellationEligibilityRecovery("Am I eligible for a refund?", null, 2), /Which rental do you mean\?.*item name or pickup date/i,
   "ambiguous multi-rental cancellation questions ask for a specific rental instead of guessing or prematurely handing off");
 assert.match(cancellationEligibilityRecovery("Am I eligible for a refund?", null, 0), /need the rental selected/i,
   "accounts without a rental still receive a clear context requirement");
 assert.equal(cancellationEligibilityRecovery("Can I use my account credit for an extension?", null, 2), null,
   "account-credit funding does not become a cancellation enquiry");
-assert.match(cancellationEligibilityRecovery("Would I get account credit if I cancel today?", { stage: "confirmed", verification: { status: "verified" }, cancellation }), /full-refund window/i,
+assert.match(cancellationEligibilityRecovery("Would I get account credit if I cancel today?", { stage: "confirmed", verification: { approvalProven: true, status: "verified" }, cancellation }), /full-refund window/i,
   "genuine cancellation credit questions still use the signed booking terms");
 assert.equal(cancellationEligibilityRecovery("Am I still eligible for a refund?", {
   stage: "confirmed",
-  verification: { status: "verified", expired: false },
+  verification: { approvalProven: true, status: "verified", expired: false },
   cancellation: { ...cancellation, termsText: null },
 }), "I can't verify the signed cancellation terms saved for this rental, so I won't guess whether a refund or credit applies. No cancellation or refund has been made.");
 const bookings = [
@@ -614,6 +620,35 @@ const sonyRental = { lineItems: [{ title: "Sony FX3 cinema camera body", start: 
 const stockReviewFacts = buildGafferRenterBookingFacts([{...sonyRental,status:"pending_verification",stockReviewPending:true}]);
 assert.match(stockReviewFacts[0],/payment recorded; equipment needs team review and the rental is not confirmed/i);
 const canonRental = { lineItems: [{ title: "Canon RF 24-70mm F2.8 lens", start: "2026-11-12", end: "2026-11-13" }] };
+for (const question of ["Can I use a different ID?", "Could I upload another proof of address?", "Can we submit a new passport?"]) {
+  const thread = [{ role: "user", content: "Has verification passed for my Sony FX3 rental?" }, { role: "assistant", content: "Your verification is pending." }, { role: "user", content: question }];
+  assert.equal(gafferNeedsRenterBookingContext(thread), true, `A document replacement follow-up retains verification context: ${question}`);
+  assert.equal(selectGafferRenterBooking([sonyRental, canonRental], thread), sonyRental, `The prior named rental stays selected: ${question}`);
+  assert.equal(gafferNeedsRenterBookingContext([{ role: "user", content: question }]), false, `A standalone general question does not load private rental context: ${question}`);
+  assert.equal(gafferNeedsRenterBookingContext([...thread.slice(0, 1), { role: "assistant", content: "I recommend a Canon lens instead." }, thread[2]]), false, `A subject switch does not reuse private rental context: ${question}`);
+  const ambiguous = [{ role: "user", content: "Has verification passed for my rental?" }, thread[1], thread[2]];
+  assert.equal(gafferNeedsRenterBookingContext(ambiguous), true);
+  assert.equal(selectGafferRenterBooking([sonyRental, canonRental], ambiguous), null, `An unnamed rental is not guessed when there are two: ${question}`);
+  assert.equal(selectGafferRenterBooking([canonRental], thread), null, `A named rental outside the owning account is not selected: ${question}`);
+}
+for (const question of ["What are my options if I cancel?", "What are our options if we cancel?"]) {
+  const thread = [{ role: "user", content: "What is the status of my Sony FX3 rental?" }, { role: "assistant", content: "Your rental is confirmed." }, { role: "user", content: question }];
+  assert.equal(gafferNeedsRenterBookingContext(thread), true, `A cancellation-options follow-up retains the rental context: ${question}`);
+  assert.equal(selectGafferRenterBooking([sonyRental, canonRental], thread), sonyRental);
+  assert.equal(gafferNeedsRenterBookingContext([{ role: "user", content: question }]), false, "A general policy question does not load a private rental");
+  assert.equal(gafferNeedsRenterBookingContext([thread[0], { role: "assistant", content: "I recommend a Canon lens instead." }, thread[2]]), false, "A topic switch does not reuse private booking facts");
+  assert.equal(selectGafferRenterBooking([sonyRental, canonRental], [{ role: "user", content: "What is the status of my rental?" }, thread[1], thread[2]]), null, "Two unnamed rentals require clarification");
+  assert.equal(selectGafferRenterBooking([canonRental], thread), null, "A rental outside the owning account cannot be selected");
+}
+for (const request of ["I would like delivery instead.", "I'd prefer delivery instead.", "We want delivery instead."]) {
+  const thread = [{ role: "user", content: "What is the status of my Sony FX3 rental?" }, { role: "assistant", content: "Your rental is confirmed." }, { role: "user", content: request }];
+  assert.equal(gafferNeedsRenterBookingContext(thread), true, `A delivery change follow-up retains the rental context: ${request}`);
+  assert.equal(selectGafferRenterBooking([sonyRental, canonRental], thread), sonyRental);
+  assert.equal(gafferNeedsRenterBookingContext([{ role: "user", content: request }]), false, "A standalone delivery preference does not load a rental");
+  assert.equal(gafferNeedsRenterBookingContext([thread[0], { role: "assistant", content: "I recommend a Canon lens instead." }, thread[2]]), false, "A topic change does not revive private booking facts");
+  assert.equal(selectGafferRenterBooking([sonyRental, canonRental], [{ role: "user", content: "What is the status of my rental?" }, thread[1], thread[2]]), null, "Two unnamed rentals require clarification");
+  assert.equal(selectGafferRenterBooking([canonRental], thread), null, "A rental outside the owning account cannot be selected");
+}
 const categoryClarification=[{role:'user',content:'When is my rental due back?'},{role:'assistant',content:'Which rental do you mean?'},{role:'user',content:'The camera.'}];
 assert.equal(selectGafferRenterBooking([sonyRental,canonRental],categoryClarification),sonyRental,'a uniquely recorded camera can resolve a rental clarification');
 assert.equal(selectGafferRenterBooking([sonyRental,{...sonyRental},canonRental],categoryClarification),null,'two matching cameras remain ambiguous');
@@ -1075,6 +1110,15 @@ const studioMembership = buildGafferMembershipContext({
 });
 assert.equal(studioMembership.active, true);
 assert.equal(studioMembership.rentalBenefitsActive, false, "an active plan without a clean returned rental does not grant rental perks");
+const paidPlan = { membershipActive: true, membershipTier: "pro", membershipStatus: "active", membershipHasBillingSubscription: true,
+  membershipPaidThrough: Date.now() + 86400000, membershipFirstCleanRentalCompletedAt: Date.now() - 86400000 };
+assert.equal(buildGafferMembershipContext(paidPlan).weekendDealsActive, true, "paid eligible Pro receives weekend deals");
+assert.equal(buildGafferMembershipContext({ ...paidPlan, membershipAdminGranted: true }).weekendDealsActive, false,
+  "admin membership grants do not imply paid-subscription weekend deals");
+assert.equal(buildGafferMembershipContext({ ...paidPlan, membershipIsCollectiveComp: true }).weekendDealsActive, false,
+  "complimentary plans do not imply paid-subscription weekend deals");
+assert.equal(buildGafferMembershipContext({ ...paidPlan, membershipPaidThrough: Date.now() - 1 }).weekendDealsActive, false,
+  "expired billing cannot grant weekend deals");
 assert.equal(buildGafferMembershipContext({membershipActive:true,membershipTier:'pro',membershipStatus:'trialing',membershipTrialEnd:Date.now()+86400000,membershipHasBillingSubscription:true,membershipFirstCleanRentalCompletedAt:Date.now()-86400000}).rentalBenefitsActive, false, "a returning renter's unpaid trial cannot be described as granting rental perks");
 assert.equal(studioMembership.tier.name, "Studio");
 assert.equal(studioMembership.tier.monthlyRentalCredit, 128.7);
@@ -1147,6 +1191,7 @@ assert.match(renterFacts[0], /awaiting verification and not confirmed/);
 assert.match(renterFacts[0], /Sony FX3/);
 assert.match(renterFacts[0], /2026-11-07 to 2026-11-08/);
 assert.match(renterFacts[0], /pickup 10:00; due back 18:00/);
+assert.match(renterFacts[0], /selected times, not confirmation/);
 assert.match(renterFacts[0], /Verification state: in progress/);
 assert.doesNotMatch(renterFacts.join("\n"), /private-internal-id|PRIVATE HOME ADDRESS|£200\.00/,
   "internal IDs, private addresses, and the separately stored security amount stay out of renter-facing Gaffer context");
@@ -1449,9 +1494,8 @@ assert.match(accountSource, /deliveryLegs: b\.deliveryLegs \?\? null/, "the acco
 const rentalChatSourceFile = fs.readFileSync(path.join(__dirname, "../convex/chat.ts"), "utf8");
 assert.match(rentalChatSourceFile, /const cancellationFacts=gafferCancellationFacts\(booking,Date\.now\(\)\)/, "rental-chat Gaffer uses the same signed cancellation calculation");
 assert.match(rentalChatSourceFile, /cancellation:\{fullRefundDays:cancellationDaysForBooking\(booking\),\.\.\.cancellationFacts/, "rental-chat Gaffer still receives its full cancellation record");
-assert.match(rentalChatSourceFile, /active = membershipActiveNow\(account\)/, "rental-chat membership status uses the canonical account calculation");
-assert.match(rentalChatSourceFile, /tier: active && tier \?/, "inactive rental-chat accounts receive no stale tier perks");
-assert.match(rentalChatSourceFile, /membershipRentalBenefitsActiveNow\(await membershipRentalBenefitAccount\(ctx, account\)\)/, "rental perks use the same completed-rental eligibility as checkout");
+assert.match(rentalChatSourceFile, /membership: await gafferMembershipSnapshot\(ctx, account, includeEncore\)/, "rental chat obtains membership facts through the shared account snapshot");
+assert.match(rentalChatSourceFile, /const accountFacts=await gafferAccountFacts\(ctx,acct,creditRows/, "rental context loads those facts for the account owning the conversation");
 assert.match(rentalChatSourceFile, /recordedFee: typeof pick\.deliveryFee === "number"/, "rental-chat delivery facts use the server-recorded fee only");
 assert.match(rentalChatSourceFile, /const listedRentalLineAmount = safeMoney\(li\.lineTotal\)/, "rental-chat Gaffer receives each item's saved line amount from the owned booking");
 assert.match(rentalChatSourceFile, /recordedAmountExcludingSecurity:gafferRecordedRentalAmount\(pick\.total,pick\.depositAmount\)/, "rental-chat Gaffer removes refundable security from the recorded booking figure");
@@ -1465,9 +1509,8 @@ assert.doesNotMatch(gafferContextProjection, /address:\s*pick\.address|deliveryA
   "the private delivery address is excluded from Gaffer's context projection");
 const convexGafferSource = fs.readFileSync(path.join(__dirname, "../convex/gaffer.ts"), "utf8");
 assert.match(convexGafferSource, /delivery leg not recorded/, "Gaffer is told when the saved delivery leg is unknown");
-assert.match(convexGafferSource, /ACCOUNT MEMBERSHIP FACTS:.*only say rental perks are currently eligible when rentalBenefitsActive is true/, "rental-chat Gaffer distinguishes active billing from eligible rental perks");
 assert.match(convexGafferSource, /PERSONAL RENTAL PRICES:.*not the original checkout total, an outstanding balance, or proof of payment.*Never add line amounts/, "rental-chat Gaffer does not misstate the mutable booking figure as an original payment");
-assert.match(convexGafferSource, /items:b\.items,rentalPrice:b\.rentalPrice,payment:b\.payment/, "the actual rental-chat narration receives its authoritative price breakdown");
+assert.match(convexGafferSource, /items:promptItems,rentalPrice:b\.rentalPrice,payment:b\.payment/, "the rental-chat narration receives its price breakdown without booked clocks");
 assert.match(convexGafferSource, /No usage state is provided for a monthly delivery benefit/, "rental-chat Gaffer cannot assume a monthly delivery benefit remains unused");
 assert.match(convexGafferSource, /recorded delivery fee £\$\{b\.delivery\.recordedFee\.toFixed\(2\)\}/, "rental-chat Gaffer uses only the fee recorded on that rental");
 assert.match(convexGafferSource, /Never imply an unconfirmed delivery quote is priced or paid/, "a recorded fee never becomes an unsupported payment claim");
@@ -1498,4 +1541,25 @@ assert.match(chatSource, /rentalBookingId: rentalBookingId \?\? undefined/);
 const rentalChatSource = fs.readFileSync(path.join(__dirname, "../src/components/rentals/RentalConversation.tsx"), "utf8");
 assert.match(rentalChatSource, /detail: \{ prompt, bookingId, returnFocus \}/);
 
-console.log("PASS Gaffer booking facts stay account-scoped and exclude payment/address/internal IDs; contact quick starts open editable, wired chat prompts.");
+async function checkMembershipSnapshot() {
+  const { gafferMembershipSnapshot } = load("convex/lib/gafferMembershipSnapshot.ts");
+  const now = Date.now();
+  // The recorded clean rental avoids a database lookup, while exercising the
+  // same snapshot and canonical membership code used by rental chat.
+  const paid = { membershipActive: true, membershipTier: "pro", membershipStatus: "active", stripeSubscriptionId: "sub_fixture", membershipHasBillingSubscription: true, membershipPaidThrough: now + 86400000, firstCleanRentalCompletedAt: now - 86400000 };
+  const active = await gafferMembershipSnapshot({}, paid);
+  assert.equal(active.active, true);
+  assert.equal(active.tier.key, "pro");
+  assert.equal(active.rentalBenefitsActive, true, "a paid plan with a clean rental grants rental benefits");
+  assert.equal(active.weekendDealsActive, true, "eligible paid Pro grants weekend deals");
+  const expired = await gafferMembershipSnapshot({}, { ...paid, membershipPaidThrough: now - 1 });
+  assert.equal(expired.active, false, "expired Stripe membership is not described as active");
+  assert.equal(expired.tier, null, "an expired account does not retain tier perks");
+  assert.equal(expired.rentalBenefitsActive, false);
+  assert.equal(expired.weekendDealsActive, false);
+  const trial = await gafferMembershipSnapshot({}, { ...paid, membershipStatus: "trialing", membershipPaidThrough: undefined, membershipTrialEnd: now + 86400000 });
+  assert.equal(trial.active, true, "a valid trial is still reported as active");
+  assert.equal(trial.rentalBenefitsActive, false, "an unpaid trial does not claim paid rental benefits");
+  assert.equal(trial.weekendDealsActive, false);
+}
+checkMembershipSnapshot().then(() => console.log("PASS Gaffer booking facts stay account-scoped and exclude payment/address/internal IDs; contact quick starts open editable, wired chat prompts."), error => { console.error(error); process.exitCode = 1; });

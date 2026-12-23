@@ -29,7 +29,7 @@ const ctx = { db };
 function add(status, count, attemptAt) {
   return Array.from({ length: count }, (_, index) => h.put("bookings", {
     status: "returned",
-    returnStatement: { number: `DBC-R-${status}-${index}` },
+    returnStatement: { number: `DBC-R-${status}-${index}`, issuedAt: now - 2 * 60 * 60_000 },
     returnStatementEmailStatus: status,
     ...(attemptAt ? { returnStatementEmailAttemptAt: attemptAt(index) } : {}),
   }));

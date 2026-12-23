@@ -11,8 +11,10 @@ const rentals = [
   { _id: 'booking-sony', status: 'confirmed', lineItems: [{ title: 'Sony FX3 camera', start: '2035-11-07', end: '2035-11-08' }] },
   { _id: 'booking-canon', status: 'confirmed', lineItems: [{ title: 'Canon R5 camera', start: '2035-11-12', end: '2035-11-13' }] },
 ];
+let settingsFixture = null;
 setMock('convex/browser', { ConvexHttpClient: class {
   async query(name) {
+    if (name === 'settings.get' && settingsFixture) return settingsFixture;
     if (name === 'accounts.me') return { name: 'Renter', membershipActive: false, favorites: [] };
     if (name === 'accounts.myBookings') return rentals;
     if (name === 'catalog.listListings' || name === 'catalog.byItemType') return [];
@@ -20,15 +22,149 @@ setMock('convex/browser', { ConvexHttpClient: class {
   }
 } });
 let narration = '';
+let changeHoursDuringGeneration = false;
+let changeBookingDuringGeneration = false;
+let generatedReply = 'I can check that rental.';
 setMock('@/lib/ai', { generateBotObject: async ({ prompt }) => {
   if (prompt.startsWith('You parse')) return { intent: 'other', pricePref: 'any', cameraModel: '', subject: '', itemTypes: [] };
   narration = prompt;
-  return { reply: 'I can check that rental.', suggestions: [], humanRequested: false, resolvedInquiry: false };
+  if (changeHoursDuringGeneration) { settingsFixture = { openingHours:'10:00–19:00', openingHoursConfigured:true, deliveryMaxKm:30 }; changeHoursDuringGeneration = false; }
+  if (changeBookingDuringGeneration) { rentals[0].lineItems[0].pickupTime='11:00'; changeBookingDuringGeneration=false; }
+  return { reply: generatedReply, suggestions: [], humanRequested: false, resolvedInquiry: false };
 } });
 process.env.OPENROUTER_API_KEY = 'isolated-fixture-no-provider-call';
 const { handleChat } = load('src/lib/gaffer.ts');
 
 (async () => {
+  for (const [hours, configured, expected] of [['9am–10pm', true, /Usual hours: 09:00–22:00/i], ['09:00 to 22:00', true, /Usual hours: 09:00–22:00/i], ['09:00–22:00. PRIVATE FAKE SERVICE PROMISE', true, /can’t confirm the opening hours/i], ['09:00–22:00', false, /can’t confirm the opening hours/i]]) {
+    settingsFixture={openingHours:hours,openingHoursConfigured:configured,deliveryMaxKm:30}; narration='';
+    await handleChat({messages:[{role:'user',content:'Tell me about your company.'}]});
+    assert.match(narration,expected,'The website model receives only validated opening-hours guidance');
+    assert.doesNotMatch(narration,/PRIVATE FAKE SERVICE PROMISE/i);
+  }
+  settingsFixture=null;
+  for (const channel of [undefined, 'email']) {
+    settingsFixture={openingHours:'09:00–22:00. PRIVATE FAKE SERVICE PROMISE',openingHoursConfigured:true,deliveryMaxKm:30};
+    generatedReply='We open at 9am. We hire cameras.';
+    const result=await handleChat({channel,messages:[{role:'user',content:'When are you open, and what does your business do?'}]});
+    assert.match(result.reply,/can’t confirm the opening hours.*rents cameras/is,`${channel ?? 'website'} provides a grounded company answer and reports unverified hours`);
+    assert.doesNotMatch(result.reply,/9am|PRIVATE FAKE SERVICE PROMISE/i);
+    assert.equal(result.resolvedInquiry,false);
+    settingsFixture={openingHours:'09:00–22:00',openingHoursConfigured:true,deliveryMaxKm:30};
+    generatedReply='We open at 7am. We hire cameras.';
+    const mismatch=await handleChat({channel,messages:[{role:'user',content:'When are you open, and what does your business do?'}]});
+    assert.match(mismatch.reply,/Usual hours: 09:00–22:00.*rents cameras/is,`${channel ?? 'website'} substitutes the saved hours and retains an independent grounded answer`);
+    assert.doesNotMatch(mismatch.reply,/7am/i,'The model cannot override saved opening hours');
+    for (const question of ['What are your hours?', 'What hours do you work?']) {
+      const answer=await handleChat({channel,messages:[{role:'user',content:question}]});
+      assert.match(answer.reply,/Usual hours: 09:00–22:00/i, question);
+      assert.doesNotMatch(answer.reply,/7am/i);
+    }
+    const mixed=await handleChat({channel,messages:[{role:'user',content:'Do you set up the lights and what time do you open?'}]});
+    assert.match(mixed.reply,/setup is not included.*Usual hours: 09:00–22:00/is, 'A mixed question keeps both verified hours and delivery scope');
+    assert.doesNotMatch(mixed.reply,/7am/i);
+    generatedReply='We welcome visitors from dawn until dusk. We hire FX3 cameras.';
+    const adversarial=await handleChat({channel,messages:[{role:'user',content:'When are you open, and what cameras do you have?'}]});
+    assert.doesNotMatch(adversarial.reply,/dawn|dusk|FX3/i, 'Unverified generated prose is not retained');
+    assert.match(adversarial.reply,/Usual hours: 09:00–22:00.*\[catalogue\]\(\/gear\)/is,'The separate equipment question retains an actionable catalogue path');
+    const collect=await handleChat({channel,messages:[{role:'user',content:'When can I collect my camera?'}]});
+    assert.match(collect.reply,/\[your account\]\(\/account\).*handover details/is,'Collection questions direct renters to their own booking');
+    assert.doesNotMatch(collect.reply,/09:00|22:00/, 'General hours are not presented as a booked pickup');
+    assert.doesNotMatch(collect.reply,/dawn|dusk/i);
+    for (const question of ['When is pickup?', 'Can I collect at 8am?']) {
+      const answer=await handleChat({channel,messages:[{role:'user',content:question}]});
+      assert.match(answer.reply,/your account.*handover details/is);
+      assert.doesNotMatch(answer.reply,/8am|09:00|22:00|dawn|dusk/i);
+    }
+    const other=await handleChat({channel,messages:[{role:'user',content:'When are you open and can I bring my dog?'}]});
+    assert.match(other.reply,/anything else in your question.*ask me here/i,'An unsupported separate question is not silently discarded');
+    const human=await handleChat({channel,messages:[{role:'user',content:'When are you open and can I speak to a human?'}]});
+    assert.match(human.reply,/contact the team/i);
+    if(channel==='email')assert.equal(human.humanRequested,true,'An explicit human request remains escalated');
+  }
+  generatedReply='I can check that rental.';settingsFixture=null;
+  settingsFixture={openingHours:'09:00–22:00',openingHoursConfigured:true,deliveryMaxKm:30};
+  const savedRental={...rentals[0]};
+  const now=Date.now();
+  Object.assign(rentals[0], { fulfilment:'pickup', paidConfirmedAt:now, idVerifyStatus:'verified', idVerifiedAt:now, verificationProvider:'didit', idVerificationSource:'didit', verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}, handoverDetails:{pickupAddress:'PRIVATE ADDRESS',phone:'PRIVATE PHONE'}, lineItems:[{title:'Sony FX3 camera',qty:1,start:now+86400000,end:now+2*86400000,pickupTime:'10:00',returnTime:'18:00'}] });
+  const pickupQuestion=[{role:'user',content:'When is my Sony FX3 pickup?'}];
+  const authorizedPickup=await handleChat({token:'fixture',messages:pickupQuestion});
+  assert.match(authorizedPickup.reply,/your account.*handover details/is,'The selected rental opens its current handover details in the account');
+  assert.match(authorizedPickup.reply,/recorded pickup time is 10:00/i,'The current scoped pickup is shown after a second eligibility check');
+  assert.equal(authorizedPickup.booking,null,'Internal booking metadata never leaves the handler');
+  const emailPickup=await handleChat({channel:'email',messages:pickupQuestion},{booking:rentals[0]});
+  assert.match(emailPickup.reply,/recorded pickup time is 10:00/i,'A verified booking-bound email can use the fenced rental snapshot');
+  const voiceLikePickup=await handleChat({channel:'email',messages:pickupQuestion});
+  assert.doesNotMatch(JSON.stringify(voiceLikePickup),/10:00|18:00|PRIVATE ADDRESS|PRIVATE PHONE/i,'Unbound voice follow-ups have no booking disclosure');
+  assert.doesNotMatch(authorizedPickup.reply,/PRIVATE ADDRESS|PRIVATE PHONE/);
+  for (const legs of ['one_way','round_trip',undefined]) {
+    rentals[0].fulfilment='delivery'; rentals[0].deliveryLegs=legs;
+    const deliveryPickup=await handleChat({token:'fixture',messages:pickupQuestion});
+    assert.match(deliveryPickup.reply,/delivery or collection arrangements/i);
+    assert.doesNotMatch(deliveryPickup.reply,/recorded pickup time|10:00|PRIVATE ADDRESS|PRIVATE PHONE/i,'Delivery must not be presented as in-person pickup');
+    assert.doesNotMatch(JSON.stringify(deliveryPickup),/10:00|18:00|PRIVATE ADDRESS|PRIVATE PHONE/i,'Delivery response metadata does not disclose handover data');
+  }
+  rentals[0].fulfilment='pickup';
+  changeBookingDuringGeneration=true;
+  const revokedPickup=await handleChat({token:'fixture',messages:pickupQuestion});
+  assert.doesNotMatch(revokedPickup.reply,/10:00|PRIVATE ADDRESS|PRIVATE PHONE/i,'A changed pickup time cannot leak the stale value');
+  assert.doesNotMatch(JSON.stringify(revokedPickup),/10:00|18:00|PRIVATE ADDRESS|PRIVATE PHONE/i,'Changed booking data does not leak through response metadata');
+  rentals[0].lineItems[0].pickupTime='10:00';
+  const anonymousPickup=await handleChat({messages:pickupQuestion});
+  assert.doesNotMatch(anonymousPickup.reply,/10:00|PRIVATE ADDRESS|PRIVATE PHONE/i,'Anonymous visitors cannot inspect a renter’s booking');
+  assert.doesNotMatch(JSON.stringify(anonymousPickup),/10:00|18:00|PRIVATE ADDRESS|PRIVATE PHONE/i);
+  const ambiguousPickupResult=await handleChat({token:'fixture',messages:[{role:'user',content:'When is my pickup?'}]});
+  assert.doesNotMatch(ambiguousPickupResult.reply,/10:00|PRIVATE ADDRESS|PRIVATE PHONE/i,'Multiple bookings must not be guessed');
+  rentals[0].paidConfirmedAt=undefined;
+  const unpaidPickup=await handleChat({token:'fixture',messages:pickupQuestion});
+  assert.match(unpaidPickup.reply,/recorded pickup time is 10:00.*does not confirm the booking/i);
+  assert.doesNotMatch(JSON.stringify(unpaidPickup),/18:00|PRIVATE ADDRESS|PRIVATE PHONE/i);
+  narration='';
+  await handleChat({token:'fixture',messages:[{role:'user',content:'Tell me about my Sony FX3 rental.'}]});
+  assert.match(narration,/pickup 10:00; due back 18:00/i,"The owner’s selected times remain available for an unpaid rental");
+  assert.match(narration,/selected times, not confirmation or permission to collect/i,"Selected times do not confirm an unpaid rental");
+  assert.doesNotMatch(narration,/PRIVATE ADDRESS|PRIVATE PHONE/i,"Exact handover details remain gated while unpaid");
+  rentals[0].paidConfirmedAt=now;
+  const pendingRental={...rentals[0],idVerifyStatus:'pending'};
+  Object.assign(rentals[0],pendingRental);
+  const pendingPickupResult=await handleChat({token:'fixture',messages:pickupQuestion});
+  assert.match(pendingPickupResult.reply,/recorded pickup time is 10:00.*does not confirm the booking/i);
+  assert.doesNotMatch(JSON.stringify(pendingPickupResult),/18:00|PRIVATE ADDRESS|PRIVATE PHONE/i);
+  rentals[0].idVerifyStatus='verified';
+  rentals[0].idVerifiedAt=now-89.5*86400000;
+  const expiredAtPickup=await handleChat({token:'fixture',messages:pickupQuestion});
+  assert.match(expiredAtPickup.reply,/recorded pickup time is 10:00.*does not confirm the booking/i);
+  assert.doesNotMatch(JSON.stringify(expiredAtPickup),/18:00|PRIVATE ADDRESS|PRIVATE PHONE/i);
+  rentals[0].idVerifiedAt=now;
+  rentals[0].lineItems.push({...rentals[0].lineItems[0],title:'Second camera',pickupTime:'11:00'});
+  const mixedPickup=await handleChat({token:'fixture',messages:pickupQuestion});
+  assert.doesNotMatch(JSON.stringify(mixedPickup),/10:00|11:00|18:00|PRIVATE ADDRESS|PRIVATE PHONE/i,'Different item times cannot be collapsed into one handover');
+  rentals[0]=savedRental;
+  settingsFixture=null;
+  for (const channel of [undefined, 'email']) {
+    settingsFixture={openingHours:'09:00–22:00',openingHoursConfigured:true,deliveryMaxKm:30}; changeHoursDuringGeneration=true;
+    const result=await handleChat({channel,messages:[{role:'user',content:'Tell me about your company.'}]});
+    assert.match(result.reply,/Business information changed.*ask again/i,`${channel ?? 'website'} discards an answer generated with old hours`);
+    assert.deepEqual(result.cards,[]);
+    assert.equal(result.resolvedInquiry,false);
+    assert.doesNotMatch(result.reply,/09:00|22:00|19:00/);
+  }
+  settingsFixture=null;
+  for (const channel of [undefined, 'email']) {
+    const setup = await handleChat({ channel, messages: [{role:'user',content:'Can you deliver my camera?'},{role:'assistant',content:'We can deliver the equipment.'},{role:'user',content:'Can you set it up?'}] });
+    assert.match(setup.reply,/does not set it up/i, `The ${channel ?? 'website'} handler resolves a contextual setup question`);
+    assert.equal(setup.hoursEvidence, 'no-hours-used-v1', 'A deterministic reply that never used hours carries the explicit versioned marker');
+    const accountSetup = await handleChat({ channel, messages: [{role:'user',content:'I need help with my account.'},{role:'assistant',content:'I can help with account setup.'},{role:'user',content:'Can you set it up?'}] });
+    assert.doesNotMatch(accountSetup.reply,/transports the equipment|does not set it up/i, 'Account setup is not treated as an equipment service');
+    for (const question of ['Does delivery include setting up the lights?', 'Can the courier put my camera together?', 'Could you deliver and mount the camera?']) {
+      const result = await handleChat({ channel, messages: [{role:'user',content:question}] });
+      assert.match(result.reply,/does not set it up/i, `${channel ?? 'website'} handler answers ${question}`);
+    }
+    for (const question of ['Can you set up my account?', 'Can you install my software?', 'How do I set up the camera myself?', 'Can you set up the payment for the camera rental?', 'Can you install the camera app on my phone?']) {
+      const result = await handleChat({ channel, messages: [{role:'user',content:question}] });
+      assert.doesNotMatch(result.reply,/transports the equipment|does not set it up/i, `Preserves self-help: ${question}`);
+    }
+  }
   const documentQuestion = {role:'user',content:'Did my passport pass the verification check?'};
   const clarification = await handleChat({token:'fixture',messages:[documentQuestion]});
   assert.match(clarification.reply,/which rental is this for/i);
@@ -243,11 +379,13 @@ const { handleChat } = load('src/lib/gaffer.ts');
   assert.match(ambiguousRefund.reply, /which rental/i, 'an unspecified cancellation refund must identify the rental before giving an outcome');
   const originalCancellation = rentals.map(rental => ({...rental}));
   Object.assign(rentals[0], {
-    idVerifyStatus: 'verified', verificationExpiresAt: Date.now() + 86400000,
+    idVerifyStatus: 'verified', verificationApprovalProven: true, idVerificationSource: 'didit', verificationChecks: { identity: 'approved', selfie: 'approved', address: 'approved' }, verificationExpiresAt: Date.now() + 30 * 86400000,
+    lineItems: [{ ...rentals[0].lineItems[0], start: Date.now() + 86400000, end: Date.now() + 2 * 86400000 }],
     cancellation: { termsVersion: '2026-11-v36', termsText: 'Signed terms', policy: 'store_credit' },
   });
   Object.assign(rentals[1], {
-    idVerifyStatus: 'verified', verificationExpiresAt: Date.now() + 86400000,
+    idVerifyStatus: 'verified', verificationApprovalProven: true, idVerificationSource: 'didit', verificationChecks: { identity: 'approved', selfie: 'approved', address: 'approved' }, verificationExpiresAt: Date.now() + 30 * 86400000,
+    lineItems: [{ ...rentals[1].lineItems[0], start: Date.now() + 86400000, end: Date.now() + 2 * 86400000 }],
     cancellation: { termsVersion: '2026-10-v16', termsText: 'Different signed terms', policy: 'full_refund' },
   });
   try {
@@ -276,11 +414,11 @@ const { handleChat } = load('src/lib/gaffer.ts');
     const future = {role:'user',content:'Would I get a refund if I cancel tomorrow?'};
     const futureClarification = await handleChat({token:'fixture',messages:[future]});
     const futureResult = await handleChat({token:'fixture',messages:[future,{role:'assistant',content:futureClarification.reply},{role:'user',content:'Sony FX3'}]});
-    assert.match(futureResult.reply,/can't confirm a future cancellation outcome/i);
+    assert.match(futureResult.reply,/can't confirm the cancellation outcome for that date/i);
     assert.doesNotMatch(futureResult.reply,/account-credit-only window/);
   } finally {
     originalCancellation.forEach((previous,index) => {
-      for (const key of ['idVerifyStatus','verificationExpiresAt','cancellation']) delete rentals[index][key];
+      for (const key of ['idVerifyStatus','verificationApprovalProven','idVerificationSource','verificationChecks','verificationExpiresAt','cancellation']) delete rentals[index][key];
       Object.assign(rentals[index],previous);
     });
   }
@@ -367,8 +505,9 @@ const { handleChat } = load('src/lib/gaffer.ts');
   rentals[0].pickupTime='09:00';rentals[0].returnTime='19:00';
   rentals[0].lineItems=[{...originalLines[0],pickupTime:undefined,returnTime:undefined},{title:'Sony FX3 monitor',qty:1,start:'2035-11-07',end:'2035-11-08',pickupTime:null,returnTime:null}];
   await handleChat({token:'fixture',messages:[{role:'user',content:'When is my Sony FX3 rental due back?'}]});
-  assert.match(narration,/Sony FX3 camera.*pickup 09:00; due back 19:00/,'the actual Gaffer handler receives effective defaults for the selected item');
-  assert.match(narration,/Sony FX3 monitor.*pickup time not recorded; return time not recorded/,'the actual Gaffer handler cannot infer explicitly absent item clocks');
+  assert.match(narration,/Sony FX3 camera.*pickup 09:00; due back 19:00/,'an owned item with omitted clocks inherits its recorded booking defaults');
+  assert.match(narration,/Sony FX3 monitor.*pickup time not recorded; return time not recorded/,'explicit null item clocks remain unknown rather than inheriting defaults');
+  assert.doesNotMatch(narration,/PRIVATE ADDRESS|PRIVATE PHONE/i,'Exact handover details remain separately gated');
   assert.doesNotMatch(narration,/Items:.*Canon R5/,'another rental cannot supply a missing time');
   rentals[0].lineItems=originalLines;delete rentals[0].pickupTime;delete rentals[0].returnTime;
   const canon = rentals.pop();
@@ -507,14 +646,14 @@ const { handleChat } = load('src/lib/gaffer.ts');
   await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: 'RED Komodo' }] });
   assert.match(narration, /question does not identify a saved rental uniquely/, 'an unknown answer still asks for clarification');
   const futureCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancel tomorrow?' }] });
-  assert.match(futureCancellation.reply, /can't confirm a future cancellation outcome/i, 'multi-turn site and email handler cannot present today’s cancellation window as tomorrow’s');
+  assert.match(futureCancellation.reply, /can't confirm the cancellation outcome for that date/i, 'multi-turn site and email handler cannot present today’s cancellation window as tomorrow’s');
   const fewDaysCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancel in a few days?' }] });
-  assert.match(fewDaysCancellation.reply, /can't confirm a future cancellation outcome/i, 'the general handler must not use today’s cancellation window for an imprecise future date');
+  assert.match(fewDaysCancellation.reply, /can't confirm the cancellation outcome for that date/i, 'the general handler must not use today’s cancellation window for an imprecise future date');
   const hoursFromNowCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancel 48 hours from now?' }] });
-  assert.match(hoursFromNowCancellation.reply, /can't confirm a future cancellation outcome/i, 'the general handler must not apply the present window to a future hour');
+  assert.match(hoursFromNowCancellation.reply, /can't confirm the cancellation outcome for that date/i, 'the general handler must not apply the present window to a future hour');
   const yesterdayCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancelled yesterday?' }] });
   assert.match(yesterdayCancellation.reply, /can't confirm.*past cancellation/i, 'the general handler must not apply the current window to yesterday');
   const weekdayCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancel on Friday?' }] });
-  assert.match(weekdayCancellation.reply, /can't confirm a future cancellation outcome/i, 'site and email handlers must not reuse today’s window for a named weekday');
+  assert.match(weekdayCancellation.reply, /can't confirm the cancellation outcome for that date/i, 'site and email handlers must not reuse today’s window for a named weekday');
   console.log('PASS plural rental clarification reaches the chat handler without guessing');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

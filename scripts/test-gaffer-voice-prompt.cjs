@@ -2,7 +2,8 @@ const assert = require("node:assert/strict");
 const { load } = require("./lib/rentalTestHarness.cjs");
 const { GAFFER_VOICE_PROMPT } = require("./lib/gafferVoicePrompt.cjs");
 const { PROMPT: GAFFER_SYSTEM_PROMPT } = require("./gaffer-system-prompt.js");
-const { syncGafferVoiceAgentPrompt } = require("./lib/gafferVoiceAgentPrompt.cjs");
+const { syncGafferVoiceAgentPrompt, syncGafferVoiceAgentPrompts } = require("./lib/gafferVoiceAgentPrompt.cjs");
+const { configuredGafferVoiceAgentIds } = require("./lib/gafferVoiceTurnSettings.cjs");
 const { pageBrief } = load("src/components/gaffer/callContext.ts");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -20,6 +21,8 @@ assert.match(GAFFER_VOICE_PROMPT, /camera-only\/no-extras request/i);
 assert.match(GAFFER_VOICE_PROMPT, /Call request_callback only when the caller explicitly asks/i);
 assert.doesNotMatch(GAFFER_VOICE_PROMPT, /Always call request_callback|for any booking, inquiry, issue/i);
 assert.match(GAFFER_VOICE_PROMPT, /pickup is in Trafalgar Square/i);
+assert.match(GAFFER_VOICE_PROMPT, /delivery and collection cover transport only.*do not set up, assemble, install, rig or operate equipment at the renter's location/i,
+  "voice must not promise on-site setup as part of delivery");
 assert.match(GAFFER_VOICE_PROMPT, /Voice calls do not authenticate those checks.*never disclose or confirm an exact meeting point/i);
 assert.match(GAFFER_SYSTEM_PROMPT, /voice call does not authenticate a specific rental/i);
 assert.doesNotMatch(GAFFER_VOICE_PROMPT, /The Grand Building|Waterstones|WC2N\s*5EJ/i);
@@ -36,6 +39,8 @@ const voiceKnowledgeSource = fs.readFileSync(path.join(__dirname, "../scripts/ga
 const policyDocument = voiceKnowledgeSource.match(/const POLICY_DOC = `([\s\S]*?)`;/)?.[1] ?? "";
 assert.match(policyDocument, /unauthenticated voice call cannot verify/i);
 assert.match(policyDocument, /static\s+knowledge document is not authoritative for amounts, permissions, refunds or eligibility/i);
+assert.match(policyDocument, /Check current opening hours with the business information tool/i);
+assert.doesNotMatch(policyDocument, /Pickups and returns run 09:00-22:00, every day/i, "Static voice knowledge must not assert hours through holiday changes");
 assert.match(policyDocument, /only an authorized booking result that[\s\S]*?includes the signed terms and scheduled pickup time/i);
 assert.match(policyDocument, /A normal new-rental quote is not an extension quote/i);
 assert.doesNotMatch(policyDocument, /5% of the item's replacement value|full refundable security deposit equal to the replacement value/i,
@@ -48,6 +53,7 @@ assert.match(GAFFER_VOICE_PROMPT, /always yield if the caller interrupts/i,
   "the response-completion rule must preserve caller barge-in");
 
 const salesCallBrief = pageBrief("/gear").brief;
+assert.match(salesCallBrief, /transport only.*does not set up.*follow-up questions/i, "The website sales call brief carries delivery scope across turns");
 assert.match(salesCallBrief, /Quote the gear hire daily rate and rental total only/i);
 assert.match(salesCallBrief, /If asked directly about deposit or security policy, explain it separately/i);
 assert.match(salesCallBrief, /clear shoot need/i);
@@ -115,12 +121,40 @@ const fetchImpl = async (_url, options = {}) => {
   };
   await assert.rejects(syncGafferVoiceAgentPrompt({
     agentId: "fixture-agent", apiKey: "fixture-key", prompt: GAFFER_VOICE_PROMPT, apply: true, fetchImpl: rollbackFetch,
-  }), /verification failed; a rollback was attempted/);
+  }), /verification failed; original settings restored and verified/);
   assert.equal(rollbackAgent.conversation_config.agent.prompt.prompt, "old prompt", "failed readback restores the original prompt");
   assert.equal(rollbackAgent.conversation_config.turn.turn_eagerness, "eager", "failed readback restores prior turn eagerness");
   assert.equal(rollbackAgent.conversation_config.turn.speculative_turn, true, "failed readback restores prior speculative-turn setting");
   assert.equal(rollbackAgent.conversation_config.turn.turn_timeout, 7, "rollback preserves other turn settings");
   assert.deepEqual(rollbackAgent.conversation_config.agent.prompt.tool_ids, toolIds, "rollback retains attached tools");
   assert.equal(rollbackAgent.conversation_config.tts.voice_id, "voice-kept", "rollback retains the voice");
+  assert.deepEqual(configuredGafferVoiceAgentIds({
+    NEXT_PUBLIC_GAFFER_AGENT_ID: " sales ", NEXT_PUBLIC_GAFFER_SUPPORT_AGENT_ID: " support ",
+  }), ["sales", "support"], "the same sales and support agents used by the app are included");
+  const multiCalls = [];
+  const multi = await syncGafferVoiceAgentPrompts({
+    agentIds: ["sales", "support", "sales"], apiKey: "fixture-key", prompt: GAFFER_VOICE_PROMPT,
+    fetchImpl: async (url, options) => {
+      multiCalls.push([url.split("/").pop(), options.method]);
+      return { ok: true, json: async () => structuredClone(initialAgent) };
+    },
+  });
+  assert.deepEqual(multi.agents.map(agent => agent.agentId), ["sales", "support"]);
+  assert.deepEqual(multiCalls, [["sales", "GET"], ["support", "GET"]], "multi-agent preview is read-only");
+  let uncertainAgent = structuredClone(initialAgent);
+  let reads = 0;
+  const uncertainFetch = async (_url, options) => {
+    if (options.method === "GET" && ++reads === 2) throw new Error("temporary network failure");
+    if (options.method === "PATCH") {
+      const patch = JSON.parse(options.body).conversation_config;
+      Object.assign(uncertainAgent.conversation_config.agent.prompt, patch.agent.prompt);
+      Object.assign(uncertainAgent.conversation_config.turn, patch.turn);
+    }
+    return { ok: true, json: async () => structuredClone(uncertainAgent) };
+  };
+  await assert.rejects(syncGafferVoiceAgentPrompt({
+    agentId: "fixture-agent", apiKey: "fixture-key", prompt: GAFFER_VOICE_PROMPT, apply: true, fetchImpl: uncertainFetch,
+  }), /original settings restored and verified/);
+  assert.deepEqual(uncertainAgent, initialAgent, "failed readback restores the previous settings");
   console.log("PASS Gaffer voice update: concise answer policy, patient non-speculative turns, read-only preview, exact readback, rollback and preservation of tools, voice and other turn settings.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

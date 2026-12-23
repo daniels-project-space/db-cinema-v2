@@ -18,10 +18,18 @@ export function BookingReview(props: BookingReviewProps) {
   return <BookingReviewForRental key={JSON.stringify([props.token, props.bookingId])} {...props} />;
 }
 
-function ReviewAperture() {
+function ReviewAperture({ side = false }: { side?: boolean }) {
   const id = useId();
-  return <div data-testid="review-aperture" aria-hidden="true" className="relative mx-auto grid size-24 place-items-center @min-[23rem]/review-form:size-28 @min-[36rem]/review-form:size-40">
+  return <div data-testid="review-aperture" aria-hidden="true" className={side
+    ? "relative col-start-2 row-start-1 grid size-16 @min-[29rem]/review-form:row-span-2 place-items-center @min-[19rem]/review-form:size-20 @min-[29rem]/review-form:size-28 @min-[40rem]/review-form:size-36"
+    : "relative mx-auto grid size-24 place-items-center @min-[23rem]/review-form:size-28 @min-[36rem]/review-form:size-40"}>
     <span className="absolute -inset-7 rounded-full bg-[radial-gradient(ellipse,rgba(244,173,79,.21),rgba(176,106,38,.06)_48%,transparent_69%)]" />
+    {side && <svg aria-hidden="true" viewBox="0 0 160 160" className="absolute inset-0 size-full overflow-visible">
+      <g transform="rotate(-20 80 80)" fill="none" stroke="#e9b765">
+        <ellipse cx="80" cy="80" rx="77" ry="29" strokeOpacity=".48" strokeWidth="1.1" />
+        <circle cx="7" cy="70" r="2" fill="#ffe4ab" stroke="none" className="drop-shadow-[0_0_5px_#ffcc7b] motion-safe:animate-pulse" />
+      </g>
+    </svg>}
     <svg data-testid="chat-aperture-orbit" viewBox="0 0 160 160" className="absolute inset-0 size-full overflow-visible motion-safe:animate-[spin_22s_linear_infinite_reverse]">
       <defs>
         <linearGradient id={id + "-orbit"} x1="20" x2="145" y1="18" y2="144" gradientUnits="userSpaceOnUse">
@@ -39,6 +47,12 @@ function ReviewAperture() {
         <circle cx="16" cy="121" r="1.1" />
       </g>
     </svg>
+    {side && <svg aria-hidden="true" viewBox="0 0 160 160" className="pointer-events-none absolute inset-0 size-full overflow-visible">
+      <g transform="rotate(-20 80 80)" fill="none">
+        <path d="M3 80a77 29 0 0 0 154 0" stroke="#efbc72" strokeOpacity=".75" strokeWidth="1.15" />
+        <circle cx="147" cy="94" r="1.8" fill="#ffe4ab" className="drop-shadow-[0_0_5px_#ffcc7b] motion-safe:animate-pulse" />
+      </g>
+    </svg>}
     <svg data-testid="chat-aperture-blades" viewBox="0 0 128 128" className="relative size-[85%] overflow-visible drop-shadow-[0_0_12px_rgba(219,153,67,.4)] motion-safe:animate-[spin_34s_linear_infinite]">
       <defs>
         <linearGradient id={id + "-blade"} x1="26" x2="87" y1="12" y2="69" gradientUnits="userSpaceOnUse">
@@ -74,6 +88,7 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
   const eligibilityUnavailable = eligibilityReadFailed || eligibilityTimedOut;
   const submit = useMutation(api.reviews.submitNative);
   const withdrawPhoto = useMutation(api.reviews.withdrawNativePhoto);
+  const sharePhoto = useMutation(api.reviews.shareNativePhoto);
   const checked = useRef("");
   const focusAfterAction = useRef<"form" | "invitation" | "receipt" | null>(null);
   function focusOnArrival(target: NonNullable<typeof focusAfterAction.current>, node: HTMLElement | null) {
@@ -89,9 +104,12 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
   const [open, setOpen] = useState(inline), [rating, setRating] = useState(0), [text, setText] = useState("");
   const [done, setDone] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
   const [selectedPhotoId, setSelectedPhotoId] = useState<string | null>(null);
+  const [photoChoiceChanged, setPhotoChoiceChanged] = useState(false);
   const [unconfirmedSubmission, setUnconfirmedSubmission] = useState(false);
   const [photoRemoval, setPhotoRemoval] = useState<"idle" | "saving" | "removed" | "failed">("idle");
   const photoRemovalInFlight = useRef(false);
+  const [photoShare, setPhotoShare] = useState<"idle" | "saving" | "failed">("idle");
+  const photoShareInFlight = useRef(false);
   const [loadedRevision, setLoadedRevision] = useState<number | null>(null);
   const wasEligible = useRef(false);
   const [lastReviewReceipt, setLastReviewReceipt] = useState<{ reviewed: boolean; published: boolean } | null>();
@@ -131,7 +149,10 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
     if (eligibility) {
       wasEligible.current = eligibility.eligible;
       lastPhoto.current = { id: eligibility.profilePhotoId, url: eligibility.profilePhotoUrl };
-      if (eligibility.eligible && selectedPhotoId && selectedPhotoId !== eligibility.profilePhotoId) setSelectedPhotoId(null);
+      if (eligibility.eligible && selectedPhotoId && selectedPhotoId !== eligibility.profilePhotoId) {
+        setSelectedPhotoId(null);
+        setPhotoChoiceChanged(true);
+      }
     }
   }, [eligibility, selectedPhotoId]);
   useEffect(() => {
@@ -157,11 +178,28 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
       photoRemovalInFlight.current = false;
     }
   }
+  async function shareReviewPhoto() {
+    const consent = eligibility?.reviewPhotoConsent;
+    if (photoShareInFlight.current || !consent || !profilePhotoId || !photo.loaded) return;
+    photoShareInFlight.current = true;
+    setPhotoShare("saving");
+    try {
+      const result = await withActionDeadline(sharePhoto({ token, bookingId: bookingId as any, profilePhotoId: profilePhotoId as Id<"_storage">,
+        reviewDate: consent.reviewDate, photoRevision: consent.photoRevision }), "Review photo sharing timed out");
+      if (result?.photoPublic !== true) throw Error("Couldn’t confirm photo sharing.");
+      setPhotoRemoval("idle");
+      setPhotoShare("idle");
+    } catch {
+      setPhotoShare("failed");
+    } finally {
+      photoShareInFlight.current = false;
+    }
+  }
   const receiptReviewed = eligibility === undefined ? lastReviewReceipt?.reviewed : eligibility?.reviewed;
   if (receiptReviewed || (done && !newerRevisionAvailable) || (!isRevision && reviewed && eligibility === undefined && lastReviewReceipt === undefined)) {
     const published = eligibility === undefined ? lastReviewReceipt?.published : eligibility?.reviewStatus === "approved";
     const photoPublic = eligibility?.photoPublic === true && photoRemoval !== "removed";
-    return <section role="status" data-testid="rental-review-receipt" aria-label={published ? "Review published" : "Review received"} className={`renter-chat-glass relative isolate mt-3 grid min-w-0 w-full max-w-[860px] gap-2 overflow-hidden rounded-[20px] p-4 text-white sm:gap-3 sm:rounded-[24px] sm:p-6 ${inline ? "justify-items-start text-left" : "justify-items-center text-center"}`}>
+    return <section role="status" data-testid="rental-review-receipt" aria-label={published ? "Review published" : "Review received"} className="renter-chat-glass relative isolate mt-3 grid min-w-0 w-full max-w-[860px] justify-items-center gap-2 overflow-hidden rounded-[20px] p-4 text-center text-white sm:gap-3 sm:rounded-[24px] sm:p-6">
       <svg aria-hidden="true" data-testid={inline ? "review-receipt-trail" : undefined} viewBox="0 0 280 140" className={`pointer-events-none absolute right-0 z-0 sm:h-28 sm:w-64 ${inline ? "-bottom-5 h-14 w-32 opacity-60 sm:bottom-0" : "bottom-0 h-20 w-40 opacity-35"}`}>
         <defs><linearGradient id={receiptTrailId} x1="0%" y1="100%" x2="100%" y2="0%">
           <stop stopColor="#e5ad5c" stopOpacity="0"/>
@@ -176,13 +214,19 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
         <span className="hidden sm:block"><ChatAperture compact /></span>
         <span className="text-xs font-semibold tracking-wide text-white/85 sm:text-sm">Gaffer</span>
       </aside>}
-      <div className={`relative z-10 grid w-full min-w-0 py-1 ${inline ? "justify-items-start" : "justify-items-center"}`}>
+      <div className="relative z-10 grid w-full min-w-0 justify-items-center py-1">
         {inline && <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[.2em] text-[#f4c581] sm:text-xs">Post-rental</p>}
         <h3 tabIndex={-1} ref={node => focusOnArrival("receipt", node)} className="break-words text-lg font-semibold leading-tight tracking-tight text-white sm:text-3xl">{inline ? "Thank you for your feedback" : "Thanks for reviewing"}</h3>
         <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-200/20 bg-emerald-200/[.07] px-2.5 py-1 text-[10px] font-semibold text-emerald-100 sm:text-xs"><span aria-hidden="true" className="grid h-4 w-4 place-items-center rounded-full border border-emerald-200/50">✓</span>{published ? "Review published" : "Review received"}</span>
         <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-white/75 sm:text-lg">{published ? "Your review is now visible on the site." : "The team will check it before it appears on the site."}</p>
         {photoPublic && <button type="button" disabled={photoRemoval === "saving"} onClick={() => void removeReviewPhoto()} className="mt-2 min-h-11 rounded-xl border border-white/15 px-3 text-xs font-medium text-white/85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">{photoRemoval === "saving" ? "Removing photo…" : "Remove photo from review"}</button>}
-        {photoRemoval === "removed" && <p className="mt-2 text-xs text-emerald-100">Photo removed from this review.</p>}
+        {!photoPublic && eligibility?.reviewPhotoConsent && profilePhotoId && profilePhotoUrl && <div className="mt-2 grid w-full max-w-sm justify-items-center gap-2 rounded-xl border border-white/10 bg-white/[.04] p-3">
+          {photo.loaded && <img src={profilePhotoUrl} alt="Current uploaded profile photo" className="size-14 rounded-full object-cover" />}
+          <button type="button" disabled={!photo.loaded || photoShare === "saving"} onClick={() => void shareReviewPhoto()} className="min-h-11 rounded-xl border border-amber-200/30 px-3 text-xs font-medium text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100 disabled:opacity-50">{photoShare === "saving" ? "Sharing photo…" : "Use this photo on this review"}</button>
+          <p className="text-xs text-white/65">This makes the photo public with this review.</p>
+          {photoShare === "failed" && <p role="alert" className="text-xs text-amber-100">Couldn’t confirm sharing. Refresh and try again.</p>}
+        </div>}
+        {photoRemoval === "removed" && !photoPublic && <p className="mt-2 text-xs text-emerald-100">Photo removed from this review.</p>}
         {photoRemoval === "failed" && photoPublic && <p role="alert" className="mt-2 text-xs text-amber-100">Couldn’t confirm photo removal. Try again.</p>}
       </div>
     </section>;
@@ -239,7 +283,14 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
       await withActionDeadline(request,"Review submission timed out");
     }
     catch (error: unknown) {
-      setUnconfirmedSubmission(true);
+      const photoChanged = typeof error === "object" && error !== null && "data" in error &&
+        typeof error.data === "object" && error.data !== null && "message" in error.data &&
+        typeof error.data.message === "string" && error.data.message.startsWith("Your profile photo changed or is unavailable.");
+      setUnconfirmedSubmission(!photoChanged);
+      if (photoChanged) {
+        setSelectedPhotoId(null);
+        setPhotoChoiceChanged(true);
+      }
       const message = error instanceof Error && error.message === "Review submission timed out"
         ? "We’re checking whether your review was saved. Your draft is still here."
         : renterFacingError(error, "We couldn’t confirm your review. Your draft is still here.");
@@ -256,14 +307,15 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
     : remainingToMaximum <= 100 ? `${remainingToMaximum} character${remainingToMaximum === 1 ? "" : "s"} left` : "";
   return <div data-testid="rental-review-form" className={`renter-chat-glass @container/review-form relative mt-3 min-w-0 w-full ${inline ? "max-w-[860px]" : "max-w-md"} overflow-hidden rounded-[26px] p-4 text-white sm:p-6 lg:p-7`}>
     <div className="pointer-events-none absolute inset-0 rounded-[inherit] bg-[linear-gradient(125deg,rgba(255,255,255,.035),transparent_35%,transparent_72%,rgba(255,188,96,.045))]" />
-    <header data-testid="review-header" className="relative mb-3 grid min-w-0 grid-cols-1 items-center gap-2 text-center sm:mb-4 sm:gap-3">
+    <header data-testid="review-header" className="relative mb-3 grid min-w-0 grid-cols-1 items-center justify-items-center gap-2 text-center sm:mb-4 sm:gap-3">
       <ReviewAperture />
       <div className="min-w-0">
         <p className="text-[10px] font-semibold uppercase tracking-[.2em] text-[#f0bd70] sm:text-xs">{isRevision ? "Your feedback · update" : "Your feedback"}</p>
         <h3 tabIndex={-1} ref={node => focusOnArrival("form", node)} className="mt-1 break-words text-[22px] font-semibold leading-tight tracking-tight text-[#faf1e6] [overflow-wrap:anywhere] sm:text-[28px] md:text-[34px]">{isRevision ? "Please revise your review" : "How was your rental?"}</h3>
-        <p className="mx-auto mt-1.5 max-w-[42rem] text-sm leading-5 text-white/68 sm:text-base md:text-lg">{isRevision ? "Edit your review and send it back to the team." : "A quick rating helps us improve."}</p>
-      {isRevision && rejectedReview?.feedback && !newerRevisionAvailable && <p className="mx-auto mt-3 max-w-[34rem] whitespace-pre-wrap rounded-xl border border-amber-200/20 bg-amber-200/[.05] px-3 py-2 text-sm leading-5 text-amber-100 [overflow-wrap:anywhere]">{rejectedReview.feedback}</p>}
-        <div className="mt-2 flex flex-wrap items-center justify-center @min-[20rem]/review-form:gap-0.5" role="radiogroup" aria-label="Rental rating">
+      <p className="mx-auto mt-1.5 max-w-[42rem] text-sm leading-5 text-white/68 sm:text-base md:text-lg">{isRevision ? "Edit your review and send it back to the team." : "A quick rating helps us improve."}</p>
+        {isRevision && rejectedReview?.feedback && !newerRevisionAvailable && <p className="mt-3 max-w-[34rem] whitespace-pre-wrap rounded-xl border border-amber-200/20 bg-amber-200/[.05] px-3 py-2 text-sm leading-5 text-amber-100 [overflow-wrap:anywhere]">{rejectedReview.feedback}</p>}
+      </div>
+        <div className="mt-2 flex min-w-0 flex-wrap items-center justify-center @min-[20rem]/review-form:gap-0.5" role="radiogroup" aria-label="Rental rating">
           <svg aria-hidden="true" className="absolute size-0">
             <defs>
               <linearGradient id={`${reviewInputId}-star`} x2="0" y2="1"><stop stopColor="#ffedb6" /><stop offset="1" stopColor="#ba8649" /></linearGradient>
@@ -284,7 +336,6 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
             </svg>
           </button>)}
         </div>
-      </div>
     </header>
     <p className="sr-only" aria-live="polite">{rating ? `${rating} of 5 stars selected` : "Choose a rating from 1 to 5 stars"}</p>
     <div className="relative flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs sm:text-sm">
@@ -296,12 +347,13 @@ function BookingReviewForRental({ bookingId, reviewed = false, token, inline = f
     </div>
     <textarea id={reviewInputId} aria-label="Your rental review" aria-describedby={reviewLengthHintId} readOnly={draftLocked} required minLength={10} maxLength={2000} value={text} onChange={e => { if (!draftLocked) setText(e.target.value); }} rows={2} placeholder="How was the gear and service?" className="relative mt-2 min-h-20 w-full resize-none rounded-2xl border border-white/15 bg-[linear-gradient(145deg,rgba(255,255,255,.075),rgba(0,0,0,.24))] px-4 py-3 text-base text-white shadow-[inset_0_1px_rgba(255,255,255,.07)] transition-colors placeholder:text-white/50 focus:border-[#e9b86f]/65 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 sm:min-h-24"/>
     {profilePhotoId && profilePhotoUrl && <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2.5 text-xs text-white/70">
-      <input type="checkbox" disabled={draftLocked || !photo.loaded} checked={showProfilePhoto} onChange={event => setSelectedPhotoId(event.target.checked ? profilePhotoId : null)} className="h-4 w-4 accent-[#d5a474]" />
+      <input type="checkbox" disabled={draftLocked || !photo.loaded} checked={showProfilePhoto} onChange={event => { setSelectedPhotoId(event.target.checked ? profilePhotoId : null); setPhotoChoiceChanged(false); }} className="h-4 w-4 accent-[#d5a474]" />
       <span className="size-7 shrink-0 overflow-hidden rounded-full bg-white/10">
         {!photo.failed && <img ref={photo.imageRef} onLoad={photo.onLoad} onError={photo.onError} src={profilePhotoUrl} alt="" referrerPolicy="no-referrer" className={`size-full object-cover ${photo.loaded ? "" : "opacity-0"}`} />}
       </span>
       <span>{photo.failed ? "Profile photo unavailable" : "Show my profile photo with this review"}</span>
     </label>}
+    {photoChoiceChanged && <p role="status" className="mt-1 text-xs text-amber-100">Your profile photo changed. Choose the new photo if you want to share it with this review.</p>}
     {err && <p role="alert" className="mt-2 text-xs text-rose-300">{err}</p>}
     {newerRevisionAvailable && rejectedReview && <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-100/20 bg-amber-100/[.05] p-3 text-xs text-amber-100">
       <p role="status">There’s a newer review. Loading it replaces this draft.</p>

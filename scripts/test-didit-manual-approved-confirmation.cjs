@@ -205,6 +205,7 @@ async function applySignedApproval(booking, decisionAuthority, approvalFixture =
       ...featureRows,
     },
   };
+  if (approvalFixture.omitDecisionTrace) delete event.decision.decision_trace;
   const webhookCtx = {
     runQuery: async (reference, args) => {
       assert.equal(String(reference), "bookings.verificationAccess");
@@ -446,9 +447,58 @@ async function exerciseAdminApprovalAtCutoff(decisionOffset) {
   } finally { Date.now=previousNow; global.fetch=previousFetch; }
 }
 
+// Cover the exact website-admin action as well as a manually decided Didit
+// webhook: both must reach the same paid confirmation and invoice email.
+async function exerciseAdminApprovalThroughEmail() {
+  const booking = makeBooking("admin-action");
+  let approved = false;
+  const decisionAt = Date.now() - 1000;
+  const previousFetch = global.fetch;
+  global.fetch = async (url, options = {}) => {
+    assert(String(url).includes(booking.diditSessionId));
+    if (options.method === "PATCH") {
+      const request = JSON.parse(options.body);
+      assert.equal(request.new_status, "Approved");
+      assert.equal(request.send_email, false, "only the website sends the confirmation");
+      approved = true;
+      return new Response(JSON.stringify({ session_id: booking.diditSessionId }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      session_id: booking.diditSessionId, session_kind: "user", vendor_data: `dbc-booking-${booking._id}`,
+      workflow_id: "workflow-fixture", contact_details: { email: booking.guestEmail },
+      status: approved ? "Approved" : "In Review",
+      ...(approved ? { decision_trace: { decided_by: "manual", automatic_status: "In Review" },
+        status_override: { overridden_at: new Date(decisionAt).toISOString() } } : {}),
+      id_verifications: [{ status: "In Review", full_name: "Test Rental Customer", date_of_birth: "1990-04-03" }],
+      liveness_checks: [{ status: "In Review" }], face_matches: [{ status: "In Review" }],
+      poa_verifications: [{ status: "In Review", poa_parsed_address: { postal_code: "SW1A 1AA" } }],
+    }), { status: 200 });
+  };
+  try {
+    const result = await didit.adminReview.handler({
+      runQuery: async (ref, input) => {
+        assert.equal(ref, "bookings.verificationAccess");
+        return bookings.verificationAccess.handler(persistenceCtx, input);
+      },
+      runMutation: async (ref, input) => {
+        if (ref === "adminAuth.assertAdminInternal" || ref === "adminAccountSessionV2.authorizeDiditReview") return true;
+        if (ref === "bookings.setDiditResult") return bookings.setDiditResult.handler(persistenceCtx, input);
+        assert(ref.startsWith("diditReviewClaims."));
+        return reviewClaims[ref.split(".")[1]].handler(persistenceCtx, input);
+      },
+    }, { token: "local-only", bookingId: booking._id, decision: "approve",
+      note: "Reviewed the verification", requestId: "local-admin-approval-email-test" });
+    assert.deepEqual(result, { status: "verified", providerStatus: "Approved" });
+    const jobs = scheduled.filter(entry => String(entry.reference) === "checkout.confirmAfterVerification" && entry.args.bookingId === booking._id);
+    assert.equal(jobs.length, 1, "admin approval queues exactly one paid confirmation");
+    await executeConfirmation(jobs[0], booking);
+  } finally { global.fetch = previousFetch; }
+}
+
 (async () => {
   await exerciseAdminApprovalAtCutoff(-1000);
   await exerciseAdminApprovalAtCutoff(0);
+  await exerciseAdminApprovalThroughEmail();
   const manualBooking = makeBooking("manual");
   const automaticBooking = makeBooking("automatic");
   const sparseApprovalBooking = makeBooking("automatic-sparse");
@@ -467,12 +517,15 @@ async function exerciseAdminApprovalAtCutoff(decisionOffset) {
     providerRead: true,
   });
   const inReviewJob = await applySignedApproval(inReviewBooking, "automatic", { providerStatus: "In Review" });
+  const overrideOnlyBooking = makeBooking("manual-override-only");
+  const overrideOnlyJob = await applySignedApproval(overrideOnlyBooking, "manual", { omitDecisionTrace: true, providerRead: true });
 
   assert.equal(String(manualJob.reference), String(automaticJob.reference),
     "manual Didit approval and automatic Didit approval queue the exact same confirmation action");
   assert.deepEqual(manualJob.args, { bookingId: manualBooking._id }, "manual approval queues the booking-scoped confirmation job");
   assert.deepEqual(automaticJob.args, { bookingId: automaticBooking._id }, "automatic approval queues the same booking-scoped job");
   assert.deepEqual(sparseApprovalJob.args, { bookingId: sparseApprovalBooking._id }, "a sparse but final provider approval queues confirmation after reconciliation");
+  assert.deepEqual(overrideOnlyJob.args, { bookingId: overrideOnlyBooking._id }, "an explicit provider override without a decision trace still queues confirmation");
   assert.equal(inReviewJob, null, "a Didit In Review event remains non-final and never queues confirmation");
 
   const firstPayment = {
@@ -509,7 +562,7 @@ async function exerciseAdminApprovalAtCutoff(decisionOffset) {
   assert.deepEqual(sparseOperations, automaticOperations,
     "a sparse final provider approval uses the same guarded confirmation sequence after provider reconciliation");
 
-  console.log("PASS signed Didit manual, automatic, and sparse approvals confirm a real stock allocation, prepare one rental email with invoice, and post one chat confirmation; In Review stays held.");
+  console.log("PASS website-admin approval and signed Didit manual, automatic, and sparse approvals confirm a real stock allocation, prepare one rental email with invoice, and post one chat confirmation; In Review stays held.");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

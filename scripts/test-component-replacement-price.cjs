@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
+const { MEMBERSHIP_TERMS_VERSION } = require("./lib/rentalTestHarness.cjs").load("shared/membership.ts");
 const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
 const sandboxKey = process.env.DBC_COMPONENT_REPLACEMENT_STRIPE_SANDBOX === "1" ? process.env.STRIPE_TEST_SECRET_KEY : undefined;
 if (process.env.DBC_COMPONENT_REPLACEMENT_STRIPE_SANDBOX === "1" && !/^(sk|rk)_test_/.test(sandboxKey ?? "")) {
@@ -56,20 +57,20 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
   assert.equal(timestampPriced.items[0].pickupTime, input.pickupTime, "date normalization does not change pickup time");
   assert.equal(timestampPriced.items[0].returnTime, input.returnTime, "date normalization does not change return time");
   assert.equal(timestampPriced.totalDue, priced.totalDue, "legacy timestamp dates produce the same authoritative price as canonical dates");
-  const membershipPreview = { ...input, selectedMembership: { tier: 'pro', intro: 'none' } };
-  const membershipCheckout = { ...input, selectedMembership: { tier: 'pro', intro: 'none', termsVersion: 'membership-version', requestId: 'membership-checkout-request-0001', accountTermsPrivacyAcknowledged: true, accountTermsVersion: 'terms-version', privacyNoticeVersion: 'privacy-version' } };
+  const membershipPreview = { ...input, selectedMembership: { tier: 'pro', intro: 'none', termsVersion: MEMBERSHIP_TERMS_VERSION } };
+  const membershipCheckout = { ...input, selectedMembership: { tier: 'pro', intro: 'none', termsVersion: MEMBERSHIP_TERMS_VERSION, requestId: 'membership-checkout-request-0001', accountTermsPrivacyAcknowledged: true, accountTermsVersion: 'terms-version', privacyNoticeVersion: 'privacy-version' } };
   const membershipPreviewPrice = await calculateRentalPrice(ctx, membershipPreview);
   const membershipCheckoutPrice = await calculateRentalPrice(ctx, membershipCheckout);
   assert.equal(membershipPreviewPrice.componentReplacementPricingEvidence.fingerprint, membershipCheckoutPrice.componentReplacementPricingEvidence.fingerprint, 'Checkout-only membership consent metadata must not invalidate the same selected membership in a reviewed replacement quote');
-  const differentMembershipPrice = await calculateRentalPrice(ctx, { ...membershipPreview, selectedMembership: { tier: 'studio', intro: 'none' } });
+  const differentMembershipPrice = await calculateRentalPrice(ctx, { ...membershipPreview, selectedMembership: { tier: 'studio', intro: 'none', termsVersion: MEMBERSHIP_TERMS_VERSION } });
   assert.notEqual(membershipPreviewPrice.componentReplacementPricingEvidence.fingerprint, differentMembershipPrice.componentReplacementPricingEvidence.fingerprint, 'Changing the selected tier still invalidates the replacement quote');
   const membershipQuote = await quoteAction.issue.handler(ctx, { input: quoteInput(membershipPreview), requestId: 'replacement-membership-quote-01' });
   await quoteAction.acceptOffer.handler(ctx, { quoteId: membershipQuote.quoteId, token: input.token, presentedOffer: membershipQuote.offer, accepted: true });
   const checkoutMembership = { ...membershipCheckout, items: membershipCheckout.items.map(({ componentReplacement, ...item }) => item) };
   const membershipRepriced = await quoteAction.checkoutPricing.handler(ctx, { quoteId: membershipQuote.quoteId, token: input.token, requestId: 'replacement-membership-booking-01', input: checkoutMembership });
   assert.equal(membershipRepriced.price.combinedTotalDue, membershipQuote.offer.totalDuePence / 100, 'Accepted membership replacement offer survives the real checkout pricing boundary');
-  await assert.rejects(quoteAction.checkoutPricing.handler(ctx, { quoteId: membershipQuote.quoteId, token: input.token, requestId: 'replacement-membership-booking-01', input: { ...checkoutMembership, selectedMembership: { tier: 'studio', intro: 'none' } } }), /price changed/i, 'A different checkout membership cannot reuse the accepted offer');
-  await assert.rejects(quoteAction.checkoutPricing.handler(ctx, { quoteId: membershipQuote.quoteId, token: input.token, requestId: 'replacement-membership-booking-01', input: { ...checkoutMembership, customer: { ...checkoutMembership.customer, phone: '+44 7700 900124' } } }), /price changed/i, 'An accepted replacement quote cannot be used with a different phone number');
+  await assert.rejects(quoteAction.checkoutPricing.handler(ctx, { quoteId: membershipQuote.quoteId, token: input.token, requestId: 'replacement-membership-booking-01', input: { ...checkoutMembership, selectedMembership: { tier: 'studio', intro: 'none', termsVersion: MEMBERSHIP_TERMS_VERSION } } }), /membership terms changed|price changed/i, 'A different checkout membership cannot reuse the accepted offer');
+  await assert.rejects(quoteAction.checkoutPricing.handler(ctx, { quoteId: membershipQuote.quoteId, token: input.token, requestId: 'replacement-membership-booking-01', input: { ...checkoutMembership, customer: { ...checkoutMembership.customer, phone: '+44 7700 900124' } } }), /booking details.*changed|price changed/i, 'An accepted replacement quote cannot be used with a different phone number');
   const globalTimes={...input,pickupTime:'09:00',returnTime:'17:00'};
   const explicitTimes={...globalTimes,items:globalTimes.items.map(item=>({...item,pickupTime:'09:00',returnTime:'17:00'}))};
   const globalPrice=await calculateRentalPrice(ctx,globalTimes),explicitPrice=await calculateRentalPrice(ctx,explicitTimes);
@@ -217,7 +218,7 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
   process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED = 'true';
   const stockState = (await db.query('rmv2_sync_state').withIndex('by_key', query => query.eq('key', 'shared-stock-v1')).unique());
   await db.patch(stockState._id, {cursor: JSON.stringify({version: 2, turnaroundBufferMinutes: 60, checkedAt: Date.now()})});
-  Object.assign(process.env, { COMPONENT_REPLACEMENT_BOOKING_EXPERIMENT:'true', COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true', RENTAL_CHECKOUT_ENABLED:'true', DIDIT_API_KEY:'fixture', DIDIT_WORKFLOW_ID:'fixture', DIDIT_WEBHOOK_SECRET:'fixture', DIDIT_APPLICATION_ID:'fixture', DIDIT_ENVIRONMENT:'sandbox', STRIPE_SECRET_KEY:'sk_test_fixture', STRIPE_WEBHOOK_SECRET:'fixture', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'fixture', INVOICE_SECRET:'fixture', APP_URL:'https://fixture.invalid', BUSINESS_LEGAL_NAME:'Fixture', BUSINESS_INVOICE_ADDRESS:'London', RESEND_API_KEY:'fixture', RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>', INBOUND_REPLY_ADDRESS:'rental-replies@dbcinemarentals.com' });
+  Object.assign(process.env, { SHARED_STOCK_PAIRED_CHECKOUT_ENABLED:'true', COMPONENT_REPLACEMENT_BOOKING_EXPERIMENT:'true', COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true', RENTAL_CHECKOUT_ENABLED:'true', DIDIT_API_KEY:'fixture', DIDIT_WORKFLOW_ID:'fixture', DIDIT_WEBHOOK_SECRET:'fixture', DIDIT_APPLICATION_ID:'fixture', DIDIT_ENVIRONMENT:'sandbox', STRIPE_SECRET_KEY:'sk_test_fixture', STRIPE_WEBHOOK_SECRET:'fixture', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'pmc_fixture', INVOICE_SECRET:'fixture', APP_URL:'https://fixture.invalid', BUSINESS_LEGAL_NAME:'Fixture', BUSINESS_INVOICE_ADDRESS:'London', RESEND_API_KEY:'fixture', RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>', INBOUND_REPLY_ADDRESS:'rental-replies@dbcinemarentals.com' });
   let stripeSession, stripeParams, stripeCreates = 0, pendingArgs;
   class StripeFixture {
     static errors = { StripeInvalidRequestError: class extends Error {} };
@@ -268,13 +269,29 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
   setMock('../shared/rentalAgreementRelease', {RENTAL_DRAFT_RELEASE_READY:true});
   setMock('./lib/rentalSwapAuthority', {checkoutStockAuthorityAvailable:()=>true,swapAuthorityAvailable:()=>true});
   const checkout = load('convex/checkout.ts'), bookings = load('convex/bookings.ts');
+  const pairedState = load('convex/replacementStockReservation.ts');
+  const pairedActions = load('convex/replacementStockReservationActions.ts');
+  const { paidPendingStockFingerprint } = load('convex/lib/paidPendingStockItems.ts');
+  const pairedRequests = [];
+
   const fullCtx = {db, scheduler:{runAfter:async()=>{}}, runQuery:async(ref,args)=>{
+    if (ref==='replacementStockReservation.context') return pairedState.context.handler(fullCtx,args);
     if (ref==='settings.get') return {acceptingOrders:true};
     if (ref==='bookings.checkoutAttempt') return bookings.checkoutAttempt.handler(fullCtx,args);
     if (ref==='bookings.assertCheckoutReservation') return bookings.assertCheckoutReservation.handler(fullCtx,args);
     if (ref==='savedCardState.context') return db.get(args.bookingId);
     return ctx.runQuery(ref,args);
   }, runAction:async(ref,args)=>{
+    if (ref==='replacementStockReservationActions.reserve') return pairedActions.reserve.handler(fullCtx,args);
+    if (ref==='replacementStockReservationActions.bindSession') return pairedActions.bindSession.handler(fullCtx,args);
+    if (ref==='replacementStockReservationActions.releaseExpired') return pairedActions.releaseExpired.handler(fullCtx,args);
+    if (ref==='sharedStockBridge.send') {
+      const { operation, args: request } = args.request;
+      pairedRequests.push(args.request);
+      if (operation === 'reserveBooking') return {status:'confirmed', result:{fingerprint:paidPendingStockFingerprint(request.items),holdsStock:true}};
+      if (operation === 'bindBookingReservation') return {status:'confirmed', result:{sessionId:request.sessionId}};
+      throw Error('Unexpected shared stock operation '+operation);
+    }
     if (ref==='sync.syncHyggloReservations') { const checkedAt=Date.now(); await db.patch(stockState._id,{cursor:JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt})}); return {checkedAt}; }
     if (ref==='componentReplacementQuote.checkoutPricing') return quoteAction.checkoutPricing.handler(fullCtx,args);
     if (ref==='bookingStockClaims.advance') return {status:'executed'};
@@ -282,6 +299,8 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     if (ref==='checkout.prepareSavedCard') return;
     return ctx.runAction(ref,args);
   }, runMutation:async(ref,args)=>{
+    if (ref==='replacementStockReservation.prepare') return pairedState.prepare.handler(fullCtx,args);
+    if (ref==='replacementStockReservation.advance') return pairedState.advance.handler(fullCtx,args);
     if (ref==='accounts._bindCheckoutCustomer') return load('convex/accounts.ts')._bindCheckoutCustomer.handler(fullCtx,args);
     if (ref==='bookings.createPending') { pendingArgs=structuredClone(args); return bookings.createPending.handler(fullCtx,args); }
     if (ref==='bookings.placeHolds') return bookings.placeHolds.handler(fullCtx,args);
@@ -344,6 +363,8 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     await db.patch(newConflict._id,{status:'cancelled'});
     const checkoutResult = await checkout.start.handler(fullCtx, structuredClone(checkoutInput));
     assert.equal(checkoutResult.sessionId, stripeSession.id);
+    assert.deepEqual(pairedRequests.slice(-2).map(request=>request.operation), ['reserveBooking','bindBookingReservation'], 'The replacement allocation is reserved and bound before checkout is returned');
+
     const saved = await db.get(stripeParams.metadata.bookingId);
     assert.equal(saved.lineItems.length, 2);
     assert.ok(saved.lineItems[replacementIndex].physicalAllocation);

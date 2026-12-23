@@ -101,6 +101,11 @@ Membership and Encore benefits are eligibility-gated and quote-specific; checkou
 only the single best eligible gear benefit. Never promise or stack a blanket member
 percentage. Monthly plan credit is separate from available account credit; only the
 verified balance selected at checkout can be treated as spendable.
+When a quote offers it, available unexpired earned or refund credit can pay eligible
+rental charges, approved additions or extensions, or separately quoted delivery after
+the price benefit. It cannot pay membership fees or separately payable security, or
+be withdrawn as cash. First-month membership credit only pays the remaining original
+rental balance at checkout. Use the actual quote and credit expiry dates.
 
 ## Security and cancellation
 Security and insurance depend on the exact terms accepted for a rental. This static
@@ -124,8 +129,9 @@ own handover details in signed-in rental chat once payment, Didit approval and c
 are complete. Never repeat a customer's home or delivery address.
 
 ## Opening hours
-Pickups and returns run 09:00-22:00, every day. Delivery windows are
-arranged when booking.
+Check current opening hours with the business information tool, including holiday
+exceptions. If current hours cannot be confirmed, ask the team; do not infer them
+from this static document. Delivery windows are arranged when booking.
 
 ## Changes and extensions
 Extensions and other changes require a quote for the exact booking, items, dates, live

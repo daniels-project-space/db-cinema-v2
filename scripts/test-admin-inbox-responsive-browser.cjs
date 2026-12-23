@@ -29,7 +29,7 @@ const rental = {_id:"fixture-booking-1",name:"Jordan Blake",guestEmail:"old-chec
 const support = {_id:"fixture-account-support",name:"Riley Chen",guestEmail:"riley@example.invalid",accountId:"fixture-account-support",items:[],lastMessage:"Can I collect the kit at 10?",unreadOwner:1,updatedAt:now-30000,status:"support",start:0,end:0,total:0};
 const message = {_id:"fixture-message-1",direction:"in",text:"Can I collect the kit at 10?\u005cn"+ "LongKitReference".repeat(18),at:now-60000,state:"received",subject:"Pickup time question"};
 const outboundEmailFixture = [
-  {_id:"fixture-email-failed",direction:"out",text:"Could not send this reply.",at:now,state:"failed"},
+  {_id:"fixture-email-failed",direction:"out",text:"Could not send this reply.",at:1e20,state:"failed"},
   {_id:"fixture-email-sent",direction:"out",text:"Reply accepted by Gmail.",at:now,state:"sent",transport:"gmail",providerThreadId:"gmail-fixture-thread"},
   {_id:"fixture-email-review",direction:"in",text:"Please can I speak to a person?",at:now,state:"handoff"},
 ];
@@ -58,7 +58,7 @@ export function useQuery(query, args) {
   }
   if (query === "adminNotifications.priorityUnread") {
     if(window.__reviewReadFails && !args?.readAttempt) throw Error("Synthetic review queue read failure");
-    return window.__showGuestClaimAlert ? [guestClaimAlert,diditReviewAlert,depositReviewAlert,capturedReviewAlert,managerSyncAlert,paidStockAlert] : window.__showRefundAlert ? [refundAlert] : window.__showRequestReviewAlert ? [requestAlert,routineAlert] : window.__showResolvedAlert ? [resolvedAlert] : window.__emailReviewAlert ? [emailAlert] : [];
+    return window.__showGuestClaimAlert ? [guestClaimAlert,diditReviewAlert,depositReviewAlert,capturedReviewAlert,managerSyncAlert,paidStockAlert] : window.__showRefundAlert ? [refundAlert] : window.__showRequestReviewAlert ? [requestAlert,routineAlert] : window.__showResolvedAlert ? [window.__missingAlertName ? {...resolvedAlert,renterName:undefined} : resolvedAlert] : window.__emailReviewAlert ? [emailAlert] : [];
   }
   if (query === "restrictedIdentityAlerts.attention" || query === "restrictedIdentityAlerts.recheckAttention") return [];
   if (query === "gmailConnection.inboundTriage") {
@@ -152,7 +152,10 @@ export const RentalKit = () => null;
 export const CompactRentalImages = () => null;
 export const RentalOrderTools = ({bookingId,equipmentEnquiry,compactControls,showPriceTools}) => <div data-testid="owner-rental-tools" data-active-control={equipmentEnquiry ? "rental-action-add-item" : undefined}>
   {equipmentEnquiry && <p data-testid="fixture-requested-gear">{bookingId} · {equipmentEnquiry.messageId}</p>}
-  <button type="button" data-testid="rental-action-return" disabled={Boolean(equipmentEnquiry)}>Mark returned</button>
+  <button type="button" data-testid="rental-action-return" disabled={Boolean(equipmentEnquiry)} onClick={event=>{window.__returnDraft=event.currentTarget.dataset.returnDraft||null}}>Mark returned</button>
+  <button type="button" data-testid="rental-action-late-offer" onClick={event=>{window.__lateDraft=event.currentTarget.dataset.lateOfferDraft||null}}>Late offer</button>
+  <button type="button" data-testid="rental-action-cancel" onClick={event=>{window.__cancellationDraft=event.currentTarget.dataset.cancellationDraft||null}}>Cancel rental</button>
+  <details data-testid="rental-swap-panel" ref={node=>{if(node&&!node.dataset.fixtureListener){node.dataset.fixtureListener="1";node.addEventListener("admin-gaffer-removal-draft",event=>{window.__removalDraft=event.detail})}}}><summary>Change equipment</summary></details>
   {compactControls && <details data-testid="rental-action-group-payment"><summary>Adjust rental payment</summary>
     {showPriceTools && <details data-testid="rental-price-adjustment-tools"><summary>Change rental total</summary><input aria-label="New rental total" /></details>}
   </details>}
@@ -163,8 +166,8 @@ export const PossibleRestrictedIdentityMatch = () => null;
 export const AccountDocuments = () => <div data-testid="embedded-verification-archive">Private account archive</div>;
 export const AccountControlSearch = ({notice}) => notice ? <p role="status">{notice}</p> : null;
 export const accountControls = [{id:"add-item",section:"rentals",view:"actions",selector:"rental-action-add-item"},{id:"documents",section:"documents"}];
-export { findRentalControlTarget, focusOpenedRentalControl, unavailableRentalControlMessage } from "./src/components/admin/accountControlSearch";
-export const AdminGaffer = ({onOpenControl}) => <><button type="button" data-testid="mock-gaffer-open-credit" onClick={()=>onOpenControl({id:"credits",section:"billing",view:"credits"})}>Open account credit</button><button type="button" data-testid="mock-gaffer-open-extension" onClick={()=>onOpenControl({id:"extension",section:"rentals",view:"actions",selector:"rental-extension-panel",focusOnly:true})}>Open extension requests</button><button type="button" data-testid="mock-gaffer-open-return" onClick={()=>onOpenControl({id:"return",section:"rentals",view:"actions",selector:"rental-action-return"})}>Open return form</button><button type="button" data-testid="mock-gaffer-open-missing" onClick={()=>onOpenControl({id:"pickup-correction",label:"Pickup correction",section:"rentals",view:"actions",selector:"rental-action-pickup-correction"})}>Open pickup correction</button><button type="button" data-testid="mock-gaffer-open-rental-price" onClick={()=>onOpenControl({id:"price-adjustment",label:"Change rental total",section:"rentals",view:"actions",selector:"rental-price-adjustment-tools",focusOnly:true})}>Open rental price</button></>;
+export { findRentalControlTarget, focusOpenedRentalControl, openRentalAdditionDraft, openRentalLateOfferDraft, openRentalRemovalDraft, openRentalCancellationDraft, openRentalReturnDraft, openRentalRefundDraft, unavailableRentalControlMessage } from "./src/components/admin/accountControlSearch";
+export const AdminGaffer = ({onOpenControl}) => <><button type="button" data-testid="mock-gaffer-draft-late" onClick={()=>onOpenControl({id:"late",section:"rentals",view:"actions",selector:"rental-action-late-offer",lateOfferDraft:{days:2,returnDate:"2030-01-03",returnTime:"10:00"}})}>Draft late</button><button type="button" data-testid="mock-gaffer-draft-cancel" onClick={()=>onOpenControl({id:"cancel",section:"rentals",view:"actions",selector:"rental-action-cancel",cancellationDraft:{choice:"refund",reason:"Customer requested"}})}>Draft cancel</button><button type="button" data-testid="mock-gaffer-draft-removal" onClick={()=>onOpenControl({id:"swap",section:"rentals",view:"actions",selector:"rental-swap-panel",removalDraft:{index:0,identity:"fixture-camera",title:"Camera"}})}>Draft removal</button><button type="button" data-testid="mock-gaffer-open-credit" onClick={()=>onOpenControl({id:"credits",section:"billing",view:"credits"})}>Open account credit</button><button type="button" data-testid="mock-gaffer-open-extension" onClick={()=>onOpenControl({id:"extension",section:"rentals",view:"actions",selector:"rental-extension-panel",focusOnly:true})}>Open extension requests</button><button type="button" data-testid="mock-gaffer-draft-return" onClick={()=>onOpenControl({id:"return",section:"rentals",view:"actions",selector:"rental-action-return",returnDraft:{sendReviewRequest:false}})}>Draft return</button><button type="button" data-testid="mock-gaffer-open-return" onClick={()=>onOpenControl({id:"return",section:"rentals",view:"actions",selector:"rental-action-return"})}>Open return form</button><button type="button" data-testid="mock-gaffer-open-missing" onClick={()=>onOpenControl({id:"pickup-correction",label:"Pickup correction",section:"rentals",view:"actions",selector:"rental-action-pickup-correction"})}>Open pickup correction</button><button type="button" data-testid="mock-gaffer-open-rental-price" onClick={()=>onOpenControl({id:"price-adjustment",label:"Change rental total",section:"rentals",view:"actions",selector:"rental-price-adjustment-tools",focusOnly:true})}>Open rental price</button></>;
 export const AdminDroneLicence = () => null;
 export function RentalConversation(props) {
   const [toolsOpen,setToolsOpen]=React.useState(false);
@@ -202,6 +205,10 @@ const mocks = {
     build.onResolve({ filter: /^@\/lib\/useChatReadTimeout$/ }, () => ({ path: path.join(root, "src/lib/useChatReadTimeout.ts") }));
     build.onResolve({ filter: /^@\/lib\/useChatVisualViewport$/ }, () => ({ path: path.join(root, "src/lib/useChatVisualViewport.ts") }));
     build.onResolve({ filter: /^\.\/src\/components\/admin\/accountControlSearch$/ }, () => ({ path: path.join(root, "src/components/admin/accountControlSearch.ts") }));
+    build.onResolve({ filter: /^\.\/accountControlSearch$/ }, () => ({ path: path.join(root, "src/components/admin/accountControlSearch.ts") }));
+    build.onResolve({ filter: /^\.\/rentalWindow$/ }, () => ({ path: path.join(root, "shared/rentalWindow.ts") }));
+    build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/shared\/adminGaffer(?:Addition|LateOffer|Removal|Return|Cancellation)Draft$/ }, args => ({ path: path.join(root, "shared", path.basename(args.path) + ".ts") }));
+    build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/shared\/adminGafferRefundDraft$/ }, () => ({ path: path.join(root, "shared/adminGafferRefundDraft.ts") }));
     build.onResolve({ filter: /^\.\/shared\/adminNotificationPresentation\.ts$/ }, () => ({ path: path.join(root, "shared/adminNotificationPresentation.ts") }));
     build.onResolve({ filter: /.*/ }, args => {
       if (path.isAbsolute(args.path) || args.importer.includes(`${path.sep}node_modules${path.sep}`) || args.path.startsWith("react") || args.path.endsWith(".module.css") || args.path.endsWith("/ownerConversationRoute")) return null;
@@ -547,6 +554,7 @@ const mocks = {
       return;
     }
 
+    await client.cmd("Emulation.setTimezoneOverride", { timezoneId: "America/Los_Angeles" });
     const sizes = [
       { width: 320, height: 800, mobile: true },
       { width: 390, height: 844, mobile: true },
@@ -561,6 +569,11 @@ const mocks = {
       const shell = await client.evaluate(`(()=>{const main=document.querySelector('#root'),rail=document.querySelector('.nav-rail'),box=main.getBoundingClientRect();return {left:Math.round(box.left),right:Math.round(box.right),railDisplay:getComputedStyle(rail).display,railRight:Math.round(rail.getBoundingClientRect().right)}})()`);
       if (width >= 1024) assert(shell.left >= 235 && shell.railDisplay !== "none", `${width}px screenshot models the desktop navigation beside the inbox: ${JSON.stringify(shell)}`);
       else assert.equal(shell.left, 0, `${width}px inbox fills the viewport when the navigation rail is hidden`);
+      if (width <= 390) {
+        const overview = await client.evaluate(`(()=>{const root=document.querySelector('#messages'),heading=root.querySelector('h2'),queue=root.querySelector('[aria-label^="Open review queue"]'),sound=root.querySelector('[aria-label^="Turn chat sound"]'),h=heading.getBoundingClientRect(),q=queue.getBoundingClientRect(),s=sound.getBoundingClientRect(),o=root.firstElementChild.getBoundingClientRect();return {height:o.height,title:h.toJSON(),queue:q.toJSON(),sound:s.toJSON(),width:innerWidth}})()`);
+        assert(overview.height <= 65 && overview.title.right <= overview.sound.left && overview.sound.right <= overview.queue.left && overview.queue.right <= width,
+          `${width}px inbox actions fit in a single header row: ${JSON.stringify(overview)}`);
+      }
       const channels = await client.evaluate(`(()=>{const tabs=[...document.querySelectorAll('[aria-label="Message channels"] button')];return {width:innerWidth,docWidth:document.documentElement.scrollWidth,names:tabs.map(x=>x.innerText.replace(/\\s+/g,' ').trim()),aria:tabs.map(x=>x.getAttribute('aria-label')),tabWidths:tabs.map(x=>Math.round(x.getBoundingClientRect().width)),tabOverflow:tabs.map(x=>x.scrollWidth>x.clientWidth),reviewInline:!!document.querySelector('[data-testid="admin-inbox-auxiliary"] [data-testid="admin-inbox-attention-summary"]')}})()`);
       assert.equal(channels.docWidth, width, `${width}px channel directory fits with no horizontal page overflow`);
       assert.deepEqual(channels.names.map(x=>x.replace(/\s+[0-9]+$/, "")), ["Rentals", "Support", "Email"], `${width}px exposes only the three communication channels`);
@@ -572,6 +585,11 @@ const mocks = {
       await wait(40);
       const supportEmptyState = await client.evaluate(`document.querySelector('[data-testid="admin-inbox-conversation-pane"]')?.innerText || ""`);
       assert.match(supportEmptyState, /Choose a support conversation to start/, `${width}px the empty Support pane uses support wording rather than rental wording`);
+      if (width >= 1024) {
+        const emptyGeometry = await client.evaluate(`(()=>{const pane=document.querySelector('[data-testid="admin-inbox-conversation-pane"]'),empty=pane.firstElementChild,p=pane.getBoundingClientRect(),e=empty.getBoundingClientRect();return {paneHeight:p.height,emptyHeight:e.height,display:getComputedStyle(pane).display}})()`);
+        assert(emptyGeometry.display === "flex" && emptyGeometry.emptyHeight >= emptyGeometry.paneHeight - 2 && emptyGeometry.emptyHeight > 200,
+          `${width}px the empty reader fills the conversation workspace: ${JSON.stringify(emptyGeometry)}`);
+      }
       const supportRows = await client.evaluate(`(()=>{const rows=[...document.querySelectorAll('[data-testid="admin-rental-conversation-row"]')];return {count:rows.length,text:rows.map(row=>row.innerText.replace(/\\s+/g,' ').trim()),docWidth:document.documentElement.scrollWidth}})()`);
       assert.equal(supportRows.count, 1, `${width}px the unread support summary lists its matching conversation`);
       assert.match(supportRows.text[0], /Riley Chen/);
@@ -688,6 +706,10 @@ const mocks = {
       assert.equal(await client.evaluate('document.querySelector("[aria-haspopup=dialog]").getAttribute("aria-expanded")'), "false", `${width}px review queue restores its trigger state`);
       assert.equal(await client.evaluate('document.activeElement?.getAttribute("aria-haspopup")'), "dialog", `${width}px closing the queue restores focus to its trigger`);
       if (width === 768) {
+        await client.evaluate(`window.__showResolvedAlert=true;window.__missingAlertName=true;document.querySelector('[aria-haspopup="dialog"]').click()`);
+        assert.doesNotMatch(await client.evaluate(`document.querySelector('[data-testid="admin-review-queue-dialog"]').innerText`), /undefined|null/, "Alerts without renter names do not show placeholder values");
+        await client.evaluate(`window.__showResolvedAlert=false;window.__missingAlertName=false`);
+        await pressReviewEscape();
         await client.evaluate(`window.__showResolvedAlert=true;document.querySelector('[aria-haspopup="dialog"]').click()`);
         const summary = await client.evaluate(`document.querySelector('[data-testid="admin-inbox-attention-summary"]')?.innerText || ""`);
         assert.match(summary, /Can I collect the kit at 10\?/,"Resolved Gaffer alerts include the renter’s question");
@@ -1008,6 +1030,10 @@ const mocks = {
       const reader = await client.evaluate(`(()=>{const root=document.querySelector('#messages'),overview=root?.firstElementChild,pane=document.querySelector('[data-testid="admin-inbox-conversation-pane"]'),thread=document.querySelector('section[aria-label="Email conversation"]'),send=thread?.querySelector('button[type="submit"]'),chat=[...thread?.querySelectorAll('button')||[]].find(b=>/Open renter chat|Open rental conversation/.test(b.innerText));return {docWidth:document.documentElement.scrollWidth,conversationOpen:root?.dataset.conversationOpen,overviewDisplay:overview&&getComputedStyle(overview).display,overviewHeight:overview?.getBoundingClientRect().height,paneDisplay:getComputedStyle(pane).display,paneWidth:pane.getBoundingClientRect().width,thread:!!thread,send:!!send,chat:!!chat,visibleMessage:thread?.innerText.includes('Can I collect the kit at 10?'),back:[...document.querySelectorAll('button')].some(b=>b.innerText.includes('All emails')&&getComputedStyle(b).display!=='none')}})()`);
       assert.equal(reader.docWidth, width, `${width}px selected email has no horizontal clipping`);
       assert(reader.thread && reader.send && reader.chat && reader.visibleMessage, `${width}px email read/reply and renter-chat actions stay available`);
+      assert.match(await client.evaluate(`document.querySelector('[aria-label="Email conversation"] article time')?.textContent ?? ''`), /11:59/, "Email times use London time even when the device is elsewhere");
+      const emailHeader = await client.evaluate(`(()=>{const header=document.querySelector('[aria-label="Email conversation"] header'),badge=[...header.querySelectorAll('div')].find(el=>el.children.length===1&&el.textContent.trim()==='✉ Email');return {badgeVisible:!!badge&&badge.getClientRects().length>0,headerWidth:header.clientWidth,scrollWidth:header.scrollWidth}})()`);
+      assert.equal(emailHeader.badgeVisible, false, `${width}px the email reader avoids a redundant channel badge`);
+      assert(emailHeader.scrollWidth <= emailHeader.headerWidth + 1, `${width}px email header has no horizontal clipping: ${JSON.stringify(emailHeader)}`);
       const emailMessageLayout = await client.evaluate(`(()=>{const thread=document.querySelector('[aria-label="Email conversation"]'),message=thread.querySelector('article'),send=thread.querySelector('button[type="submit"]');return {subjectMentions:thread.innerText.split('Pickup time question').length-1,messageFits:message.scrollWidth<=message.clientWidth,sendHeight:send.getBoundingClientRect().height}})()`);
       assert.equal(emailMessageLayout.subjectMentions, 1, `${width}px reader shows the thread subject once`);
       assert(emailMessageLayout.messageFits, `${width}px long unbroken references wrap within the message`);
@@ -1018,6 +1044,7 @@ const mocks = {
         await wait(250);
         const statusLabels = await client.evaluate(`[...document.querySelectorAll('[aria-label="Email conversation"] article')].slice(1).map(article=>article.innerText)`);
         assert.match(statusLabels[0],/Email not sent/, "A failed outgoing email clearly identifies an unsent reply");
+        assert.match(statusLabels[0],/Time unavailable/, "An invalid stored timestamp does not crash the inbox");
         assert.match(statusLabels[1],/Accepted by Gmail · delivery unconfirmed/, "A Gmail send receipt does not imply delivery");
         assert.match(statusLabels[2],/Needs a team reply/, "Inbound handoff is labeled in plain language");
         assert(await client.evaluate(`[...document.querySelectorAll('[aria-label="Email conversation"] header button')].some(button=>button.innerText==="Mark as read")`),"A failed read marker exposes a separate retry next to the email details");
@@ -1128,6 +1155,15 @@ const mocks = {
         })()`);
         for (let attempt = 0; attempt < 20 && !await client.evaluate('document.body.innerText.includes("“Pickup correction” is unavailable")'); attempt++) await wait(30);
         assert.match(await client.evaluate('document.body.innerText'), /“Pickup correction” is unavailable for this rental/, "The notice names the missing control");
+      }
+      await client.evaluate('document.querySelector("[data-testid=mock-gaffer-draft-return]").click()');
+      await wait(50);
+      assert.deepEqual(await client.evaluate('JSON.parse(window.__returnDraft || "null")'), {sendReviewRequest:false}, "Inbox passes the return draft to the selected rental form");
+      for (const [kind, expected] of [["late",{days:2,returnDate:"2030-01-03",returnTime:"10:00"}],["cancel",{choice:"refund",reason:"Customer requested"}],["removal",{index:0,identity:"fixture-camera",title:"Camera"}]]) {
+        await client.evaluate(`document.querySelector('[data-testid="mock-gaffer-draft-${kind}"]').click()`);
+        await wait(50);
+        const value = await client.evaluate(`window.__${kind === "cancel" ? "cancellation" : kind}Draft`);
+        assert.deepEqual(typeof value === "string" ? JSON.parse(value) : value, expected, `Inbox passes the ${kind} draft to the selected rental form`);
       }
       const beforePriceShortcut = await client.evaluate('window.__mutationCalls?.length ?? 0');
       await client.evaluate('document.querySelector("[data-testid=mock-gaffer-open-rental-price]").click()');

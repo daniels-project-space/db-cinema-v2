@@ -97,7 +97,7 @@ const saveReply = async (question, text, resolved = false) => {
     assert.match(fallbackPosted.at(-1).text, /open the chat for the affected rental/i);
     assert.doesNotMatch(fallbackPosted.at(-1).text, /payment confirmation on file|refund (?:has been|was) issued/i);
     assert.equal(fallbackPosted.at(-1).meta?.renterAction, undefined);
-    gafferContext.booking = { stage: "confirmed", verification: { status: "verified" }, cancellation: { termsVersion: "2026-11-v26", termsText: "Signed test terms", policy: "store_credit", timingBasis: "More than 48 hours before pickup" } };
+    gafferContext.booking = { stage: "confirmed", verification: { status: "verified", approvalProven: true, source: "didit", checks: { identity: "approved", selfie: "approved", address: "approved" } }, cancellation: { termsVersion: "2026-11-v26", termsText: "Signed test terms", policy: "store_credit", timingBasis: "More than 48 hours before pickup" } };
     gafferContext.messages = [{ sender: "renter", text: "Is my rental confirmed?" }, { sender: "bot", text: "Your rental is confirmed." }, { sender: "renter", text: "What happens if I cancel?" }];
     await gafferReply.handler(gafferCtx, { accountId: account._id, bookingId: "fixture-booking", messageId: "renter-message-1" });
     assert.match(fallbackPosted.at(-1).text, /account-credit-only window/i, "a hypothetical cancellation follow-up uses this booking's signed terms and current window");
@@ -105,7 +105,34 @@ const saveReply = async (question, text, resolved = false) => {
     assert.equal(fallbackPosted.at(-1).handoff, undefined, "an eligibility question does not require a person");
     gafferContext.messages = [{ sender: "renter", text: "What happens if I cancel tomorrow?" }];
     await gafferReply.handler(gafferCtx, { accountId: account._id, bookingId: "fixture-booking", messageId: "renter-message-1" });
-    assert.match(fallbackPosted.at(-1).text, /can't confirm a future cancellation outcome/i, "a future cancellation never reuses the current window");
+    assert.match(fallbackPosted.at(-1).text, /can't confirm the cancellation outcome for that date/i, "a future cancellation never reuses the current window");
+    gafferContext.messages = [{ sender: "renter", text: "Is my rental confirmed?" }, { sender: "bot", text: "Your rental is confirmed." }, { sender: "renter", text: "Can I get a refund if I cancel on Christmas Day?" }];
+    await gafferReply.handler(gafferCtx, { accountId: account._id, bookingId: "fixture-booking", messageId: "renter-message-1" });
+    assert.match(fallbackPosted.at(-1).text, /can't confirm the cancellation outcome for that date/i, "a named future date must not be answered using today's refund window");
+    for (const question of ["Can I get a refund if I cancel on Boxing Day?", "Can I get a refund if I cancel on 25 December at 6pm?", "Can I get a refund if I cancel on 12/12/2026?", "Can I get a refund if I cancel 12/12/2026?", "Can I get a refund if I cancel on 2026-12-12?", "Can I get a refund if I cancel 2026-12-12?", "Can I get a refund if I cancel the day before pickup?"]) {
+      gafferContext.messages = [{ sender: "renter", text: "Is my rental confirmed?" }, { sender: "bot", text: "Your rental is confirmed." }, { sender: "renter", text: question }];
+      await gafferReply.handler(gafferCtx, { accountId: account._id, bookingId: "fixture-booking", messageId: "renter-message-1" });
+      assert.match(fallbackPosted.at(-1).text, /can't confirm the cancellation outcome for that date/i, `No current-window answer for ${question}`);
+      assert.doesNotMatch(fallbackPosted.at(-1).text, /account-credit-only window/i);
+      if (question.includes("6pm")) {
+        assert.match(fallbackPosted.at(-1).text, /check the date and time you mentioned against your accepted terms/i);
+        assert.doesNotMatch(fallbackPosted.at(-1).text, /what date and time/i, "A supplied date and time are not requested again");
+      }
+    }
+    gafferContext.messages = [{ sender: "renter", text: "Can I get a refund if I cancel at 6pm?" }];
+    await gafferReply.handler(gafferCtx, { accountId: account._id, bookingId: "fixture-booking", messageId: "renter-message-1" });
+    assert.match(fallbackPosted.at(-1).text, /what date and time/i, "A time without a date still needs clarification");
+    gafferContext.messages = [{ sender: "renter", text: "Can I get a refund if I cancel 12/12/2026 at 6pm?" }];
+    await gafferReply.handler(gafferCtx, { accountId: account._id, bookingId: "fixture-booking", messageId: "renter-message-1" });
+    assert.match(fallbackPosted.at(-1).text, /check the date and time you mentioned against your accepted terms/i);
+    assert.doesNotMatch(fallbackPosted.at(-1).text, /what date and time|account-credit-only window/i);
+    gafferContext.messages = [{ sender: "renter", text: "Can I get a refund if I cancel on 01/01/2020 at 6pm?" }];
+    await gafferReply.handler(gafferCtx, { accountId: account._id, bookingId: "fixture-booking", messageId: "renter-message-1" });
+    assert.match(fallbackPosted.at(-1).text, /cancellation outcome for that date.*date and time you mentioned/i);
+    assert.doesNotMatch(fallbackPosted.at(-1).text, /future|account-credit-only window|no refund applies/i, "A past explicit date is not classified as future or answered with today's window");
+    gafferContext.messages = [{ sender: "renter", text: "Is my rental confirmed?" }, { sender: "bot", text: "Your rental is confirmed." }, { sender: "renter", text: "What if I cancel now?" }];
+    await gafferReply.handler(gafferCtx, { accountId: account._id, bookingId: "fixture-booking", messageId: "renter-message-1" });
+    assert.match(fallbackPosted.at(-1).text, /account-credit-only window.*terms you accepted \(2026-11-v26\)/i, "Immediate eligibility uses this booking's accepted terms");
     gafferContext.messages = [{ sender: "renter", text: "Am I eligible for a refund?" }];
     const confirmedCancellation = gafferContext.booking;
     for (const [bookingPatch, expected] of [
@@ -114,6 +141,7 @@ const saveReply = async (question, text, resolved = false) => {
       [{ stage: "returned" }, /already returned.*pre-pickup cancellation options are unavailable/i],
       [{ stage: "pending_payment" }, /awaiting payment.*check the payment/i],
       [{ stage: "pending_verification" }, /verification still needs attention/i],
+      [{ verification: { status: "verified", approvalProven: false } }, /verification still needs attention/i],
       [{ cancellation: { ...confirmedCancellation.cancellation, decisionPending: true } }, /already a cancellation decision.*shown separately once recorded/i],
     ]) {
       gafferContext.booking = { ...confirmedCancellation, ...bookingPatch };
@@ -531,15 +559,22 @@ const saveReply = async (question, text, resolved = false) => {
     const hoursQuestion = await chat.send.handler(ctx, { token: "hours-race", text: "When are you open?", requestId: "hours-race-question-000001" });
     const hoursContext = await chat._gafferContext.handler(ctx, { accountId: hoursAccount._id });
     assert.equal(hoursContext.hours, "09:00–18:00");
+    assert.equal(hoursContext.hoursVerified, true, "Opening hours are authoritative only when saved in settings");
     assert.equal(hoursContext.location, null, "general account chat never receives the private pickup address");
     assert.equal(hoursContext.handoverPhone, null, "general account chat never receives the private handover number");
+    let generatedHoursReply;
+    await gafferReply.handler({ runQuery: async () => hoursContext, runMutation: async (_ref, args) => { generatedHoursReply = args; return true; } }, { accountId: hoursAccount._id, messageId: hoursQuestion.messageId });
+    assert.match(generatedHoursReply.text, /Usual hours: 09:00–18:00/i);
+    assert.equal(generatedHoursReply.replyEvidence, hoursContext.replyEvidence, "The actual hours reply carries the source evidence");
+    await db.patch(siteSettings._id, { openingHours: undefined });
+    const unknownHoursContext = await chat._gafferContext.handler(ctx, { accountId: hoursAccount._id });
+    assert.equal(unknownHoursContext.hoursVerified, false, "A default display value is not evidence that hours were configured");
     await db.patch(siteSettings._id, { openingHours: "10:00–19:00" });
     const changedHoursContext = await chat._gafferContext.handler(ctx, { accountId: hoursAccount._id });
     assert.notEqual(changedHoursContext.replyEvidence, hoursContext.replyEvidence, "changed opening hours invalidate a pending answer");
-    const hoursReply = { accountId: hoursAccount._id, replyTo: hoursQuestion.messageId, generation: hoursContext.gafferGeneration, text: "We are open until 18:00." };
-    assert.equal(await chat._postBot.handler(ctx, { ...hoursReply, replyEvidence: hoursContext.replyEvidence }), false, "an answer using old opening hours cannot post");
+    assert.equal(await chat._postBot.handler(ctx, generatedHoursReply), false, "the actual answer using old opening hours cannot post after settings change");
     assert(scheduled.some(entry => entry[1] === "gaffer.gafferReply" && entry[2]?.messageId === hoursQuestion.messageId && entry[2]?.evidenceAttempt === 1), "the hours question is retried with current settings");
-    assert.equal(await chat._postBot.handler(ctx, { ...hoursReply, replyEvidence: changedHoursContext.replyEvidence, evidenceAttempt: 1, text: "We are open until 19:00." }), true, "fresh site facts can answer");
+    assert.equal(await chat._postBot.handler(ctx, { ...generatedHoursReply, replyEvidence: changedHoursContext.replyEvidence, evidenceAttempt: 1, text: "We are open until 19:00." }), true, "fresh site facts can answer");
     const locationBooking = put("bookings", { accountId: hoursAccount._id, status: "confirmed", fulfilment: "pickup", paidConfirmedAt: now - 500, idVerifyStatus: "verified", verificationProvider: "didit", idVerificationSource: "didit", idVerifiedAt: now - 1000, verificationChecks: { identity: "approved", selfie: "approved", address: "approved" }, lineItems: [{ title: "Camera", qty: 1, start: widgetStart, end: widgetStart + 86400000, pickupTime: "12:00" }] });
     const locationQuestion = await chat.send.handler(ctx, { token: "hours-race", bookingId: locationBooking._id, text: "Where do I collect?", requestId: "location-race-question-0001" });
     const locationContext = await chat._gafferContext.handler(ctx, { accountId: hoursAccount._id, focusBookingId: locationBooking._id });

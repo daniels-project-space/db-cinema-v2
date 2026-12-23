@@ -1,5 +1,80 @@
 # DB Cinema goal audit — 24 November 2026
 
+## Live visual inspection and local fixes — 22 December 2026
+
+- Read-only Chrome navigation covered 20 public/admin entry routes at 320, 390, 768 and 1280px. No page-wide horizontal overflow was observed in the sampled initial views. The admin entry required a passcode, so authenticated inbox and email interactions were exercised with local synthetic browser fixtures. No live messages or mutations were made.
+- The live phone hero cropped the sign and camera. The local hero uses the full-width rendition and a proportional frame on compact/portrait screens, with booking controls below it. Desktop landscape keeps the overlay. Browser checks cover 320–1280px, startup, rotation, fallback and playback.
+- The live chat had clipped suggestion chips and excessive empty space. Local mobile chat wraps suggestions and adapts its idle height. The cookie notice now uses a full-width compact mobile layout. Focused responsive browser checks passed.
+- Admin inbox email headers and duplicate labels were simplified locally. Authenticated fixture checks cover rental, support and email views across 320–1440px. Live admin inspection remains restricted by the passcode.
+
+## Local continuation — 22 December 2026
+
+- Item 90: wide checkout now places compact numbered progress alongside the brand, matching the desktop reference more closely. The redundant resource links and breadcrumb were removed; back-to-basket remains in the form. Browser checks passed at six widths. Exact reference acceptance remains open.
+- Item 86: failed security refunds now have their own renter push wording, including when an older queued notification is reconciled. Focused notification and stop-safety tests passed.
+- Item 22: voice playback retains repeated unaligned audio frames while rejecting stale frames and exact aligned replays. The focused frame-order and turn-setting tests passed. Real acoustic behavior still requires device and provider testing.
+- Item 79: handover proposals also accept an explicit subset of multiple numbered items. Duplicate or missing item numbers are rejected. The confirmation shows the selected numbers and submits only those lines. Focused server and mobile browser tests passed.
+- Item 27: the admin chat composer now stays inside the pane on short screens. The message list scrolls independently and short phones can scroll the page. Six geometry checks and eight full workspace viewport passes passed. Expanded-panel visual tests now open collapsed sections before checking their lazy-loaded photos.
+- Items 25/87/88: transient inbound email processing failures remain eligible for automatic retry instead of marking the conversation as a human handoff. The route and inbox regression confirms one reply after recovery. Setup-at-door replies now also reject bare affirmative promises.
+- Item 79: admin Gaffer can propose a pickup or return time for a specific rental item. The existing scoped availability check, snapshot and explicit confirmation govern the change. Focused server and 320px browser regressions passed.
+- The source jumps from item 39 to 41. The three numbered subpoints under 39 cover overlapping additions, shared verification and Didit recovery. There is no separate item 40 in the supplied text.
+- Hero video recovery now permits up to three active-shot network reloads, resets its retry budget after a real reconnection or sustained playback, and preserves the page and poster fallback. The Chromium startup and recovery test passed.
+- Checkout agreement layout and verification recovery cards received another desktop and phone visual pass. Screenshots are in `/tmp/dbc-visual-round-final`; exact reference acceptance remains open.
+- Offline tools now compare rental cash against provider evidence and physical stock commitments across systems. Both reject incomplete or conflicting evidence. The available local exports do not establish full historical reconciliation.
+- Admin Gaffer can prepare account profile edits with explicit confirmation and a stale-state check. Focused authorization and TypeScript checks passed. Further control coverage is being checked.
+
+## Local validation — 22 December 2026, final95
+
+- Account verification expiry cleanup now uses a bounded approval-time index and covers legacy records and concurrent updates. The focused expiry tests pass.
+- Admin Gaffer can prepare a Didit review decision for the selected rental. The current provider session and review event must match, ownership is checked again before the decision, and resubmission uses provider-listed steps. A reason and explicit confirmation are required. No provider decision was submitted.
+- The full `npm test` suite, isolated production build and TypeScript check, all 11 route smoke checks, Graphify refresh, focused review and authorization inventory tests, and `git diff --check` passed. The application and test files matched the build snapshot. Validation logs and successful exit markers are in `/tmp/dbc-goal-final95-*`.
+- Live provider and device acceptance, historical stock and financial reconciliation, full reference-image acceptance and wider admin Gaffer coverage remain open. No production writes, customer messages, commits, pushes or deployments were performed.
+
+## Local validation — 22 December 2026, final92
+
+- Items 17/19/21: public, Gaffer and voice guidance now explains how eligible account credit funds the balance after price benefits. First-month membership credit is allocated to the original rental before flexible credit, including when delivery is quoted. Credit regressions passed.
+- Items 18/90: cancellation cards use distinct calendar glyphs and clearer timeline markers. Five viewport checks passed and phone and desktop captures were inspected. Full reference-image acceptance remains open.
+- Items 79/87/88: admin Gaffer can prepare a return-collection quote for an approved request with paid one-way evidence, subject to explicit confirmation. Chat, email and voice exclude onsite equipment setup. Call summaries distinguish unresolved issues by booking reference, timing and payment context. Focused checks passed.
+- Full `npm test`, isolated production build and TypeScript check, all 11 route smoke checks, Graphify refresh and `git diff --check` passed. Application and test files matched the build snapshot. Logs and exit markers are in `/tmp/dbc-goal-final92-*`.
+- Live provider and device acceptance, historical stock and financial reconciliation, full reference-image acceptance and the wider admin Gaffer action catalogue remain open. No production writes, customer messages, commits, pushes or deployments were performed.
+
+## Local validation — 22 December 2026, final91
+
+- Delivery and collection are transport only. The shared policy, quote, chat, email and voice paths exclude equipment setup. Focused delivery and Gaffer policy tests passed.
+- Starter’s basket offer now uses the animated gold orb and particle artwork used in checkout. Pro and Studio retain the green aperture. The visual suite passed 36 tier, placement and viewport combinations; phone and desktop captures were inspected.
+- Admin control shortcuts now reveal their target panels, including an empty customer-request history. The browser catalogue checks 20 controls at 320, 390, 1280 and 1440 pixels for scope, visibility and navigation without writes.
+- Full `npm test`, the isolated production build and TypeScript check, all 11 route smoke checks, Graphify update, authorization inventory comparison and `git diff --check` passed. The build snapshot matched the application and test files before this documentation-only entry. Logs and exit markers are in `/tmp/dbc-goal-final91-*`.
+- Live provider and device acceptance, historical stock and financial reconciliation, full reference-image acceptance and the remaining broader admin Gaffer action catalogue remain open. No production writes, customer messages, commits, pushes or deployments were performed.
+
+## Additional local work — 22 December 2026
+
+- Items 18/90: delivery quotes now feature the real listing image beside route details, and single-available-item extension cards place the listing image above the heading. Phone and desktop screenshots were inspected; multi-item and missing-image states retain individual listings. Browser regressions cover responsive layouts and actions. Catalogue photography can differ from the reference artwork.
+- Item 79: admin Gaffer can inspect an authorized rental’s current Didit decision and feature statuses through a scoped read-only provider lookup. Ownership and session changes invalidate the result; raw documents and identity details are excluded. Focused tests pass, with live provider acceptance still outstanding.
+- Inventory: the offline FX3/Vespid reconciliation planner rejects changed listing titles and bundled lenses incorrectly mapped as individual units. Physical counts, individual mappings and Hygglo readback still require authoritative evidence.
+
+- Final89: full `npm test`, isolated production build, all 11 route smoke checks and Graphify refresh passed. The build snapshot matched application and test files before this documentation-only entry. Logs and exit codes are in `/tmp/dbc-goal-final89-*`. No production writes, messages, commits, pushes or deployments were performed.
+
+- Item 79: admin Gaffer can prepare a scoped equipment-replacement draft for a confirmed rental. The existing form requires selection, quote and confirmation. Focused tests and TypeScript pass.
+
+- Final88: the full `npm test` suite, isolated production build, all 11 route smoke checks and Graphify refresh passed on the combined local candidate. The snapshot matched the application and test files before this documentation-only entry. Logs and exit codes are in `/tmp/dbc-goal-final88-*`.
+
+- Item 79: explicit requests to prepare or preview an additional-payment link now open the existing scoped payment draft. Sending still requires confirmation. Focused tests and TypeScript pass.
+
+- Items 20/21: releasing a reserved credit now checks current booking ownership and the original credit source bindings. Cross-account and substituted-source replay tests pass.
+- Item 79: admin Gaffer can prepare an equipment-addition draft in the workspace or inbox. The existing form still requires listing selection, availability, pricing and confirmation. Focused authorization tests and TypeScript pass.
+
+- Items 18/90: delivery, refund-status and extension cards use animated aperture artwork, real listing photos where appropriate, and clearer responsive layouts. Browser checks and visual inspection cover phone and desktop. Exact reference matching remains incomplete.
+- Item 28: expired Didit ID and address rows can be retried. Address-only and mixed expiry messages identify the affected documents while preserving legacy retry records.
+- Items 78/79: the control finder opens cancellation settlement recovery. Admin Gaffer can prepare scoped item-removal and late-offer drafts through the existing forms, with live checks and explicit confirmation before sending or charging.
+- Delivery wording guards cover setup-at-door claims in automatic chat and email. No live provider actions or customer messages were sent.
+
+## Local validation — 22 December 2026
+
+- Replacement checkout now preserves the original payment session when a mismatched request is submitted. Retrying a duplicate-item basket checks ordinary catalogue demands separately from the authorized replacement allocation.
+- The paired website and Rental Manager runtime passed locally for reservation, retry, competing booking, expiry, payment replay and pending verification. Manager focused tests passed 28/28. The paired projection remains gated for coordinated release and live provider qualification.
+- The complete website test suite, TypeScript, isolated production build, 11 route smoke checks, Graphify refresh and `git diff --check` passed. Logs and exit codes are in `/tmp/dbc-goal-final81-*`. The build snapshot matches the current source files.
+- Delivery copy and Gaffer guidance specify transport only. Equipment setup, assembly, installation and operation are excluded.
+- Live provider and real-device acceptance, historical inventory and financial reconciliation, full visual acceptance and the remaining broader admin Gaffer catalogue remain open. No production writes, customer messages, commits, pushes or deployments were made in this pass.
+
 ## Verification embed layout — 15 December 2026
 
 - Item 28: On phones, the site's verification toolbar now has its own row above the Didit iframe. The toolbar no longer covers the provider's page during an upload. The browser regression checks toolbar and frame geometry at 320px and 390px, alongside the full synthetic verification flow at 320px, 390px, 640px and 1440px. The synthetic fixture cannot establish the cause of the original report on a real phone.
@@ -7092,3 +7167,570 @@ This records the numbered goal against the local candidate, not a production acc
 
 - Items 20 and 86. When the focused payment button disappears as the quote expires, the rental chat restores focus to that quote card. If the renter has moved to the composer, their focus stays there. The 320px and 1280px linked-payment Chromium fixture verifies both paths.
 - The public rental guide now gives Membership details a 44px action and centres the cancellation timeline numerals. Responsive guide and cancellation browser suites passed.
+
+### 2026-12-20 · Recheck checkout, landing video and chat actions
+
+- The mobile checkout payment bar now stays above the footer. The isolated browser and local Convex fixture exercised an eight-item basket at 320×560, 390×500, 1024×600 and 1280×480, including real hit testing of the enabled payment button. This is a local change, not a live payment test.
+- A landscape tablet hero now has enough height for the film without the previous excessive crop. The hero layout fixture passed nine phone, tablet and desktop sizes and the full landing playback fixture passed muted autoplay and reduced-motion checks. The 768×600 layout was visually inspected. This is local.
+- The duration-pricing, synthetic basket and checkout browser suites passed the two-to-three-day offer, including the Nanlite fixture and an authoritative stock and price recheck. These tests do not establish current live stock for a particular rental.
+- The Gaffer action integration fixture passed 21 action types and the renter chat browser fixture passed mobile and desktop action flows. The combined always-visible request field was absent; the tested forms required an explicit submission. These fixture results do not prove external payment or email delivery.
+
+### 2026-12-20 · Recheck verification and account recovery
+
+- Local handler fixtures passed signed manual, automatic and sparse Didit approvals, reconciliation after a timely manual approval, one shared pending verification for separate rentals, the 90-day reuse and pickup-expiry boundaries, and stale provider/ownership fences. The confirmation recovery fixture also checks the Rental Manager acknowledgement before confirming stock. These use synthetic provider and payment responses; no live Didit decision was changed.
+- Sign-in outbox fixtures passed definite-failure retry, changed-recipient and superseded-link guards, and uncertain-send fencing. Verification failure email fixtures provide document-specific recovery guidance. Mail transport was simulated; actual delivery remains a separate provider check.
+- The guest checkout fixture passed paid account setup followed by email-link verification and matching renter/admin contact and photo data. The authenticated contact recovery and existing-account photo fixtures also passed. No customer accounts or messages were changed.
+
+### 2026-12-20 · Recheck email replies and return statements
+
+- Local inbox and Gmail fixtures passed rental/recipient routing, threaded replies, inbound lease fencing, Sent import, uncertain-send suppression and transactional provider pinning. They use mock transport and do not establish production delivery.
+- The actual admin chat component passed synthetic send-by-email interaction at mobile and desktop sizes, including the matching conversation link and ambiguous-delivery state. The 390px screenshot was visually inspected.
+- The local return worker generated and attached a real PDF in its fixture and passed deduplication and retry cases. Matching an uncertain Gmail send to an attached return statement remains unverified, as does live mailbox/provider configuration.
+- Repeated uncertain return-statement attempts now share one owner alert, while a definite rejection and later accepted delivery retain separate outcomes. The actual return worker and indexed retry queue fixtures passed; the latter needed a valid issue date in its synthetic statement. This does not resolve the Gmail Sent attachment-matching gap and is local only.
+- Guest rentals now also create the booking-linked return-statement delivery alert without an invented account association. The actual worker fixture verified an uncertain Gmail outcome and its retry produce one guest alert and no second send. Notification worker regression passed locally.
+- Return-statement alerts are now checked against the current booking and email outcome before they appear or are dispatched. A successful send retires a prior failure, older attempt-key alerts show the current result, and the final unknown-delivery alert remains visible while relevant. Focused guest, stale and outcome-transition fixtures passed; no real emails were sent.
+
+### 2026-12-20 · Recheck pickup disclosure
+
+- The local pickup privacy suite passed public-area and protected-detail checks, including browser bundles, historical message redaction and partial-handover projections. Pickup confirmation, verification expiry and account-scoped Gaffer context fixtures also passed. These checks do not verify the external voice provider's deployed prompt or a physical-device flow.
+- A signed-out Chromium check of the live Contact and How It Works pages found the general area and did not find the protected pickup landmark or postcode in the rendered page text. This is limited to those two pages and visible text.
+- TypeScript checking passed on the local notification changes. The update remains local.
+
+### 2026-12-20 · Equipment exchange boundary
+
+- Website exchange and delivery fixtures passed with simulated payment and Rental Manager responses. They do not prove a connected exchange or refund works.
+- The website expects active-exchange handover and downgrade endpoints that were not found in the inspected Rental Manager worktree or its fetched main branch (`1a7ba873`). The manager's separate shared-stock interface has a different receipt contract. Its deployed state was not checked; keep the exchange feature gated pending a paired, race-tested integration.
+- A separate local manager snapshot preserves the existing unmerged work. Its handover receipt now includes the confirming actor, and 81 local manager fixture tests pass. No production system or customer data was changed.
+
+### 2026-12-20 · Recheck extension approval alerts
+
+- The Telegram extension-review fixture exercises the scheduled producer, its last pre-send check and its approval callback. A new price-change race verifies that an obsolete quote is not sent after the review token is created and that a current quote can subsequently be sent. Existing cases cover stock loss at the same boundary. The fixture passed with simulated Telegram; it does not prove live alert delivery.
+- Gmail Sent currently sends an uncertain website-originated return statement to reconciliation rather than treating an unmatched message as proof of delivery. Attachment-aware reconciliation and live delivery remain open.
+
+### 2026-12-20 · Delivery payment to invoice
+
+- The delayed-payment fixture now takes the actual receipt created by the delivery settlement handler through the invoice eligibility check and real PDF renderer. It checks £44 total, £30 card and £14 credit in the rendered document, and rejects an inconsistent receipt. The existing delivery-invoice ownership, email and route fixture also passed. Stripe and email transport were simulated; no live payment or delivery was made.
+
+### 2026-12-20 · Parallel checks and fixes
+
+- A locally gated active-exchange handover now carries a claim-bound quote and replacement-line identity. A paired synthetic fixture exercises website and isolated Manager handlers through owner observation and paid handover ingestion. Manager main reconciliation, operator evidence controls, the exact-time constraint, downgrade endpoints and live-provider checks remain open; see `docs/ACTIVE_EXCHANGE_AUTH_BOUNDARIES.md`.
+- Gmail Sent replay clears an already confirmed attached email only when its recorded Gmail and message identities and conversation evidence match. Uncertain and unmatched attachments still go to review. Mocked worker and reconciliation suites passed; attachment-aware recovery of uncertain delivery remains open.
+- Gaffer includes the same-day charge in optional add-on budget checks and labels the equipment-only amount in email, voice and chat. The quote, voice, checkout and mobile widget fixtures passed, and the 320px card was inspected. The budget bound is conservative and providers were simulated.
+- Call summaries now match amounts written with GBP or pounds as well as £, preventing a different amount from clearing a pending payment. Unit and call-interface browser fixtures passed with synthetic transcripts.
+
+### 2026-12-20 · Exchange handover timing and custody
+
+- The local website and isolated Manager accept an actual handover after its agreed start only before every replacement's rental end, and only when their evidence agrees. Application and downgrade preparation recheck the evidence. A paired fixture covers a later handover with retained and returned items, and excludes the returned item from physical custody during its inventory buffer. Focused early, future, expiry, altered-evidence, single-line and multiline tests passed. The isolated Manager now has owner-only plan and handover controls; browser fixtures passed at 320, 390 and 1280px and the mobile layout was inspected. This remains gated: the Manager snapshot must be reconciled with current main and downgrade provider operations and live qualification remain open.
+- A read-only comparison with fetched Manager main (`1a7ba873`) found incompatible shared-stock claim schemas and multiple source conflicts. Existing claim storage, date-transfer fences and cache invalidation must be preserved in a clean main-based port; the snapshot cannot be merged by choosing either side wholesale.
+- The older isolated Manager candidate also reconstructs conversion handover evidence differently from the receipt, so its conversion cannot pass the website's exact-evidence check. Do not deploy that candidate; the main-based port must retain the identical receipt and verify it through conversion.
+- A separate port on fetched Manager main now passes paired synthetic tests from website handover through website apply, the actual Manager mirror handler and stock conversion. Replay preserves the exact handover evidence; the replacement stays unavailable and the returned item becomes free after turnaround. The exchange remains gated: downgrade settlement and live-provider qualification are still outstanding.
+- Downgrade reconciliation previously rejected Manager claim references longer than 512 characters, which ordinary multi-item claims can exceed. The local bound now matches the current Manager's 16,384-character limit; a focused test accepts a realistic multi-item reference and rejects an oversized one. This does not enable downgrade refunds.
+- The local downgrade decision binds a frozen funding commitment, and read-only recovery detects funding drift. The Manager's separately protected record-only endpoints always require review and cannot call Stripe. Refund creation, a complete cross-writer execution fence, provider reconciliation, claim-specific status and live two-person approval verification remain open; the downgrade gates remain disabled.
+- Read-only downgrade reconciliation now latches a funding mismatch observed at its first snapshot even if the data changes back before the Manager responds. A real-handler race fixture passed without creating a refund.
+
+### 2026-12-20 · Clearer customer guidance
+
+- Gaffer includes a renter-safe recorded document issue when the renter reports a stuck upload or missing button, alongside the applicable troubleshooting. Verification and email fixtures passed with simulated provider data.
+- A stale reused-approval note is now suppressed when the current or newer provider result is not approved, across renter progress, account, Gaffer and admin views. The admin view uses readable status labels. Handler and desktop/mobile browser fixtures passed; the 390px “More information needed” view was inspected. Provider decisions were not changed.
+- Stale team-review notes are also hidden after the current status changes or while a newer provider result is pending. The stored evidence remains unchanged; the verification-progress handler fixture passed with synthetic states.
+- Cancellation questions mentioning abbreviated dates or weekdays no longer receive today's outcome as if it applied to the other date. Booking-context and Gaffer fixtures passed; no cancellation or customer communication was sent.
+- Admin call links normalize an explicitly optional international trunk zero while preserving the number displayed. Phone boundary, customer workspace and invoice browser fixtures passed. No live call was made.
+- Gaffer no longer treats a hypothetical question about needing a human, or a request for a human-readable invoice, as an immediate handoff. Explicit human requests still escalate. Chat and inbound-email classifier fixtures passed; no notification was sent.
+- Cart sharing and the linked “kit ready” push now recognize a case-only difference in the same account mailbox. Account ID, cart expiry, message, listing and ownership fences remain in place. Real-handler fixtures passed with controlled transport; no push was delivered.
+- Cancellation guide outcome text now has a visible gap below each meter. The existing five-width browser fixture checks the gap; the 320px result was inspected. Policy text and restrictions are unchanged.
+- The mobile account header now places checkout resume with the account actions and wraps safely for longer balances. The shell fixture passed six widths with action combinations, focus and touch-target checks; the 320px views were inspected with synthetic action stand-ins.
+
+### 2026-12-20 · Admin inbox responsive recheck
+
+- The actual inbox fixture passed email and rental conversation flows at 320, 390, 768, 1024, 1280 and 1440px with synthetic records. The 390px email reader and 1280px two-column reader were visually inspected; this does not verify live mailbox delivery or every admin panel.
+- Public discovery still excludes admin-hidden and inactive listings, including through the detail query. Marketing listings use the normal date and basket path with checkout stock checks. The public-discovery regression passed; inaccessible display-only copy was not used as a reason to expose hidden inventory.
+- Product availability now explains when the selected rental is shorter than the minimum instead of showing an available badge beside a disabled add button. The date-selection browser fixture passed, and the 320px preview was inspected. Stock, pricing and payment rules did not change.
+- Suggested add-on discovery now follows the adjusted rental end date when its duration changes. A controlled browser test reproduced the stale date, then passed shortening, lengthening and final stock rejection checks. Discovery remains date-only until exact times are selected.
+- Extension checkout recovery now atomically rechecks the exact approval and absence of a bound session before closing after an empty provider search. A real-handler synthetic race and the extension regression suite passed. A provider-created session not yet visible to the website remains a separate reconciliation concern.
+- New extension approvals now record a durable creation attempt before calling Stripe. An empty session search cannot expire a previously attempted or legacy-unknown payment; a proven never-attempted approval can still close. A real-handler fixture covered a lost response and later paid webhook, including a stock conflict after the hold expired: the rental was not extended and the existing refund path was invoked. Provider behavior and live settlement remain unverified.
+- The mobile Gaffer widget fixture passed the scoped same-day notice, chat layout and notification invitation checks. The inline review receipt now centers its heading, status and explanation; review fixtures passed at phone and desktop widths and the 320px receipt was inspected. These are local synthetic browser checks.
+
+### 2026-12-20 · Reconcile uncertain return-statement email
+
+- New Gmail return-statement attempts retain private evidence linking the exact statement, recipient route, body and rendered PDF. A later Gmail Sent replay can resolve an uncertain outcome only after the current rental, outbox, provider and attachment all match. Older uncertain attempts without this evidence remain for review.
+- The actual worker, Gmail MIME sender, attempt ledger, sync and inbox passed a synthetic lost-response and replay test, including duplicate retry, changed state, mismatched attachments and a response racing reconciliation. Gmail worker, inbox reconciliation and return-email regression suites also passed. No live Gmail delivery or production schema deployment was verified.
+- Verification email eligibility now treats case-only differences in the same mailbox consistently, while preserving the original address spelling and rejecting a different address or owner. The paid-verification worker and related email fixtures passed with simulated delivery.
+
+### 2026-12-20 · Renter chat sizing
+
+- Structured checkout-kit and Gaffer catalogue cards now use the conversation width rather than collapsing in their inline-size container. The accepted cancellation terms link appears before the choices. The complete renter-chat audit passed seven phone, tablet and desktop viewports; the 320px kit and minimum-rental cards were visually inspected. All records and transports were synthetic.
+
+### 2026-12-20 · Same-day card scope and international billing lead
+
+- The storefront Gaffer card shows its same-day fee notice for a new-basket recommendation, but not for a same-day addition to an existing rental. The full mobile widget browser fixture passed the two cases with synthetic listings and live-date refresh.
+- Checkout's current billing-address helper appends an international postal code unless it appears as a separate comma- or newline-delimited component. For an input such as `1 rue de Rivoli, Paris 75001`, it can produce `1 rue de Rivoli, Paris 75001, 75001`. This is a source-level lead; the exact renter-visible or invoice impact has not been confirmed. No address-matching change was made: recognizing embedded tokens needs tests that distinguish postcodes from house numbers and preserve the server's validation.
+### 2026-12-20 · Duplicate checkout and account recovery
+
+- Items 37 and 83. A duplicate checkout with a partial rental allocation could issue a second refund after Stripe pruned its idempotency key. New marked sessions now use a durable payment-bound refund record, scheduled receipt checks and approval/failed alerts. Historical sessions remain review-only. The rollout switch is off by default and requires the two-phase provider qualification described in `docs/DUPLICATE_CHECKOUT_REFUND_ROLLOUT.md`. Synthetic replay, lost-response, approval, subscription and collision tests passed. No live refund was issued.
+- Items 26 and 96. Account setup and recovery fields retain visible labels after typing. The browser fixture passed at mobile and desktop widths. International postcodes at the end of a locality no longer get appended twice; partial matches remain rejected. The checkout draft and email-boundary tests passed.
+- Items 54 and 56. Applying a duration offer now restores keyboard focus to the updated basket line only if the renter has not moved focus. The browser suite passed with synthetic stock and pricing.
+- Item 89. The analytics search caption now includes older recorded events accurately. The actual aggregate test passed without changing the metric.
+- Item 75. The camera hire page passed responsive browser checks at six widths, with mobile and desktop screenshots inspected. These are local fixture checks, not live inventory or provider verification.
+- Item 30. Both public review feeds now read past a bounded set of incomplete or invalid legacy rows, so those rows do not displace eligible reviews from the carousel. Ratings must be whole numbers from one to five. Native and mixed-feed regressions and the portrait privacy test pass; legacy photo provenance remains unverified.
+- Item 20. A paired synthetic website and Rental Manager test now binds the frozen funding commitment to the versioned exchange execution receipt and rejects changed funding, forged receipts and stale rental authority. The Manager still requires review and cannot call the payment provider. Read-only funding attestation, durable refund execution and multi-source settlement remain open.
+- Item 20 follow-up. A disabled-by-default internal attestation now checks a single original-card payment against the saved booking, Stripe checkout, intent, captured charge and complete refund history. It rejects mismatches, disputes, pending refunds, balance drift and stale observations. Synthetic handler tests pass. The evidence is point-in-time and does not authorize a refund or cover split funding.
+- Item 78. The admin dashboard control guide searches the shared control registry and carries the query into the selected customer's control finder. It navigates to existing controls without changing customer records. Browser and search fixtures passed, including a 320px visual inspection.
+- Item 85. Call summaries retain pending pickup issues when a later statement is negated or conditional. The focused summary regression passed.
+- Item 90. Checkout step changes focus and scroll the heading clear of the sticky header. A five-width browser fixture checks navigation; narrow offer actions wrap. Full visual acceptance against the approved renders remains open.
+- Item 90 follow-up. The three-step visual fixture now uses real rental-duration calculation, avoiding artificial same-price offers. Eight widths pass with separate checks for compact baseline and real offer reachability. Desktop and phone screenshots were inspected.
+- Item 20 follow-up. A separately gated single-card refund attempt and read-only recovery path passed simulated lost-response, approval and authority-drift tests. The real Manager rejects downgrade conversion because it cannot independently verify the refund. The positive-charge apply path also rejects downgrades. The missing settlement contract is documented in `docs/ACTIVE_EXCHANGE_DOWNGRADE_SETTLEMENT_GAP.md`; no live authority or payment was enabled.
+- Item 85 follow-up. Negated and conditional confirmations no longer clear open call-summary issues. The call list, telemetry and summary regressions pass.
+- Item 89 follow-up. Filtered-out catalogue matches are now tracked separately from genuine catalogue misses. The dashboard includes both in the visible-outcome rate and excludes filter-only misses from inventory demand. Analytics and browser regressions pass.
+- Item 61. Checkout Details, Fulfilment and Agreements now have distinct continuously animated decorative glyphs, including at 320px. Reduced motion stops the loops. Four-width, three-step browser checks passed, and phone and desktop captures were inspected.
+- Item 79 follow-up. Explicit extra-payment-link requests navigate to the existing rental-total preview and focus its input. The admin still reviews and confirms the proposal. Admin Gaffer and control-search regressions passed with no provider calls or mutations from navigation.
+- Item 58. Delivery member-price previews now have bounded failure and timeout recovery with an explicit retry. The checkout browser fixture checks late responses, retry, separate postcodes and that pickup remains selected until the renter chooses delivery.
+
+### 2026-12-20 · Additional local interaction checks
+
+- Items 62 and 92. Withdrawing agreement clears the signature and recovery state. Changing the checkout profile photo also requires fresh agreement and signing. Chromium tests cover reacceptance and replacement before payment; no payment was submitted.
+- Item 30. A selected photo that is no longer available now produces a recoverable review error without discarding the review text. Consent resets when the selected upload changes. Native review and responsive browser tests pass; legacy photo provenance remains unverified.
+- Items 27 and 73. Invoice details scroll into view on selection without pulling the reader back on subsequent reactive updates. The responsive invoice browser fixture passed, including the compact account panel and a delayed update while the reader had scrolled away.
+- Item 45. The local homepage hero browser fixture passed compact landscape, mobile, desktop and reduced-motion checks. Physical-device playback remains unverified.
+- Item 79. Explicit equipment damage reports now reach urgent human review even when the renter names a model rather than saying “equipment.” Hypothetical and negated reports remain informational. The notification regression passes with controlled transport.
+- Item 78. Admin questions about a refund's status now open the existing refund status panel. Explicit refund requests still open the refund control. Direct and 320px browser regressions pass without making a payment change.
+- Items 17–19. Gaffer's Encore percentage now uses the same eligibility calculation as checkout, including assigned tiers and blocked accounts. Focused stale and assigned percentage regressions pass.
+- Item 68. Unavailable checkout rows now offer direct removal when no replacement is suitable. The browser test covers a failed removal and retry, preserving the other items. Payment and basket-state guards remain in place.
+- Item 85. Call summaries distinguish passport, address and selfie checks, so approval of one document cannot clear a different outstanding check. Focused summary tests pass.
+- Item 90. Desktop checkout now places the brand and progress in the same header row, following the storyboard. Mobile retains its stacked header. Browser screenshots were inspected; exact visual acceptance remains open.
+- Item 58. Desktop fulfilment now places pickup and delivery side by side, with stacked choices on smaller screens. Browser checks passed at 320–1440px and the desktop capture was inspected. Pricing and terms are unchanged.
+- Items 13 and 30. The verified Hygglo highlight query now reads a bounded older window when incomplete imported rows displace eligible highlights. Public rating statistics exclude invalid historical star values. Native review regressions cover both cases; source-photo provenance remains unchanged.
+- Items 5 and 6. Native review carousel page controls have 44px targets and announce the current page; narrow screens use a compact counter when needed. Browser checks passed at 320px and 768px and the mobile capture was inspected.
+- Item 38. Retained equipment replacement values accumulate in integer pence before conversion to pounds. Empty or unsafe totals are rejected. Saved-card regression tests pass, including fractional-pound and overflow cases.
+- Items 17–19. Gaffer now recognizes explicit pickup and return time requests even without the word “time” or “date,” opening the corresponding editable request. Pickup changes remain limited to pickup fulfilment. Handler and action-card tests pass.
+- Item 41 follow-up. Four local handler fixtures passed for cancellation-credit issuance and redemption counted once, split cash/security cancellation settlement, provider-observed refund deduplication and pending evidence, and bound credit reservations. The dated cash fixture posts refunds in their actual success month. Historical live receipts and production totals remain unverified.
+- Item 92 follow-up. Account photo uploads now stop waiting after 45 seconds and explain how to check the profile before retrying an uncertain upload. The browser fixture verifies recovery and a successful retry.
+- Items 20 and 21 follow-up. Five local delivery recovery fixtures passed for cancellation races, session/funding mismatches, delayed payment, expiry races and chat payment-link projection. No live Stripe action was taken.
+- Items 17–19 and 28 follow-up. The signed-in Gaffer booking projection now carries source-proven verification and pickup eligibility facts. Pending provider changes suppress stale proof. Focused account projection and booking-context regressions pass.
+- Item 58 follow-up. Guest checkout previews the selected photo and permits removal or replacement. Removing it clears consent and signature; the browser fixture checks preview cleanup, blocked continuation and same-file reselection.
+- Item 28 privacy follow-up. Renter account summaries no longer expose internal late-approval flags. The public projection retains conservative eligibility and closed-window guidance. Verification and Gaffer regressions pass.
+- Final local validation on 20 December: full `npm test` passed after correcting the stale Gaffer approval fixture and fixing the renter projection privacy regression. TypeScript, `graphify update .`, and `git diff --check` passed. This does not establish live provider, physical-device, historical evidence, or exact visual acceptance.
+- Item 68 follow-up. Six local replacement checks passed for stale stock, quote replay, physical allocation and responsive interaction. Production component substitution remains gated pending cross-system qualification.
+- Item 90 follow-up. Order summaries show each item's selected London pickup and return times. Incomplete time pairs are omitted. Browser checks passed at 320–1440px with distinct and cleared times.
+- Item 17 follow-up. Gaffer now distinguishes the plan's weekend benefit from the renter's actual paid-subscription eligibility, using the same eligibility as checkout. Focused tests cover paid, admin, comp and expired plans. Signed terms were unchanged.
+- Item 38 follow-up. Return settlement now displays an unavailable time for missing or invalid timestamps. The component regression covers null, zero, out-of-range and valid estimated London times.
+- Item 77 follow-up. Ordinary same-account case history no longer generates identity-match alerts. Stale known-account notices are filtered, while restricted accounts and cross-account case matches remain visible. Focused regressions pass.
+- Item 43 follow-up. The photo recovery browser fixture now uses real compiled styles and checks visibility, size and unobstructed center on hover. It passes. No live renter image was inspected.
+- Frozen local validation on 20 December: full `npm test`, TypeScript, Graphify refresh and `git diff --check` all passed after the checkout, Gaffer, identity-alert and return-display changes. Remaining live-provider, device, historical-evidence and visual acceptance limitations are listed above. No deployment or cleanup was performed in this pass.
+- Chat presentation follow-up. Delivery, verification, extension and cancellation cards received additional responsive artwork and layout passes against selected references. Focused browser tests passed at five widths. The cards remain visual approximations, not pixel-identical.
+- Delivery scope follow-up. Checkout, delivery terms and chat quotes explicitly describe transport only with no equipment setup. Gaffer chat/email knowledge and the local voice prompt prohibit on-site setup. The external voice prompt still requires an authorized deployment and readback to affect live calls. Historical signed terms were preserved.
+- Additional chat presentation pass. Return-care now uses separate illustrated packing and claims panels and a compact support action. Responsive browser checks passed. The review form retains its centered design and still differs from the selected reference.
+- Voice synchronization follow-up. The local updater targets the configured sales and support agents, deduplicates IDs, verifies readback, and checks rollback after a failed readback. Mocked tests pass. No external voice agent was changed.
+- The isolated Manager audit ran 21 tests in two collected suites. Downgrade settlement remains gated because independent provider evidence and atomic stock conversion are missing. No live payment calls were made.
+- Current snapshot validation on 20 December: full `npm test`, TypeScript, Graphify and diff checks passed. An isolated Webpack production build with a local catalogue fixture passed, followed by HTTP 200 on 11 storefront, account, checkout and admin routes. Turbopack could not reach its loader workers in this isolated network environment. These checks do not qualify live providers or the Manager downgrade path.
+- Numbering reconciliation. The pasted source jumps from item 39 (with three subpoints) to item 41. No standalone item 40 appears in the source. Item 39's subpoints are assessed under 39.
+- Item 75 camera-page follow-up. The hero listing no longer starts with an 8px blur. The real-page browser fixture passed at six widths with a sharp-image assertion and reduced-motion checks. SEO and listing data are unchanged.
+- Review form follow-up. Board 06's side-positioned animated aperture and left-aligned text and stars now appear in wide chat cards; narrow layouts remain compact. Browser tests passed across 320–1440px with submission, recovery and reduced motion. The non-chat form remains centered.
+- Item 25 follow-up. Newly received Gmail messages automatically archived by filters can enter the conversation flow when addressed to the business mailbox or configured reply alias. Spam, trash, drafts and unrelated mail remain excluded; historical imports still suppress automatic replies. The worker regression passed with synthetic messages.
+- Item 33 follow-up. Local checkout readiness, outbox and stock-claim tests passed, including fail-closed configuration and replay cases. Live provider and deployed Manager qualification remain open.
+- Final delivery scope follow-up. New delivery quotes and accepted quote terms explicitly exclude equipment setup for every delivery leg. Exact historical v3 terms remain valid through the versioned compatibility path. Focused quote and payment regressions pass. Checkout, chat, legal copy and Gaffer guidance use the same transport-only scope. External voice configuration remains unverified.
+- Final local checks. The isolated Webpack production build, TypeScript and 11 route smoke checks passed on the delivery-scope snapshot. The admin migration inventory was subsequently updated for the four intended invoice actions, with explicit authorization and confirmation assertions. The focused inventory test passes. The full-suite rerun and graph refresh are tracked separately.
+- Final validation after the invoice inventory update. Full `npm test` and `graphify update .` passed. The delivery-scope snapshot also passed TypeScript, isolated Webpack production build and 11 route smoke checks. `git diff --check` passed. No provider writes or deployment occurred in this final local pass.
+- Item 28/72 follow-up. Didit override decision timestamps take precedence over older automatic traces; invalid override times fail closed. Webhook regressions pass.
+- Items 20/37 follow-up. Admin downgrade status now distinguishes staged, approval, pending, unknown, failed, reconciled and conflicting provider evidence, checking source IDs and amounts before reporting success. Focused admin query tests pass. Atomic cross-system downgrade settlement remains unqualified.
+- Items 17/21/87 follow-up. Account, checkout, membership and referral email copy now distinguish price benefits from earned and refund credit. Account browser checks passed at 320–1440px and referral email regression passed.
+- Items 25/80 follow-up. Gmail quota/rate-limit responses now retain retry guidance without incorrectly requiring reconnection; permission errors remain separate. Focused regression covers checkpoint preservation and redaction.
+- Item 90/72 visual follow-up. The verification status board has grouped document rows, compact status indicators and a full-width primary action. Responsive browser checks and screenshot inspection passed. Exact reference identity remains unproven.
+- Item 41 follow-up. Monthly cash discovery now includes bookings identified by dated provider balance receipts, including refunds on older bookings. The focused reporting regression passes. Bounded coverage and unverified live reconciliation remain explicit.
+- Items 43/48 follow-up. Existing eligible verified accounts without a profile image can now opt into the private portrait fallback after 24 hours. Consent, retention, withdrawal and admin-only access remain enforced; no public avatar is copied.
+- Items 28/72 follow-up. Didit progress refresh records provider transitions and changed discrepancy details even when the normalized local status is unchanged. Actual-handler regressions pass.
+- Item 79 follow-up. Admin Gaffer can read the selected equipment-change refund status with source validation, including pending and unreconciled outcomes.
+- Items 75/90 follow-up. Checkout summary now shows shared dates, item count and base daily rates, with individual dates for mixed periods. The camera-hire hero has custom viewfinder corners. Browser checks passed at five and six widths respectively; exact reference matching remains unproven.
+- Final local validation: full `npm test` and TypeScript passed. Isolated Webpack build and 11 route smoke checks passed on the application snapshot. The final test-only Didit fixture correction was verified by the full suite. No live provider writes or deployment occurred.
+
+- Item 58 follow-up. Details now offers explicit one-way and round-trip delivery choices with the quoted prices, keeping pickup selected until the renter chooses. The responsive browser check passed at 320, 390, 768 and 1440px, and the 390px screenshot was inspected.
+- Item 27 follow-up. Workspace favourites now use revision-bound, idempotent updates. The isolated authorization runtime and customer control tests passed.
+- Items 17/21 follow-up. Membership terms v12 align benefit activation with the clean completed rental and paid membership checks. Previously accepted v11 sessions remain bound to their original terms. Focused membership and checkout recovery checks passed.
+- Item 41 follow-up. Cash reporting now scans booking evidence in bounded pages rather than stopping at a fixed booking count. Missing evidence remains visible as incomplete. Live reconciliation is still unverified.
+- Delivery scope audit confirmed no current checkout, chat, approval or legal promise of on-site equipment setup. External voice configuration remains unverified.
+- Item 78 follow-up. Admin Gaffer search routes explicit equipment-addition recovery and swap-review queries to the existing read-only status panels. Ambiguous multi-action and negated requests remain guarded; focused search tests pass.
+- Items 17–19 follow-up. Earned Encore history now queries unlinked legacy guest bookings separately from linked bookings before applying the bounded history limit. A regression covers more than 100 foreign-linked rows and an older valid guest rental. Ownership and verified-email checks remain in place. The new compound index must ship with the schema.
+- Item 20/37 protocol design. `scripts/fixtures/active-exchange-downgrade-protocol-model/` contains a standalone model with four passing synthetic tests. Its README lists the missing real adapters, authenticated transport, serialized stock conversion, ledger/outbox integration and paired qualification. The production gates remain closed.
+- Item 20/37 follow-up. A narrow, disabled-by-default website implementation now stages signed Manager conversion evidence, checks fresh Stripe and Manager health proofs, and applies the booking, inventory, refund ledger and credit-note outbox in a guarded transaction. A generation and lease fence protects scheduled recovery from overlapping attempts. The matching Manager patch is preserved in the fixture directory with its baseline and hash. The reproducible paired harness passes against actual handlers with separate synthetic stores, including lost-response replay, drift, signed status and post-sync checks. Real provider and deployed database concurrency qualification, rollout and operational recovery approval remain open. No live refund or conversion was executed.
+- Final local validation. Full `npm test` passed after updating the invoice-route assertion to cover the new guarded adjustment phase. TypeScript, Graphify refresh, isolated Webpack production build and all 11 route smoke checks passed on the application snapshot. The final test-only assertion change passed the full suite. The paired harness and four protocol-model tests passed independently. No production deployment or provider writes occurred in this pass.
+
+### 2026-12-20 · Delivery scope and final local follow-up
+
+- Delivery and collection cover transport only. Checkout, delivery quote and approval cards, and legal pages state that equipment setup is excluded. Shared intent handling prevents Gaffer chat, email and quote narration from offering setup, while allowing advice for renters setting up their own gear. Focused delivery, FAQ, quote and voice checks passed. Historic signed terms remain unchanged.
+- Private verification portraits can be activated after 24 hours with consent, retention checks and withdrawal. Public profile photos remain separate. Focused unit, integration, HTTP and browser checks passed.
+- Applied equipment-exchange payments can be dated from matching provider balance evidence. The read-only reconciliation binds the amount, session, intent, charge and transaction. Historical evidence requires reconciliation; synthetic tests do not establish live Stripe behavior.
+- Anonymous overlapping voice responses now display a retry prompt, cleared on the next caller turn. Installed SDK browser fixtures passed at 390px and 1440px with synthetic audio.
+- TypeScript, Graphify, isolated production build and 11 route smoke checks passed. Full-suite status is recorded separately when the run finishes. Local changes remain uncommitted and undeployed.
+- Item 79 follow-up. Admin Gaffer can find a saved active-rental equipment-change draft before it has an active proposal pointer, and opens the existing review controls. The read is ownership- and finance-scoped. The focused admin Gaffer regression passes.
+- Item 41 follow-up. Admin Insights now uses the same paginated transaction-date cash aggregation as the dashboard, separating account credit and withholding incomplete totals. The focused aggregation and verified-month regressions pass.
+- Full suite passed before these final focused changes. Final build, type, graph and route checks are tracked separately for the resulting snapshot.
+- Item 78 follow-up. Explicit account-credit balance and history searches open the Account credit control. Negated and multi-action requests remain guarded; focused search tests pass.
+- Item 79 follow-up. Admin Gaffer can read the reservation-aware available credit balance with finance and ownership checks. Inconsistent records direct staff to reconciliation. No financial write occurs.
+- Item 90 follow-up. Desktop checkout progress is centered below the brand, with sticky-header clearance. Browser checks passed at eight widths and screenshots were inspected. Full visual equivalence to every reference remains unproven.
+- Item 21 follow-up. Checkout credit settlement now atomically records the debit and booking-scoped settlement guard. Replay and cancelled/ambiguous state tests pass; live provider reconciliation remains unverified.
+- Item 18/19 follow-up. Natural collection and drop-off time requests now open scoped, prefilled time-change cards. Ambiguous multi-leg requests remain blocked. The tile integration regression passes.
+- Item 41 follow-up. Exchange revenue evidence now has a durable bounded retry for transient provider failures. Claims and receipt replay are idempotent. Exhausted evidence remains undated and historical backfill still requires reconciliation.
+- Item 30 visual follow-up. The inline review card centers its aperture, heading and stars at all widths. Browser geometry and interaction tests passed at 320–1440px; phone and desktop screenshots were inspected. Full reference acceptance remains open.
+
+### Final local validation
+
+### 2026-12-21 · Catalogue reveal and cancellation receipt follow-up
+
+- Item 50. The aperture now reveals the main catalogue as soon as its results are ready, without waiting for optional best sellers or categories. Failed or timed-out reads reveal the existing retry controls. A focused regression covers these states.
+- Items 20/37. Manager downgrade transport now bounds streamed response bytes and validates UTF-8 before parsing. Paired actual-handler tests pass against the local Manager baseline. Real provider and deployed concurrency qualification remain open.
+- Item 21. Removed the unused unkeyed credit debit entry point. Reservations and settlement remain on the keyed, guarded paths.
+- Item 18/90. Cancellation settlement messages use a responsive glass receipt with an animated aperture and distinct refund, credit and security amounts. Browser checks passed at 320, 390, 768 and 1440px with reduced motion. The mobile screenshot was inspected. Full reference acceptance remains open.
+- Full `npm test`, Graphify refresh, isolated Webpack production build with TypeScript, 11 route smoke checks and `git diff --check` passed for this snapshot. Logs are in `/tmp/dbc-goal-1221-{npm,graph,build,smoke}.log`. No production writes or deployment were made.
+
+The full `npm test` run passed after correcting the courier-collection ambiguity. The isolated production build (including TypeScript), Graphify update, all 11 route smoke checks and `git diff --check` passed on the final application snapshot. Logs are in `/tmp/dbc-goal-final-{npm,build,graph,smoke}.log`. No production deployment or provider writes were made in this local pass. Live provider and physical-device qualification, historical evidence reconciliation and full visual acceptance remain open as noted per item.
+
+### 2026-12-23 · Updated objective review
+
+- The updated objective references the same pasted list. The item-by-item table above remains the audit record. The delayed Rental Manager sync alert fix is recorded in commit `4c4708e2`, reachable from `origin/main`.
+- Delivery covers transport only. Checkout, delivery terms, Gaffer chat/email and voice guidance explicitly exclude equipment setup. Focused delivery and Gaffer regressions and the responsive delivery card browser test passed.
+- Item 41 now uses paginated reconciled records for booking-attributed cash and separate credit reporting. Item 79 can prepare a scoped refund draft in the existing reviewed form without sending money automatically. Focused regressions passed.
+- Catalogue and video startup recovery received additional local browser coverage. The complete `npm test` run, TypeScript, isolated production build, 11 route smoke checks, Graphify refresh and `git diff --check` passed for the tested application snapshot. The build used isolated fixture services.
+- Live provider delivery, historical reconciliation, physical-device behavior and full visual acceptance remain subject to the qualifications in the item table. No additional deployment or provider writes were made in this local pass.
+
+### 2026-12-24 · Date investigation and inventory reconciliation
+
+- Production read-only evidence shows the two paid bookings currently have December dates. The payment receipts establish the November payment dates, and the two generic reschedule audit entries coincide with the paid-confirmation timestamps. Those entries have no booking ID or actor details. No date-transfer records were found for either booking. The cause and initiator remain unproven. No booking or payment was modified.
+- New local schedule audits capture booking and operation/request IDs, previous and new item dates, and the available actor class. Scoped admin sessions record a hashed identity. Shared credentials cannot identify an individual. Audit writes occur with the committed schedule change.
+- Checkout and calendar date regressions cover November and December in four time zones. The date-transfer and legacy reschedule tests passed.
+- Manager reports four FX3 units and one bundled Vespid three-lens set. Individual Vespid master identities are missing and multiple listings currently reference the same set. The requested three-unit limit needs reconciliation with outstanding custody, repairs and stock claims. No live inventory was changed.
+- Hygglo read-only checks found all five requested singles on DB Cinema and Leo, and 16mm and 50mm on Diogo. Diogo lacks 25mm, 75mm and 125mm. Publishing requires verified ownership, approved prices and imagery. The three standalone 100mm listings were unpublished after checking for current/future bookings, with authenticated read-back confirming the change. The Leo and Diogo six-lens sets explicitly including 100mm were also unpublished and verified after checking for current/future orders. A separate Diogo RED Komodo bundle still mentions 100mm and needs review. Other six-lens descriptions do not mention it. No missing listings were published.
+- The offline reconciliation planner and synthetic stock tests validate the intended shared FX3 pool and separately identified Vespid components, including set/individual overlap. The planner emits dry-run payloads only and cannot apply them.
+
+- Final local validation passed: full `npm test`, TypeScript, isolated production build, 11 route smoke checks, Graphify refresh and `git diff --check`. The admin authorization inventory was updated for the three new schedule-audit exports. Logs are in `/tmp/dbc-goal-1224-{final-npm,final-graph,last-build,last-smoke}.log`. The production build used isolated fixture services. No website/backend deployment was made for these local changes.
+
+### Updated objective · final local pass
+
+- The isolated sync-alert hotfix is PR 353. All 12 CI checks passed on its head and it merged as `f049be89`. Production backend deployment verification is tracked separately. The previously deployed stage-separation fix is in `4c4708e2`. Recent production notification reads found one current attention event in the last week, not a repeating stream. It remains actionable until stock is reconciled.
+- The current live incident has a paid Manager claim for the original December dates and a website revision for January dates. The same three units are involved. A changed allocation fingerprint correctly rejects reacquisition. No booking, payment or stock was changed. The required coordinated recovery is documented in `docs/PAID_PENDING_STOCK_RECONCILIATION.md` and the transport regression rejects the old receipt for new dates.
+- Item 18/27/82: admin inbox empty-reader sizing and redundant mobile email badge were corrected. The mobile title, sound and review queue share one row. Six-width browser checks passed. Item 90: desktop checkout header now places the brand and progress in one row, while mobile keeps its stacked layout. Browser assertions and visual inspection covered both.
+- Item 28: Didit manual approval provenance is preserved when a valid provider override timestamp exists without a decision trace. Signed webhook and confirmation tests passed. Item 29: shared chat and voice redaction handles additional pickup-landmark phrasings. Public-page and voice boundary tests passed. External voice prompt publication is still unverified.
+- Items 33/66: checkout readiness now rejects malformed Stripe configuration identifiers and keys. Readiness and follow-up handler suites passed with synthetic provider responses. Production configuration was inspected read-only. Basket follow-ups are currently disabled in production, and no live emails were sent.
+- Items 34/35: historical price migration and local pricing parity tests were reviewed without reapplying increases. Hygglo's preview covers 2,158 account/listing/duration candidates, but provider application and read-back are not established. Items 37/83: item-refund controls now explain why item-specific refunds are unavailable after an unallocated prior credit; rental-total refunds remain available. Focused refund and return tests passed.
+- Item 31: the homepage trust label uses more legible text and contrast across screen sizes. Visual browser checks passed. The rest of the item-by-item table continues to distinguish local evidence from provider and device acceptance.
+
+### Local follow-up
+
+- Item 20: approved renter delivery requests now prefill the requested address in the admin quote. The address must match the supplied postcode, and requests from a different account cannot populate the quote. Legacy unstructured requests retain the booking-address fallback. The focused address and delivery lifecycle tests passed.
+- Item 21: audited the shared funding path for additions, extensions, delivery and swaps. It reserves available eligible credit, collects the remainder by card, and checks ownership, settlement and release. Focused reservation replay, delivery and addition authorization tests passed.
+- The admin Gaffer credit-draft regression now covers natural-language reasons. A draft requires the existing confirmation step before a credit is issued.
+- The full local test run and final isolated build checks are recorded in the corresponding local logs. The latest changes have not been deployed.
+
+### Additional local audit and fixes
+
+- Item 20: approved delivery requests prefill the requested address in the admin quote only for the owning account and when the postcode matches. Focused delivery lifecycle tests passed.
+- Item 22: delayed anonymous audio is fenced against the latest caller, interruption and response-start boundaries. Focused voice event tests passed. Real calls remain unverified.
+- Items 24/86: admin notification navigation now accepts messages only from the controlling service worker. Source validation and push-link tests passed. Physical delivery remains unverified.
+- Items 25/80: Gmail sync cannot advance the trusted checkpoint with pending messages or a mismatched target. Focused lease and retry tests passed. Live mailbox delivery remains unverified.
+- Item 33: production-domain checkout readiness rejects sandbox Stripe and Didit configuration. Focused readiness tests passed. No provider settings were changed.
+- Item 46: search has a visible animated rim and glow. The responsive discovery browser test passed and desktop/mobile captures were inspected.
+- Item 79: Gaffer can open the reviewed return control and propose a review invitation for an eligible rental. The invitation requires confirmation, authorization and duplicate checks. Focused tests passed.
+- Items 17/19: current Gaffer cancellation guidance now matches the signed inclusive 48-hour no-refund boundary. Public FAQ and rental-chat regression checks passed. Historical terms retain their own boundaries.
+- Item 49: the cancellation guide now separates outcome alternatives from the value bars and restores the separate company-cancellation explanation. The responsive browser test passed at 320, 390, 768, 1024, 1280 and 1440 pixels, including historical terms and dialog checks. Desktop and mobile captures were inspected.
+- Items 43/48: private portrait archive proof is re-evaluated when verification evidence arrives late. The private-only regression checks passed. No public profile image is populated from verification evidence.
+- Paid-pending date recovery now has a local, feature-gated coordinated protocol with Rental Manager. A paired test passes actual website-generated inspection and transfer messages to the Manager handlers and verifies a single final hold and revision. The test requires the compatible Manager checkout through `SYNTHETIC_MANAGER_REPO`. No live booking, payment or stock was changed.
+
+### Final local validation
+
+- Full `npm test` passed after updating regression expectations for the revised cancellation layout and approved delivery-address prefilling, and reviewing the five new admin inventory entries. The admin session migration remains disabled.
+- Website and Manager typechecks, 61 Manager tests, the paired paid-stock contract, and responsive cancellation checks passed. The isolated production build and 11 route smoke checks passed. Build differences since that run are limited to tests, the admin inventory baseline and this audit document.
+- Delivery copy explicitly excludes equipment setup. Provider/device acceptance and the unresolved inventory and historical evidence identified above remain open. No new production deployment, booking, payment, or inventory change was made.
+
+### Further local checks
+
+- Item 79 now exposes a scoped, read-only paid-stock recovery status to admin Gaffer and links to the existing reconciliation control. The status distinguishes local evidence from a Rental Manager check. Ownership, disabled recovery and conflicting transfer cases have focused tests.
+- Items 22/29: voice context and reconnect history redact gated pickup details. An admin Didit HTTP 408 now follows the uncertain-outcome readback path. Focused voice and Didit regressions passed.
+- Items 18/90: verification and extension chat cards use a centered animated aperture. Checkout desktop progress shares the brand row, with accessible labels retained. Focused browser tests and visual inspection covered multiple screen widths. Exact reference-wide pixel matching remains unverified.
+- The FX3/Vespid offline planner now checks the correct expected quantities and aggregates duplicate accessory rows. Ambiguous physical mappings still require evidence. No live inventory changes were made.
+- Item 41: a combined-membership regression verifies that the rental share of a paid checkout is counted once, account credit remains separate, and a membership-only card payment produces no rental cash event. Missing or impossible rental-share evidence fails closed.
+- Item 27/90: the cancellation guide now follows the reference's three equal desktop windows, with the selected window highlighted and the booking-specific choices below. Responsive and keyboard checks passed at five widths.
+- Item 28: malformed successful Didit response bodies now return an actionable error without approving or resetting a verification. Focused admin and renter tests passed.
+- Item 18: return checklist selections survive a reload in the same browser tab, scoped to the booking, message and reminder schedule. Staff views remain read-only. The five-width browser regression passes.
+- Item 79: additional-payment proposals can include an optional renter-visible message, separate from private admin notes. The message is bounded and bound to the proposal retry identity. Focused admin, price and browser checks passed.
+- Item 18 visual follow-up: the selected subscription artwork is confined to the offer area on larger cards, preserving readable benefit and consent rows.
+- The previous full local suite, isolated build, 11 route smoke checks and graph refresh passed. Subsequent changes have focused checks and are included in the next exact-snapshot validation.
+
+### Final local candidate validation
+
+- Full `npm test` passed (final36). The network-isolated production build and 11 route smoke checks passed. The code graph refresh completed successfully and `git diff --check` passed.
+- The build snapshot matched the tracked and untracked, non-ignored project files at validation time. Logs are in `/tmp/dbc-goal-final36-*.log`.
+- Remaining acceptance includes real provider/device behavior, exact visual matching across all reference renders, historical inventory and verification evidence, and live financial reconciliation. Item 79 still has a partial action catalogue. The local tests do not establish live acceptance.
+- No commit, push, merge, deployment, customer message, payment or inventory mutation was performed for this local candidate.
+
+### Additional local work
+
+- Item 89: the insights panel separates recorded visible matches, catalogue misses and filter-hidden searches, with a matching CSV breakdown. Browser checks passed at six widths and mobile/desktop captures were inspected. Older search events remain separate from outcome rates.
+- Item 89: the browser fixture now exercises the current paginated cash-reporting path and checks that incomplete evidence hides monetary totals.
+- Items 18/90: refund status cards received a clearer status-first layout. The five-width browser fixture passed and a mobile capture was inspected. Exact matching across all reference renders remains unverified.
+- Item 94: shared checkout time changes now explain billable-day changes for affected items after a successful quote. Unit and browser checks passed.
+- Item 28: malformed Didit results offer a status check without restarting verification. Focused tests passed.
+- Item 79: Gaffer can propose withdrawal of an existing unpaid price adjustment through a scoped, confirmed action. Existing payment evidence prevents a paid proposal being reported as withdrawn. Focused tests passed.
+- Item 37: item-credit attempts now retain their original request identity across reloads and tabs. A server-side revision fence closes an unregistered attempt safely, while recorded grants reconcile without issuing another credit. Focused credit, refund and admin authorization tests passed.
+- Items 25/80: an admin can send email from a general support chat to its verified member, with a conversation link, deduplication and delivery tracking. Focused cross-channel and authorization tests passed.
+- Item 79: Gaffer can request confirmed withdrawal of an unaccepted equipment proposal through the existing payment-safe flow. Scoped authorization and browser tests passed.
+- Items 44/45: hero playback retries its alternate format after a decoding failure. Browser tests cover playback recovery on mobile and desktop.
+- Item 77: verified ownership of an earlier guest rental no longer produces a foreign identity alert. Duplicate-email, restricted and foreign-account cases retain their checks. Focused regressions passed.
+- Items 30/43: the account header now waits for a successful image load and uses a clipped circular fallback for broken photos. Responsive hover and image tests passed.
+- Items 17/19: current membership terms now describe clean-return eligibility and the applicable paid or granted membership rules. The prior version’s wording remains unchanged.
+- Item 33: admin settings now show individual checkout configuration checks without exposing secrets. The summary distinguishes configuration from provider acceptance. Focused release-readiness tests passed.
+- Item 90: desktop checkout progress now shows the step labels beneath the discs, with a wider aligned rail. Browser checks passed at six widths and desktop/mobile captures were inspected. The full reference remains visually approximate.
+- Item 38: the admin payment summary can explain a validated signed saved-card allowance and its replacement value. Historical or inconsistent snapshots are not reinterpreted. Focused security tests passed.
+- Item 79: Gaffer can propose declining a selected extension with a required reason and explicit confirmation. The server rechecks ownership and the current request snapshot and uses the existing decline safeguards and renter notification. Focused tests passed.
+
+### Final local candidate validation (final40)
+
+- Full `npm test`, isolated production build, 11 route smoke checks, graph refresh and `git diff --check` passed. The build snapshot matched the tracked and untracked non-ignored project files at validation time.
+- The admin inventory baseline includes the reviewed identity, readiness and extension-decline additions. The extension regression now checks the selected request identity returned for guarded review.
+- Provider delivery, live financial and inventory reconciliation, physical-device behavior and exact reference-wide visual acceptance remain unverified. No commit, push, merge, deployment, customer communication or live provider action was performed.
+
+### Additional local follow-up
+
+- Item 66: a provider-confirmed week-one offer remains redeemable if the renter opts out while the email is in flight. The guest worker regression covers deletion during dispatch and verifies that no further reminders are sent. Focused recovery and competing-checkout tests passed.
+- Delivery scope: generated replies now also catch promises to mount, unbox, connect or prepare gear for use. Remote guidance remains available. Focused tests cover these phrases and mixed statements.
+- Items 18/27: the embedded admin Documents overview removes repeated status tiles and collapses the retention timeline. The full standalone view remains available. Browser checks passed at 320, 390 and 1440px, and the mobile capture was inspected.
+- Items 25/29: historical delivery quotes and renter invoices now apply the remaining-pickup visibility fence. Protected legacy agreement and billing details are redacted from the renter projection while canonical signed evidence remains stored. Five focused suites passed.
+- Item 19/88: Gaffer answers personal membership and Encore questions from account and checkout eligibility facts in chat and verified email. Focused membership, catalogue and email-quote tests passed.
+- Item 85: admin call history supports search and channel/outcome filters with an explicit loaded-results scope. The 320px browser regression and visual inspection passed.
+
+### Final local candidate validation (final42)
+
+- Full `npm test`, isolated production build, all 11 route smoke checks, graph refresh and `git diff --check` passed. The build snapshot matched the tracked and untracked non-ignored project files before this validation note. Logs are in `/tmp/dbc-goal-final42-*.log`.
+- The first combined build exposed two integration type errors in the new pickup fence and Gaffer evidence check. Both were corrected before the final42 run. Provider delivery, live financial/inventory reconciliation, physical devices and exact reference-wide visual acceptance remain unverified. No publication or live provider action was performed.
+
+### Subsequent local work
+
+- Delivery scope also applies to the voice business-information tool, including direct questions about on-site equipment preparation. The actual webhook fixture passes both paths.
+- Items 90/27: checkout agreements use a compact two-column layout when the form has room, with a single column on phones. Seven-width browser checks passed and desktop/mobile captures were inspected.
+- Items 68/97: accessory recovery now fences delayed cart removals to the original checkout scope. The browser regression covers switching accounts while removal is pending.
+- Item 79: admin Gaffer can read the selected rental’s dated cash timeline under finance-read authorization, with credits and undated evidence distinguished and provider identifiers omitted. Focused authorization and ledger tests passed.
+- Item 72: an explicit verification status check now runs after automatic recovery has stopped. Automatic polling remains stopped; the browser regression covers manual retry after a definitive result.
+- Item 79: Gaffer checks selected-rental equipment-change readiness before opening the existing admin controls. Active rentals receive preview-only guidance. Focused scope, access and readiness tests passed.
+
+### Final local candidate validation (final44)
+
+- Full `npm test`, isolated production build, all 11 route smoke checks, graph refresh and `git diff --check` passed. The build snapshot matched the local project files before this note. Logs are in `/tmp/dbc-goal-final44-*.log`.
+- The full suite now includes the new verification retry, checkout recovery and checkout visual browser checks. Live provider acceptance, live stock reconciliation and physical-device behavior remain unverified. No commit, push or deployment was performed.
+
+### Further local refinements
+
+- Item 18: the halfway check-in card centers its animated aperture and heading, removes duplicate timing, and uses a compact timing badge on pickup/return cards. Five-width browser checks passed; mobile and desktop captures were inspected.
+- Item 72: renter and admin resubmission paths reject contradictory or malformed provider-reported document selections before synchronizing or returning a hosted link. The actual-handler tests cover matching, conflicting and malformed selections and preservation of approved address evidence. Live Didit behavior remains unverified.
+
+### Final local candidate validation (final45)
+
+- Full `npm test`, isolated production build, all 11 route smoke checks, graph refresh and `git diff --check` passed. The build snapshot matched the local project files before this note. Logs are in `/tmp/dbc-goal-final45-*.log`.
+- Live provider acceptance, live stock reconciliation, physical-device behavior and exact reference-wide visual acceptance remain unverified. No commit, push or deployment was performed.
+
+### Subsequent local qualification
+
+- Item 68: a combined actual-handler regression covers exact replacement consent, checkout repricing, physical value, delivery weight and final totals. Changed settings and inventory values reject stale offers. The synthetic test leaves live gates unchanged.
+- Item 88: delayed Gmail messages now use provider timestamps when assembling bounded prior context, excluding later turns. Routing and email-context regressions pass.
+- Item 89: Admin Insights separates searches hidden by filters from genuine catalogue misses and includes the breakdown in CSV. Private search terms remain excluded. Analytics and six-width browser tests pass.
+
+### Final local candidate validation (final46)
+
+- Full `npm test`, the network-isolated production build, all 11 route smoke checks, graph refresh and `git diff --check` passed. The build snapshot matched the local tracked and untracked project files before this note. Logs are in `/tmp/dbc-goal-final46-*.log`.
+- The email-booking routing regression is now included in the main test run. The latest replacement integration, delayed email ordering and filtered-search reporting changes are included in the validated snapshot.
+- Remaining acceptance includes live provider and device behavior, historical stock and financial reconciliation, full reference-image acceptance, and the remaining admin Gaffer action catalogue. No commit, push, merge, deployment, customer communication or live mutation was performed for this candidate.
+
+### Additional local qualification after final46
+
+- Item 78: admin control search recognizes natural questions about contact details and whether a renter paid. Focused search tests pass, and the search suite is now in the main test run.
+- Item 79: admin Gaffer can prepare an internal damage or insurance case for an exact, uniquely matched rental item. The existing confirmation and duplicate checks remain in place, and the server rechecks the item title before opening the case. No insurer filing or charge is initiated. Focused access tests and TypeScript pass.
+- Items 18/90: the verification recovery board uses right-aligned status pills and a compact, left-aligned heading. Four responsive browser checks passed and mobile and desktop captures were visually inspected.
+- Item 68: the replacement integration now exercises the actual pending-booking mutation as well as quoting and consent, with synthetic stock and delivery.
+
+### Final local candidate validation (final47)
+
+- Full `npm test`, the network-isolated production build, all 11 route smoke checks, graph refresh and `git diff --check` passed. The build snapshot matched the local tracked and untracked project files before this note. Logs are in `/tmp/dbc-goal-final47-*.log`.
+- The reviewed admin inventory gained the internal scoped case query. The admin session migration gate remains disabled.
+- This remains a local candidate. Live provider and device behavior, historical stock and financial reconciliation, full reference-image acceptance and the remaining admin Gaffer action catalogue are not fully verified or complete. No commit, push, merge, deployment, customer communication or live mutation was performed.
+
+### Further local fixes after final47
+
+- Items 22/85: call summaries preserve open issues when payment purpose, handover times or dates differ. Approval or a conditional statement alone does not establish a settled refund. Focused summary, telemetry and transcript browser tests pass with synthetic data.
+- Items 18/90: delivery quotes prioritize real listing photos alongside the quote options on desktop and stack on mobile. Five viewport checks passed and desktop/mobile captures were inspected. Equipment setup remains excluded.
+- Item 79: admin Gaffer can prepare account restriction, reclassification and restoration through the existing confirmed action, with a revision check and explicit reason. Focused authorization and TypeScript checks pass.
+- Item 37: confirmed failed rental refunds can be checked against Stripe and retried with a distinct idempotency attempt. Pending, ambiguous or conflicting results are fenced. Actual-handler synthetic tests pass; no live refund was made.
+
+### Final local candidate validation (final48)
+
+- Full `npm test`, network-isolated production build, all 11 route smoke checks, graph refresh and `git diff --check` passed. Logs are in `/tmp/dbc-goal-final48-*.log`.
+- The snapshot comparison identified one omitted tracked WebM in the isolated copy. It was copied from the worktree and byte-compared, and the isolated server returned HTTP 206 with the expected media types for WebM, MP4 and poster. The project-file comparison then matched.
+- No production changes were made. Live provider and device behavior, historical stock and financial reconciliation, full reference-image acceptance and remaining admin Gaffer actions remain open.
+
+### Further local fixes after final48
+
+- Items 13/30: an existing review can explicitly share the current uploaded profile photo. The mutation checks ownership, booking and photo revision. Changing or removing the photo invalidates prior consent. Private verification portraits are never published through this path. Focused review and browser tests passed.
+- Item 43: a consented private verification portrait is scheduled for the 24-hour boundary after approval. The scheduled action rechecks consent, account ownership, retention and existing profile images. Focused portrait tests passed.
+- Items 37/68: failed-only refund retries check all provider parts, reject ambiguous or conflicting pending results and use distinct idempotency attempts. Focused handler tests passed.
+- Item 79: Gaffer can prepare a membership access override using the existing confirmed action, preserving Encore progress and checking the account revision. Focused browser and authorization checks passed.
+
+### Further local fixes after final51
+
+- Item 20: stale checkout rejection and unpaid-expiry paths cannot release stock or credit when durable settlement evidence exists. Focused expiry tests cover each settlement marker.
+- Item 21: frozen membership credit is reconciled on release, including mixed balances and legacy reservations. The new regression is included in the main suite.
+- Item 58: checkout photo recovery now retries failed previews and clears stale account or booking previews. Browser and adoption tests passed.
+- Item 79: admin Gaffer can request a scoped Didit refresh through an explicit confirmation, using the existing authorized provider reconciliation path. Focused browser and authorization tests passed.
+- Item 79: admin Gaffer can decline a uniquely identified pending renter request with a reason and explicit confirmation. The existing authorized review path sends the reply and rejects stale requests. It does not issue refunds or alter inventory. Focused handler, browser and authorization checks passed.
+
+### Final local candidate validation (final53)
+
+- Full `npm test`, network-isolated production build including TypeScript, all 11 route smoke checks, graph refresh and `git diff --check` passed. The tracked and untracked project files matched the isolated build snapshot before this validation note. Logs are in `/tmp/dbc-goal-final53-*.log`.
+- Live provider/device acceptance, historical stock and financial reconciliation, full reference-image acceptance and the complete admin Gaffer action catalogue remain outstanding. No commit, push, merge, deployment, customer communication or live mutation was performed for this candidate.
+
+### Further local work after final53
+
+- Items 17/18: the shared chat formatter renders Markdown comparison tables as columns or labelled rows according to the actual message width. Links still use the existing resolver. Browser checks passed at five widths and mobile/desktop captures were inspected.
+- Item 18: cancellation requests show the actual rental dates and compact preference details in full rental chat. The widget still lacks the booking summary for this detail. Five-width browser checks passed.
+- Item 41: paid excess-claim invoices enter the cash ledger once with bound provider evidence and queue financial sync. Missing legacy evidence is recovered conservatively. Focused financial and authorization tests passed.
+- Item 79: admin Gaffer can approve a unique pending renter request after reviewing its details and confirming a reason. Approval records a follow-up decision without executing financial or inventory changes.
+
+### Further local work after final54
+
+- Items 17/18: inline code remains literal and cannot become a link or action. Markdown table alignment is respected. The shared browser regression passed at five widths.
+- Item 18: the widget now loads cancellation dates only from an authenticated, owned rental context and clears them when context is unavailable. The 320/390/1280px widget test passed; the 390px capture was inspected.
+- Item 41: paid excess-claim invoices are included once in cash revenue using bound provider evidence and trigger financial sync. Focused financial tests passed.
+- Items 52/55: catalogue import discards contradictory replacement evidence when the authoritative physical pool differs. Focused import and inventory tests passed.
+- Item 79: admin Gaffer previews chat messages and requires explicit confirmation before using the existing scoped, idempotent send path. No live messages were sent.
+- The checkout browser fixture now bounds CDP cleanup and closes its connections before waiting for the server. Its standalone browser test passed after a full-suite cleanup hang.
+
+### Final local candidate validation (final56)
+
+- Full `npm test` and graph refresh passed after the browser-fixture cleanup fix. The network-isolated production build and 11 route smoke checks passed on the same application source in final55. The only subsequent changes were the test cleanup and this audit. The isolated project snapshot was compared, including the WebM. Its WebM, MP4 and poster returned HTTP 206 with the expected media types.
+- Logs are in `/tmp/dbc-goal-final{55,56}-*.log`. Live provider/device acceptance, historical stock and financial reconciliation, full reference-image acceptance and remaining admin Gaffer actions remain open. No production changes were made.
+
+### Further local work after final56
+
+- Items 17/18/88: the shared business-email renderer preserves comparison tables, lists, emphasis and inline code, escapes supplied HTML, and limits links to approved destinations. The dispatcher uses it for automatic and admin replies. The new renderer and email routing regressions passed locally.
+- Items 18/59/87: automated email claims and dispatch now enforce transport-only delivery wording, including promises to leave equipment ready to shoot. Existing signed terms remain unchanged. Delivery-scope and quote regressions passed.
+- Items 52/55: catalogue sync clears omitted inventory facts, preventing stale verified contents from surviving a source refresh. Inventory and catalogue regressions passed.
+- Items 38/83: delayed refund polling cannot overwrite settled results or reopen polling. Unresolved exhausted reconciliation alerts the team. Focused refund and return regressions passed.
+- Item 79: admin Gaffer can preview and confirm a scoped rental email or private case update using existing authorized workflows. Server and mobile regressions passed. No live messages were sent.
+- Item 90: desktop checkout progress is centered below the brand. Browser geometry and screenshots passed at six widths. Reference acceptance remains partial.
+- Items 87/88: voice account setup and reset discard stale asynchronous caller turns before starting further actions or navigating. Focused race tests passed. The separate voice browser check needs a Chrome debugging endpoint and was unavailable in the agent run.
+- Item 89: homepage searches now record completed match/miss outcomes through the existing consent and sensitive-term protections. Pending or failed catalogue reads never count as misses. The five-width browser fixture covers consent, deduplication, misses and stalled reads.
+- Items 41/83: signed Stripe success evidence for saved-card assessments establishes dated cash receipts and queues financial sync. Historical unproven payments remain undated. The focused evidence regression passed.
+- Item 79: admin Gaffer can preview and confirm closure of a unique private case through the existing authorized workflow. Server, mobile and authorization tests passed.
+- Item 90: desktop agreement links use individual full-width rows and remain compact on phones. Seven browser widths passed and desktop/mobile captures were inspected.
+- Final57 full tests, build, 11 route smoke checks, graph refresh and synthetic voice browser test passed. The first isolated voice attempt omitted generated audio assets; the retry used the project prebuild generators. A new exact-snapshot validation follows these later changes. No production actions were taken.
+
+### Final local candidate validation (final59)
+
+- Items 41/83: saved-card assessment recovery can establish missing cash-receipt dates from verified Stripe balance transaction evidence. It checks the original payment identity, amount, currency and mode, rejects conflicting evidence, and bounds retry attempts. Unprovable historical receipts remain undated. Synthetic handler tests passed.
+- Items 87/88: voice checkout-cart email requires a current, explicit confirmation of the selected items and recipient. Changes, expiry and duplicate turns invalidate the authorization. Focused race and policy tests passed.
+- Item 89: the admin traffic summary bounds its event scan and labels partial results when the limit is reached. The focused analytics regression passed.
+- The complete `npm test` suite, network-isolated production build and TypeScript check, all 11 route smoke checks, graph refresh and `git diff --check` passed. Logs are in `/tmp/dbc-goal-final59-*.log`. The isolated build snapshot matched the project files, including the separately checked WebM asset.
+- Live provider and device acceptance, historical stock and financial reconciliation, full reference-image acceptance and remaining admin Gaffer actions remain open. No production changes, customer messages, commits, pushes or deployments were made in this validation.
+
+### Final local candidate validation (final63)
+
+- Item 68: replacement quotes now bind the billing postcode and selected membership terms version through checkout and the signed booking snapshot. Synthetic quote, consent, tampering and booking integration tests pass. The replacement rollout remains disabled pending the outstanding stock/provider qualifications.
+- Item 79: admin Gaffer can preview and confirm a scoped retry of a reviewed delivery-invoice email. The existing guarded retry checks the booking, recipient and review generation. Ambiguous delivery states remain blocked. Focused authorization and browser tests pass. No email was sent.
+- Items 18/90: verification recovery follows the reference’s centered aperture and status layout. Extension offers feature the actual listing photo above the details, and cancellation terms sit below the choices. Browser checks passed at five widths and desktop/mobile captures were inspected. Live shell and exact reference matching remain unverified.
+- Full `npm test`, network-isolated production build and TypeScript, all 11 route smoke checks, graph refresh and `git diff --check` passed. Logs are in `/tmp/dbc-goal-final63-*.log`, with the final full-suite exit in the corresponding npm log and exit file. Browser fixtures were updated for the new guarded action and postcode/terms requirements.
+- Production/provider/device acceptance, historical stock and financial reconciliation, full reference-image acceptance and the remaining admin Gaffer action catalogue remain open. No new production writes, customer messages, commits, pushes or deployments were performed.
+
+### Final local candidate validation (final66)
+
+- Item 72: definitive Didit write rejection can release a recovery lock only after a fresh provider read confirms unchanged identity, workflow and status and the atomic claim still matches. Timeouts and ambiguous responses remain fenced. Full Didit and focused race tests pass.
+- Item 79: admin Gaffer can preview and explicitly confirm paid Didit booking-confirmation recovery through the existing guarded workflow. The selected account, booking and retry timestamp are checked. Focused authorization and browser tests pass.
+- Items 18/90: delivery cards now feature the real listing photo, separate selectable delivery prices, schedule and linked terms. Refund choices use a more compact responsive layout. Five-width browser checks and screenshot reviews passed. Exact reference matching remains incomplete.
+- Full `npm test` and graph refresh passed in final66. The isolated production build and all 11 route smoke checks passed in final64. Only two test fixtures changed afterward, and they were included in the final66 passing suite. Logs are in `/tmp/dbc-goal-final{64,66}-*.log`. No application source changed between these checks.
+- Live provider and device acceptance, historical stock and financial reconciliation, full reference-image acceptance and remaining admin Gaffer actions remain open. No new production writes, customer messages, commits, pushes or deployments were performed.
+
+### Final local candidate validation (final68)
+
+- Item 78: admin control search recognizes “check in gear” and related phrases and opens the existing Mark returned form. Negation and keyboard behavior are covered by focused tests.
+- Item 79: admin Gaffer can preview and explicitly confirm retry of a uniquely identified failed rental refund. Account, booking and refund revision are checked and the existing Stripe verification/retry workflow is used. Ambiguous, conflicting and swap refunds remain blocked. Focused tests passed.
+- Item 68: a synthetic regression confirms an unpaid component replacement cannot acquire the shared Manager stock claim under the current paid protocol. The local checkout hold cannot prevent an external booking during Stripe payment. The rollout stays disabled pending a paired reservation protocol. See [the stock boundary](./design/rental-experience/COMPONENT-CHECKOUT-STOCK-BOUNDARY.md).
+- Full `npm test` and graph refresh passed in final68. The isolated production build and all 11 route smoke checks passed in final67. Only the browser-test mock changed afterward. Logs are in `/tmp/dbc-goal-final{67,68}-*.log`. No application source changed between these checks.
+- Live provider and device acceptance, historical stock and financial reconciliation, full reference-image acceptance and remaining admin Gaffer actions remain open. No new production writes, customer messages, commits, pushes or deployments were performed.
+
+### Further local work after final68
+
+- Item 89: operational dashboard queries now cap active and confirmed rental projections at 100 per status. Active rentals are selected oldest first to keep long-running hires visible. Counts and calendar previews disclose truncation and link to the full views. The analytics regression covers large backlogs.
+- Item 79: admin Gaffer can preview and explicitly confirm a scoped insurance-capacity recheck using the existing authorized workflow. It does not assert insurance coverage or approve a booking directly. Focused authorization and 320px browser tests passed.
+- Item 90: desktop checkout uses a more open form layout and serif headings with additional separation from the summary. The checkout browser suite and desktop/mobile screenshot review passed. The desktop progress arrangement still differs from the reference.
+- Item 90: desktop checkout now includes a back-to-basket breadcrumb, a narrower progress rail and a serif brand treatment. The browser suite and desktop capture passed. The global navigation and exact reference typography remain different.
+- Items 89/90: admin inbox filters stack at narrow phone widths. Browser geometry passed at 320px and 1500px; the narrow capture was inspected.
+- Item 68: the paired Manager and website candidates reserve replacement stock before creating the payment session, bind it before returning the checkout URL, and release it only after provider-confirmed expiry. Previously verified and paid-pending bookings promote the same reservation. Uncertain unbound sessions remain fenced for manual reconciliation. Manager tests passed 42/42, focused website lifecycle and stock tests passed, and the website TypeScript check passed. The new path remains disabled pending live provider qualification and a coordinated Manager release.
+- Item 79: admin Gaffer can request fresh verification for a uniquely scoped eligible rental after previewing and confirming a reason. The existing authorized workflow rechecks account and evidence revision. Focused authorization and browser tests pass.
+- Items 17/87/88: shared Gaffer quote continuity retains a named kit through clear quote and date follow-ups across chat, email and voice, even after the initial turn leaves the recent history window. Unrelated topics clear the anchor. Focused continuity and existing context tests pass.
+- Item 90: wide checkout now shows real Equipment, Hire Guide and London links in the header, opening separately to preserve checkout. The real header and eight viewport widths were tested and a desktop screenshot inspected. Exact reference acceptance remains partial.
+- Final70 full tests and graph refresh passed. Final69 isolated build and 11 route smoke checks passed before the subsequent application changes. Final71 repeats all checks on the combined candidate. No production changes were made.
+- Item 18: the renter widget cancellation request now shows the authenticated owned booking's dates and listing photos, with explicit loading and unavailable states. Browser tests passed at 320, 768 and 1280px.
+- Item 78: admin control search now routes subscription credit recovery to the existing invoice panel and handles compound actions and negation. Focused search tests pass.
+- Item 79: admin Gaffer can prepare the existing return inspection form with an explicit review-email preference. It does not settle a return or authorize payment. Inspection, preview and confirmation remain required. Focused admin and return tests and TypeScript passed.
+- Final72 isolated build, 11 route smoke checks and graph refresh passed. The full suite was still running when the final return-draft change landed. Final73 validates the combined source.
+
+### Final local validation (final73)
+
+- Full `npm test`, Graphify update, isolated production build including TypeScript, all 11 route smoke checks and `git diff --check` passed. The application and test files matched the isolated build snapshot before this documentation-only entry. Logs and exit codes are in `/tmp/dbc-goal-final73-*`.
+- The local candidate includes the paired replacement-stock protocol and checkout lifecycle, scoped admin Gaffer insurance, verification and return-draft controls, quote continuity, responsive widget and inbox improvements, and desktop checkout navigation. The separate Manager candidate passed 42 focused tests.
+- Outstanding acceptance includes live paired-provider qualification, reconciliation of historical inventory and financial records, real-device and mailbox/provider checks, exact visual approval, and the remaining broader admin Gaffer action catalogue. The replacement rollout remains gated. The audit table records the evidence and limitations for each numbered request.
+- No new production writes, customer communications, commits, pushes or deployments were performed in this local pass. Existing worktree changes remain in place.
+
+### Final local validation (final74–75)
+
+- Item 79: admin Gaffer can prepare an item-specific refund draft through the existing confirmation form. The item is checked against the selected account's rental and current refundable balance. No payment is initiated by the draft.
+- Final74 graph refresh, isolated production build and 11 route smoke checks passed. The full suite identified a missing internal-query inventory entry. After reviewing its access checks and updating the inventory, the focused inventory test and full final75 suite passed.
+- The final source differs from the build snapshot only in the authorization inventory and this audit. No production writes, customer messages, commits, pushes or deployments were performed.
+
+### Responsive interface review
+
+- Reviewed the live public site and signed-in admin inbox using read-only browser sessions at phone, tablet and desktop widths. The collapsed Other requests section occupied roughly 363px on a phone. Local changes restore its natural height and keep the expanded list bounded.
+- The local review also addressed the mobile film crop, floating chat and cookie overlays covering actions, misleading catalogue selection, narrow category navigation, empty basket spacing, and cramped guide captions.
+- Admin identity-match histories now expand per account. Renter chat navigation scrolls with the conversation list, and verification cards use one illustration and aligned document rows.
+- Focused browser tests cover collapsed and expanded states, keyboard navigation, and multiple screen widths. Live deployment and physical-device acceptance remain outstanding.
+
+### Read-only mailbox and responsive recheck — 23 December 2026
+
+- The public checkout's deployed Convex client was identified from the live site's loaded JavaScript. An authorized read-only mailbox status query against that deployment reported a connected mailbox and configured OAuth/worker, but inbound synchronization and Gmail outbound sending were disabled and the sender alias was not verified. No completed inbound-sync timestamp was returned. This does not establish delivery or mailbox health; no email was read or sent and no settings were changed.
+- The compact admin “Other requests” disclosure passed its shell browser checks at 320, 390, 768, 1024, 1280 and 1440 px. The production admin panel was not authenticated during this recheck; local fixture coverage is not live verification.
+- The local cash-revenue and cancellation-credit lifecycle tests passed. They use synthetic records and do not reconcile historical provider receipts.
+
+### Local verification and Gaffer follow-up — 23 December 2026
+
+- Ambiguous equal-time, older or failed-predecessor Didit inbox updates remain archived and ordered; retries back off and raise a deduplicated reconciliation alert. The alert remains visible across unresolved same-booking peers, including failed peers and histories exceeding the bounded scan, and clears after resolution. Actual-handler and notification pre-send fixtures passed. External sends already in flight cannot be recalled.
+- Scanner health monitoring and PDF checks are optional and default off. Alert freshness is checked against the current incident and recovery state; focused tests passed. A monitor flag toggled off and back on entirely between checks is not observable, and production scanner qualification remains outstanding.
+- Gaffer no longer presents today's cancellation window as the answer to a question about another date. Named and numeric dates, relative timing and already supplied times were tested in the account handler. The response directs the renter to check their accepted terms without promising an outcome. No real messages were sent.
+- The stock-claim fixture now proves that reuse requires matched approval evidence and that revocation prevents reuse of an existing claim. Paired stock remains disabled pending coordinated provider and inventory qualification.
+
+### Stock and Gaffer integrity follow-up — 23 December 2026
+
+- The paired Rental Manager candidate has a default-off freshness precondition, internal poll attestations and a staged single-writer authentication cutover. It rejects malformed or possibly truncated poll results and does not expose raw diagnostic errors in public poll-state reads. Even with the precondition enabled, claims intentionally fail closed: stale concurrent writes, other stock writers, incomplete item mappings and external bookings remain unresolved. The focused Manager suite passed 115 tests and its TypeScript and graph checks passed. No provider settings or live stock changed.
+- The equipment-setup policy now covers short follow-ups and mixed physical-installation/account requests in tested chat and email handlers. Saved opening hours are constrained to a safe format before being included, with a fallback when unverified. Website voice guidance was updated, but no real call was tested and generated speech cannot be guaranteed by the fixture.
+- Refund-arrival follow-ups use the scoped recorded-status path and do not promise bank posting time. The actual reply-handler regression passed with synthetic data.
+
+### Renter chat privacy and recommendation handoff — 23 December 2026
+
+- Local Gaffer response projections no longer include internal booking snapshots or booked handover clocks in add-on cards. Date-only add-on drafts preserve the item and dates and ask the team to confirm times. Account-chat deterministic schedule replies require the current handover witness, while free-form model facts omit recorded clocks. The renter rental-list projection hides recorded item clocks and recognized historical automated schedule previews when clearance is absent; the admin projection retains the data. Focused actual-handler tests pass. Arbitrary historical untagged free-form messages and metadata are not comprehensively classifiable; live deployment and production history were not inspected.
+- The signed-in widget's recommendation link now includes the selected listing and focuses it only when the owned rental and saved bot message contain exactly one matching card. The link does not submit a request. Separate widget and destination browser fixtures cover distinct items, invalid links, wrong rental, duplicate cards and unavailable suggestions; they do not prove a fully integrated live-account flow.
+- Incoming-email hours evidence is checked at claim and before dispatch. A default-off migration distinguishes explicit no-hours replies from missing legacy evidence; enabling it requires old caller and outbox review. Voice follow-ups use a separate evidence check; uncertain sends are not blindly retried. External provider calls already in flight cannot be recalled.
+
+### Schedule provenance follow-up — 23 December 2026
+
+- New account-bot replies that contain a recorded numeric handover clock receive a server-minted witness bound to the booking's schedule, fulfilment and clearance state. Renter history and previews hide stale or revoked witnessed content without changing stored messages or human-authored history. Booking-bound email copies use the original dispatched context evidence, including when a booking changes before mirroring.
+- An older extension proposal is available to Gaffer only when one renter-form message matches the exact pending owned request and its time. Its message witness is rechecked before a reply is saved. An exact server-built unconfirmed proposal answer is allowed when it coincides with a recorded clock; model text cannot provide that exception. A new additive messages index is required for deployment.
+- Focused actual-handler tests for proposal provenance, changed/deleted evidence, schedule witnesses, email mirror races and both chat readers pass locally. Historical untagged free-form messages and unconventional or spelled-out clock formats cannot be comprehensively identified. Exact-clock matching can conservatively classify an unrelated new mention. No live messages were sent or deleted.
+
+### Reminder and prior-schedule privacy — 23 December 2026
+
+- Uncleared reminder history projects neutral text and removes encoded reminder times, while keeping cleared and admin paths. Reminder freshness is checked on the stored original. Ordinary message timestamps remain visible and may permit timing inference.
+- Optional external rental-planner context now requires current owned, paid, confirmed and verified handover evidence, including source validity and blocked later-pickup checks. The external request cannot be atomic with a subsequent revocation; no live planner call was tested.
+- A bounded, booking-scoped lookup uses the two latest schedule audit records to identify some older saved clocks in uncleared bot history. Directory previews use no audit reads and conservatively hide suspicious handover-clock text. Both readers and model context passed actual-handler fixtures; human messages and stored originals are preserved. Coverage remains partial for older/missing audit records, uninstrumented changes, unusual wording and encodings. Two audit documents still count toward database read limits.
+
+### Accessory offer boundary — 23 December 2026
+
+- A production-shaped camera kit classified as an accessory passed the previous local offer validator and received the ladder discount in a synthetic calculation. A sampled public offer query did not show a live offer, so a real customer charge was not established.
+- The local shelf and canonical repricing now require current, explicitly reviewed physical-unit evidence, rejecting unknown, stale or mixed components. Synthetic real `checkout.priceQuote`/`checkout.start` tests reject a forged camera-kit offer before booking or Stripe session creation. Open unpaid membership sessions are revalidated and retired through the existing provider-confirmed expiry path; paid sessions retain accepted terms. Direct old Stripe links still require rollout reconciliation.
+- This is not release-ready: existing live units have no reviewed classification and the scoped review screen is unmounted because the required identity-backed admin path is not configured. Enabling it unchanged can suppress legitimate accessory offers. Owner classification is not proof the Manager mapping is physically complete. No production data, price or payment was changed.
+
+### Correction: renters' own selected times — 23 December 2026
+
+- The preceding clock-redaction entries went beyond the stated requirement. The user restricted the exact pickup address and Leo's contact details until payment, verification and confirmation; they did not request hiding a renter's own selected pickup and return times. The local candidate has been corrected to show owned selected times, explicitly mark pending bookings as unconfirmed, preserve ownership and current-evidence checks, and keep address/contact restrictions. Relevant chat, date, handover, email and reminder tests pass. Earlier statements in this audit describing broad pre-clearance clock hiding are superseded; historical stale-message and external-provider race limitations remain.
+- Call summaries now conservatively retain open items when the later status refers to another item, conflicting/missing explicit dates, or ambiguous repeated items. Focused summary and transcript tests pass; free text is not a stable transaction identifier.

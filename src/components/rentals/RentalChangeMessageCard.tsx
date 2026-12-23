@@ -77,7 +77,7 @@ export function rentalChangeRequestSummary(metadata: unknown) {
       : cancellationKindAtRequest === "no_refund" ? "No refund or credit under your terms" : null;
     return {
       kind,
-      title: "Cancellation requested",
+      title: "Cancellation request received",
       label: preference ? "At the time of the request" : "Status",
       value: preference ?? "Sent to the team",
       financial: true,
@@ -99,11 +99,11 @@ export function rentalChangeRequestSummary(metadata: unknown) {
 
 const requestDecisionBadge = { approved: "Approved", declined: "Declined", closed: "Closed" } as const;
 
-export function RentalChangeRequestCard({request, detail, onDecision, appliedUpdate, decision}: {request:NonNullable<ReturnType<typeof rentalChangeRequestSummary>>; detail:ReactNode; onDecision?: () => void; appliedUpdate?:"dates" | "handover"; decision?: Decision["status"]}) {
+export function RentalChangeRequestCard({request, detail, onDecision, appliedUpdate, decision, rentalDates, rentalItems, rentalDetailsState}: {request:NonNullable<ReturnType<typeof rentalChangeRequestSummary>>; detail:ReactNode; onDecision?: () => void; appliedUpdate?:"dates" | "handover"; decision?: Decision["status"]; rentalDates?:string; rentalItems?: {title:string; qty:number; imageSources?:string[]; heroImage?:string | null}[]; rentalDetailsState?:"loading" | "unavailable"}) {
   const badge = appliedUpdate ? "Applied" : decision ? requestDecisionBadge[decision] : null;
   const declinedOrClosed = decision === "declined" || decision === "closed";
   const cancellation = request.kind === "cancel";
-  return <section data-testid="rental-schedule-request-card" data-tone={appliedUpdate ? "success" : declinedOrClosed ? "attention" : undefined} className={styles.card} aria-label={request.title}>
+  return <section data-testid="rental-schedule-request-card" data-request-kind={request.kind} data-tone={appliedUpdate ? "success" : declinedOrClosed ? "attention" : undefined} className={styles.card} aria-label={request.title}>
     <header className={cancellation ? undefined : styles.header}>
       <div className={styles.heading}><h4>{request.title}</h4>{badge && !cancellation && <span className={styles.status}>{badge}</span>}</div>
       {!cancellation && <span className={styles.scheduleGlyph} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -119,7 +119,25 @@ export function RentalChangeRequestCard({request, detail, onDecision, appliedUpd
       <li data-stage={decision ? "done" : undefined}><span aria-hidden="true">{decision && "✓"}</span>Team review</li>
       <li data-stage={decision ? "current" : undefined} aria-current={decision ? "step" : undefined}><span aria-hidden="true">{decision && "●"}</span>{decision ? declinedOrClosed ? badge : "Decision posted" : "Outcome"}</li>
     </ol>}
-    <dl className={styles.schedule}><dt>{request.label}</dt><dd>{request.value}</dd></dl>
+    <dl className={styles.schedule}>
+      {cancellation && rentalDates && <><dt><span className={styles.cancellationGlyph} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4m8-4v4M4 10h16"/></svg></span>Rental dates</dt><dd>{rentalDates}</dd></>}
+      <dt className={cancellation && rentalDates ? styles.secondaryChoice : undefined}>{cancellation && <span className={styles.cancellationGlyph} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none">
+        {request.value === "Account credit" || request.value === "Account credit under your terms" ? <><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5M4 16.5l8 4.5 8-4.5"/></>
+          : request.value === "Refund to the original payment" ? <><path d="M4 5v6h6M4 11a8 8 0 1 1 1.8 6.5"/></>
+          : <><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 10h16"/></>}
+      </svg></span>}{request.label}</dt><dd className={cancellation && rentalDates ? styles.secondaryValue : undefined}>{request.value}</dd>
+    </dl>
+    {cancellation && !!rentalItems?.length && <section className={styles.cancellationKit} aria-label="Items in this rental" data-testid="cancellation-rental-kit">
+      <strong>Items in this rental</strong>
+      <ul>{rentalItems.map((item, index) => {
+        const sources = item.imageSources?.length ? item.imageSources : item.heroImage ? [item.heroImage] : [];
+        return <li key={`${item.title}-${index}`}>
+          {sources.length ? <SmartImage fit="contain" src={sources[0]} fallbackSources={sources.slice(1)} alt="" className={styles.cancellationKitImage} /> : <span className={styles.cancellationKitFallback} aria-hidden="true">—</span>}
+          <span>{item.title}</span><small>×{item.qty}</small>
+        </li>;
+      })}</ul>
+    </section>}
+    {cancellation && rentalDetailsState && <p className={styles.description} role="status">{rentalDetailsState === "loading" ? "Loading rental details…" : "Rental details are unavailable. Open your rental to check them."}</p>}
     {!cancellation && !onDecision && <p className={styles.description}>{request.description ?? (request.delivery
       ? "The team will review your request. Your current handover stays in place until a change is confirmed."
       : "The booking changes only after the team confirms.")}</p>}
@@ -274,11 +292,16 @@ export function RentalChangeMessageCard({ message, detail, onReply, onLatestUpda
   return <section data-testid="rental-change-message-card" data-outcome={applied ? "applied-handover" : message.status} data-tone={positive ? "success" : needsAttention ? "attention" : "neutral"} aria-label={copy.title} className={refund ? `${styles.card} ${styles.refund}` : styles.card}>
     <header className={styles.header}>
       <div className={styles.heading}>
-        <p>{eyebrow}</p>
+        {refund ? <p>Refund update</p> : <p>{eyebrow}</p>}
         <h4 tabIndex={-1}>{copy.title}</h4>
+        {refund ? <span className={styles.refundStatus}>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" />
+            {positive ? <path d="m8 12 2.5 2.5L16 9" /> : needsAttention ? <path d="M12 8v4.5m0 3h.01" /> : <path d="M12 7.5V12l3 2" />}
+          </svg>{copy.badge}
+        </span> : null}
         {!refund && <span className={styles.status}>{copy.badge}</span>}
       </div>
-      <div className={styles.aperture} aria-hidden="true"><ChatAperture small={refund} /></div>
+      <div className={styles.aperture} aria-hidden="true"><ChatAperture /></div>
     </header>
     {applied && <>
       <ul className={styles.changes} aria-label="Updated rental items">
@@ -303,12 +326,7 @@ export function RentalChangeMessageCard({ message, detail, onReply, onLatestUpda
     </>}
     {refund && <div className={styles.refundPanel}>
       <div className={styles.refundTotal}>
-        <svg className={styles.refundGlyph} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          {positive ? <><circle cx="12" cy="12" r="8.5" /><path d="m8 12 2.5 2.5L16 9" /></>
-            : needsAttention ? <><circle cx="12" cy="12" r="8.5" /><path d="M12 8v4.5m0 3h.01" /></>
-            : <path className={styles.refundRefresh} d="M19.5 9A8 8 0 0 0 6 6.5L3.5 9m0 0h5m-5 0V4m1 11A8 8 0 0 0 18 17.5l2.5-2.5m0 0h-5m5 0v5" />}
-        </svg>
-        <div className={styles.refundLabel}><strong>{copy.badge}</strong></div>
+        <span className={styles.refundCurrency} aria-hidden="true">£</span>
         <div className={styles.refundAmount}><span>{positive ? "Refund amount" : "Refund total"}</span><strong className={styles.refundValue}>{money.format(message.amountPence / 100)}</strong></div>
       </div>
       {settledAmountPence !== undefined && <>

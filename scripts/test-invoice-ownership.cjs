@@ -19,6 +19,20 @@ const recoveredContact=await fn({db},{bookingId:missingContact._id,token:'owner'
 assert(!JSON.stringify(owned).includes('private-allocation-id'));assert(!JSON.stringify(owned).includes('private-unit-id'));
 const accounts=load('convex/accounts.ts');
 const cancelledReceipt=put('bookings',{...booking,_id:'owner-cancelled-receipt',status:'cancelled',invoiceSnapshot:undefined});
+const privateAddress='The Grand Building, Trafalgar Square, London, WC2N 5EJ';
+const signedEvidence={format:1,version:'legacy',signer:'Owner',acceptedAt:1,particulars:{timeZone:'Europe/London',lineItems:[],address:privateAddress},documents:[{kind:'delivery-disclaimer',version:'legacy',text:{sections:[{h:'Delivery',p:'Return to '+privateAddress}]}}]};
+const privateSnapshot=put('bookings',{...cancelledReceipt,_id:'owner-private-snapshot',agreementSnapshot:JSON.stringify(signedEvidence),
+ invoiceSnapshot:{number:'legacy',agreementSnapshot:signedEvidence,address:privateAddress},
+ returnStatement:{billingAddress:privateAddress}});
+const renterSnapshot=await fn({db},{bookingId:privateSnapshot._id,token:'owner'});
+assert.equal(renterSnapshot.agreementSnapshot,null,'Cancelled renter invoices do not expose historical signed handover details');
+assert.equal(renterSnapshot.returnStatement.billingAddress,undefined);
+assert(!JSON.stringify(renterSnapshot).includes(privateAddress));
+const adminSnapshot=await fn({db},{bookingId:privateSnapshot._id,token:'isolated-invoice-admin'});
+assert.deepEqual(adminSnapshot.agreementSnapshot,signedEvidence,'Admin evidence remains intact');
+assert.deepEqual(privateSnapshot.invoiceSnapshot.agreementSnapshot,signedEvidence,'The stored signed evidence is unchanged');
+const legacyPrivate=put('bookings',{...cancelledReceipt,_id:'owner-private-legacy',agreementSnapshot:JSON.stringify(signedEvidence)});
+assert.equal((await fn({db},{bookingId:legacyPrivate._id,token:'owner'})).agreementSnapshot,null,'Legacy invoice reconstruction also protects signed details');
 const cancelledStockPending=put('bookings',{...cancelledReceipt,_id:'owner-cancelled-stock-pending',checkoutSubstitutionStockPending:true});
 const cancelledUnpaid=put('bookings',{...cancelledReceipt,_id:'owner-cancelled-unpaid',paidConfirmedAt:undefined});
 const confirmedUnpaid=put('bookings',{...cancelledUnpaid,_id:'owner-confirmed-unpaid',status:'confirmed'});

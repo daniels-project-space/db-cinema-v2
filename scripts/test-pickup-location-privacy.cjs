@@ -7,6 +7,7 @@ const {
   TRAFALGAR_PICKUP_AREA,
   gafferPickupDisclosureInstruction,
   redactPickupDisclosureText,
+  redactRenterHandoverText,
 } = load("shared/pickupLocation.ts");
 const { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS, LEO_SUPPORT_PHONE } = load("convex/lib/pickupLocation.ts");
 
@@ -36,7 +37,10 @@ async function main() {
   for (const landmark of ["Waterstones", "Waterstone's", "Waterstone’s"]) {
     assert.ok(!redactPickupDisclosureText(`Meet outside ${landmark}.`).includes(landmark), `${landmark} must stay hidden before confirmation`);
     assert.ok(!redactPickupDisclosureText(`The landmark is ${landmark}`).includes(landmark), `${landmark} must also be hidden outside meeting instructions`);
+    assert.ok(!redactPickupDisclosureText(`${landmark}, Trafalgar Square`).includes(landmark), `A bare ${landmark} mention must not expose the meeting point`);
+    assert.ok(!redactPickupDisclosureText(`More details: https://example.com/${encodeURIComponent(landmark)}`).includes(landmark), `A URL path must not expose ${landmark}`);
   }
+  assert.match(redactRenterHandoverText('Waterstones, Trafalgar Square', { fulfilment: 'pickup' }, true, 'renter'), /Waterstones/, 'A cleared pickup retains its meeting point');
   for (const phone of ["07933 019849", "0044 7933 019849", "44 (0)7933-019849", "+44 7933 01 98 49", "7933 019849", "7933019849", "7933-019-849"]) {
     const safePhoneMessage = redactPickupDisclosureText(`Call Leo on ${phone} outside the Grand Building.`);
     assert.ok(!safePhoneMessage.includes(phone), `alternate phone formatting stays hidden: ${phone}`);
@@ -239,7 +243,8 @@ async function main() {
   put("messages", { ...partialScope, sender: "system", text: historicalMessage, at: Date.now() - 14_000,
     meta: { kind: "rental_chat_reminder", reminderKind: "pickup", pickupMapUrl: "https://maps.app.goo.gl/private", supportPhone: LEO_SUPPORT_PHONE } });
   const returnReminder = put("messages", { ...partialScope, sender: "system", text: "Return: 18:00 London time. Items: 1× Camera.", at: Date.now() - 13_000,
-    meta: { kind: "rental_chat_reminder", reminderKind: "return" } });
+    meta: { kind: "rental_chat_reminder", reminderKind: "return", reminderDueAt: 1900000000000,
+      reminderKey: "internal-schedule-key", reminderLines: ['["fixture","Camera",1,1900000000123,1900003600123]'] } });
   put("messages", { ...partialScope, sender: "renter", text: "Can I collect the lens at the same place?", at: Date.now() - 10_000 });
   const priorContext = await partialContext();
   assert.equal(priorContext.location, TRAFALGAR_PICKUP_ADDRESS);
@@ -264,8 +269,7 @@ async function main() {
   assert.equal(partialDirectory.handoverDetails.pickupAddress, null);
   assert.equal(partialDirectory.handoverDetails.returnAddress, TRAFALGAR_PICKUP_ADDRESS);
   const partialPlanner = await storefrontChat._gafferRentalPlannerContext.handler(context, partialScope);
-  assert(partialPlanner, "Gaffer can still plan against this customer's selected rental");
-  assert.doesNotMatch(JSON.stringify(partialPlanner.messages), noDepot);
+  assert.equal(partialPlanner, null, "The external planner cannot receive booked clocks while the later pickup is blocked");
   assert.equal(await emailInbox.automaticReplyDispatchSafe.handler(context, partialDispatch), false, "A reserved answer cannot send after the later pickup is gated");
   const newInbound = put("email_messages", { threadId: partialThread._id, bookingId: partial._id, providerId: "later-pickup-new-question", sender: account.email, text: "Does the lens also need verification?", direction: "in", state: "received", replyCapabilityVerified: true, at: Date.now() });
   const latestEmail = await emailInbox.claimInbound.handler(context, { secret, inboundId: newInbound._id, humanRequested: false });
@@ -282,10 +286,22 @@ async function main() {
   assert.doesNotMatch(oldPickupProjection.text, noDepot);
   assert.equal(oldPickupProjection.meta.pickupMapUrl, undefined);
   assert.doesNotMatch(JSON.stringify(partialAccountMessages.page), noDepot);
-  assert.doesNotMatch(JSON.stringify(partialAccountMessages.page), /7933/i, "The old pickup reminder no longer carries its exact contact details");
+  // Match the complete contact number, not a four-digit fragment that can
+  // coincidentally occur in an unrelated JSON timestamp or booking ID.
+  const leoNumber = /(?<!\d)(?:(?:\+|00)?44[\s().-]*(?:0[\s().-]*)?|0)?7933[\s().-]*0[\s().-]*1[\s().-]*9[\s().-]*8[\s().-]*4[\s().-]*9(?!\d)/i;
+  for (const phone of [LEO_SUPPORT_PHONE, "07933 019849", "0044 7933 019849", "44 (0)7933-019849", "7933019849"]) assert.match(phone, leoNumber, "The privacy assertion recognizes each complete contact number variant");
+  assert.doesNotMatch(JSON.stringify(partialAccountMessages.page), leoNumber, "The old pickup reminder no longer carries its exact contact details");
   assert.equal(partialAccountMessages.page.find(message => message._id === returnReminder._id).text, returnReminder.text, "Return timing and item instructions remain visible");
+  const safeReturn = partialAccountMessages.page.find(message => message._id === returnReminder._id);
+  assert.equal(safeReturn.meta.reminderDueAt, 1900000000000, "The already-held item's return remains usable");
+  assert.equal(safeReturn.meta.reminderLines, undefined, "Return metadata must not expose the blocked pickup instant");
+  assert.equal(safeReturn.meta.reminderKey, undefined);
   const partialWidgetMessages = await storefrontChat.myThread.handler(context, { token: "pickup-privacy", bookingId: partial._id });
   assert.doesNotMatch(JSON.stringify(partialWidgetMessages), noDepot, "The storefront follows the same partial pickup restrictions");
+  const widgetReturn = partialWidgetMessages.find(message => message._id === returnReminder._id);
+  assert.equal(widgetReturn.text, returnReminder.text);
+  assert.equal(widgetReturn.meta.reminderLines, undefined);
+  assert.equal(widgetReturn.meta.reminderKey, undefined);
   put("rental_handover_receipts", { bookingId: partial._id, items: [{ lineInstanceId: "later", quantity: 1 }] });
   const fullyCollected = await partialContext();
   assert.equal(fullyCollected.booking.laterPickupBlocked, false, "Verified rentals with no further collection need retain ordinary return guidance");

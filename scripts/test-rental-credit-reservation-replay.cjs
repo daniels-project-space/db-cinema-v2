@@ -35,6 +35,32 @@ function bindOperation(reservation) {
 }
 
 (async () => {
+  // Releasing a reservation can reconcile frozen credit. A stale booking or
+  // substituted source must never release or mutate another account's funds.
+  {
+    const owner=put("accounts",{email:"release-owner@example.invalid"});
+    const other=put("accounts",{email:"release-other@example.invalid"});
+    const rental=put("bookings",{accountId:owner._id,status:"confirmed"});
+    const source=put("credits",{accountId:owner._id,amount:10,remaining:10,currency:"GBP",kind:"refund",status:"active",createdAt:Date.now(),expiresAt:Date.now()+86400000});
+    const operation=put("rental_additions",{bookingId:rental._id,customerAccountId:owner._id,creditOptIn:true,creditAppliedPence:500});
+    const reserved=put("rental_credit_reservations",{accountId:owner._id,bookingId:rental._id,operationType:"addition",operationId:String(operation._id),state:"reserved",amountPence:500,allocations:[{creditId:source._id,amountPence:500,kind:"refund"}],createdAt:Date.now(),updatedAt:Date.now()});
+    operation.creditReservationId=reserved._id;
+    rental.accountId=other._id;
+    await assert.rejects(funding.releaseRentalCredit(ctx,"addition",String(operation._id)),/no longer belongs/);
+    assert.equal(reserved.state,"reserved"); assert.equal(source.remaining,10);
+    rental.accountId=owner._id;
+    source.accountId=other._id;
+    await assert.rejects(funding.releaseRentalCredit(ctx,"addition",String(operation._id)),/original account-credit source/);
+    assert.equal(reserved.state,"reserved"); assert.equal(source.remaining,10);
+    source.accountId=owner._id; source.kind="earned";
+    await assert.rejects(funding.releaseRentalCredit(ctx,"addition",String(operation._id)),/original account-credit source/);
+    assert.equal(reserved.state,"reserved");
+    source.kind="refund";
+    assert.equal(await funding.releaseRentalCredit(ctx,"addition",String(operation._id)),true);
+    assert.equal(reserved.state,"released");
+    assert.equal(await funding.releaseRentalCredit(ctx,"addition",String(operation._id)),false,"release replay is a no-op");
+    for (const row of [reserved,operation,source,rental,owner,other]) await db.delete(row._id);
+  }
   for(const [operationType,table,price] of [
     ["addition","rental_additions",{lineTotal:5,securityCharge:20}],
     ["extension","booking_change_requests",{type:"extend",priceDelta:5}],
@@ -391,6 +417,11 @@ function bindOperation(reservation) {
         await assert.rejects(invoke(),/reservations need reconciliation/,`${operationType}: pending checkout credit cannot be spent twice`);assert.equal(source.remaining,5);otherBooking.status="cancelled";
       } else {
         rental.accountId = "another-account";
+        if (action === "release") {
+          await assert.rejects(invoke(), /no longer belongs/, `${operationType}: transferred rental cannot release credit`);
+          assert.equal(row.state, "reserved");
+          rental.accountId = owner._id;
+        }
       }
       const result = await invoke();
       assert(action === "release" ? result : result.amountPence === 500, `${operationType} ${action} accepts its correctly bound reservation`);

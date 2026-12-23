@@ -1,6 +1,25 @@
 const assert = require('node:assert/strict');
 const { load } = require('./lib/rentalTestHarness.cjs');
 const { voicePublicContext } = load('src/components/gaffer/voiceDisclosure.ts');
+const structuredAddresses = voicePublicContext({
+  address: 'Apartment 9, 44 Acacia Crescent, London',
+  deliveryAddress: 'Flat 9, 44 Acacia Crescent, London',
+  pickupAddressLine1: '44 Acacia Crescent',
+  handoverDetails: { address: 'Unit 9, Acacia Industrial Estate' },
+  customerAddress: 'Unit 9, Acacia Industrial Estate',
+  deliveryPostcode: 'SW1A 1AA',
+  customerPhone: '+44 7000 222222',
+});
+assert.doesNotMatch(JSON.stringify(structuredAddresses), /Acacia|Industrial Estate/, 'structured addresses cannot be passed to voice without authenticated handover');
+assert.equal(structuredAddresses.deliveryPostcode, 'SW1A 1AA', 'caller-provided delivery postcode remains usable');
+assert.equal(structuredAddresses.customerPhone, '+44 7000 222222', 'caller-provided callback phone remains usable');
+for (const addressText of [
+  'I live at 44 Acacia Crescent', 'Send it to 12 Elm Mews please',
+  'The address is Flat 9, 44 Acacia Gardens', 'Delivery address: Unit 9, Acacia Industrial Estate',
+]) {
+  assert.doesNotMatch(voicePublicContext(addressText), /44 Acacia|12 Elm|Unit 9|Industrial Estate/i,
+    'address prose cannot re-enter voice context without authenticated handover');
+}
 const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
 const privateText = 'Meet outside Waterstones at The Grand Building, WC2N 5EJ. Call +44 7933 019849. https://maps.app.goo.gl/example';
 const unsafe = /waterstones|grand building|wc2n\s*5ej|7933\s*019849|maps\.app\.goo\.gl/i;
@@ -24,6 +43,11 @@ assert.equal(changedLocation.pickupArea, 'Trafalgar Square');
 const changedProse = voicePublicContext('Pickup at 13 Different Road, EC1A 1BB. Call +44 7000 111111. Meet outside the Blue Cafe.');
 assert.doesNotMatch(changedProse, /13 Different Road|EC1A 1BB|7000 111111|Blue Cafe/, 'changed UK pickup details embedded in prose are filtered');
 assert.match(voicePublicContext('Pickup is in Trafalgar Square.'), /Trafalgar Square/, 'the general collection area remains usable');
+for (const phrase of ['Our collection point is Waterstones.', 'The pickup location: Waterstones.', 'Return spot = Waterstones.']) {
+  assert.doesNotMatch(voicePublicContext(phrase), /Waterstones/i, 'named meeting points in prose cannot reach voice');
+  assert.doesNotMatch(load('shared/pickupLocation.ts').redactPickupDisclosureText(phrase), /Waterstones/i, 'named meeting points in prose cannot reach chat');
+}
+assert.match(voicePublicContext('Our collection point is in Trafalgar Square.'), /Trafalgar Square/, 'the public area remains available in a location statement');
 assert.match(voicePublicContext('The Sony FX3 costs £47 for 20–21 November.'), /Sony FX3.*£47.*20–21 November/, 'equipment, pricing and dates survive filtering');
 const memory = createCallMemory();
 memory.add('ai', privateText);

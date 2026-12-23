@@ -108,6 +108,30 @@ export const grantStatus=query({args:{token:v.string(),accountId:v.id("accounts"
  const summarize=(row:any)=>row?{id:row._id,requestId:row.requestId,creditId:row.creditId,amount:row.amountPence/100,createdAt:row.createdAt,expiresAt:row.expiresAt}:null;
  return {revision:state?.revision??0,requestId:a.requestId??null,latest:summarize(latest),receipt:summarize(receipt),availablePence:available.reduce((sum:number,row:any)=>sum+row.availablePence,0)};
 }});
+/** Close an unregistered grant by invalidating its revision atomically.
+ * A delayed grant carrying that revision can no longer issue credit.
+ */
+export const resolveItemCreditAttempt=mutation({
+ args:{token:v.string(),accountId:v.id("accounts"),requestId:v.string(),expectedRevision:v.number()},
+ handler:async(ctx,a)=>{
+  await creditAdminWrite(ctx,a.token,"accountCredits.resolveItemCreditAttempt");
+  if(!/^[a-zA-Z0-9-]{16,80}$/.test(a.requestId)||!Number.isSafeInteger(a.expectedRevision)||a.expectedRevision<0)throw Error("Invalid credit recovery request.");
+  if(!await ctx.db.get(a.accountId))throw Error("Account no longer exists.");
+  const receipt=await ctx.db.query("credit_issues").withIndex("by_request",q=>q.eq("requestId",a.requestId)).unique();
+  if(receipt){
+   if(receipt.accountId!==a.accountId||!receipt.bookingId||!receipt.lineAllocation)throw Error("Credit request belongs to another operation.");
+   return {state:"issued" as const,amount:receipt.amountPence/100};
+  }
+  const state=await ctx.db.query("admin_credit_grant_states").withIndex("by_account",q=>q.eq("accountId",a.accountId)).unique();
+  const revision=state?.revision??0;
+  if(revision<a.expectedRevision)throw Error("Credit history needs review.");
+  if(revision===a.expectedRevision){
+   if(state)await ctx.db.patch(state._id,{revision:revision+1,pendingIssueId:undefined});
+   else await ctx.db.insert("admin_credit_grant_states",{accountId:a.accountId,revision:revision+1});
+  }
+  return {state:"closed" as const};
+ }
+});
 export const adminHistory=query({args:{token:v.string(),accountId:v.id("accounts")},handler:async(ctx,a)=>{
  if(!await creditAdminRead(ctx,a.token))throw Error("Unauthorized");
  const issues=await ctx.db.query("credit_issues").withIndex("by_account_created",q=>q.eq("accountId",a.accountId)).order("desc").take(50);

@@ -87,7 +87,7 @@ export function Recommendations({
   const latestPickup = start && offerEnd ? londonRentalInstant(dayMs(start), RENTAL_TIME_SLOTS.at(start === offerEnd ? -2 : -1)!) : null;
   const pickupPassed = latestPickup !== null && latestPickup <= pickupClockHour;
   const haveDates = validDates && !pickupPassed;
-  const live:any=useLiveRecommendations(types.length?{groups:types.map(type=>({key:type,types:[type],...liveWindow(haveDates ? {start,end} : {})})),basket:stockLines(cart.items),selectedIds:listing&&!cartIds.includes(listing._id)?[listing._id]:[]}:null);
+  const live:any=useLiveRecommendations(types.length?{groups:types.map(type=>({key:type,types:[type],...liveWindow(haveDates ? {start,end:offerEnd} : {})})),basket:stockLines(cart.items),selectedIds:listing&&!cartIds.includes(listing._id)?[listing._id]:[]}:null);
   const recs:any[]=[];
   if(live){
     const groups=types.map(type=>live.groups[type]?.options??[]);

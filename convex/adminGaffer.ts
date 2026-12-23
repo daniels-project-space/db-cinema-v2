@@ -8,16 +8,30 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { BOT_MODEL_DEFAULT, BOT_PROVIDER_ROUTING } from "./lib/botModel";
 import { redactAdminGafferModelText } from "./lib/adminGafferModelText";
-import { findNamedAccountPanel, findSuggestedAccountControls, isItemCreditRequest, isNoHandoverClosureRequest, isPickupStockReviewRequest, isRefundNavigationRequest } from "../src/components/admin/accountControlSearch";
+import { parseAdminGafferReturnDraft, type AdminGafferReturnDraft } from "../shared/adminGafferReturnDraft";
+import { parseAdminGafferExtraPaymentDraft } from "../shared/adminGafferExtraPaymentDraft";
+import { parseAdminGafferAdditionDraft, type AdminGafferAdditionDraft } from "../shared/adminGafferAdditionDraft";
+import { parseAdminGafferLateOfferDraft, type AdminGafferLateOfferDraft } from "../shared/adminGafferLateOfferDraft";
+import { parseAdminGafferRemovalRequest, parseAdminGafferReplacementRequest, type AdminGafferRemovalDraft } from "../shared/adminGafferRemovalDraft";
+import { parseAdminGafferCancellationDraft, type AdminGafferCancellationDraft } from "../shared/adminGafferCancellationDraft";
+import { parseAdminGafferItemCredit, parseAdminGafferItemRefund, parseAdminGafferRefundDraft, type AdminGafferRefundDraft } from "../shared/adminGafferRefundDraft";
+import { findNamedAccountPanel, findSuggestedAccountControls, isItemCreditRequest, isNoHandoverClosureRequest, isPaidStockRecoveryRequest, isPickupStockReviewRequest, isRefundNavigationRequest } from "../src/components/admin/accountControlSearch";
 import { dayMs, isCalendarDate, iso } from "../src/lib/dates";
 import { formatGbp } from "../src/lib/pricing";
 import { deliveryAddressMatchesPostcode, formatDeliveryPostcode, postcodeFromAddress } from "../shared/deliveryPostcode";
+import { parseAdminGafferProfileEdit, type AdminGafferProfileDraft } from "../shared/adminGafferProfileDraft";
+
+type DiditReviewDraft = {
+  decision: "approve" | "resubmit" | "decline";
+  sessionId: string;
+  event: { id: string | null; at: number | null };
+};
 
 function isControlNavigationFollowUp(question: string) {
   const words = question.toLowerCase().match(/[a-z]+/g) ?? [];
-  const genericWords = new Set(["how", "where", "can", "could", "would", "should", "i", "we", "me", "please", "do", "does", "open", "find", "show", "manage", "change", "see", "access", "that", "it", "this", "those", "them", "the", "to"]);
-  return words.some(word => ["that", "it", "this", "those", "them"].includes(word))
-    && words.some(word => ["how", "where", "open", "find", "show", "do", "manage", "change", "see", "access"].includes(word))
+  const genericWords = new Set(["how", "where", "can", "could", "would", "should", "i", "we", "me", "you", "please", "do", "does", "open", "find", "show", "manage", "change", "see", "access", "take", "go", "navigate", "there", "that", "it", "this", "those", "them", "the", "to"]);
+  return words.some(word => ["that", "it", "this", "those", "them", "there"].includes(word))
+    && words.some(word => ["how", "where", "open", "find", "show", "do", "manage", "change", "see", "access", "take", "go", "navigate"].includes(word))
     && words.every(word => genericWords.has(word));
 }
 
@@ -124,14 +138,19 @@ const explicitDatePattern = /\b(?:(\d{4}-\d{2}-\d{2})|(\d{1,2})\/(\d{1,2})(?:\/(
 const shortMonths = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const explicitDateChangeIntent = /^(?:(?:please|can you|could you|go ahead and)\s+)?(?:reschedule|move|shift)\s+(?:(?:this|the)\s+)?(?:rental|booking)\s+to\b|^(?:(?:please|can you|could you)\s+)?change\s+(?:(?:this|the)\s+)?(?:rental|booking)\s+(?:start|pickup|dates?)\s+to\b/i;
 const explicitHandoverChange = /^(?:(?:please|can you|could you|go ahead and)\s+)?(?:set|change|move)\s+(?:(?:all|every)\s+)?(?:booked\s+)?(?:(?:items?(?:['’]s?)?)\s+)?(?:the\s+)?(pickup|collection|return)(?:\s+times?)?(?:\s+for\s+(?:all|every)\s+(?:booked\s+)?items?)?\s+to\s+(\d{1,2}):(\d{2})[?.!]*$/i;
+const itemHandoverChange = /^(?:(?:please|can you|could you)\s+)?(?:set|change|move)\s+(?:the\s+)?(pickup|collection|return)(?:\s+times?)?\s+for\s+items?\s+([1-9][0-9]?(?:(?:\s*,\s*|\s+and\s+)[1-9][0-9]?){0,98})\s+to\s+(\d{1,2}):(\d{2})[?.!]*$/i;
 const explicitDeliveryQuoteIntent = /^(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:send|prepare|create|quote)\b[\s\S]{0,120}\b(?:delivery|courier)\b/i;
 const returnCollectionControlIntent = /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:(?:open|show(?:\s+me)?|find|quote|arrange|add)|(?:prepare|create|send)\s+(?:(?:a|the)\s+)?quote\s+for)\s+(?:(?:a|the)\s+)?(?:courier\s+)?return\s+collection(?:\s+(?:quote|form|panel|control))?(?:\s+for\s+(?:this|the)\s+(?:rental|booking))?(?:\s+please)?[?.!]*$/i;
+const prepareReturnCollectionQuoteIntent = /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:send|prepare|create)\s+(?:(?:a|the)\s+)?(?:courier\s+)?return\s+collection\s+quote(?:\s+for\s+(?:this|the)\s+(?:rental|booking))?(?:\s+please)?[?.!]*$/i;
 
 function requestedDeliveryQuote(question: string) {
   if (!explicitDeliveryQuoteIntent.test(question)) return null;
   const oneWay = /\b(?:one[ -]?way|delivery\s+only)\b/i.test(question);
   const roundTrip = /\b(?:round[ -]?trip|both\s+ways|delivery\s*(?:\+|and|&)\s*collection|deliver\s+and\s+collect)\b/i.test(question);
-  const addressText = /\bto\s+([\s\S]+)$/i.exec(question)?.[1]?.replace(/[?.!]+\s*$/, "").trim();
+  const addressText = /\bto\s+([\s\S]+)$/i.exec(question)?.[1]
+    ?.replace(/[?.!]+\s*$/, "")
+    .replace(/\s+(?:(?:for\s+)?(?:one[ -]?way|round[ -]?trip|both\s+ways|delivery\s+only|delivery\s*(?:\+|and|&)\s*collection|deliver\s+and\s+collect))(?:\s+please)?\s*$/i, "")
+    .replace(/\s+please\s*$/i, "").trim();
   if (oneWay && roundTrip) return { ambiguous: true as const, deliveryLegs: undefined, address: "" };
   const deliveryLegs = oneWay ? "one_way" as const : roundTrip ? "round_trip" as const : undefined;
   if (!addressText) return { ambiguous: false as const, deliveryLegs, address: "" };
@@ -264,10 +283,10 @@ function formatEmailStatus(target: (typeof EMAIL_STATUS_TARGETS)[number], record
     : "The recorded recipient could not be matched to the current account. ";
   const providerState = typeof record.providerDeliveryStatus === "string" ? record.providerDeliveryStatus.toLowerCase() : "";
   if (providerState === "complained") return `${recipientNote}The recipient reported the email as spam. Contact the renter another way.`;
-  if (providerState === "unconfirmed") return "Delivery could not be confirmed. Check the email record before sending again.";
-  if (providerState === "delivery_delayed") return "Delivery is delayed. Check the email record before sending again.";
+  if (providerState === "unconfirmed") return `${recipientNote}Delivery could not be confirmed. Check the email record before sending again.`;
+  if (providerState === "delivery_delayed") return `${recipientNote}Delivery is delayed. Check the email record before sending again.`;
   if (["failed", "bounced", "rejected", "suppressed"].includes(providerState)) {
-    return `Provider status: ${providerState}. Open the email record to see the failure reason before retrying.`;
+    return `${recipientNote}Provider status: ${providerState}. Open the email record to see the failure reason before retrying.`;
   }
   if (["delivered", "opened", "clicked"].includes(providerState)) {
     return `${recipientNote}The provider confirmed delivery to the recorded address.`;
@@ -300,19 +319,31 @@ const openRequestStatuses = {
   pending: "Awaiting review", approved: "Approved, waiting to be applied",
   processing: "Change in progress", awaiting_payment: "Awaiting payment", refund_pending: "Refund pending",
 } as const;
-const creditRequestPattern = /^(?:please\s+)?(?:add|grant|issue)\s+£?([0-9]+(?:\.[0-9]{1,2})?)\s+(?:of\s+)?(?:account\s+)?credit\s*:\s*([\s\S]+)$/i;
+const creditRequestPattern = /^(?:please\s+)?(?:add|grant|issue)\s+£?([0-9]+(?:\.[0-9]{1,2})?)\s+(?:of\s+)?(?:account\s+)?credit(?:\s*:\s*|\s+because\s+)([\s\S]+)$/i;
 const encoreRequestPattern = /^(?:please\s+)?set\s+(?:this\s+customer(?:'s)?\s+)?encore\s+(?:level|tier)\s+(?:to\s+)?(automatic|[123])\s*:\s*([\s\S]+)$/i;
 
 function modelQuestion(question: string) {
-  const privateAction = [noteRequestPattern, creditRequestPattern, encoreRequestPattern].some(pattern => pattern.test(question));
-  return redactAdminGafferModelText(privateAction
+  const chatDraft = /^(?:please\s+)?(?:send|draft|prepare)\s+(?:a\s+)?(?:chat\s+)?message\s*:\s*[\s\S]+$/i.test(question);
+  const emailDraft = /^(?:please\s+)?(?:send|draft|prepare)\s+(?:an?\s+)?(?:rental\s+)?email\s*:\s*[\s\S]+$/i.test(question);
+  const caseUpdate = /^(?:please\s+)?(?:add|save)\s+(?:an?\s+)?(damage|loss|theft|insurance)\s+case\s+update\s*:\s*[\s\S]+$/i.test(question);
+  const caseClose = /^(?:please\s+)?close\s+(damage|loss|theft|insurance)\s+case\s*:\s*[\s\S]+$/i.test(question);
+  const privateAction = [/^(?:please\s+)?(?:request|require)\s+(?:fresh\s+|new\s+)?(?:reverification|verification)\s*:/i, noteRequestPattern, creditRequestPattern, encoreRequestPattern, /^(?:please\s+)?set\s+(?:this\s+customer(?:'s)?\s+)?membership\s+(?:tier|level)\s+(?:to\s+)?(?:automatic|standard|plus|pro|studio)\s*:\s*[\s\S]+$/i,
+    /^(?:please\s+)?(?:restrict|block)\s+(?:this|the)\s+(?:account|customer)\s+(?:access only|identity safety blacklist)\s*:/i,
+    /^(?:please\s+)?(?:restore|unblock)\s+(?:this|the)\s+(?:account|customer)\s*:/i,
+    /^(?:please\s+)?(?:open|create|prepare)\s+(?:an?\s+)?(?:damage|loss|theft|insurance(?:\s+follow-up)?)\s+case\s+for\s+["“][^"”]+["”]\s*:/i
+  ].some(pattern => pattern.test(question));
+  const credit = creditRequestPattern.exec(question);
+  if (credit) {
+    return redactAdminGafferModelText(question.slice(0, question.length - credit[2].length) + "[private text removed]");
+  }
+  return redactAdminGafferModelText((privateAction || chatDraft || emailDraft || caseUpdate || caseClose)
     ? question.slice(0, question.indexOf(":") + 1) + " [private text removed]"
     : question);
 }
 
 export const answer = action({
   args: { token: v.string(), bookingId: v.id("bookings"), accountId: v.id("accounts"), question: v.string(), previousQuestions: v.optional(v.array(v.string())), previousAnswers: v.optional(v.array(v.string())) },
-  handler: async (ctx, args): Promise<{ answer: string; checkedAt: number; controlIds: string[]; invoiceReady?: true; returnStatementReady?: true; extensionReviewTarget?: string; priceAdjustmentInvoices?: { adjustmentId: string; number: string }[]; deliveryInvoices?: { receiptId: string; deliveryLegs: "one_way" | "round_trip" | "collection_only"; issuedAt: number }[]; refundApprovalLinks?: string[]; rentalItems?: { items: { title: string; qty: number | null; start: number | null; end: number | null; pickupTime: string | null; returnTime: string | null; imageSources: string[] }[]; totalLines: number; incomplete: boolean }; customerSearchEmail?: string; conversationTarget?: { accountId: string; bookingId: string }; proposedAction?: "star" | "unstar" | "note" | "encore" | "credit" | "reschedule" | "handover" | "deliveryQuote"; expectedStarRevision?: number; noteText?: string; encoreLevel?: "automatic" | 1 | 2 | 3; expectedEncoreLevel?: "automatic" | 1 | 2 | 3; expectedEncoreRevision?: number; encoreReason?: string; creditAmount?: number; creditReason?: string; expectedCreditRevision?: number; creditAccountLabel?: string; rescheduleStart?: number; rescheduleEnd?: number; expectedRescheduleSnapshot?: string; handoverKind?: "pickup" | "return"; handoverTime?: string; handoverLineIndexes?: number[]; expectedHandoverSnapshot?: string; deliveryQuoteLegs?: "one_way" | "round_trip"; deliveryQuoteAddress?: string; deliveryQuoteExpectedSourceAddress?: string; deliveryQuoteExpectedFingerprint?: string; extraPaymentDraft?: { current: number; newTotal: number; delta: number; snapshot: string } }> => {
+  handler: async (ctx, args): Promise<{ profileEdit?: AdminGafferProfileDraft; diditReviewDraft?: DiditReviewDraft; additionDraft?: AdminGafferAdditionDraft; answer: string; checkedAt: number; controlIds: string[]; priceWithdrawal?: { proposalId: string; delta: number }; equipmentWithdrawal?: { swapId: string; delta: number }; extensionDecline?: { requestId: string; reviewTarget: string }; reviewInvitationReady?: true; renterDecision?: { requestId: string; snapshot: string; kind: string; detail: string; decision: "approved" | "declined" }; caseClose?: { caseId: string; title: string; resolution: string; version: number; updateCount: number }; caseUpdate?: { caseId: string; title: string; details: string }; chatDraft?: string; emailDraft?: { text: string; email: string }; verificationRefreshReady?: true; accessDraft?: { membership: "automatic" | "standard" | "plus" | "pro" | "studio"; encore: "automatic" | 1 | 2 | 3; expectedMembership: "automatic" | "standard" | "plus" | "pro" | "studio"; expectedEncore: "automatic" | 1 | 2 | 3; expectedRevision: number; reason: string }; restrictionDraft?: { blocked: boolean; restrictionClass: "access_only" | "identity_safety_blacklist"; reason: string; accountLabel: string; expected: { blockedAt: number | null; restrictionClass: "access_only" | "identity_safety_blacklist" | null; noticeId: string | null; reason: string; revision: number } }; reverificationDraft?: { revision: number; reason: string }; caseDraft?: { itemKey: string; itemTitle: string; caseType: "damage" | "loss" | "theft" | "insurance_follow_up"; details: string }; invoiceReady?: true; invoiceSend?: { email: string; number: string }; failedRefundRetry?: { refundId: string; amountPence: number; updatedAt: number }; paidConfirmationRetry?: { retryAt: number }; insuranceCapacityRetry?: { paidAt: number }; deliveryEmailRetry?: { receiptId: string; reviewAt: number; generation: number; number: string }; returnStatementReady?: true; extensionReviewTarget?: string; priceAdjustmentInvoices?: { adjustmentId: string; number: string }[]; deliveryInvoices?: { receiptId: string; deliveryLegs: "one_way" | "round_trip" | "collection_only"; issuedAt: number }[]; refundApprovalLinks?: string[]; rentalItems?: { items: { title: string; qty: number | null; start: number | null; end: number | null; pickupTime: string | null; returnTime: string | null; imageSources: string[] }[]; totalLines: number; incomplete: boolean }; customerSearchEmail?: string; conversationTarget?: { accountId: string; bookingId: string }; pendingVerifications?: { accountId: string; bookingId: string; status: string }[]; proposedAction?: "star" | "unstar" | "note" | "encore" | "credit" | "reschedule" | "handover" | "deliveryQuote"; expectedStarRevision?: number; noteText?: string; encoreLevel?: "automatic" | 1 | 2 | 3; expectedEncoreLevel?: "automatic" | 1 | 2 | 3; expectedEncoreRevision?: number; encoreReason?: string; creditAmount?: number; creditReason?: string; creditBalancePence?: number | null; expectedCreditRevision?: number; creditAccountLabel?: string; rescheduleStart?: number; rescheduleEnd?: number; expectedRescheduleSnapshot?: string; handoverKind?: "pickup" | "return"; handoverTime?: string; handoverLineIndexes?: number[]; expectedHandoverSnapshot?: string; deliveryQuoteLegs?: "one_way" | "round_trip" | "collection_only"; deliveryQuoteAddress?: string; deliveryQuoteExpectedSourceAddress?: string; deliveryQuoteExpectedFingerprint?: string; lateOfferDraft?: AdminGafferLateOfferDraft; removalDraft?: AdminGafferRemovalDraft; cancellationDraft?: AdminGafferCancellationDraft; refundDraft?: AdminGafferRefundDraft; returnDraft?: AdminGafferReturnDraft; extraPaymentDraft?: { current: number; newTotal: number; delta: number; snapshot: string } }> => {
     const scope = await ctx.runQuery(internal.rentalChat.ownerDraftContext, {
       token: args.token, bookingId: args.bookingId, accountId: args.accountId,
     });
@@ -325,6 +356,10 @@ export const answer = action({
     });
     const question = args.question.trim();
     if (!question || question.length > 1000) throw Error("Ask a question of up to 1,000 characters.");
+    if (/^(?:please\s+)?(?:show(?: me)?|list|find|which(?: are)?)\s+(?:the\s+)?(?:rentals|bookings)\s+(?:awaiting|pending|needing)\s+verification\s*[?.!]?$/i.test(question)) {
+      const result = await ctx.runQuery(internal.adminGafferScope.awaitingVerification, { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId });
+      return { answer: result.items.length ? `Pending-verification rentals in the latest checked records.${result.incomplete ? " This list is incomplete; check the rental directory for more." : ""}` : `No matching linked rentals found in the records checked.${result.incomplete ? " This list is incomplete; check the rental directory." : ""}`, checkedAt: Date.now(), controlIds: [], pendingVerifications: result.items };
+    }
     const chatReminder = /^(?:please\s+)?(?:was|were|when\s+(?:was|were)|has|have)\s+(?:the\s+)?(pickup|return|halfway|mid[- ]rental)\s+(?:reminder|check[- ]?in)s?\s+(?:been\s+)?(?:sent|posted)\s+(?:in|to)\s+(?:the\s+|this\s+)?(?:rental\s+)?chat\s*[?.!]?$/i.exec(question);
     if (chatReminder) {
       const requested = chatReminder[1].toLowerCase();
@@ -344,6 +379,15 @@ export const answer = action({
         newest ? "This confirms a chat post. Push delivery and reading are unknown." : null,
       ].filter(Boolean).join(" ");
       return { answer: detail ? `${posting} ${detail}` : posting, checkedAt: Date.now(), controlIds: [] };
+    }
+    const returnDraft = parseAdminGafferReturnDraft(question);
+    if (returnDraft) {
+      const handover = await ctx.runQuery(internal.adminGafferScope.selectedHandoverStatus, {
+        token: args.token, accountId: scope.accountId, bookingId: scope.bookingId,
+      });
+      if (handover.status !== "active" || handover.returnInProgress || handover.noHandoverInProgress)
+        return { answer: "This rental is not ready for a new return inspection. Check its current handover or saved return.", checkedAt: Date.now(), controlIds: ["record-return"] };
+      return { answer: `The return form can be opened with the review request ${returnDraft.sendReviewRequest ? "enabled" : "disabled"}. Inspect every item and review the statement before confirming. Nothing has been recorded or charged.`, checkedAt: Date.now(), controlIds: [], returnDraft };
     }
     const handoverQuestion = handoverStatusQuestion.exec(question);
     if (handoverQuestion) {
@@ -383,9 +427,8 @@ export const answer = action({
         checkedAt, controlIds,
       };
     }
-    const additionalPaymentDraft = /^(?:please\s+)?(?:prepare|draft|preview)\s+(?:an?\s+)?(?:extra|additional)\s+(?:rental\s+)?payment\s+(?:of\s+)?£\s*([0-9]+(?:\.[0-9]{1,2})?)(?:\s+for\s+(?:this|the|selected)\s+(?:rental|booking))?[?.!]?$/i.exec(question);
-    if (additionalPaymentDraft) {
-      const additionalPence = Math.round(Number(additionalPaymentDraft[1]) * 100);
+    const additionalPence = parseAdminGafferExtraPaymentDraft(question);
+    if (additionalPence !== null) {
       if (!Number.isSafeInteger(additionalPence) || additionalPence <= 0) {
         return { answer: "Enter an additional payment greater than £0.00 in pounds and pence.", checkedAt: Date.now(), controlIds: [] };
       }
@@ -426,18 +469,29 @@ export const answer = action({
       const state = proposal.deadlinePassed ? "past its saved deadline; the payment outcome needs checking"
         : descriptions[proposal.status as keyof typeof descriptions] ?? "with a status that needs checking";
       const canReviewWithdrawal = proposal.status === "awaiting_acceptance" || proposal.status === "accepted" || proposal.status === "awaiting_payment";
+      if (withdrawal && canReviewWithdrawal && !proposal.deadlinePassed) return {
+        answer: `Review withdrawal of the ${formatGbp(proposal.delta / 100)} proposal. The latest payment will be checked before closing it.`,
+        checkedAt: Date.now(), controlIds: [], priceWithdrawal: { proposalId: proposal.proposalId, delta: proposal.delta / 100 },
+      };
       const instructions = withdrawal && canReviewWithdrawal
         ? "Open Change rental total and review the withdrawal for this proposal. Its confirmation checks the latest payment first."
         : "Open Change rental total to review the saved payment record.";
       return { answer: `${formatGbp(proposal.delta / 100)} extra-payment proposal · ${state}. ${instructions}`, checkedAt: Date.now(), controlIds: ["price-adjustment"] };
     }
-    const equipmentProposalRequest = /^(?:please\s+)?(?:what(?:'s| is)\s+(?:the\s+)?status\s+of|check(?:\s+the\s+status\s+of)?|show(?:\s+me)?|review)\s+(?:the\s+)?(?:(?:current|pending|active|existing)\s+)?(?:(?:equipment|item|gear)\s+(?:change|swap|exchange|downgrade)(?:\s+(?:proposal|quote))?)(?:\s+(?:for|on)\s+(?:this|the|selected)\s+(?:rental|booking))?\s*(?:please\s*)?[?.!]?$/i.test(question);
+    const equipmentProposalRequest = /^(?:please\s+)?(?:what(?:'s| is)\s+(?:the\s+)?status\s+of|check(?:\s+the\s+status\s+of)?|show(?:\s+me)?|review|withdraw|cancel|void)\s+(?:the\s+)?(?:(?:current|pending|active|existing)\s+)?(?:(?:equipment|item|gear)\s+(?:change|swap|exchange|downgrade)(?:\s+(?:proposal|quote))?)(?:\s+(?:for|on)\s+(?:this|the|selected)\s+(?:rental|booking))?\s*(?:please\s*)?[?.!]?$/i.test(question);
     if (equipmentProposalRequest) {
       const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
       const proposal = await ctx.runQuery(internal.adminGafferPayment.selectedEquipmentProposal, selected);
       await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
       if (proposal.state === "none") return { answer: "There’s no active equipment change attached to this rental. Open Change equipment to prepare a proposal.", checkedAt: Date.now(), controlIds: ["swap"] };
       if (proposal.state === "review") return { answer: "The active equipment change needs review. Open Manage rental to check its saved records.", checkedAt: Date.now(), controlIds: ["manage-rental"] };
+      if (/^(?:please\s+)?(?:withdraw|cancel|void)\s/i.test(question)) {
+        if (proposal.swapId) return {
+          answer: "Review withdrawal of this equipment proposal. The existing payment state will be checked before closing it.",
+          checkedAt: Date.now(), controlIds: [], equipmentWithdrawal: { swapId: proposal.swapId, delta: proposal.delta / 100 },
+        };
+        return { answer: "This equipment proposal cannot be withdrawn here. Open Change equipment to check its current state.", checkedAt: Date.now(), controlIds: ["swap"] };
+      }
       const descriptions = {
         draft: "saved as a team draft",
         sent: "sent to the renter for review",
@@ -456,8 +510,14 @@ export const answer = action({
       const items = proposal.items.map(item => `${item.outgoing ?? "Original item"} → ${item.removed ? "Removed" : item.incoming ?? "Replacement details unavailable"}`);
       const remaining = proposal.itemCount - items.length;
       const reviewControl = !proposal.exchange && ["review", "refund_compensating"].includes(proposal.status);
+      if (proposal.exchange && proposal.status === "draft") {
+        return {
+          answer: `${items.join("\n")}${remaining ? `\n${remaining} more item changes in the proposal` : ""}\n${amount} · saved team draft. Open Change equipment to review or send it. The estimate may be outdated; nothing has been sent or settled.`,
+          checkedAt: Date.now(), controlIds: ["swap"],
+        };
+      }
       return {
-        answer: `${items.join("\n")}${remaining ? `\n${remaining} more item changes in the proposal` : ""}\n${amount} · ${state}.`,
+        answer: `${items.join("\n")}${remaining ? `\n${remaining} more item changes in the proposal` : ""}\n${amount} · ${state}.${proposal.downgradeStatus ? `\n${proposal.downgradeStatus}.` : ""}`,
         checkedAt: Date.now(), controlIds: [proposal.exchange ? "swap" : reviewControl ? "swap-review" : "manage-rental"],
       };
     }
@@ -501,6 +561,11 @@ export const answer = action({
         approved: "approved. Payment has yet to be confirmed",
         awaiting_payment: "awaiting payment",
       } as const;
+      if (extensionDecisionRequest && /^\s*(?:(?:please|can you|could you)\s+)?decline\b/i.test(question) &&
+          extension.state === "pending" && "reviewTarget" in extension && extension.reviewTarget && "requestId" in extension && extension.requestId) {
+        return { answer: "Review the extension and enter the reason to send to the renter before declining.", checkedAt, controlIds: [],
+          extensionDecline: { requestId: extension.requestId, reviewTarget: extension.reviewTarget } };
+      }
       if (extensionDecisionRequest && extension.state === "pending" && "reviewTarget" in extension && extension.reviewTarget) {
         return {
           answer: "The renter’s extension is waiting for a decision. Review the dates and payment before approving or declining.",
@@ -538,6 +603,174 @@ export const answer = action({
       const funding = addition.creditPence > 0 ? ` (${formatGbp(addition.cardPence / 100)} card + ${formatGbp(addition.creditPence / 100)} credit)` : "";
       return { answer: `${addition.quantity}× ${addition.title} · ${addition.draftReplacement ? "updated checkout " : ""}${amount}${funding} · ${labels[addition.state]}. Open the equipment addition controls to review it.`, checkedAt, controlIds };
     }
+    const profileEdit = parseAdminGafferProfileEdit(question);
+    if (profileEdit) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const expected = await ctx.runQuery(internal.adminGafferScope.selectedProfileEdit, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if ((expected[profileEdit.field] ?? "").trim() === profileEdit.value) return {
+        answer: "The account already has that detail.", checkedAt: Date.now(), controlIds: ["contact"],
+      };
+      return {
+        answer: "Review the account detail and add a reason before saving. Changing a name can require verification again.",
+        checkedAt: Date.now(), controlIds: [], profileEdit: { ...profileEdit, expected },
+      };
+    }
+    // Restriction changes require an explicit type and reason, followed by admin confirmation.
+    const restrictRequest = /^(?:please\s+)?(?:restrict|block)\s+(?:this|the)\s+(?:account|customer)\s+(access only|identity safety blacklist)\s*:\s*([\s\S]{1,500})$/i.exec(question);
+    const restoreRequest = /^(?:please\s+)?(?:restore|unblock)\s+(?:this|the)\s+(?:account|customer)\s*:\s*([\s\S]{1,500})$/i.exec(question);
+    if (restrictRequest || restoreRequest) {
+      const reason = (restrictRequest?.[2] ?? restoreRequest?.[1] ?? "").trim();
+      if (reason.length < 5) return { answer: "Add a reason of at least five characters.", checkedAt: Date.now(), controlIds: ["restriction"] };
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const current = await ctx.runQuery(internal.adminGafferScope.selectedRestriction, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (restoreRequest && (!current.blocked || !current.expected.restrictionClass)) return {
+        answer: "There is no classified restriction to restore. Open Restrict account to check the current record.", checkedAt: Date.now(), controlIds: ["restriction"],
+      };
+      const restrictionClass = restoreRequest ? current.expected.restrictionClass! : restrictRequest![1].toLowerCase() === "access only" ? "access_only" : "identity_safety_blacklist";
+      if (restrictRequest && current.blocked && current.expected.restrictionClass === restrictionClass) return {
+        answer: "This account already has that restriction. Open Restrict account to check the record.", checkedAt: Date.now(), controlIds: ["restriction"],
+      };
+      const notice = restoreRequest ? "Restoring access preserves existing identity retention markers." : current.blocked
+        ? "This changes the restriction type. Existing access remains restricted."
+        : "Restricting access signs the customer out and queues a notice.";
+      return { answer: `Review the account, restriction type and reason before confirming. ${notice}`,
+        checkedAt: Date.now(), controlIds: [], restrictionDraft: { blocked: !!restrictRequest, restrictionClass, reason, accountLabel: current.label, expected: current.expected } };
+    }
+    // Explicit, item-specific requests only. The admin confirms the draft in the UI.
+    const caseClose = /^(?:please\s+)?close\s+(damage|loss|theft|insurance)\s+case\s*:\s*([\s\S]{10,2000})$/i.exec(question);
+    if (caseClose) {
+      const resolution = caseClose[2].trim();
+      if (resolution.length < 10) return { answer: "Describe the resolution in at least 10 characters.", checkedAt: Date.now(), controlIds: [] };
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const caseType = caseClose[1].toLowerCase() === "insurance" ? "insurance_follow_up" : caseClose[1].toLowerCase();
+      const target = await ctx.runQuery(internal.adminGafferRequests.selectedOpenCase, { ...selected, caseType });
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (!target || target.updateCount === null || !Number.isSafeInteger(target.version))
+        return { answer: "No unique case with a complete update history is available. Review case history first.", checkedAt: Date.now(), controlIds: ["case-history"] };
+      return { answer: "Review the resolution before closing the private case. This does not file an insurance claim or notify the renter.", checkedAt: Date.now(), controlIds: [],
+        caseClose: { caseId: String(target.caseId), title: target.title, resolution, version: target.version, updateCount: target.updateCount } };
+    }
+    const caseUpdate = /^(?:please\s+)?(?:add|save)\s+(?:an?\s+)?(damage|loss|theft|insurance)\s+case\s+update\s*:\s*([\s\S]{10,2000})$/i.exec(question);
+    if (caseUpdate) {
+      const details = caseUpdate[2].trim();
+      if (details.length < 10) return { answer: "Describe the update in at least 10 characters.", checkedAt: Date.now(), controlIds: [] };
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const caseType = caseUpdate[1].toLowerCase() === "insurance" ? "insurance_follow_up" : caseUpdate[1].toLowerCase();
+      const target = await ctx.runQuery(internal.adminGafferRequests.selectedOpenCase, { ...selected, caseType });
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (!target) return { answer: "No unique open case matches. Open case history to select the correct case.", checkedAt: Date.now(), controlIds: ["case-history"] };
+      return { answer: "Review this private case update before saving. It does not notify the renter or file an insurance claim.", checkedAt: Date.now(), controlIds: [],
+        caseUpdate: { caseId: String(target.caseId), title: target.title, details } };
+    }
+    const caseDraftRequest = /^(?:please\s+)?(?:open|create|prepare)\s+(?:an?\s+)?(damage|loss|theft|insurance(?:\s+follow-up)?)\s+case\s+for\s+["“]([^"”]{1,120})["”]\s*:\s*([\s\S]{10,2000})$/i.exec(question);
+    if (caseDraftRequest) {
+      if (caseDraftRequest[3].trim().length < 10) return { answer: "Describe the issue in at least 10 characters before preparing a case.", checkedAt: Date.now(), controlIds: [] };
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const item = await ctx.runQuery(internal.adminGafferScope.selectedCaseDraft, { ...selected, itemTitle: caseDraftRequest[2] });
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (item.state !== "ready") return { answer: item.state === "ambiguous"
+        ? "Use the exact item name shown in Return inspection & cases, including the item number if there are duplicates."
+        : "An internal case requires a confirmed, active or returned rental.", checkedAt: Date.now(), controlIds: ["internal-case"] };
+      const requestedType = caseDraftRequest[1].toLowerCase();
+      const caseType = requestedType.startsWith("insurance") ? "insurance_follow_up" : requestedType as "damage" | "loss" | "theft";
+      return { answer: "Review this internal case before opening it. This does not file an insurance claim or charge the renter.",
+        checkedAt: Date.now(), controlIds: [], caseDraft: { itemKey: item.itemKey, itemTitle: item.itemTitle, caseType, details: caseDraftRequest[3].trim() } };
+    }
+    const reverify = /^(?:please\s+)?(?:request|require)\s+(?:fresh\s+|new\s+)?(?:reverification|verification)\s*:\s*([\s\S]{10,300})$/i.exec(question);
+    if (reverify) {
+      const reason = reverify[1].trim();
+      if (reason.length < 10) return { answer: "Give a reason of at least 10 characters.", checkedAt: Date.now(), controlIds: [] };
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const target = await ctx.runQuery(internal.adminGafferScope.selectedReverification, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: true });
+      if (!target) return { answer: "This rental is not eligible for a fresh verification request. Check Verification.", checkedAt: Date.now(), controlIds: ["verification"] };
+      return { answer: "Review this request before clearing the current approval and notifying the renter.", checkedAt: Date.now(), controlIds: [],
+        reverificationDraft: { revision: target.revision, reason } };
+    }
+    const diditDecisionRequest = /^(?:please\s+)?(approve|decline|resubmit)\s+(?:(?:the|this|selected)\s+)?(?:didit|verification|identity verification)(?:\s+(?:review|case|verification))?\s*(?:please\s*)?[?.!]?$/i.exec(question);
+    if (diditDecisionRequest) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const target = await ctx.runQuery(internal.adminGafferScope.selectedDiditReview, selected);
+      if (!target) return { answer: "This rental is not currently eligible for a Didit review decision. Open Verification to check its status.", checkedAt: Date.now(), controlIds: ["verification"] };
+      const result = await ctx.runAction(internal.didit.inspectForAdminGaffer, selected);
+      const current = await ctx.runQuery(internal.adminGafferScope.selectedDiditReview, selected);
+      if (result.state !== "recorded" || result.decision !== "In Review" || !current ||
+          current.sessionId !== target.sessionId || current.event.id !== target.event.id || current.event.at !== target.event.at) {
+        return { answer: "Didit or the rental has changed. Open Verification and refresh before deciding.", checkedAt: Date.now(), controlIds: ["verification"] };
+      }
+      return { answer: "Review the proposed Didit decision. Nothing has been sent to Didit yet.",
+        checkedAt: result.checkedAt ?? Date.now(), controlIds: [],
+        diditReviewDraft: { decision: diditDecisionRequest[1].toLowerCase() as DiditReviewDraft["decision"], ...target } };
+    }
+    const inspectDiditRequest = /^(?:please\s+)?(?:inspect|show(?:\s+me)?|check|compare)\s+(?:(?:the|this|selected|current|live)\s+)*(?:didit\s+(?:decision|checks|results|issues)|(?:verification|identity verification)\s+(?:checks|issues|decision)\s+(?:in|with|from)\s+didit)\s*(?:please\s*)?[?.!]?$/i.test(question);
+    if (inspectDiditRequest) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const result = await ctx.runAction(internal.didit.inspectForAdminGaffer, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: true });
+      if (result.state !== "recorded") return {
+        answer: "The Didit case changed or is unavailable. Reopen Verification and check the current case.",
+        checkedAt: Date.now(), controlIds: ["verification"],
+      };
+      const checks = result.checks?.map((check: { feature: string; status: string }) => `${check.feature}: ${check.status}`).join("\n");
+      return {
+        answer: `Live Didit decision: ${result.decision}. ${checks ? "\n" + checks : "No feature results were returned."}${result.addressMismatch ? "\nDidit reported an address mismatch." : ""}\nThe website record was not changed. Use Refresh verification to reconcile it.`,
+        checkedAt: result.checkedAt ?? Date.now(), controlIds: ["verification"],
+      };
+    }
+    const refreshVerificationRequest = /^(?:please\s+)?(?:refresh|recheck|reconcile|sync)\s+(?:(?:the|this|selected)\s+)?(?:rental(?:'s)?\s+)?(?:didit|verification|identity verification)(?:\s+(?:status|result|with didit|from didit))?\s*(?:please\s*)?[?.!]?$/i.test(question);
+    if (refreshVerificationRequest) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const evidence = await ctx.runQuery(internal.adminGafferRequests.selectedRentalRequests, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (evidence.verificationEvidence.provider !== "didit") return {
+        answer: "This rental has no recorded Didit verification to refresh. Open Verification to inspect it.", checkedAt: Date.now(), controlIds: ["verification"],
+      };
+      return { answer: "Review the Didit status refresh. A confirmed provider result can update the rental and trigger its normal notifications.",
+        checkedAt: Date.now(), controlIds: [], verificationRefreshReady: true };
+    }
+    const emailDraft = /^(?:please\s+)?(?:send|draft|prepare)\s+(?:an?\s+)?(?:rental\s+)?email\s*:\s*([\s\S]+)$/i.exec(question);
+    if (emailDraft) {
+      const text = emailDraft[1].trim();
+      if (!text || text.length > 2000) return { answer: "Enter an email message of up to 2,000 characters.", checkedAt: Date.now(), controlIds: [] };
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const target = await ctx.runQuery(api.emailInbox.rentalOwnerEmailTarget, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (!target?.email) return { answer: "Email is unavailable for this rental. Check the verified recipient and email connection in the inbox.", checkedAt: Date.now(), controlIds: [] };
+      return { answer: "Review the recipient and message before sending the rental email.", checkedAt: Date.now(), controlIds: [], emailDraft: { text, email: target.email } };
+    }
+    const chatDraft = /^(?:please\s+)?(?:send|draft|prepare)\s+(?:a\s+)?(?:chat\s+)?message\s*:\s*([\s\S]+)$/i.exec(question);
+    if (chatDraft) {
+      const text = chatDraft[1].trim();
+      if (!text || text.length > 2000) return { answer: "Enter a chat message of up to 2,000 characters.", checkedAt: Date.now(), controlIds: [] };
+      await ctx.runQuery(internal.adminGafferScope.recheck, { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId, includeArchive: false });
+      return { answer: "Review this message before sending it to the selected rental chat.", checkedAt: Date.now(), controlIds: [], chatDraft: text };
+    }
+    const renterDecisionRequest = /^(?:please\s+)?(approve|decline|reject)\s+(?:the\s+|this\s+|a\s+)?(?:renter(?:'s)?\s+)?(date|dates|cancellation|refund|equipment|kit|delivery|handover|pickup time|return time)\s+request\s*[?.!]?$/i.exec(question);
+    if (renterDecisionRequest) {
+      const decision = renterDecisionRequest[1].toLowerCase() === "approve" ? "approved" as const : "declined" as const;
+      const requested = renterDecisionRequest[2].toLowerCase();
+      const kind = requested === "date" || requested === "dates" ? "dates" : requested === "cancellation" ? "cancel"
+        : requested === "equipment" || requested === "kit" ? "items" : requested === "delivery" ? "delivery"
+        : requested === "refund" ? "refund" : "handover";
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const handoverKind = requested === "pickup time" ? "pickup" as const : requested === "return time" ? "return" as const : undefined;
+      const target = await ctx.runQuery(internal.adminGafferRequests.selectedRenterDecision, { ...selected, kind, ...(handoverKind ? { handoverKind } : {}) });
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (target.state !== "ready") return { answer: "There is no unique pending request of that type. Open Customer requests to select the exact request.", checkedAt: Date.now(), controlIds: ["customer-requests"] };
+      return { answer: decision === "approved" ? "Review and approve this request for follow-up. This does not change the rental or issue a refund." : "Review the renter request and enter a reason before declining. This sends the reason to the rental chat.", checkedAt: Date.now(), controlIds: [],
+        renterDecision: { requestId: String(target.id), snapshot: target.snapshot, kind: target.kind, detail: target.detail, decision } };
+    }
+    const sendReviewRequest = /^(?:please\s+)?(?:send|request)\s+(?:a\s+|the\s+)?(?:renter\s+)?review(?:\s+invitation)?(?:\s+(?:for|on|to)\s+(?:this|the|selected)\s+(?:rental|booking))?\s*(?:please\s*)?[?.!]?$/i.test(question);
+    if (sendReviewRequest) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const review = await ctx.runQuery(internal.reviewInvitations.selectedAdminStatus, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      return review.state === "ready" && !review.explicitlyDisabled
+        ? { answer: "Review the invitation for this rental before sending it to the renter.", checkedAt: Date.now(), controlIds: [], reviewInvitationReady: true }
+        : { answer: "The review invitation is not currently available. Open Request a review to check its status.", checkedAt: Date.now(), controlIds: ["review-request"] };
+    }
     const reviewInvitationQuestion = /^(?:please\s+)?(?:(?:has\s+(?:the\s+)?review\s+invitation\s+been\s+sent)|(?:(?:can|should)\s+(?:we|i)\s+(?:send|request)\s+(?:a\s+|the\s+)?review(?:\s+invitation)?)|(?:(?:check|show(?:\s+me)?|what(?:'s| is))\s+(?:the\s+)?(?:status\s+of\s+(?:the\s+)?)?review\s+invitation(?:\s+status)?))(?:\s+(?:for|on)\s+(?:this|the|selected)\s+(?:rental|booking))?\s*(?:please\s*)?[?.!]?$/i.test(question);
     if (reviewInvitationQuestion) {
       const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
@@ -565,6 +798,51 @@ export const answer = action({
     // These controls only navigate within the already-authorized context.
     const navigationTarget = /^(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:open|show(?:\s+me)?|find)\s+([^?!.]+?)\s+(?:form|control|panel|settings|screen|tool)s?(?:\s+for\s+(?:this|the)\s+(?:rental|booking))?\s*(?:please\s*)?[?.!]?$/i.exec(question);
     const guidanceRequest = /^(?:please\s+)?(?:how\s+(?:do|can|should)|where\s+(?:do|can))\s+(?:i|we)\s+(.+)/i.exec(question)?.[1];
+    if (/^(?:please\s+)?(?:recheck|retry)\s+(?:the\s+)?(?:renter\s+)?(?:insurance|exposure)\s+(?:capacity|limit)(?:\s+for\s+(?:this|the)\s+(?:rental|booking))?\s*[?.!]?$/i.test(question)) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const retry = await ctx.runQuery(internal.adminGafferScope.selectedInsuranceCapacityRecheck, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: true });
+      return retry
+        ? { answer: "Review the insurance capacity recheck. The normal verification, payment and exposure checks will run again.", checkedAt: Date.now(), controlIds: [], insuranceCapacityRetry: retry }
+        : { answer: "This rental is not waiting for an insurance capacity recheck.", checkedAt: Date.now(), controlIds: ["verification"] };
+    }
+    if (/^(?:please\s+)?(?:retry|recover)\s+(?:the\s+)?(?:paid\s+)?booking\s+confirmation(?:\s+for\s+(?:this|the)\s+(?:rental|booking))?\s*[?.!]?$/i.test(question)) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const retry = await ctx.runQuery(internal.adminGafferScope.selectedPaidConfirmationRetry, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      return retry
+        ? { answer: "Review the confirmation retry. The normal payment, verification and stock checks will run again.", checkedAt: Date.now(), controlIds: [], paidConfirmationRetry: retry }
+        : { answer: "This rental is not eligible for a paid confirmation retry. Check its current verification and booking status.", checkedAt: Date.now(), controlIds: ["verification"] };
+    }
+    const returnReviewRequest = /^(?:please\s+)?(?:mark\s+(?:(?:this|the|selected)\s+)?(?:rental|booking)\s+as\s+returned|(?:review|record)\s+(?:(?:this|the|selected)\s+)?(?:rental\s+)?return)[?.!]?$/i.test(question);
+    if (returnReviewRequest) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const handover = await ctx.runQuery(internal.adminGafferScope.selectedHandoverStatus, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      const checkedAt = Date.now();
+      if (handover.noHandoverInProgress || handover.status === "no_handover_closed") {
+        return { answer: "This rental has a closure without pickup. Check that closure before recording a return.", checkedAt, controlIds: [] };
+      }
+      if (handover.status === "returned") {
+        return { answer: "This rental is already marked returned. No new return needs to be recorded.", checkedAt, controlIds: [] };
+      }
+      if (handover.status !== "active") {
+        return { answer: "This rental is not active. Check its handover status before recording a return.", checkedAt, controlIds: [] };
+      }
+      return {
+        answer: handover.returnInProgress
+          ? "Open Mark returned to review the existing return statement. Nothing changes until you confirm it."
+          : "Open Mark returned to review the equipment and return time. Nothing changes until you confirm the return.",
+        checkedAt, controlIds: ["record-return"],
+      };
+    }
+    const extraPaymentNavigation = /^(?:please\s+)?(?:open|show(?:\s+me)?|find|request|send)\s+(?:(?:a|the|an)\s+)?(?:additional|extra)\s+payment link(?:\s+for\s+(?:this|the)\s+(?:rental|booking))?\s*[?.!]?$/i.test(question)
+      || /^(?:please\s+)?(?:request|send)\s+(?:a\s+)?payment link\s+for\s+(?:an?\s+)?(?:extra|additional)(?:\s+£\s*\d+(?:\.\d{1,2})?)?(?:\s+on\s+(?:this|the)\s+(?:rental|booking))?\s*[?.!]?$/i.test(question);
+    if (extraPaymentNavigation) {
+      const [control, ...others] = findSuggestedAccountControls(question);
+      if (control?.id !== "price-adjustment" || others.length) return { answer: "Open the rental price change separately from other actions.", checkedAt: Date.now(), controlIds: [] };
+      return { answer: "Open Change rental total, enter the new total and review the difference before sending a payment proposal. Nothing has been charged or sent.", checkedAt: Date.now(), controlIds: [control.id] };
+    }
     const guidedRentalAction = Boolean(guidanceRequest && [
       /^(?:swap|replace|exchange|downgrade)\b[^?.!]{0,40}\b(?:equipment|gear|kit|items?|camera|lens)\b/i,
       /^(?:request|send)\s+(?:a\s+|the\s+)?(?:review|feedback|rating)\b/i,
@@ -584,8 +862,29 @@ export const answer = action({
     }
     const noHandoverGuidance = isNoHandoverClosureRequest(question);
     const pickupStockGuidance = isPickupStockReviewRequest(question);
-    if ((navigationTarget || guidedRentalAction || isRefundNavigationRequest(question) || noHandoverGuidance || pickupStockGuidance) && !explicitDirectoryLookup) {
+    const paidStockGuidance = isPaidStockRecoveryRequest(question);
+    if (/^(?:please\s+)?(?:what(?:'s| is) (?:the )?|show (?:me )?(?:the )?)(?:paid (?:rental )?stock (?:recovery|reconciliation|review)) status\s*[?.!]?$/i.test(question)) {
+      const result = await ctx.runAction(internal.adminGafferPaidStock.status, {
+        token: args.token, accountId: scope.accountId, bookingId: scope.bookingId,
+      });
+      await ctx.runQuery(internal.adminGafferScope.recheck, {
+        token: args.token, accountId: scope.accountId, bookingId: scope.bookingId, includeArchive: false,
+      });
+      const descriptions = {
+        transfer_in_progress: "A stock transfer is already in progress.",
+        needs_review: "The saved stock evidence needs review.",
+        not_applicable: "This rental has no outstanding paid-stock recovery.",
+        recovery_disabled: "Paid-stock recovery is currently disabled.",
+        local_evidence_ready: "The saved evidence is ready for the reconciliation control.",
+      };
+      return { answer: `${descriptions[result.state]} Rental Manager was not checked by this status lookup.`, checkedAt: Date.now(), controlIds: [] };
+    }
+    if ((navigationTarget || guidedRentalAction || isRefundNavigationRequest(question) || noHandoverGuidance || pickupStockGuidance || paidStockGuidance) && !explicitDirectoryLookup) {
       const [control, ...otherControls] = findSuggestedAccountControls(question);
+      if (paidStockGuidance && !otherControls.length && control?.id === "paid-stock-recovery") {
+        return { answer: "Open Reconcile paid stock to review this booking’s stock recovery. The control checks both systems before any transfer. No payment is changed.", checkedAt: Date.now(), controlIds: [control.id] };
+      }
+      if (paidStockGuidance) return { answer: "Review paid stock separately for the selected rental.", checkedAt: Date.now(), controlIds: [] };
       if (pickupStockGuidance && (otherControls.length || control?.id !== "pickup-stock-review")) {
         return { answer: "Ask about the pickup stock review on its own for the selected rental.", checkedAt: Date.now(), controlIds: [] };
       }
@@ -615,7 +914,19 @@ export const answer = action({
           return { answer: "Open Pickup stock review to check for a Rental Manager stock warning on this rental. The pickup control will remain blocked while stock needs review.", checkedAt: Date.now(), controlIds: [control.id] };
         }
         if (control.id === "swap") {
-          return { answer: "Open Change equipment, select the outgoing and replacement items, then check availability and the price difference before sending a proposal.", checkedAt: Date.now(), controlIds: [control.id] };
+          const entry = await ctx.runQuery((internal as any).adminGafferScope.selectedEquipmentChangeEntry, {
+            token: args.token, accountId: scope.accountId, bookingId: scope.bookingId,
+          });
+          await ctx.runQuery((internal as any).adminGafferScope.recheck, { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId, includeArchive: false });
+          if (entry === "active") return { answer: "Open Estimate an equipment change to preview the replacement and price difference. Active-rental estimates do not change stock or charge the renter.", checkedAt: Date.now(), controlIds: [control.id] };
+          if (entry === "confirmed") return { answer: "Open Change equipment to choose the items and check the live availability and price difference before sending a proposal.", checkedAt: Date.now(), controlIds: [control.id] };
+          const messages: Record<string, string> = {
+            closed: "Equipment changes are available only for confirmed or active rentals.",
+            blocked: "This rental has another operation in progress. Resolve it in the rental controls before starting an equipment change.",
+            unready: "Payment and valid Didit verification must be complete before changing equipment.",
+            unavailable: "Equipment changes are currently unavailable while stock coordination is offline.",
+          };
+          return { answer: messages[entry] ?? "Equipment change availability could not be confirmed.", checkedAt: Date.now(), controlIds: [] };
         }
         if (control.id === "review-request") {
           return { answer: "Open Request a review to check whether this rental is eligible and whether an invitation has already been sent.", checkedAt: Date.now(), controlIds: [control.id] };
@@ -664,6 +975,27 @@ export const answer = action({
     }
     if (/\b(?:another|other|different)\s+(?:customer|renter|account|rental|booking)\b/i.test(question) && /\b(?:chat|conversation|message|email|history|booking|rental)\b/i.test(question)) {
       return { answer: "I can look across renter records. Give me the renter’s full name, full email, or DBC rental reference so I can identify the right record first.", checkedAt: Date.now(), controlIds: [] };
+    }
+    if (prepareReturnCollectionQuoteIntent.test(question)) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const deliveryScope = await ctx.runQuery(internal.adminGafferScope.deliveryAction, selected);
+      const context = await ctx.runQuery(internal.rentalDeliveryState.bookingContext, { bookingId: scope.bookingId });
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      const currentScope = await ctx.runQuery(internal.adminGafferScope.deliveryAction, selected);
+      if (JSON.stringify(deliveryScope) !== JSON.stringify(currentScope)) throw Error("The selected rental changed. Ask Gaffer again before preparing the quote.");
+      if (process.env.RENTAL_COLLECTION_QUOTE_ENABLED !== "true" || !context?.paidOneWayEvidence ||
+          context?.deliveryRequest?.status !== "approved" || context.deliveryRequest.requestedDeliveryLegs !== "collection_only" ||
+          context?.booking?.fulfilment !== "delivery" || context.booking.deliveryLegs !== "one_way" ||
+          !postcodeFromAddress(deliveryScope.sourceAddress)) {
+        return { answer: "Return collection is not ready to quote. Check the approved collection request and the paid one-way delivery in the Delivery control. No quote has been sent.", checkedAt: Date.now(), controlIds: ["delivery"] };
+      }
+      return {
+        answer: "Review the return collection quote. The delivery calculator will price it and send it to this renter’s chat after confirmation. The rental stays unchanged until the renter accepts and pays any amount due.",
+        checkedAt: Date.now(), controlIds: ["delivery"], proposedAction: "deliveryQuote",
+        deliveryQuoteLegs: "collection_only", deliveryQuoteAddress: deliveryScope.sourceAddress,
+        deliveryQuoteExpectedSourceAddress: deliveryScope.sourceAddress,
+        deliveryQuoteExpectedFingerprint: deliveryScope.bookingFingerprint,
+      };
     }
     if (returnCollectionControlIntent.test(question)) {
       return {
@@ -732,6 +1064,97 @@ export const answer = action({
           "See Saved-card claims for payment and refund details.",
         ].filter(Boolean).join("\n"),
         checkedAt: Date.now(), controlIds: ["payments"],
+      };
+    }
+    if (/^(?:please\s+)?retry\s+(?:the\s+)?(?:failed|card)\s+(?:rental\s+)?refund(?:\s+for\s+(?:this|the)\s+(?:rental|booking))?\s*[?.!]?$/i.test(question)) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const retry = await ctx.runQuery(internal.adminGafferPayment.selectedFailedRefundRetry, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (retry.state !== "ready") return { answer: "No unique, safely retryable failed refund was found. Check Payments before retrying.", checkedAt: Date.now(), controlIds: ["payments"] };
+      return { answer: "Review the failed refund retry. Stripe will be checked before any retry.", checkedAt: Date.now(), controlIds: [],
+        failedRefundRetry: { refundId: String(retry.refundId), amountPence: retry.amountPence, updatedAt: retry.updatedAt } };
+    }
+    const additionDraft = parseAdminGafferAdditionDraft(question);
+    if (additionDraft) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const entry = await ctx.runQuery(internal.adminGafferScope.selectedHandoverStatus, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (!["confirmed", "active"].includes(entry.status) || entry.returnInProgress || entry.noHandoverInProgress) return {
+        answer: "Equipment can only be prepared for an eligible confirmed or active rental. Check its current status.",
+        checkedAt: Date.now(), controlIds: ["add-item"],
+      };
+      return { answer: "Open the equipment form to select the exact listing and review availability and price. Nothing has been sent or charged.",
+        checkedAt: Date.now(), controlIds: [], additionDraft };
+    }
+    const lateOfferDraft = parseAdminGafferLateOfferDraft(question);
+    if (lateOfferDraft) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const entry = await ctx.runQuery(internal.adminGafferScope.selectedHandoverStatus, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (entry.status !== "active" || !entry.pickedUpAt || entry.returnInProgress || entry.noHandoverInProgress) return {
+        answer: "A late offer requires an active rental with a recorded pickup. Check the rental’s return status.",
+        checkedAt: Date.now(), controlIds: ["late-offer"],
+      };
+      return { answer: "Review the late offer in the existing form. It checks overdue items, availability and the full price before you can send it. Nothing has been sent or charged.",
+        checkedAt: Date.now(), controlIds: [], lateOfferDraft };
+    }
+    const replacementIndex = parseAdminGafferReplacementRequest(question);
+    const removalIndex = replacementIndex ?? parseAdminGafferRemovalRequest(question);
+    if (removalIndex !== null) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const [entry, item] = await Promise.all([
+        ctx.runQuery(internal.adminGafferPayment.selectedCancellationEntry, selected),
+        ctx.runQuery(internal.adminGafferPayment.selectedRentalRefundItem, { ...selected, index: removalIndex }),
+      ]);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (entry?.status !== "confirmed" || !item) return {
+        answer: "This item cannot be prepared for removal from the current rental. Check the rental and its equipment changes.",
+        checkedAt: Date.now(), controlIds: ["swap"],
+      };
+      return { answer: replacementIndex !== null
+        ? `Review replacing item ${item.index + 1}, ${item.title}. Select its replacement and check the quote in the equipment form. Nothing has been changed or charged.`
+        : `Review removing item ${item.index + 1}, ${item.title}. The equipment form checks stock and the full price difference. Nothing has been changed or refunded.`,
+        checkedAt: Date.now(), controlIds: [], removalDraft: replacementIndex !== null ? { ...item, action: "replace" as const } : item };
+    }
+    const cancellationDraft = parseAdminGafferCancellationDraft(question);
+    if (cancellationDraft) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const entry = await ctx.runQuery(internal.adminGafferPayment.selectedCancellationEntry, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (!entry || entry.status !== "confirmed") {
+        return { answer: "This rental is not ready for a new cancellation settlement. Open Cancel rental to check its current state.", checkedAt: Date.now(), controlIds: ["cancel"] };
+      }
+      return { answer: `Review cancellation with ${cancellationDraft.choice === "no_refund" ? "no rental refund" : cancellationDraft.choice === "credit" ? "account credit" : "a card refund"}. The existing form checks the eligible amount and separate security settlement before confirmation. Nothing has been cancelled or paid.`, checkedAt: Date.now(), controlIds: [], cancellationDraft };
+    }
+    const itemCredit = parseAdminGafferItemCredit(question);
+    const itemRefund = itemCredit ?? parseAdminGafferItemRefund(question);
+    if (itemRefund) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const [capacity, item] = await Promise.all([
+        ctx.runQuery(internal.adminGafferPayment.selectedRentalRefundCapacity, selected),
+        ctx.runQuery(internal.adminGafferPayment.selectedRentalRefundItem, { ...selected, index: itemRefund.index,
+          ...(itemCredit ? { creditPence: itemCredit.amountPence } : {}) }),
+      ]);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (!item || capacity.state !== "recorded" || itemRefund.amountPence > capacity.limitPence) {
+        return { answer: "This item refund cannot be prepared from the current rental balance. Open Refund to check the records.", checkedAt: Date.now(), controlIds: ["rental-refund-status"] };
+      }
+      return {
+        answer: `Review ${formatGbp(itemRefund.amountPence / 100)} ${itemCredit ? "account credit" : "refund"} for item ${item.index + 1}, ${item.title}. The refund form will check the item's payment balance before confirmation. ${itemCredit ? "No credit has been issued." : "No money has been sent."}`,
+        checkedAt: Date.now(), controlIds: [], refundDraft: { amountPence: itemRefund.amountPence, reason: itemRefund.reason, item, ...(itemCredit ? { settlement: "credit" as const } : {}) },
+      };
+    }
+    const refundDraft = parseAdminGafferRefundDraft(question);
+    if (refundDraft) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const capacity = await ctx.runQuery(internal.adminGafferPayment.selectedRentalRefundCapacity, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (capacity.state !== "recorded" || refundDraft.amountPence > capacity.limitPence) {
+        return { answer: "This refund cannot be prepared from the current rental balance. Open Refund status to check the records.", checkedAt: Date.now(), controlIds: ["rental-refund-status"] };
+      }
+      return {
+        answer: `Review a ${formatGbp(refundDraft.amountPence / 100)} rental refund. No money has been sent.`,
+        checkedAt: Date.now(), controlIds: [], refundDraft,
       };
     }
     const refundCapacityRequest = /^(?:please\s+)?(?:how much (?:can|could) (?:i|we) refund|(?:show(?: me)?|check|what(?:'s| is)) (?:the )?(?:remaining )?(?:rental )?refund (?:limit|capacity))(?:\s+(?:for|on|from)\s+(?:this|the|selected)\s+(?:rental|booking))?\s*[?.!]?$/i.test(question);
@@ -838,6 +1261,28 @@ export const answer = action({
         checkedAt: Date.now(), controlIds: ["checkout-payment-status"],
       };
     }
+    const rentalCashTimelineQuestion = /^(?:please\s+)?(?:show(?:\s+me)?|list|what(?:'s| is| are)|check)\s+(?:the\s+)?(?:rental\s+)?(?:payment(?:s| history| timeline)|cash ledger|refund and payment history)(?:\s+for\s+this\s+(?:rental|booking))?\s*[?.!]?$/i.test(question);
+    if (rentalCashTimelineQuestion) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const ledger = await ctx.runQuery(internal.adminGafferPayment.selectedRentalCashTimeline, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (!ledger.complete) return {
+        answer: "I can’t reconcile this rental’s payment timeline from the available records. Check Invoices for the underlying payments and refunds.",
+        checkedAt: Date.now(), controlIds: ["invoices"],
+      };
+      const date = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" });
+      const lines = ledger.events.map(event => date.format(event.occurredAt!) + " · " +
+        (event.kind === "refund" ? "Refund" : "Payment") + " " + formatGbp(Math.abs(event.amountPence) / 100));
+      return {
+        answer: [
+          "Rental cash after refunds: " + formatGbp(ledger.cashPence / 100) + ". Account credit applied: " + formatGbp(ledger.creditPence / 100) + ". Refundable security is excluded.",
+          ...lines,
+          ...(ledger.undated ? [ledger.undated + " reconciled event(s) have no confirmed date."] : []),
+          ...(ledger.omitted ? [ledger.omitted + " older dated event(s) are not shown."] : []),
+        ].join("\n"),
+        checkedAt: Date.now(), controlIds: ["invoices"],
+      };
+    }
     const rentalCashQuestion = /^(?:please )?(?:how much did we (?:actually )?(?:make|keep|receive)(?: (?:on|from) this (?:rental|booking))?(?: after refunds)?|(?:show(?: me)?|what(?:'s| is)) (?:the )?(?:rental cash after refunds|net rental revenue)(?: for this (?:rental|booking))?)[?.!]?$/i.test(question);
     if (rentalCashQuestion) {
       const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
@@ -849,6 +1294,19 @@ export const answer = action({
           : "I can’t confirm the cash taken for this rental from its payment and refund records. Check Invoices for the underlying payments.",
         checkedAt: Date.now(), controlIds: ["invoices"],
       };
+    }
+    const deliveryEmailRetryRequest = /^(?:please\s+)?(?:retry|resend)\s+(?:the\s+)?delivery\s+invoice\s+email(?:\s+for\s+(?:this|the)\s+(?:rental|booking))?\s*[?.!]?$/i.test(question);
+    if (deliveryEmailRetryRequest) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const review = await ctx.runQuery(internal.deliveryInvoice.selectedDeliveryEmailReview, {
+        token: selected.token, bookingId: selected.bookingId, expectedAccountId: selected.accountId,
+      });
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (review.state === "none") return { answer: "No delivery invoice email is awaiting review.", checkedAt: Date.now(), controlIds: ["invoices"] };
+      if (review.state !== "ready") return { answer: "Check the delivery invoice email history before retrying. The recipient or delivery outcome could not be safely matched.", checkedAt: Date.now(), controlIds: ["invoices"] };
+      return { answer: "Review the delivery invoice email retry. Nothing has been sent yet.", checkedAt: Date.now(), controlIds: [], deliveryEmailRetry: {
+        receiptId: String(review.receiptId), reviewAt: review.reviewAt, generation: review.generation, number: review.number,
+      } };
     }
     const deliveryInvoiceRequest = /^(?:(?:can|could) you\s+)?(?:please\s+)?(?:download|open|list|show(?: me)?|get me|send me)\s+(?:(?:the|a)\s+)?(?:delivery|courier)\s+(?:adjustment\s+)?invoices?(?:\s+pdf)?(?:\s+for (?:this|the) (?:rental|booking))?(?:\s+please)?[?.!]?$/i.test(question);
     if (deliveryInvoiceRequest) {
@@ -877,6 +1335,15 @@ export const answer = action({
         checkedAt: Date.now(), controlIds: result.incomplete || !result.documents.length ? ["invoices"] : [],
         priceAdjustmentInvoices: result.documents,
       };
+    }
+    const sendInvoiceRequest = /^(?:(?:can|could) you\s+)?(?:please\s+)?(?:email|send(?:\s+(?:the|this)\s+(?:renter|customer))?)\s+(?:(?:the|this|their|a)\s+)?(?:(?:original|rental|booking|pdf)\s+){0,2}invoice(?:\s+pdf)?(?:\s+to\s+(?:the\s+)?(?:renter|customer))?(?:\s+for (?:this|the) (?:rental|booking))?(?:\s+please)?[?.!]?$/i.test(question);
+    if (sendInvoiceRequest) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const invoice = await ctx.runQuery(internal.adminGafferInvoiceState.preview, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      return invoice
+        ? { answer: "Confirm the issued invoice and recipient before sending.", checkedAt: Date.now(), controlIds: [], invoiceSend: invoice }
+        : { answer: "An issued invoice and verified recipient are required. Check Invoices for this rental.", checkedAt: Date.now(), controlIds: ["invoices"] };
     }
     const invoiceRequest = /^(?:(?:can|could) you\s+)?(?:please\s+)?(?:download|open|show(?: me)?|get(?: me)?|send me)\s+(?:(?:the|a|this)\s+)?(?:(?:original|rental|booking|pdf)\s+){0,2}(?:invoice|receipt)(?:\s+pdf)?(?:\s+for (?:this|the) (?:rental|booking))?(?:\s+please)?[?.!]?$/i.test(question);
     const returnStatementRequest = /^(?:(?:can|could) you\s+)?(?:please\s+)?(?:download|open|show(?: me)?|get(?: me)?|send me)\s+(?:(?:the|a|this)\s+)?(?:rental\s+)?return (?:statement|pdf)(?:\s+pdf)?(?:\s+for (?:this|the) (?:rental|booking))?(?:\s+please)?[?.!]?$/i.test(question);
@@ -921,7 +1388,10 @@ export const answer = action({
     const openRecordsSubject = openRecordsFollowup.test(question)
       ? previousQuestions.findLast(previous => !openRecordsFollowup.test(previous) && !isContextFollowUp(previous)) ?? question
       : question;
-    const handoverRequest = explicitHandoverChange.exec(question);
+    const itemHandoverRequest = itemHandoverChange.exec(question);
+    const handoverRequest = itemHandoverRequest
+      ? [itemHandoverRequest[0], itemHandoverRequest[1], itemHandoverRequest[3], itemHandoverRequest[4]]
+      : explicitHandoverChange.exec(question);
     const datePreview = handoverRequest ? null : requestedDatePreview(question, previousQuestions);
     if (datePreview) {
       const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
@@ -1081,12 +1551,41 @@ export const answer = action({
         ? { answer: "Open the rental refund form, select the item, and choose Account credit. The form checks the item’s remaining balance.", checkedAt: Date.now(), controlIds: ["refund"] }
         : { answer: "Ask for the item credit as a separate request so you can select its item and review it on its own.", checkedAt: Date.now(), controlIds: [] };
     }
+    const creditBalanceQuestion = /^(?:please\s+)?(?:(?:what(?:'s| is)|show(?:\s+me)?|check|view)\s+(?:(?:the|this customer(?:'s)?|their|available|current)\s+){0,3}(?:account\s+)?credit\s+balance|how\s+much\s+(?:account\s+)?credit\s+(?:does\s+(?:this customer|the customer|the renter|this renter)\s+have|do\s+they\s+have))(?:\s+please)?[?.!]?$/i.test(question);
+    if (creditBalanceQuestion) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const credit = await ctx.runQuery((internal as any).adminGafferScope.creditAction, { ...selected, includeBalance: true });
+      await ctx.runQuery((internal as any).adminGafferScope.recheck, { ...selected, includeArchive: false });
+      if (credit.balance?.state !== "recorded") return {
+        answer: "The available account credit needs reconciliation. Open Account credit to review the balance and pending reservations.",
+        checkedAt: Date.now(), controlIds: ["credits"],
+      };
+      return {
+        answer: `Available account credit is ${formatGbp(credit.balance.availablePence / 100)}. This excludes expired credit and amounts reserved by open checkouts.`,
+        checkedAt: Date.now(), controlIds: ["credits"],
+      };
+    }
     const creditRequest = creditRequestPattern.exec(question);
     if (creditRequest) {
       const creditAmount = Number(creditRequest[1]), creditReason = creditRequest[2].trim();
       if (!Number.isSafeInteger(Math.round(creditAmount * 100)) || creditAmount <= 0 || !creditReason || creditReason.length > 500) throw Error("Enter a valid credit amount and reason of up to 500 characters.");
-      const credit = await ctx.runQuery((internal as any).adminGafferScope.creditAction, { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId });
-      return { answer: "Review the account, amount and reason before issuing credit.", checkedAt: Date.now(), controlIds: [], proposedAction: "credit", creditAmount, creditReason, expectedCreditRevision: credit.revision, creditAccountLabel: credit.accountLabel };
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const credit = await ctx.runQuery((internal as any).adminGafferScope.creditAction, { ...selected, includeBalance: true });
+      await ctx.runQuery((internal as any).adminGafferScope.recheck, { ...selected, includeArchive: false });
+      return { answer: "Review the account, amount and reason before issuing credit.", checkedAt: Date.now(), controlIds: [], proposedAction: "credit", creditAmount, creditReason, expectedCreditRevision: credit.revision, creditAccountLabel: credit.accountLabel,
+        creditBalancePence: credit.balance?.state === "recorded" ? credit.balance.availablePence : null };
+    }
+    const membershipRequest = /^(?:please\s+)?set\s+(?:this\s+customer(?:'s)?\s+)?membership\s+(?:tier|level)\s+(?:to\s+)?(automatic|standard|plus|pro|studio)\s*:\s*([\s\S]{1,500})$/i.exec(question);
+    if (membershipRequest) {
+      const reason = membershipRequest[2].trim();
+      if (!reason) return { answer: "Add a reason for the membership change.", checkedAt: Date.now(), controlIds: ["membership"] };
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const current = await ctx.runQuery(internal.adminGafferScope.encoreAction, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      const membership = membershipRequest[1].toLowerCase() as "automatic" | "standard" | "plus" | "pro" | "studio";
+      if (current.membership === membership) return { answer: "This membership override is already set. No change was made.", checkedAt: Date.now(), controlIds: ["membership"] };
+      return { answer: "Review the membership override before confirming. The assigned Encore level stays unchanged.", checkedAt: Date.now(), controlIds: [],
+        accessDraft: { membership, encore: current.level, expectedMembership: current.membership, expectedEncore: current.level, expectedRevision: current.revision, reason } };
     }
     const encoreRequest = encoreRequestPattern.exec(question);
     if (encoreRequest?.[2].trim()) {
@@ -1112,10 +1611,13 @@ export const answer = action({
       const hour = Number(handoverRequest[2]), minute = Number(handoverRequest[3]);
       if (hour > 23 || minute > 59) return { answer: "Enter a valid London time in 24-hour format, such as 18:00.", checkedAt: Date.now(), controlIds };
       const items = context.booking.items;
-      const lineIndexes = Array.isArray(items) ? items.map((item: any) => item?.index) : [];
-      if (context.booking.lineItemsComplete !== true || !lineIndexes.length || lineIndexes.length !== items.length || lineIndexes.some((index: unknown, position: number) => index !== position)) {
+      const allLineIndexes = Array.isArray(items) ? items.map((item: any) => item?.index) : [];
+      if (context.booking.lineItemsComplete !== true || !allLineIndexes.length || allLineIndexes.some((index: unknown, position: number) => index !== position)) {
         return { answer: "I can’t safely match every item in this rental. Open the time change control to select the affected items.", checkedAt: Date.now(), controlIds };
       }
+      const requestedIndexes = itemHandoverRequest ? itemHandoverRequest[2].split(/\s*,\s*|\s+and\s+/i).map(value => Number(value) - 1).sort((a, b) => a - b) : null;
+      if (requestedIndexes && (new Set(requestedIndexes).size !== requestedIndexes.length || requestedIndexes.some(index => !allLineIndexes.includes(index)))) return { answer: "Those item numbers are missing or repeated. Check the booked items and try again.", checkedAt: Date.now(), controlIds };
+      const lineIndexes = requestedIndexes ?? allLineIndexes;
       const time = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
       const preview = await ctx.runQuery(api.rentalOperations.previewHandoverTimes, {
         token: args.token, expectedAccountId: scope.accountId, bookingId: scope.bookingId, lineIndexes, kind, time, reason: "Check proposed all-item handover time",
@@ -1123,7 +1625,7 @@ export const answer = action({
       await ctx.runQuery((internal as any).adminGafferScope.recheck, { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId, includeArchive: false });
       if (!preview.ok) return { answer: `I couldn’t confirm that time for every item. ${preview.reason || "Open the time change control to review the schedule."}`, checkedAt: Date.now(), controlIds };
       return {
-        answer: `The ${kind} time ${time} is available for all ${lineIndexes.length} item${lineIndexes.length === 1 ? "" : "s"}. Review the change below; no times or reservations have changed yet.`,
+        answer: `The ${kind} time ${time} is available for ${requestedIndexes === null ? `all ${lineIndexes.length} item${lineIndexes.length === 1 ? "" : "s"}` : `${lineIndexes.length === 1 ? "item" : "items"} ${lineIndexes.map(index => index + 1).join(", ")}`}. Review the change below; no times or reservations have changed yet.`,
         checkedAt: Date.now(), controlIds, proposedAction: "handover", handoverKind: kind, handoverTime: time,
         handoverLineIndexes: lineIndexes, expectedHandoverSnapshot: preview.controlsSnapshot,
       };
@@ -1171,5 +1673,16 @@ export const answer = action({
     });
     await ctx.runQuery((internal as any).adminGafferScope.recheck, { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId, includeArchive: !!archiveEvidence });
     return { answer: result.object.answer, checkedAt, controlIds: controls.map(control => control.id) };
+  },
+});
+
+// The existing Didit action independently checks review authorization and provider evidence.
+export const refreshVerification = action({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args): Promise<{ status: string }> => {
+    await ctx.runQuery(internal.adminGafferScope.recheck, { ...args, includeArchive: false });
+    const evidence = await ctx.runQuery(internal.adminGafferRequests.selectedRentalRequests, args);
+    if (evidence.verificationEvidence.provider !== "didit") throw Error("No Didit verification is recorded for this rental.");
+    return await ctx.runAction(api.didit.refreshProgress, { bookingId: args.bookingId, accountToken: args.token, admin: true });
   },
 });

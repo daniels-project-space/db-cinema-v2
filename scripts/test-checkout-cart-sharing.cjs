@@ -4,6 +4,7 @@ const { load, put, tables, setMock } = require("./lib/rentalTestHarness.cjs");
 const inventoryChecks = [];
 const chatMessages = [];
 let inventoryError = null;
+let signedInAccount = null;
 let emailAttempts = 0;
 const emailResults = [false, true];
 const emailPayloads = [];
@@ -13,7 +14,7 @@ setMock("./lib/pricing", { quote: (_pricing, days) => ({ total: days * 100 }) })
 setMock("../shared/rentalDuration", { rentalPricingDays: () => 2 });
 setMock("./lib/catalogImages", { listingImages: listing => listing.imageSources ?? [] });
 setMock("./lib/rentalChat", {
-  accountForToken: async () => null,
+  accountForToken: async () => signedInAccount,
   postRentalMessage: async (ctx, message) => {
     chatMessages.push(message);
     return ctx.db.insert("messages", { ...message, at: Date.now() });
@@ -80,6 +81,24 @@ const args = {
   assert.equal(undated.items[0].total, null);
   assert.equal(undated.items[0].heroImage, listing.imageSources[0], "shared carts use the real listing image");
   assert.equal(inventoryChecks.length, 0, "an undated basket does not reserve or check stock");
+
+  const savedEmail = account.email;
+  account.email = "Renter@example.invalid";
+  account.emailVerifiedAt = Date.now() - 1;
+  signedInAccount = account;
+  const mixedKey = "v".repeat(43);
+  const mixed = await data.create.handler(ctx, { token: "renter-token", email: "renter@example.invalid", shareKey: mixedKey, lines: [{ listingId: listing._id }] });
+  const mixedCart = tables.get("checkout_carts").find(cart => cart.shareKey === mixedKey);
+  assert.equal(mixed.accountId, account._id, "the signed-in mixed-case owner is retained");
+  assert.equal(mixedCart.accountId, account._id);
+  assert.equal(mixedCart.email, "renter@example.invalid", "the shared cart continues to store the normalized address");
+  const beforeForeignCart = tables.get("checkout_carts").length;
+  await assert.rejects(data.create.handler(ctx, { token: "renter-token", email: "other@example.invalid", shareKey: "w".repeat(43), lines: [{ listingId: listing._id }] }), /own account email/);
+  signedInAccount = put("accounts", { email: "foreign@example.invalid" });
+  await assert.rejects(data.create.handler(ctx, { token: "foreign-token", email: "renter@example.invalid", shareKey: "x".repeat(43), lines: [{ listingId: listing._id }] }), /own account email/);
+  assert.equal(tables.get("checkout_carts").length, beforeForeignCart, "different or foreign account addresses do not create a cart");
+  signedInAccount = null;
+  account.email = savedEmail;
 
   await assert.rejects(data.createAdmin.handler(ctx, { ...args, shareKey: "d".repeat(43), email: "other@example.invalid" }), /email changed/);
   const shared = await data.createAdmin.handler(ctx, args);

@@ -40,8 +40,13 @@ async function blocked() {
       {pickupTime:'26:10',returnTime:'17:00'},
     ]) {
       const request = {listingId:camera._id,start,end,...pair};
-      const listing = await availability.forListing.handler(ctx,request);
-      assert.equal(listing.available,0,'An invalid saved clock prevents availability without crashing the listing query');
+      if (pair.pickupTime === '9am' || pair.pickupTime === '26:10') {
+        await assert.rejects(() => availability.forListing.handler(ctx,request), /Invalid rental time/,
+          'Malformed clocks report an invalid-time error rather than falsely reporting no stock');
+      } else {
+        const listing = await availability.forListing.handler(ctx,request);
+        assert.equal(listing.available,0,'A valid clock pair in invalid order cannot be available');
+      }
       assert.equal((await availability.forCartLines.handler(ctx,{items:[request]})).lines[0].ok,false);
     }
     assert.equal((await replacements.forCart.handler(ctx, { items: requested })).results.replacement[0].listingId, camera._id);

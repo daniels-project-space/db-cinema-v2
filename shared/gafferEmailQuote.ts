@@ -1,4 +1,5 @@
 import { equipmentModelTokens, explicitCategoryQuantities, relativeEquipmentQuantity } from "./equipmentIdentity";
+import { asksWhetherDbCinemaSetsUpEquipment } from "./deliveryScope";
 
 function quantityCategoriesChanged(text: string): ("camera" | "lens")[] {
   if (!/\b(?:add|remove|exclude|replace|swap|instead|only|just)\b/i.test(text)) return [];
@@ -150,6 +151,8 @@ export type GafferEmailQuote = {
     quantity: number;
     perDay: number;
     total: number;
+    /** The optional item's equipment price does not include the same-day charge. */
+    sameDayFeeApplies?: boolean;
     days: number;
     start: string;
     end: string;
@@ -321,7 +324,9 @@ const EQUIPMENT_SETUP_RE = /\b(?:set\s*up|setup|install)\b.{0,80}\b(?:gear|equip
 export function sanitizeQuoteSupplementalAnswer(value: unknown, customerText: unknown): string {
   const source = String(value ?? "").trim();
   const question = String(customerText ?? "");
-  const asksAboutSetup = EQUIPMENT_SETUP_RE.test(question) || /\bset\s+(?:it|them)\s+up\b.{0,80}\b(?:deliver(?:y|ed)?|arrival|location|address|venue)\b|\b(?:deliver(?:y|ed)?|arrival|location|address|venue)\b.{0,80}\bset\s+(?:it|them)\s+up\b/i.test(question);
+  const asksSelfSetup = /\b(?:how\s+(?:do|can|should)\s+(?:i|we)|myself|ourselves)\b/i.test(question) && EQUIPMENT_SETUP_RE.test(question) && !asksWhetherDbCinemaSetsUpEquipment(question);
+  if (asksSelfSetup) return "You can set up the equipment yourself. Follow the manufacturer's guide, and ask us if you need help with a specific step.";
+  const asksAboutSetup = asksWhetherDbCinemaSetsUpEquipment(question) || EQUIPMENT_SETUP_RE.test(question) || /\bset\s+(?:it|them)\s+up\b.{0,80}\b(?:deliver(?:y|ed)?|arrival|location|address|venue)\b|\b(?:deliver(?:y|ed)?|arrival|location|address|venue)\b.{0,80}\bset\s+(?:it|them)\s+up\b/i.test(question);
   if (!INDEPENDENT_QUOTE_QUESTION_RE.test(question) && !asksAboutSetup) return "";
   const asksPublicPickupArea = /\b(?:where\s+(?:are|is)\s+(?:you|your\s+(?:shop|studio|office|business))|where\s+can\s+(?:i|we)\s+(?:collect|pick\s+up)|(?:your|the)\s+(?:collection|pickup)\s+(?:area|location|point))\b/i.test(question);
   if (asksAboutSetup || /\b(?:delivery|deliver|courier)\b/i.test(question)) {

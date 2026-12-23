@@ -20,7 +20,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     { _id: "confirmed-test01", at: start, status: "confirmed", total: 180, hasPayment: true, guestEmail: "renter@example.invalid", guestName: "Alex Renter", lineItems: [{ title: "Sony FX3 camera", start, end: start + 86400000 }] },
   ];
   const detail = {
-    number: "DBC-TEST0001", issuedAt: start, status: "confirmed", customerName: "Alex Renter", email: "renter@example.invalid", customerPhone: "+44 7700 900123", billingAddress: "Synthetic renter billing address · 14 Example Street, London E1 1AA",
+    number: "DBC-TEST0001", issuedAt: start, status: "confirmed", customerName: "Alex Renter", email: "renter@example.invalid", customerPhone: "+44 (0)20 7946 0958", billingAddress: "Synthetic renter billing address · 14 Example Street, London E1 1AA",
     lineItems: [{ title: "Sony FX3 camera", qty: 1, start, end: start + 86400000, lineTotal: 180 }], equipmentImages: [],
     subtotal: 180, discount: 0, creditApplied: 0, membershipCreditApplied: 0, deliveryFee: 0, total: 180, rentalRefunded: 0,
     depositAmount: 50, depositRefundAmount: 50, depositHoldAmount: 0, depositHoldStatus: "not_applicable",
@@ -387,6 +387,18 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert(!compactState.libraryOverflow && !compactState.listOverflow, "Compact invoice detail stays inside its profile panel");
     assert(compactState.detailBounds.width <= compactState.libraryWidth + 1, "Compact detail does not escape its account panel");
     fs.writeFileSync("/tmp/dbc-admin-invoice-compact-360.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    await client.evaluate(`(() => {
+      const host=document.querySelector('#host');host.style.overflowAnchor='none';
+      window.__silentInvoiceRead='bookings.invoiceData';window.renderInvoiceFixture();
+    })()`);
+    await wait(80);
+    await client.evaluate(`(() => {
+      document.querySelector('#host').scrollTop=0;
+      window.__silentInvoiceRead=null;window.renderInvoiceFixture();
+    })()`);
+    await wait(100);
+    assert.equal(await client.evaluate(`document.querySelector('#host').scrollTop`),0,
+      'A reactive invoice detail update must not pull the reader back to the selected document');
     await client.evaluate(`window.__delayInvoicePdf=true;document.querySelector('[data-testid="invoice-detail"] .openPdf').click()`);
     await client.evaluate(`document.querySelector('button[aria-label="Return settlements"]').click();window.__releaseInvoicePdf()`);
     await wait(60);
@@ -420,7 +432,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="invoice-detail"]')`); attempt++) await wait(25);
       renterState = await metrics();
       const contact = await client.evaluate(`(()=>{const root=document.querySelector('[data-testid="invoice-detail"]');return{email:root?.querySelector('[data-testid="invoice-customer-email"]')?.textContent.trim(),phone:root?.querySelector('[data-testid="invoice-customer-phone"]')?.textContent.trim(),phoneHref:root?.querySelector('[data-testid="invoice-customer-phone"]')?.getAttribute('href'),address:root?.querySelector('[data-testid="invoice-customer-address"]')?.textContent.trim(),name:root?.querySelector('.customerName')?.textContent.trim()}})()`);
-      assert.deepEqual(contact,{email:"renter@example.invalid",phone:"+44 7700 900123",phoneHref:"tel:+447700900123",address:"Synthetic renter billing address · 14 Example Street, London E1 1AA",name:"Alex Renter"},`${width}px invoice detail shows the booking contact information`);
+      assert.deepEqual(contact,{email:"renter@example.invalid",phone:"+44 (0)20 7946 0958",phoneHref:"tel:+442079460958",address:"Synthetic renter billing address · 14 Example Street, London E1 1AA",name:"Alex Renter"},`${width}px invoice detail shows the booking contact information`);
       assert(renterState.documentWidth <= width && !renterState.libraryOverflow && renterState.detailBounds?.width <= renterState.libraryWidth + 1, `${width}px renter invoice detail fits its workspace: ${JSON.stringify(renterState)}`);
       if (width === 320 || width === 1440) fs.writeFileSync(`/tmp/dbc-renter-invoice-detail-${width}.png`, Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
       if (width === 320) {

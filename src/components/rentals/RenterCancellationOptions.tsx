@@ -8,7 +8,7 @@ type Choice = "refund" | "credit";
 const outcomes: Record<CancellationKind, string> = {
   full_refund: "Full refund or 100% account credit",
   store_credit: "100% account credit only",
-  no_refund: "No refund or account credit",
+  no_refund: "No rental refund or account credit",
 };
 
 function cancellationWindows(version: string) {
@@ -43,18 +43,37 @@ export function RenterCancellationOptions({ bookingId, version, kind, unpaid, ch
     : modernTerms ? kind === "no_refund" ? "No rental refund or account credit." : kind === "store_credit" ? "100% account credit only · no cash refund." : "Full refund or 100% account credit."
     : kind === "full_refund" ? "Full refund under your accepted terms." : "Account credit only under your accepted terms.";
 
-  return <section tabIndex={-1} aria-label="Cancellation terms" data-testid="renter-cancellation-summary" data-selectable={!unpaid && modernTerms && kind === "full_refund"} className={styles.card}>
+  return <section tabIndex={-1} aria-label="Cancellation terms" data-testid="renter-cancellation-summary" data-selectable={!unpaid && modernTerms && kind === "full_refund"} data-timeline={showTimeline} className={styles.card}>
     <header className={styles.header}>
-      <div className={styles.aperture} aria-hidden="true"><ChatAperture compact={!unpaid && modernTerms && kind === "full_refund"} small={unpaid || !modernTerms || kind !== "full_refund"} /></div>
+      {!showTimeline && <div className={styles.aperture} aria-hidden="true"><ChatAperture small /></div>}
       <div>
         <h3 id={headingId}>{unpaid ? "Cancel this checkout" : "Cancellation options"}</h3>
-        {!unpaid && <p>Based on the terms you accepted for this rental.</p>}
+        {!unpaid && <p>It depends on how far in advance you cancel.</p>}
       </div>
     </header>
     <div className={`${styles.current}${showTimeline ? ` ${styles.summaryHidden}` : ""}`} aria-hidden={showTimeline || undefined} data-has-timeline={showTimeline}>
       {timing && !unpaid && <p className={styles.basis}>{timing}.</p>}
       <p data-testid="renter-cancellation-policy-line" className={showTimeline ? styles.summaryHidden : undefined} aria-hidden={showTimeline || undefined}>{policyLine}</p>
     </div>
+    {showTimeline && <ol className={styles.timeline} aria-label="Cancellation windows under your signed terms">
+      {cancellationWindows(version).map((window, index) => <li key={window.kind} data-window={window.kind} aria-current={window.kind === kind ? "step" : undefined}>
+        <span className={styles.number} aria-hidden="true">{index + 1}</span>
+        <div className={styles.window}>
+          <div className={styles.range}>
+            <span className={styles.windowGlyph} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3.5v3M16.5 3.5v3M4 9.5h16"/>{window.kind === "full_refund" ? <path d="m8.5 14.5 2.5 2.5 4.5-5"/> : window.kind === "store_credit" ? <><circle cx="12" cy="15.5" r="3.3"/><path d="M12 13.7v2l1.5.8"/></> : <path d="m9 13 6 6m0-6-6 6"/>}</svg></span>
+            <strong>{window.title}</strong>
+            {"detail" in window && <span>{window.detail}</span>}
+            {window.kind === kind && <span className={styles.activeLabel}>Your window</span>}
+          </div>
+          <span className={styles.flowArrow} aria-hidden="true">→</span>
+          <p>{outcomes[window.kind]}</p>
+        </div>
+      </li>)}
+    </ol>}
+    {showTimeline && timing && <div className={styles.bookingWindow} data-testid="renter-cancellation-booking-window">
+      <span className={styles.optionGlyph} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3.5v3M16.5 3.5v3M4 9.5h16M8 14l2.5 2.5L16 11"/></svg></span>
+      <div><strong>Your booking</strong><p>{timing}</p></div>
+    </div>}
     {!unpaid && modernTerms && kind === "full_refund" && <fieldset className={styles.options}>
       <legend>Choose a refund or account credit</legend>
       <div className={styles.optionList}>
@@ -70,25 +89,7 @@ export function RenterCancellationOptions({ bookingId, version, kind, unpaid, ch
         </label>
       </div>
     </fieldset>}
-    {showTimeline && <ol className={styles.timeline} aria-label="Cancellation windows under your signed terms">
-      {cancellationWindows(version).map((window, index) => <li key={window.kind} data-window={window.kind} aria-current={window.kind === kind ? "step" : undefined}>
-        <span className={styles.number} aria-hidden="true">{index + 1}</span>
-        <div className={styles.window}>
-          <div className={styles.range}>
-            <span className={styles.windowGlyph} aria-hidden="true">{window.kind === "full_refund" ? <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3.5v3M16.5 3.5v3M4 9.5h16M8 14l2.5 2.5L16 11"/></svg> : window.kind === "store_credit" ? <svg viewBox="0 0 24 24" fill="none"><path d="m12 3 8 4-8 4-8-4 8-4Z"/><path d="m4 12 8 4 8-4M4 17l8 4 8-4"/></svg> : <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5"/><path d="m6 18 12-12"/></svg>}</span>
-            <strong>{window.title}</strong>
-            {"detail" in window && <span>{window.detail}</span>}
-            {window.kind === kind && <span className={styles.activeLabel}>Your window</span>}
-          </div>
-          <span className={styles.flowArrow} aria-hidden="true">→</span>
-          <p>{outcomes[window.kind]}</p>
-        </div>
-      </li>)}
-    </ol>}
-    {showTimeline && timing && <div className={styles.bookingWindow} data-testid="renter-cancellation-booking-window">
-      <span className={styles.optionGlyph} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3.5v3M16.5 3.5v3M4 9.5h16M8 14l2.5 2.5L16 11"/></svg></span>
-      <div><strong>Your booking</strong><p>{timing}</p></div>
-    </div>}
+    {!unpaid && kind && <p className={styles.securityNote}>Refundable security, if any, is settled separately.</p>}
     <a className={styles.terms} href={`/legal/cancellation?version=${encodeURIComponent(version)}`} target="_blank" rel="noopener noreferrer">Read full cancellation terms <span aria-hidden="true">↗</span></a>
   </section>;
 }

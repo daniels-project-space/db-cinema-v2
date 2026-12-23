@@ -74,10 +74,13 @@ const proposal = put('active_exchange_proposals',{bookingId:booking._id,accountI
   assert.equal(operation.state,'evidence','a stale worker cannot advance');
   await dispatch.finish.handler(ctx,{operationId:operation._id,token:'lease-1',state:'evidence',request:firstLease.request,result:{status:'confirmed',result:{bookingId:booking._id,bookingRevision:4,attestationIds:['manager-attestation']}}});
   assert.equal(operation.state,'acquire');
+  process.env.ACTIVE_EXCHANGE_MANAGER_BOUND_HANDOVER_ENABLED='enabled';
   const acquireLease=await dispatch.lease.handler(ctx,{operationId:operation._id,token:'lease-2'});
   assert.equal(acquireLease.request.operation,'acquireActiveSplit');
+  assert.deepEqual(acquireLease.request.args.handoverBinding,{quoteFingerprint:proposal.quoteSnapshot,replacementLineInstanceId:proposal.replacementLineInstanceId,items:mapping.lineWindows[proposal.lineIndex].newItems.filter(item=>item.start===mapping.exchangeAt)});
   const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
   await dispatch.finish.handler(ctx,{operationId:operation._id,token:'lease-2',state:'acquire',request:acquireLease.request,result:{status:'confirmed',result:{requestId:mapping.managerRequestId,fingerprint:JSON.stringify(canonical(acquireLease.request)),state:'prepared',replayed:false}}});
+  delete process.env.ACTIVE_EXCHANGE_MANAGER_BOUND_HANDOVER_ENABLED;
   assert.equal(operation.state,'confirmed');assert.equal(booking.activeExchangeProposalId,proposal._id,'manager acknowledgement cannot release local stock or unlock booking');
   proposal.evidence.push({kind:'replacement_pickup',lineInstanceId:'new-line',quantity:1,occurredAt:exchangeAt});
   await dispatch.requestHandover.handler(ctx,{proposalId:proposal._id});

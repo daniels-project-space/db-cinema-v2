@@ -267,7 +267,10 @@ const plugin = {
       res.setHeader("Content-Type",contentType);return res.end(fs.readFileSync(asset));
     }
     res.setHeader("Content-Type","text/html; charset=utf-8");
-    res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>${globalCss.css}\n${moduleCss}\nhtml,body,#root{min-height:100%;margin:0;background:#090909;color:#f5f1eb;font-family:Arial,sans-serif}button,input,textarea{font:inherit}img{max-width:100%}</style></head><body><script>window.__syntheticAccount=${JSON.stringify(accountFixture)};window.__syntheticCreditBalance={accountId:${JSON.stringify(accountFixture._id)},status:'available',available:7.25,nextExpiry:null};window.__syntheticBookings=${JSON.stringify(fixtureBookings)};window.__syntheticListings=${JSON.stringify([favoriteListing])}</script><div id="root"></div><script src="/bundle.js"></script></body></html>`);
+    const account = req.url.includes("long-profile=1")
+      ? { ...accountFixture, name: "Alexandria-Montgomery-Filmmaker-Wellington", email: "alexandria-montgomery-filmmaker@example.invalid" }
+      : req.url.includes("broken-avatar=1") ? { ...accountFixture, avatarUrl: "/missing-avatar.jpg" } : accountFixture;
+    res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>${globalCss.css}\n${moduleCss}\nhtml,body,#root{min-height:100%;margin:0;background:#090909;color:#f5f1eb;font-family:Arial,sans-serif}button,input,textarea{font:inherit}img{max-width:100%}</style></head><body><script>window.__syntheticAccount=${JSON.stringify(account)};window.__syntheticCreditBalance={accountId:${JSON.stringify(accountFixture._id)},status:'available',available:7.25,nextExpiry:null};window.__syntheticBookings=${JSON.stringify(fixtureBookings)};window.__syntheticListings=${JSON.stringify([favoriteListing])}</script><div id="root"></div><script src="/bundle.js"></script></body></html>`);
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),"dbc-account-renter-mobile-"));
@@ -296,6 +299,35 @@ const plugin = {
     await browser.cmd("Page.navigate",{url:origin});
     const until=async(expression,label)=>{for(let i=0;i<100;i++){if(await browser.evaluate(expression))return;await wait(50)}throw Error(`Timed out: ${label}`)};
     await until(`!!document.querySelector('[data-management-role="renter"] [data-testid="renter-overview"]')`,"signed-in synthetic renter dashboard renders");
+    if (process.env.DBC_PROFILE_LONG_IDENTITY_ONLY === "1") {
+      for (const width of [320,390,768,1440]) {
+        await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
+        await browser.cmd("Page.navigate",{url:`${origin}/account?long-profile=1#profile`});
+        await until(`!!document.querySelector('.account-profile-pill')`,"Long profile identity rendered");
+        await wait(100);
+        const layout=await browser.evaluate(`(()=>{const identity=document.querySelector('.account-profile-pill');const name=identity.querySelector('h1'),email=identity.querySelector('h1 + p > span:first-child');const i=identity.getBoundingClientRect();return {width:document.documentElement.scrollWidth,identityRight:i.right,labels:[name,email].map(e=>{const r=e.getBoundingClientRect();return {text:e.textContent,width:e.clientWidth,scrollWidth:e.scrollWidth,right:r.right,bottom:r.bottom}})}})()`);
+        fs.writeFileSync(`/tmp/dbc-long-profile-${width}.png`,Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,'base64'));
+        assert(layout.width<=width&&layout.labels.every(label=>label.scrollWidth<=label.width+1&&label.right<=layout.identityRight+1),`${width}px profile identity remains readable and inside its card: ${JSON.stringify(layout)}`);
+      }
+      console.log('PASS full profile identity remains visible on phone, tablet and desktop.');return;
+    }
+    if (process.env.DBC_PROFILE_IMAGE_ONLY === "1") {
+      for (const width of [320,390,768,1440]) {
+        await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
+        for (const broken of [false,true]) {
+          await browser.cmd("Page.navigate",{url:`${origin}/account?${broken?"broken-avatar=1":"valid-avatar=1"}#profile`});
+          const wrap='[data-testid="account-header-avatar-wrap"]';
+          await until(broken ? `!!document.querySelector('${wrap} span')&&!document.querySelector('${wrap} img')` :
+            `document.querySelector('${wrap} img')?.naturalWidth>0&&getComputedStyle(document.querySelector('${wrap} img')).opacity==='1'`,"Avatar resolves or shows initials");
+          const point=await browser.evaluate(`(()=>{const r=document.querySelector('${wrap}').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+          await browser.cmd("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+          assert(await browser.evaluate(`(()=>{const wrap=document.querySelector('${wrap}'),r=wrap.getBoundingClientRect(),child=wrap.querySelector('img,span');return r.width>0&&r.height>0&&!!child&&getComputedStyle(child).opacity==='1'&&getComputedStyle(wrap).overflow==='hidden'})()`),"Hover keeps the avatar or fallback visible");
+          if(width===390&&!broken)fs.writeFileSync("/tmp/dbc-profile-avatar-hover-390.png",Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+        }
+      }
+      console.log("PASS profile header image loading, hover and broken-image fallback at 320/390/768/1440px.");
+      return;
+    }
     async function checkProfileAvatarMenu(width) {
       const profileAvatar=`document.querySelector('[data-testid="account-profile-avatar"]')`;
       const startScroll=await browser.evaluate("window.scrollY");
@@ -1053,8 +1085,11 @@ const plugin = {
           const button=`document.querySelector('[data-booking-id="${entry._id}"] button[aria-label^="Download invoice"]')`;
           await until(`!!${button}`,'Each rental has a separate invoice action');
           assert.equal(await browser.evaluate(`${button}.getAttribute('aria-label')`),`Download invoice for rental DBC-${entry._id.slice(-8).toUpperCase()}`);
+          assert(await browser.evaluate(`(()=>{const row=document.querySelector('[data-booking-id="${entry._id}"]');return row.innerText.includes('DBC-${entry._id.slice(-8).toUpperCase()}')})()`),'The renter can visually distinguish this rental before downloading its invoice');
+          assert(await browser.evaluate(`(()=>{const row=document.querySelector('[data-booking-id="${entry._id}"]');return [...row.querySelectorAll('[data-testid="rental-item-title"]')].every(title=>title.scrollHeight<=title.clientHeight+1&&title.scrollWidth<=title.clientWidth+1)})()`),'The equipment titles are not truncated in the rental history');
           assert.equal(await browser.evaluate(`${button}.textContent`),'Download PDF');
           assert(await browser.evaluate(`(() => {const node=${button},bounds=node.getBoundingClientRect();return bounds.left>=0&&bounds.right<=innerWidth&&bounds.height>=${width===320?44:36};})()`),'The PDF control is fully visible and touch-sized');
+          if(entry===past){await browser.evaluate(`${button}.scrollIntoView({block:'center',behavior:'instant'})`);await wait(80);fs.writeFileSync(`/tmp/dbc-renter-invoice-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));}
           await browser.evaluate(`${button}.click()`);
           await until(`window.__rentalDownloads?.at(-1)?.url==='/api/invoice/${entry._id}'`,'The selected rental opens its own authenticated invoice');
         }
@@ -1302,7 +1337,7 @@ const plugin = {
       const benefitTiles=await browser.evaluate(`(()=>{const root=document.querySelector('[data-testid="renter-benefit-tiles"]'),cards=[...root.children].map(e=>({height:e.getBoundingClientRect().height,testId:e.getAttribute('data-testid')||e.querySelector('[data-testid]')?.getAttribute('data-testid')})),referral=root.querySelector('[data-testid="renter-referral-tile"]'),copy=referral?.querySelector('[data-testid="copy-referral-code"]'),encore=root.querySelector('[data-testid="account-encore-tile"]'),typeSize=selector=>Number.parseFloat(getComputedStyle(root.querySelector(selector)).fontSize);return{cards,referralHeight:referral?.getBoundingClientRect().height,referralCode:referral?.textContent?.includes('ALEXFILM10')&&!!copy&&!copy.disabled,referralSummary:referral?.querySelector('[data-testid="referral-benefit-summary"]')?.textContent?.trim(),referralTerms:referral?.querySelector('a[href="/legal/referrals"]')?.textContent?.trim(),creditTitle:root.querySelector('[data-testid="account-credit-tile"]')?.querySelector('p')?.textContent?.trim(),creditSummary:root.querySelector('[data-testid="account-credit-summary"]')?.textContent?.trim(),encoreProgress:encore?.querySelector('[data-testid="account-encore-progress"]')?.textContent?.trim(),encoreSummary:encore?.querySelector('[data-testid="account-encore-summary"]')?.textContent?.trim(),encoreAccessibleLabel:encore?.getAttribute('aria-label'),summarySizes:[typeSize('[data-testid="account-credit-summary"]'),typeSize('[data-testid="account-encore-summary"]'),typeSize('[data-testid="referral-benefit-summary"]')],loading:referral?.textContent?.includes('Creating code')}})()`);
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="account-credit-balance"]')?.textContent`),"£7.25",`The wallet tile shows the live, expiry-aware balance rather than the cached profile snapshot at ${width}px`);
       assert(benefitTiles.cards.length===3&&benefitTiles.cards.every(card=>card.height<=180)&&benefitTiles.referralHeight<=180,`Credit, Encore and referral remain compact tiles at ${width}px: ${JSON.stringify(benefitTiles)}`);
-      assert(benefitTiles.creditTitle==="Account credit"&&benefitTiles.creditSummary.includes("Earned credit competes")&&benefitTiles.creditSummary.includes("Refund credit can pay")&&benefitTiles.creditSummary.includes("Check each credit’s expiry")&&benefitTiles.encoreProgress==="2 / 3 reviewed rentals"&&benefitTiles.encoreAccessibleLabel.includes("Encore II")&&benefitTiles.encoreSummary.includes("10%")&&benefitTiles.referralSummary.includes("first rental")&&benefitTiles.referralSummary.includes("40% off your next")&&benefitTiles.referralSummary.includes("paid, verified")&&benefitTiles.referralTerms==="Referral terms ↗",`Reward tiles show concise, accurate credit, Encore and referral rules at ${width}px: ${JSON.stringify(benefitTiles)}`);
+      assert(benefitTiles.creditTitle==="Account credit"&&benefitTiles.creditSummary.includes("Earned and refund credit can pay")&&benefitTiles.creditSummary.includes("after savings")&&benefitTiles.creditSummary.includes("Check each credit’s expiry")&&benefitTiles.encoreProgress==="2 / 3 reviewed rentals"&&benefitTiles.encoreAccessibleLabel.includes("Encore II")&&benefitTiles.encoreSummary.includes("10%")&&benefitTiles.referralSummary.includes("first rental")&&benefitTiles.referralSummary.includes("40% off your next")&&benefitTiles.referralSummary.includes("paid, verified")&&benefitTiles.referralTerms==="Referral terms ↗",`Reward tiles show concise, accurate credit, Encore and referral rules at ${width}px: ${JSON.stringify(benefitTiles)}`);
       assert(benefitTiles.summarySizes.every(size=>size>=11),`Reward guidance remains readable at ${width}px: ${JSON.stringify(benefitTiles.summarySizes)}`);
       assert(benefitTiles.referralCode&&!benefitTiles.loading,`The referral tile shows its loaded invite-code state at ${width}px: ${JSON.stringify(benefitTiles)}`);
       if(width===320){
@@ -1434,6 +1469,7 @@ const plugin = {
       const rentalShot=await browser.cmd("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});fs.writeFileSync(path.join(out,`account-rentals-${width}.png`),Buffer.from(rentalShot.data,"base64"));
       const rentalDetails=await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="renter-overview"] article[data-rental-featured]'),detail=[...card?.querySelectorAll('details')??[]].find(node=>node.querySelector('summary')?.textContent.includes('View rental details and options'));if(detail)detail.open=true;const text=card?.innerText??'',total=card?.querySelector('header > div:last-child > p')?.textContent?.trim()??'',security=(text.match(/Saved-card future-claim ceiling/g)??[]).length,logistics=card?.querySelector('[data-rental-layout] > div > p')?.textContent?.trim()??'';return{detail:!!detail,open:!!detail?.open,securityCopies:security,securityText:card?.querySelector('[data-rental-security]')?.innerText??'',policy:window.__syntheticBookings[0]?.securityPolicyVersion,featuredTitle:card?.querySelector('h2')?.textContent,total,totalCopies:total?text.split(total).length-1:0,logisticsRepeated:!!logistics&&!!detail?.innerText.includes(logistics),width:innerWidth,documentWidth:document.documentElement.scrollWidth,cardWidth:card?.clientWidth,cardScrollWidth:card?.scrollWidth,detailRect:detail?{left:detail.getBoundingClientRect().left,right:detail.getBoundingClientRect().right,width:detail.getBoundingClientRect().width}:null}})()`);
       assert(rentalDetails.detail&&rentalDetails.open,`The primary rental details can be opened at ${width}px: ${JSON.stringify(rentalDetails)}`);
+      assert(await browser.evaluate(`(()=>{const title=document.querySelector('[data-testid="renter-overview"] article[data-rental-featured] h2');return !!title&&title.scrollHeight<=title.clientHeight+1&&title.scrollWidth<=title.clientWidth+1})()`),`The featured rental title is fully visible at ${width}px`);
       assert(rentalDetails.securityCopies===1&&rentalDetails.totalCopies===1&&!rentalDetails.logisticsRepeated,`Expanded rental details avoid repeating the saved-card ceiling, total, and handover summary at ${width}px: ${JSON.stringify(rentalDetails)}`);
       assert(rentalDetails.documentWidth<=width&&rentalDetails.cardScrollWidth<=rentalDetails.cardWidth+1&&rentalDetails.detailRect.left>=-1&&rentalDetails.detailRect.right<=width+1,`Expanded rental details remain inside the renter page at ${width}px: ${JSON.stringify(rentalDetails)}`);
       await browser.evaluate(`document.querySelector('[data-testid="renter-overview"] article[data-rental-featured] details:last-of-type')?.scrollIntoView({block:'center',behavior:'instant'})`);await wait(60);
@@ -1461,9 +1497,9 @@ const plugin = {
         const invoiceTargetHeights=await browser.evaluate(`[...document.querySelectorAll('[data-testid="renter-overview"] table tbody tr')].map(row=>row.querySelector('td:last-child button')?.getBoundingClientRect().height??0)`);
         assert(historyGeometry.rows.every((row,index)=>{
           const invoiceTargetHeight=invoiceTargetHeights[index];
-          return row.display==='grid'&&(invoiceTargetHeight ? invoiceTargetHeight>=44&&row.height<=166 : row.height<=150);
-        }),`Narrow history uses compact cards with usable invoice touch targets at ${width}px: ${JSON.stringify(historyGeometry.rows.map((row,index)=>({display:row.display,height:row.height,invoiceTargetHeight:invoiceTargetHeights[index]})))}`);
-        assert(historyGeometry.rows.every(row=>{const title=row.cells[0]?.titleClip;return title&&title.height<=38&&title.lineClamp==='2'}),`Narrow item titles use a readable two-line clamp at ${width}px: ${JSON.stringify(historyGeometry.rows.map(row=>row.cells[0]?.titleClip))}`);
+          return row.display==='grid'&&(!invoiceTargetHeight || invoiceTargetHeight>=44);
+        }),`Narrow history uses cards with usable invoice touch targets at ${width}px: ${JSON.stringify(historyGeometry.rows.map((row,index)=>({display:row.display,height:row.height,invoiceTargetHeight:invoiceTargetHeights[index]})))}`);
+        assert(await browser.evaluate(`[...document.querySelectorAll('[data-testid="renter-rental-history"] [data-testid="rental-item-title"]')].every(title=>title.scrollHeight<=title.clientHeight+1&&title.scrollWidth<=title.clientWidth+1)`),`Narrow item titles remain fully visible at ${width}px`);
       }else assert(historyGeometry.rows.every(row=>row.display==='table-row'),`Tablet and desktop-width history preserves its table layout at ${width}px`);
       if(width<640){
         await browser.evaluate(`(()=>{window.__accountMenuOriginalOverflow=document.body.style.overflow;document.body.style.overflow='clip'})()`);

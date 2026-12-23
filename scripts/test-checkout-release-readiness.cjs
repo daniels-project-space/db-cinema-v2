@@ -26,6 +26,36 @@ function fixtureStockAuthority() {
   if (gateCase.endsWith("bridge-origin")) process.env.RMV2_WEBHOOK_URL = "https://manager.example.invalid/dbcinema/booking-sync";
 }
 
+function testStripeConfigurationFormats() {
+  const { rentalPaymentConfiguration } = load("convex/lib/rentalCheckoutReadiness.ts");
+  const keys = ["STRIPE_SECRET_KEY", "STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID", "STRIPE_WEBHOOK_SECRET", "DIDIT_ENVIRONMENT", "APP_URL"];
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, { STRIPE_SECRET_KEY: "rk_live_fixture", STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_fixture", STRIPE_WEBHOOK_SECRET: "fixture", DIDIT_ENVIRONMENT: "live" });
+    assert.equal(rentalPaymentConfiguration(), "pmc_fixture");
+    for (const key of ["placeholder", "pk_live_fixture", "sk_test_fixture", "sk_live_", "sk_live_fixture\nextra"]) {
+      process.env.STRIPE_SECRET_KEY = key;
+      assert.equal(rentalPaymentConfiguration(), null, "Invalid or mismatched Stripe keys fail closed");
+    }
+    process.env.STRIPE_SECRET_KEY = "sk_live_fixture";
+    process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID = "not-a-configuration";
+    assert.equal(rentalPaymentConfiguration(), null, "Invalid payment configuration cannot advertise readiness");
+    Object.assign(process.env, { APP_URL: "https://dbcinemarentals.com", DIDIT_ENVIRONMENT: "sandbox", STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_fixture" });
+    assert.equal(rentalPaymentConfiguration(), null, "Production must never accept sandbox payments and verification");
+    process.env.APP_URL = "https://www.dbcinemarentals.com";
+    assert.equal(rentalPaymentConfiguration(), null, "The production www domain must also reject sandbox payments");
+    Object.assign(process.env, { DIDIT_ENVIRONMENT: "live", STRIPE_SECRET_KEY: "sk_live_fixture" });
+    assert.equal(rentalPaymentConfiguration(), "pmc_fixture", "Production accepts matching live configuration");
+    Object.assign(process.env, { APP_URL: "https://preview.fixture.invalid", DIDIT_ENVIRONMENT: "sandbox", STRIPE_SECRET_KEY: "sk_test_fixture" });
+    assert.equal(rentalPaymentConfiguration(), "pmc_fixture", "An explicitly separate preview can use sandbox payments");
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+}
+
 async function runSavedSessionGateCase() {
   fixtureStockAuthority();
   if (gateCase.startsWith("public-readiness-")) {
@@ -89,6 +119,12 @@ async function runSavedSessionGateCase() {
     const quoteReady = gateCase === "public-readiness-ready" || gateCase.startsWith("public-readiness-provider-");
     assert.equal(publicConfig.rentalCheckoutEnabled, quoteReady, "Provider configuration does not stop rental price quotes");
     assert.equal(publicConfig.rentalPaymentReady, gateCase === "public-readiness-ready" || ["gmail-only", "invoice-origin-sandbox"].includes(paymentCase));
+    const { rentalLaunchChecks } = load("convex/lib/rentalCheckoutReadiness.ts");
+    const checks = rentalLaunchChecks(acceptingOrders, paymentCase === "gmail-only");
+    assert.equal(checks.length, 8);
+    assert.equal(checks.every(check => check.ready), publicConfig.rentalPaymentReady,
+      "Admin launch checks must agree with the public payment readiness decision");
+    assert.equal(new Set(checks.map(check => check.key)).size, checks.length);
     assert.equal(mailboxReads, Number(["missing-mail", "private-verification", "gmail-only", "gmail-stale-alias"].includes(paymentCase)), "Use the Gmail mailbox only when the rental is otherwise ready and needs Gmail");
     assert.deepEqual(Object.keys(publicConfig).filter(key => /didit|stripe|invoice|mail/i.test(key)), [], "Public readiness does not disclose provider settings");
     return;
@@ -449,7 +485,7 @@ async function runReadinessSuite() {
   console.log("PASS checkout remains fail-closed before database, inventory, Didit, or Stripe work. Synthetic data only.");
 }
 
-(gateCase ? runSavedSessionGateCase() : runReadinessSuite()).catch(error => {
+(gateCase ? runSavedSessionGateCase() : (testStripeConfigurationFormats(), runReadinessSuite())).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });

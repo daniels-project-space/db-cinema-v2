@@ -78,7 +78,7 @@ const connect=new Function('require',source.slice(0,source.indexOf('const { Conv
     const unrecorded=await client.evaluate('document.body.innerText');
     assert.match(unrecorded,/payment hasn’t been confirmed/i,'Without a valid paid timestamp, show the uncertainty and how to get help');
     assert.doesNotMatch(unrecorded,/payment received|payment is recorded|continue verification below|open verification/i,'A pending legacy row cannot claim payment or offer verification before payment is verified');
-    assert(await client.evaluate(`[...document.querySelectorAll('a[href="/account?rental=booking-fixture#chat"]')].some(link=>link.textContent.trim()==='Message the team')`),'The renter can open the same booking’s chat for help');
+    assert(await client.evaluate(`[...document.querySelectorAll('a[href="/contact"]')].some(link=>link.textContent.trim()==='Message the team')`),'A guest without a signed-in account can contact support');
   }
   await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?unrecorded-link`});
   for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.querySelector('a')`);attempt++)await wait(100);

@@ -26,11 +26,9 @@ const active = put('bookings', { accountId: account._id, status: 'active', paidC
   await notifyRestrictedIdentityMatch(ctx, active, key);
   await jobs.processScan.handler(ctx, { id: activeScan._id, generation: activeScan.generation, attempt: activeScan.attempts });
   assert.equal(tables.get('admin_notifications').filter(row => row.bookingId === active._id && row.title === 'Possible match to a rental case' && !row.read).length, 0, 'same-account case history is not an identity match');
-  const knownAlert = tables.get('admin_notifications').find(row => row.bookingId === active._id && row.title === 'Renter has a previous rental case');
-  assert.match(knownAlert.body, /Open the linked rental and review the customer’s case history/);
-  assert.match(knownAlert.body, /No booking is blocked automatically/);
-  assert(knownAlert && !knownAlert.read, 'a prior case on the same account is flagged as known history');
-  assert.equal(tables.get('admin_notifications').filter(row => row.bookingId === active._id && row.title === 'Renter has a previous rental case').length, 1, 'repeat scans do not duplicate the known case alert');
+  assert.equal(tables.get('admin_notifications').filter(row => row.bookingId === active._id && row.title === 'Renter has a previous rental case' && !row.read).length, 0, 'known account history is not an identity alert');
+  const knownAlert = put('admin_notifications', { eventKey: `case-identity-match:v3:${active._id}:${link._id}:1`, kind: 'identity_match', bookingId: active._id, title: 'Renter has a previous rental case', read: false, createdAt: Date.now() });
+  put('rental_case_identity_match_states', { bookingId: active._id, linkId: link._id, active: true, generation: 1, eventKey: knownAlert.eventKey, updatedAt: Date.now() });
   await db.patch(active._id,{returnDecision:{}});
   const whileClosing = await jobs.matchingCases.handler(ctx,{token:'case-test-admin',bookingId:active._id,paginationOpts:{cursor:null,numItems:10}});
   assert.deepEqual(whileClosing.page,[],'A pending return hides actionable matches for the current rental');
@@ -42,7 +40,7 @@ const active = put('bookings', { accountId: account._id, status: 'active', paidC
   await db.patch(link._id, { revokedAt: undefined });
   await notifyRestrictedIdentityMatch(ctx, active, key);
   await jobs.processScan.handler(ctx, { id: activeScan._id, generation: activeScan.generation, attempt: activeScan.attempts });
-  const restoredKnownAlert = tables.get('admin_notifications').find(row => row.bookingId === active._id && row.title === 'Renter has a previous rental case' && !row.read);
+  const restoredKnownAlert = knownAlert;
   const changedAccount = put('accounts', { email: 'changed@example.invalid' });
   await db.patch(active._id, { accountId: changedAccount._id });
   await notifyRestrictedIdentityMatch(ctx, active, key);
@@ -54,7 +52,7 @@ const active = put('bookings', { accountId: account._id, status: 'active', paidC
   await db.patch(active._id, { accountId: account._id });
   await notifyRestrictedIdentityMatch(ctx, active, key);
   await jobs.processScan.handler(ctx, { id: activeScan._id, generation: activeScan.generation, attempt: activeScan.attempts });
-  assert(tables.get('admin_notifications').some(row => row.bookingId === active._id && row.title === 'Renter has a previous rental case' && !row.read), 'returning to the same account restores the known-case alert');
+  assert(!tables.get('admin_notifications').some(row => row.bookingId === active._id && row.title === 'Renter has a previous rental case' && !row.read), 'returning to the same account does not restore an identity alert');
   const guestKey = 'e'.repeat(64);
   const guestRental = put('bookings', { status: 'active', paidConfirmedAt: Date.now(), renterPersonKey: guestKey, idVerificationSource: 'didit', idVerifyStatus: 'verified', diditSessionId: 'guest-session', idVerifiedAt: Date.now(), verificationChecks: checks });
   const guestCase = put('rental_damage_cases', { bookingId: guestRental._id, status: 'open', openedAt: Date.now(), itemKey: 'kit', title: 'Kit', details: 'Damage' });

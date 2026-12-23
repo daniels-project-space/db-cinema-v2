@@ -1,4 +1,3 @@
-import { creditDebit } from "./lib/creditLedger";
 import { availableCreditRows } from "./lib/checkoutCredit";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
@@ -76,29 +75,5 @@ export const _balance = internalQuery({
   handler: async (ctx, { accountId }) => {
     const rows = await availableCreditRows(ctx, accountId);
     return rows.reduce((sum: number, row: any) => sum + row.availablePence, 0) / 100;
-  },
-});
-
-/** Decrement `amount` of store credit from an account (soonest-expiry first). Returns how much
- *  was actually redeemed. Called on booking confirm for credit applied at checkout. */
-export const redeem = internalMutation({
-  args: { accountId: v.id("accounts"), amount: v.number() },
-  handler: async (ctx, { accountId, amount }) => {
-    const amountPence = Math.round(amount * 100);
-    if (!Number.isFinite(amount) || amount < 0 || !Number.isSafeInteger(amountPence) || Math.abs(amount * 100 - amountPence) > 1e-7) throw Error("Invalid account-credit amount.");
-    if (amount === 0) return { redeemed: 0 };
-    const rows = await availableCreditRows(ctx, accountId);
-    let need = amountPence;
-    let used = 0;
-    for (const c of rows) {
-      if (need <= 0) break;
-      const take = Math.min(c.availablePence, need);
-      if (take <= 0) continue;
-      const debit = creditDebit(c,take / 100);
-      await ctx.db.patch(c._id, debit.patch);
-      need -= take;
-      used += take;
-    }
-    return { redeemed: used / 100 };
   },
 });

@@ -55,7 +55,7 @@ export function redactPickupDisclosureText(value: unknown, privateAddress?: unkn
         }
       } catch { /* malformed links are handled as plain text below */ }
       const containsPostcode = new RegExp(UK_POSTCODE_LIKE.source, "i").test(decoded);
-      return containsPrivateAddress || containsNamedPlaceSearch || containsPostcode || /\/maps(?:[/?#]|$)|\b(?:pickup|collection|return)\b.{0,50}\b(?:address|postcode|directions?)\b/i.test(decoded) || !preserveClearedDelivery && UK_PHONE_LIKE.test(decoded)
+      return containsPrivateAddress || containsNamedPlaceSearch || containsPostcode || /waterstone(?:s|['’]s)|\/maps(?:[/?#]|$)|\b(?:pickup|collection|return)\b.{0,50}\b(?:address|postcode|directions?)\b/i.test(decoded) || !preserveClearedDelivery && UK_PHONE_LIKE.test(decoded)
         ? preserveClearedDelivery ? deliveryDetails : "[Pickup details hidden until the rental is ready]" : url;
     });
   safe = safe.replace(/\s*Location:\s*[^\n]*/gi,
@@ -76,6 +76,9 @@ export function redactPickupDisclosureText(value: unknown, privateAddress?: unkn
       return preserveClearedDelivery ? deliveryDetails : "[Exact meeting instructions hidden until the rental is ready]";
     })
     .replace(/\b(?:landmark|meeting point)\s*(?:is|:)\s*[^.!?\n]+/gi, preserveClearedDelivery ? deliveryDetails : "[Exact pickup landmark hidden until the rental is ready]")
+    .replace(/\b(?:pickup|pick[ -]?up|collection|return|handover|meeting)\s+(?:point|place|location|landmark|spot)\s*(?:is|:|=)\s*[^.!?\n]+/gi, (match) =>
+      /(?:is|:|=)\s*(?:in\s+)?Trafalgar Square\s*$/i.test(match) ? match : preserveClearedDelivery ? deliveryDetails : "[Exact pickup landmark hidden until the rental is ready]")
+    .replace(/\bwaterstone(?:s|['’]s)\b/gi, preserveClearedDelivery ? deliveryDetails : "[Exact pickup landmark hidden until the rental is ready]")
     .replace(/\b(?:the\s+)?[A-Z][\w'’]*(?:(?:\s+|-)[A-Z][\w'’]*){0,3}(?:\s+|-)(?:building|bldg|tower|bookstore|bookshop|hotel|entrance)\b/gi, preserveClearedDelivery ? deliveryDetails : "[Exact pickup landmark hidden until the rental is ready]")
     .replace(/(\[(?:See current delivery details|Exact pickup landmark|Exact postcode|Exact handover details)[^\]]*\]\.?\s*)[A-Z][A-Za-z'’-]{3,}\.(?=\s*(?:Call|Phone|Tel\b))/gi, "$1");
   for (const address of [privateAddress]) {

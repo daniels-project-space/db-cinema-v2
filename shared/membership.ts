@@ -3,7 +3,7 @@
 export type MemberTier={key:string;name:string;monthlyGbp:number;monthlyCredit:number;creditBonusPct:number;deliveryPct:number;weekend:boolean;filmFund:boolean;pct:number;freeDelivery:boolean;freeAccessories:number;exclusiveOffers:boolean;perks:string[]};
 const tier=(key:string,name:string,monthlyGbp:number,deliveryPct:number,weekend:boolean,filmFund:boolean):MemberTier=>({
  key,name,monthlyGbp,creditBonusPct:key==="plus"?10:key==="pro"?20:30,monthlyCredit:Math.round(monthlyGbp*(key==="plus"?110:key==="pro"?120:130))/100,deliveryPct,weekend,filmFund,pct:0,freeDelivery:false,freeAccessories:0,exclusiveOffers:false,
- perks:[`£${(Math.round(monthlyGbp*(key==="plus"?110:key==="pro"?120:130))/100).toFixed(2)} rental credit each paid month`,"Credits stack · valid for one year","Use first-month credit towards your rental",...(key==="studio"?["One London delivery included each calendar month"]:[`${deliveryPct}% off delivery`]),...(weekend?["Weekend 2-for-1 / 3-for-2 · save up to £100 per rental"]:[]),...(filmFund?["Film Fund application entry included"]:["Film Fund entry available for £15 per project"])]
+ perks:[`£${(Math.round(monthlyGbp*(key==="plus"?110:key==="pro"?120:130))/100).toFixed(2)} rental credit each paid month`,"Credits stack · valid for one year","Use eligible credit after rental savings",...(key==="studio"?["One London delivery included each calendar month"]:[`${deliveryPct}% off delivery`]),...(weekend?["Weekend 2-for-1 / 3-for-2 · save up to £100 per rental"]:[]),...(filmFund?["Film Fund application entry included"]:["Film Fund entry available for £15 per project"])]
 });
 export const TIERS=[tier("plus","Starter",19,10,false,false),tier("pro","Pro",49,30,true,true),tier("studio","Studio",99,0,true,true)];
 export const tierByKey=(key?:string|null)=>TIERS.find(t=>t.key===key);
@@ -20,7 +20,7 @@ export const BENEFITS:{label:string;get:(t:MemberTier)=>boolean|string}[]=[
 ];
 export function membershipPlanHighlights(tier:MemberTier):string[]{
  const perks=tier.perks.slice(1);
- const distinctBenefits=tier.filmFund?perks.filter(perk=>perk!=="Use first-month credit towards your rental"):perks;
+ const distinctBenefits=tier.filmFund?perks.filter(perk=>perk!=="Use eligible credit after rental savings"):perks;
  return distinctBenefits.slice(0,4);
 }
 export type IntroOffer="trial"|"credit"|"none";
@@ -68,6 +68,7 @@ export function paidSubscriptionRentalBenefitsActiveNow(a:any,now=Date.now()){
  return !!(a?.stripeSubscriptionId||a?.membershipHasBillingSubscription===true)&&Number.isSafeInteger(a?.membershipPaidThrough)&&a.membershipPaidThrough>now;
 }
 
-export const MEMBERSHIP_TERMS_VERSION = "2026-11-membership-v11";
+export const PREVIOUS_MEMBERSHIP_TERMS_VERSION = "2026-11-membership-v11";
+export const MEMBERSHIP_TERMS_VERSION = "2026-12-membership-v12";
 
 export const MEMBERSHIP_CREDIT_START = Date.UTC(2026,9,1);

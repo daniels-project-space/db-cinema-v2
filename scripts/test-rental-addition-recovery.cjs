@@ -84,9 +84,11 @@ function fixture(suffix, ageHours = 23.75) {
   sessions=[expiredReturn.session];
   const stock=put("reservations",{bookingId:expiredReturn.booking._id,status:"hold",externalRef:`addition:${expiredReturn.addition._id}`});
   const originalStock=put("reservations",{bookingId:expiredReturn.booking._id,status:"confirmed"});
-  const credit=put("credits",{remaining:5,amount:5,currency:"GBP",kind:"refund",status:"active"});
-  const reserved=put("rental_credit_reservations",{accountId:"account",bookingId:expiredReturn.booking._id,operationType:"addition",operationId:String(expiredReturn.addition._id),amountPence:500,allocations:[{creditId:credit._id,amountPence:500,kind:"refund"}],state:"reserved"});
-  Object.assign(expiredReturn.addition,{creditReservationId:reserved._id,customerAccountId:"account"});
+  const creditOwner=put("accounts",{email:"addition-credit@example.invalid"});
+  expiredReturn.booking.accountId=creditOwner._id;
+  const credit=put("credits",{accountId:creditOwner._id,remaining:5,amount:5,currency:"GBP",kind:"refund",status:"active"});
+  const reserved=put("rental_credit_reservations",{accountId:creditOwner._id,bookingId:expiredReturn.booking._id,operationType:"addition",operationId:String(expiredReturn.addition._id),amountPence:500,allocations:[{creditId:credit._id,amountPence:500,kind:"refund"}],state:"reserved"});
+  Object.assign(expiredReturn.addition,{creditReservationId:reserved._id,customerAccountId:creditOwner._id});
   actualSettlement=true;
   try {
     const args={id:expiredReturn.addition._id,sessionId:expiredReturn.session.id};

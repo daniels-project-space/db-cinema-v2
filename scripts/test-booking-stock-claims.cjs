@@ -29,7 +29,14 @@ const args={bookingId:booking._id,sessionId:"cs_fixture",paymentIntentId:"pi_fix
   const unbackedCredit=put('bookings',{...credit,_id:'booking-credit-unbacked-0123456789',checkoutCreditState:undefined});
   assert.deepEqual(await claims.prepare.handler(ctx,{bookingId:unbackedCredit._id,sessionId:'cs_fixture'}),{ready:false},'a zero payment without credit state cannot reserve Manager stock');
   const reused=put('bookings',{...booking,_id:'booking-reused-didit-0123456789',idVerificationSource:'reused_didit',idVerifiedAt:Date.now()-89*86400000});
+  assert.deepEqual(await claims.prepare.handler(ctx,{...args,bookingId:reused._id}),{ready:false},'reused Didit approval must have a matching source booking');
+  const account=put('accounts',{email:booking.guestEmail});
+  const source=put('bookings',{...booking,_id:'booking-original-didit-0123456789',status:'returned',accountId:account._id,diditSessionId:'didit-fixture-session',idVerifiedAt:reused.idVerifiedAt,diditDecisionAt:reused.idVerifiedAt});
+  Object.assign(reused,{accountId:source.accountId,verificationReusedFrom:source._id,verificationReusedSourceSessionId:source.diditSessionId});
   assert((await claims.prepare.handler(ctx,{...args,bookingId:reused._id})).id,'a complete, current reused Didit approval remains eligible for stock confirmation');
+  source.verificationReuseRevocation={reason:'fixture source revoked'};
+  assert.deepEqual(await claims.prepare.handler(ctx,{...args,bookingId:reused._id}),{ready:false},'revoking the source prevents even an existing claim from being reused');
+  source.verificationReuseRevocation=undefined;
   const legacy=put('bookings',{...booking,_id:'booking-legacy-didit-0123456789',idVerificationSource:'didit',idVerifiedAt:Date.now()-89*86400000,diditDecisionAt:Date.now()-89*86400000});
   assert((await claims.prepare.handler(ctx,{...args,bookingId:legacy._id})).id,'a dated complete historical Didit approval remains eligible before its 90-day expiry');
   const late=put('bookings',{...booking,_id:'booking-late-didit-0123456789',lineItems:[{listingId:listing._id,start:Math.floor(Date.now()/86400000)*86400000-2*86400000,end:Math.floor(Date.now()/86400000)*86400000-86400000,qty:1}]});
@@ -66,6 +73,9 @@ const args={bookingId:booking._id,sessionId:"cs_fixture",paymentIntentId:"pi_fix
   await assert.rejects(claims.prepare.handler(ctx,{...args,bookingId:substituted._id}),/substitution agreement/i,'Unsigned replacement cannot claim Manager stock');
   const agreementSnapshot={format:1,version:'fixture',acceptedAt:1,signer:'Fixture renter',documents:[{kind:'rental-agreement',version:'fixture',text:{sections:[]}}],particulars:{timeZone:'Europe/London',lineItems:[structuredClone(substitutedLine)]}};
   substituted.agreementSnapshot=JSON.stringify(agreementSnapshot);
+  const unpaidSubstitution=put('bookings',{...substituted,_id:'booking-substitution-unpaid',status:'pending_payment',checkoutPaidAt:undefined,checkoutPaymentStatus:undefined,checkoutPaymentAmountPence:undefined});
+  assert.deepEqual(await claims.prepare.handler(ctx,{...args,bookingId:unpaidSubstitution._id}),{ready:false},'An unpaid replacement cannot acquire a shared Manager claim through the paid-booking protocol');
+  assert(!(tables.get('booking_stock_claims')??[]).some(row=>row.bookingId===unpaidSubstitution._id));
   const substitutedClaim=await claims.prepare.handler(ctx,{...args,bookingId:substituted._id});
   const storedClaim=await db.get(substitutedClaim.id);
   assert.deepEqual(storedClaim.items.map(item=>item.itemId),['manager-item-1','manager-replacement'],'Manager receives the exact signed physical allocation');

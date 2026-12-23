@@ -7,7 +7,7 @@ import { formatGbp } from "@/lib/pricing";
 import { groupRentalKit, groupRentalKitPhotos, type RentalKitItem } from "@/lib/rentalKit";
 
 /** Full image frames; quantity represents repeated items, never repeated pictures. */
-export function RentalKit({ items, compact = false, prices = false, showcase = false, expanded = false, allPhotos = false, hideHeroTitle = false }: { items: RentalKitItem[]; compact?: boolean; prices?: boolean; showcase?: boolean; expanded?: boolean; allPhotos?: boolean; hideHeroTitle?: boolean }) {
+export function RentalKit({ items, compact = false, prices = false, showcase = false, expanded = false, allPhotos = false, hideHeroTitle = false, schedulePending = false }: { items: RentalKitItem[]; compact?: boolean; prices?: boolean; showcase?: boolean; expanded?: boolean; allPhotos?: boolean; hideHeroTitle?: boolean; schedulePending?: boolean }) {
   const grouped = groupRentalKit(items);
   const units = grouped.reduce((n, item) => n + (item.qty ?? 1), 0);
   const photos = groupRentalKitPhotos(grouped);
@@ -28,6 +28,7 @@ export function RentalKit({ items, compact = false, prices = false, showcase = f
         <p title={rentalTitle(item.title)} className="mt-1 line-clamp-2 text-[10px] leading-4 text-white/55">{rentalTitle(item.title)}{(item.qty ?? 1) > 1 ? ` ×${item.qty}` : ""}</p>
       </div>)}
     </div>}
+    {schedulePending && <p className="mt-3 text-xs leading-5 text-[#e7c18a]">Selected times · booking not confirmed</p>}
     <details open={expanded || undefined} className="group mt-3">
       <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[.035] px-3 py-2 text-xs text-white/75 transition-colors hover:border-[#e7c18a]/30 hover:bg-white/[.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3d499] motion-reduce:transition-none">
         <span className="min-w-0 leading-relaxed">{units} {units === 1 ? "item" : "items"} in kit{!allPhotos && photos.length > visible.length ? ` · +${photos.length - visible.length} more` : ""}</span><span className="shrink-0 font-semibold text-[#f1d1a4] group-open:hidden">Show items <span aria-hidden="true">⌄</span></span><span className="hidden shrink-0 font-semibold text-[#f1d1a4] group-open:inline">Hide items <span aria-hidden="true">−</span></span>

@@ -180,7 +180,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await c.evaluate(`document.querySelector('[data-testid=fulfilment-pickup]').click()`);
   const dates=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/London'});
   const expectedRange=dates.formatRange(...[cart[0].start,extendedEnd].map(day=>new Date(day+'T12:00:00Z')));
-  const updatedSummary=await c.evaluate(`document.querySelector('[data-testid=checkout-summary-item]')?.innerText??''`);
+  const updatedSummary=await c.evaluate(`(document.querySelector('[data-testid=checkout-summary-dates]')??document.querySelector('[data-testid=checkout-summary-item]'))?.innerText??''`);
   // Node and Chromium can use different spacing around the ICU range dash.
   const normalizeRange = value => value.replace(/\s+/g, '');
   assert(normalizeRange(updatedSummary).includes(normalizeRange(expectedRange)), 'Checkout summary reflects the changed basket rental dates');

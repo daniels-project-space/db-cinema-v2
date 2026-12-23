@@ -28,9 +28,25 @@ const receipt = put("messages", {
 booking.activeDeliveryQuoteId = quote._id;
 const rental = load("convex/rentalChat.ts");
 const chat = load("convex/chat.ts");
+const delivery = load("convex/rentalDeliveryState.ts");
 const ctx = { db, storage: { getUrl: async () => null } };
 const args = { token: "owner-token", bookingId: booking._id, paginationOpts: { numItems: 20, cursor: null } };
 (async () => {
+  const legacyTerms = "Return to The Grand Building, Trafalgar Square, London, WC2N 5EJ.";
+  quote.termsText = legacyTerms;
+  quote.deliveryAddress = "12 Private Street, London, SW1A 1AA";
+  quote.status = "awaiting_acceptance";
+  const confirmedQuote = await delivery.customerQuote.handler(ctx, { token: "owner-token", id: quote._id, bookingId: booking._id });
+  assert.equal(confirmedQuote?.termsText, legacyTerms, "An authorised confirmed rental can read its signed quote");
+  booking.status = "active";
+  assert.equal(await delivery.customerQuote.handler(ctx, { token: "owner-token", id: quote._id, bookingId: booking._id }), null,
+    "An active rental without reliable handover receipts cannot expose historical exact pickup terms");
+  quote.status = "paid";
+  const historicalQuote = await delivery.customerQuote.handler(ctx, { token: "owner-token", id: quote._id, bookingId: booking._id });
+  assert.equal(historicalQuote?.historical, true);
+  assert.equal(historicalQuote?.termsText, undefined, "A historical paid quote retains status without disclosing protected terms");
+  assert.equal(quote.termsText, legacyTerms, "The original signed quote remains unchanged");
+  booking.status = "confirmed";
   const handlers = [
     () => rental.messages.handler(ctx, args).then(result => result.page),
     () => chat.myThread.handler(ctx, { token: "owner-token", bookingId: booking._id }),

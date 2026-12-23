@@ -1,4 +1,5 @@
 import { rentalsForAccount } from "./lib/rentalAccount";
+import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "../src/lib/holidayHours";
 import { assertChatSendNotAbandoned, validateChatSendAttempt, markChatSendAttemptSent, checkChatIdempotencyRollout } from "./lib/chatSendFence";
 import { cancellationCreditIssue } from "./lib/cancellationCreditIssue";
 import { confirmedRentalRefundPence } from "./lib/rentalPaymentPlan";
@@ -13,12 +14,13 @@ import { renterHandoverDetailsReady, renterRentalActionReady, rentalVerification
 import { bookingVerificationProvenance, hasValidPaidConfirmationTimestamp, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { laterPickupBlocked } from "../shared/rentalHandover";
 import { laterPickupProjection } from "./lib/laterPickupProjection";
-import { HISTORICAL_VERIFICATION_SUMMARY, renterSafeMessage } from "./lib/renterMessageDisclosure";
+import { bookingStockLines } from "../shared/rentalWindow";
+import { HISTORICAL_VERIFICATION_SUMMARY, gafferScheduleDependent, gafferScheduleDisclosureWitness, renterSafeMessage } from "./lib/renterMessageDisclosure";
 import { emailSafeMessage } from "./lib/emailHistoryDisclosure";
 import { paymentLinkSafeMessage } from "./lib/deliveryPaymentMessage";
 import { currentSecurityRefundMessage, isCurrentReturnStatementMessage, issuedRentalReturnStatement } from "./lib/returnStatementDelivery";
 import { originalRentalInvoiceAvailable } from "./lib/legacyInvoiceEvidence";
-import { currentRentalDateMessage } from "./lib/rentalDateMessage";
+import { currentRentalDateMessage, renterDateMessageMeta } from "./lib/rentalDateMessage";
 import { confirmedRentalAdditionMessage } from "./lib/rentalAdditionMessage";
 import { confirmedRentalExtensionMessage } from "./lib/rentalExtensionMessage";
 import { confirmedRentalSwapMessage } from "./lib/rentalSwapMessage";
@@ -40,8 +42,8 @@ import { gafferBookingStatus } from "./lib/gafferBookingGuidance";
 import { gafferReplyEvidence } from "../shared/gafferReplyEvidence";
 import { normalizeRenterChatAction, renterRequestActionAvailable } from "../shared/renterChatAction";
 import { availableRentalRequestCards } from "./lib/rentalRequestCapabilities";
-import { membershipActiveNow, membershipRentalBenefitsActiveNow, membershipTierFor, tierByKey } from "../shared/membership";
-import { membershipRentalBenefitAccount, rentalBenefitAccount } from "./lib/rentalBenefitAccount";
+import { rentalBenefitAccount } from "./lib/rentalBenefitAccount";
+import { gafferMembershipSnapshot } from "./lib/gafferMembershipSnapshot";
 import { query, mutation, internalQuery, internalMutation, internalAction, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import { v } from "convex/values";
@@ -57,22 +59,9 @@ import type { Doc, Id } from "./_generated/dataModel";
 
 const ADDON_CUTOFF_MS = 60 * 60 * 1000; // no add-ons within 1h of rental start
 
-async function gafferAccountFacts(ctx:any, account:any, creditRows:any[] | null) {
-  const isoDate = (value:unknown) => {
-    if (typeof value !== "number" || !Number.isFinite(value)) return null;
-    try { return new Date(value).toISOString().slice(0, 10); } catch { return null; }
-  };
-  const active = membershipActiveNow(account);
-  const tier = tierByKey(membershipTierFor(account) ?? null);
+async function gafferAccountFacts(ctx:any, account:any, creditRows:any[] | null, includeEncore: boolean) {
   return {
-    membership: {
-      active, rentalBenefitsActive: membershipRentalBenefitsActiveNow(await membershipRentalBenefitAccount(ctx, account)),
-      status: account.membershipStatus ?? null,
-      tier: active && tier ? { key: tier.key, name: tier.name, monthlyRentalCredit: tier.monthlyCredit,
-        deliveryDiscountPercent: tier.deliveryPct, includesMonthlyLondonDelivery: tier.key === "studio", weekendDeals: tier.weekend } : null,
-      paidThrough: isoDate(account.membershipPaidThrough), trialEnds: isoDate(account.membershipTrialEnd),
-      cancelsAtPeriodEnd: typeof account.membershipCancelAtPeriodEnd === "boolean" ? account.membershipCancelAtPeriodEnd : null,
-    },
+    membership: await gafferMembershipSnapshot(ctx, account, includeEncore).catch(() => null),
     accountCredit: creditRows === null ? { status: "unavailable", currency: "GBP" } : {
       available: creditRows.reduce((sum,row)=>sum+row.availablePence,0)/100,
       refundAvailable: creditRows.reduce((sum,row)=>sum+(row.kind === "refund" ? row.availablePence : 0),0)/100,
@@ -154,7 +143,7 @@ function gafferListingFacts(listing:any) {
 function gafferSiteFacts(settings:any, booking:any, sourceAllowed:boolean, pickupBlocked:boolean) {
   const handoverReady = booking && sourceAllowed && renterHandoverDetailsReady(booking);
   const canDisclose = handoverReady && !pickupBlocked && rentalUsesTrafalgarMeetingPoint(booking);
-  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,handoverPhone:handoverReady && !pickupBlocked ? LEO_SUPPORT_PHONE : null,hours:settings?.openingHours || "09:00–22:00, daily"};
+  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,handoverPhone:handoverReady && !pickupBlocked ? LEO_SUPPORT_PHONE : null,hours:settings?.openingHours || "09:00–22:00, daily",hoursVerified:typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours:isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null};
 }
 
 async function gafferBookingListingFacts(ctx:any, booking:any) {
@@ -355,11 +344,13 @@ export const myThread = query({
       .map(async (m) => {
         const safe = renterSafeMessage(m, effectiveBooking, handoverReady, pickupBlocked);
         const projected = await paymentLinkSafeMessage(ctx, safe, booking);
-        const rentalDateUpdate = await currentRentalDateMessage(ctx, booking, projected);
-        const rentalExtensionConfirmation = await confirmedRentalExtensionMessage(ctx, booking, projected);
+        const rentalDateUpdate = await currentRentalDateMessage(ctx, booking, projected, handoverReady && !pickupBlocked);
+        const rentalExtensionConfirmation = await confirmedRentalExtensionMessage(ctx, booking, projected, handoverReady && !pickupBlocked);
         const rentalAdditionConfirmation = await confirmedRentalAdditionMessage(ctx, booking, projected);
         const rentalSwapConfirmation = await confirmedRentalSwapMessage(ctx, booking, projected);
-        const reminderNeedsChecking = await reminderHistoryNeedsChecking(projected, booking, latestReceipt);
+        // Freshness uses the stored message: renter projection may remove the
+        // internal reminder schedule when the handover is no longer cleared.
+        const reminderNeedsChecking = projected.reminderNeedsChecking || await reminderHistoryNeedsChecking(m, booking, latestReceipt);
         const timedReminder = projected.sender === "system" && projected.meta?.kind === "rental_chat_reminder" &&
           (projected.meta.reminderKind === "pickup" || projected.meta.reminderKind === "return") &&
           Number.isSafeInteger(projected.meta.reminderDueAt);
@@ -378,7 +369,7 @@ export const myThread = query({
         const verificationChecks = permitChecks && checks ? {
           identity: publicCheck(checks.identity), selfie: publicCheck(checks.selfie), address: publicCheck(checks.address),
         } : undefined;
-        return { _id: projected._id, sender: projected.sender, text: projected.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : projected.text, meta: projected.verificationSuperseded ? { kind: "verification_update", status: projected.meta.status } : projected.meta ?? null, at: projected.at, ...(m.sender === "renter" && m.clientRequestId ? { clientRequestId: m.clientRequestId } : {}), gafferAnsweredRenterId: thread?.gafferReplyTo ?? null, notificationPromptAnchor: notificationPrompt === projected._id, notificationPromptAnchorOutsidePage: promptOutsidePage, ...(projected.verificationSuperseded ? { verificationSuperseded: true } : {}), ...(projected.confirmationSuperseded ? { confirmationSuperseded: true } : {}), ...(reminderNeedsChecking ? { reminderNeedsChecking: true } : {}), ...(timedReminder ? { reminderServerNow: serverNow } : {}), ...(timedKit ? { checkoutCartServerNow: serverNow } : {}), ...(returnStatementReady ? { returnStatementReady: true } : {}), ...(securityRefund ? { securityRefund } : {}), ...(rentalDateUpdate ? { rentalDateUpdate } : {}), ...(rentalExtensionConfirmation ? { rentalExtensionConfirmation } : {}), ...(rentalAdditionConfirmation ? { rentalAdditionConfirmation } : {}), ...(rentalSwapConfirmation ? { rentalSwapConfirmation } : {}), ...(currentVerification ? { verificationContext: {
+        return { _id: projected._id, sender: projected.sender, text: projected.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : projected.text, meta: projected.verificationSuperseded ? { kind: "verification_update", status: projected.meta.status } : renterDateMessageMeta(projected.meta) ?? null, at: projected.at, ...(m.sender === "renter" && m.clientRequestId ? { clientRequestId: m.clientRequestId } : {}), gafferAnsweredRenterId: thread?.gafferReplyTo ?? null, notificationPromptAnchor: notificationPrompt === projected._id, notificationPromptAnchorOutsidePage: promptOutsidePage, ...(projected.verificationSuperseded ? { verificationSuperseded: true } : {}), ...(projected.confirmationSuperseded ? { confirmationSuperseded: true } : {}), ...(reminderNeedsChecking ? { reminderNeedsChecking: true } : {}), ...(timedReminder ? { reminderServerNow: serverNow } : {}), ...(timedKit ? { checkoutCartServerNow: serverNow } : {}), ...(returnStatementReady ? { returnStatementReady: true } : {}), ...(securityRefund ? { securityRefund } : {}), ...(rentalDateUpdate ? { rentalDateUpdate } : {}), ...(rentalExtensionConfirmation ? { rentalExtensionConfirmation } : {}), ...(rentalAdditionConfirmation ? { rentalAdditionConfirmation } : {}), ...(rentalSwapConfirmation ? { rentalSwapConfirmation } : {}), ...(currentVerification ? { verificationContext: {
           windowClosed: verificationWindowClosed(booking), bookingConfirmationPending: ["pending_payment", "pending_verification"].includes(booking.status),
           ...(verificationChecks ? { checks: verificationChecks } : {}),
         } } : {}) };
@@ -601,6 +592,12 @@ export const _gafferRentalPlannerContext = internalQuery({
     if (!account || account.blockedAt != null || account.emailVerificationRequired === true) return null;
     const booking: any = await ownedBooking(ctx, account, bookingId);
     if (!booking || !gafferBookingLineItemsHaveOrderedDates(booking.lineItems) || booking.lineItems.length > 100) return null;
+    // The optional external planner receives raw booked clocks and can echo
+    // them in cards or return-deadline text. Do not send that context unless
+    // the same owned rental is currently cleared for handover disclosure.
+    const sourceAllowed = await rentalVerificationSourceAllowed(ctx, booking);
+    const handoverReady = renterHandoverDetailsReady(booking) && sourceAllowed;
+    if (!handoverReady || laterPickupBlocked(await laterPickupProjection(ctx, booking))) return null;
     const lines = booking.lineItems.map((line: any) => ({
       listingId: line.listingId,
       title: displayListingTitle(line.title),
@@ -622,10 +619,8 @@ export const _gafferRentalPlannerContext = internalQuery({
     const chronological = messages.slice(latestHumanIndex).reverse();
     const lastOwner = chronological.findLastIndex(message => message.sender === "owner");
     const plannerMessages = chronological.slice(lastOwner + 1).filter(message => message.sender === "renter" || message.sender === "bot");
-    const sourceAllowed = await rentalVerificationSourceAllowed(ctx, booking);
-    const effectiveBooking = !sourceAllowed ? {...booking,diditProviderPendingRevision:0} : booking;
-    const handoverReady = renterHandoverDetailsReady(booking) && sourceAllowed;
-    const pickupBlocked = handoverReady && laterPickupBlocked(await laterPickupProjection(ctx, booking));
+    const effectiveBooking = booking;
+    const pickupBlocked = false;
     return {
       generation: thread?.gafferGeneration ?? 0,
       latestRenterId,
@@ -753,7 +748,7 @@ export const _gafferContext = internalQuery({
         deliveryQuoteId,
         scheduleRequests,
         swapStatus,
-        pendingExtension:extension?{ambiguous:extension.ambiguous===true,status:extension.status,paymentReviewRequired:extension.paymentReviewRequired===true,paymentLinkExpiry:Number.isSafeInteger(extension.expiresAt)?extension.expiresAt<=Date.now()?"expired":"current":null,extraDays:extension.adminLateTerms?null:extension.extraDays,lateOffer:extension.adminLateTerms?{lateDays:extension.adminLateTerms.lateDays,targetEnd:iso(extension.adminLateTerms.targetEnd),awaitingRenterAcceptance:extension.status==="pending"&&!extension.adminLateAcceptedAt&&typeof extension.expiresAt==="number"&&Number.isSafeInteger(extension.expiresAt)&&extension.expiresAt>Date.now(),accepted:!!extension.adminLateAcceptedAt}:null,charge:extension.priceDelta,requestedReturnTime:extension.requestedReturnTime,approvedReturnTime:extension.approvedReturnTime,proposedItems:extension.quoteItems?.map((i:any)=>({title:displayListingTitle(i.title),qty:i.qty,proposedReturn:iso(i.end)})),applied:extension.status==="applied"}:null,
+        pendingExtension:extension?{ambiguous:extension.ambiguous===true,status:extension.status,paymentReviewRequired:extension.paymentReviewRequired===true,paymentLinkExpiry:Number.isSafeInteger(extension.expiresAt)?extension.expiresAt<=Date.now()?"expired":"current":null,extraDays:extension.adminLateTerms?null:extension.extraDays,lateOffer:extension.adminLateTerms?{lateDays:extension.adminLateTerms.lateDays,targetEnd:iso(extension.adminLateTerms.targetEnd),awaitingRenterAcceptance:extension.status==="pending"&&!extension.adminLateAcceptedAt&&typeof extension.expiresAt==="number"&&Number.isSafeInteger(extension.expiresAt)&&extension.expiresAt>Date.now(),accepted:!!extension.adminLateAcceptedAt}:null,charge:extension.priceDelta,requestedReturnTime:extension.requestedReturnTime,approvedReturnTime:extension.approvedReturnTime,renterProposedReturnTime:extension.renterProposal?.time??null,proposedItems:extension.quoteItems?.map((i:any)=>({title:displayListingTitle(i.title),qty:i.qty,proposedReturn:iso(i.end)})),applied:extension.status==="applied"}:null,
         rentalContents,
         operatorCancellation:cancellationState.operatorCancellation,
         stage:pick.status,
@@ -791,7 +786,7 @@ export const _gafferContext = internalQuery({
     const settings: any = await ctx.db.query("settings").first();
     const siteFacts = gafferSiteFacts(settings,pick,sourceAllowed,pickupBlocked);
     const creditRows=await gafferCreditRows(ctx,acct._id);
-    const accountFacts=await gafferAccountFacts(ctx,acct,creditRows);
+    const accountFacts=await gafferAccountFacts(ctx,acct,creditRows,rawMessages.some(message => message.sender === "renter" && /\bencore\b/i.test(message.text)));
     const accountRentals = await gafferAccountRentals(ctx,acct);
     return {
       catalogueWindow,
@@ -811,6 +806,8 @@ export const _gafferContext = internalQuery({
       location: siteFacts.location,
       handoverPhone: siteFacts.handoverPhone,
       hours: siteFacts.hours,
+      hoursVerified: siteFacts.hoursVerified,
+      holidayHours: siteFacts.holidayHours,
     };
   },
 });
@@ -861,7 +858,10 @@ export const _postBot = internalMutation({
       answerComplete = false;
     }
     const pendingExtension = bookingId && replyEvidence !== undefined ? await gafferPendingExtension(ctx,bookingId,accountId) : null;
-    const currentEvidence = deliveryQuoteStatus === undefined ? undefined : gafferCurrentEvidence(effectiveBooking, pendingExtension, await gafferPendingAddition(ctx,effectiveBooking,accountId), await gafferAccountFacts(ctx,account,await gafferCreditRows(ctx,accountId)), effectiveBooking ? await gafferCancellationState(ctx,effectiveBooking,account) : null, await gafferAccountRentals(ctx,account), await gafferBookingListingFacts(ctx,effectiveBooking), gafferSiteFacts(await ctx.db.query("settings").first(),booking,sourceAllowed,pickupBlocked), deliveryQuoteStatus, await gafferScheduleRequests(ctx, effectiveBooking?._id, accountId), await gafferSwapStatus(ctx,effectiveBooking,accountId,sourceAllowed));
+    const evidenceMessages = replyEvidence === undefined ? [] : await ctx.db.query("messages")
+      .withIndex("by_booking_account_at", q => q.eq("bookingId", bookingId).eq("accountId", accountId)).order("desc").take(12);
+    const includeEncore = evidenceMessages.some(message => message.sender === "renter" && /\bencore\b/i.test(message.text));
+    const currentEvidence = deliveryQuoteStatus === undefined ? undefined : gafferCurrentEvidence(effectiveBooking, pendingExtension, await gafferPendingAddition(ctx,effectiveBooking,accountId), await gafferAccountFacts(ctx,account,await gafferCreditRows(ctx,accountId),includeEncore), effectiveBooking ? await gafferCancellationState(ctx,effectiveBooking,account) : null, await gafferAccountRentals(ctx,account), await gafferBookingListingFacts(ctx,effectiveBooking), gafferSiteFacts(await ctx.db.query("settings").first(),booking,sourceAllowed,pickupBlocked), deliveryQuoteStatus, await gafferScheduleRequests(ctx, effectiveBooking?._id, accountId), await gafferSwapStatus(ctx,effectiveBooking,accountId,sourceAllowed));
     if (replyEvidence !== undefined && replyEvidence !== currentEvidence) {
       if ((evidenceAttempt ?? 0) < 2 && replyTo && !handoff) {
         await ctx.scheduler.runAfter(0, internal.gaffer.gafferReply, { accountId, bookingId, messageId: replyTo, expectedGeneration: generation ?? 0, evidenceAttempt: (evidenceAttempt ?? 0) + 1 });
@@ -925,14 +925,54 @@ export const _postBot = internalMutation({
     const mayDiscloseHandover = handoverReady && !pickupBlocked;
     const response=cleanedText||"I can keep helping here. What should I check next?";
     const responseWithOffer=offerAfterHelp?withHumanHelpOffer(response):response;
-    const safeText=redactRenterHandoverText(responseWithOffer, booking, mayDiscloseHandover, "assistant");
+    let safeText=redactRenterHandoverText(responseWithOffer, booking, mayDiscloseHandover, "assistant");
     const redactMeta = (value: any): any => {
       if (typeof value === "string") return redactRenterHandoverText(value, booking, mayDiscloseHandover, "assistant");
       if (Array.isArray(value)) return value.map(redactMeta);
       if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, redactMeta(child)]));
       return value;
     };
-    const safeBotMeta = redactMeta(botMeta);
+    let safeBotMeta = redactMeta(botMeta);
+    // This reserved witness is minted here, never accepted from model or
+    // caller metadata. It binds a schedule-bearing reply to the booking that
+    // was checked in this transaction and is removed from renter projections.
+    delete safeBotMeta.scheduleDisclosureV1;
+    // The renter's own proposal is not the booked return. Exempt only this
+    // fixed answer when the current request, its unique renter-authored form,
+    // the latest question and the full reply evidence all agree. Never trust
+    // a caller-supplied marker or a free-form model answer for this exception.
+    const proposedTime = pendingExtension?.status === "pending" && !pendingExtension?.ambiguous ? pendingExtension.renterProposal?.time : null;
+    const ownProposalQuestion = typeof replyToRenter?.text === "string" && /^(?:what|which)\s+(?:return\s+)?time\s+(?:did|have)\s+(?:i|we)\s+(?:propose|proposed|request|requested|ask(?:ed)?\s+for|choose|chosen|select(?:ed)?)(?:\s+for\s+(?:(?:my|our|the)\s+)?extension)?\s*[?.!]*$/i.test(replyToRenter.text.trim());
+    const provenOwnProposal = typeof proposedTime === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(proposedTime) && ownProposalQuestion &&
+      typeof replyEvidence === "string" && replyEvidence === currentEvidence &&
+      safeText === `You requested ${proposedTime} for the extension. It is not confirmed or approved.` &&
+      Object.keys(safeBotMeta).length === 0;
+    if (!provenOwnProposal && gafferScheduleDependent(safeText, booking, safeBotMeta)) {
+      if (booking && typeof replyEvidence === "string" && replyEvidence === currentEvidence) {
+        safeBotMeta.scheduleDisclosureV1 = gafferScheduleDisclosureWitness(booking);
+        if (!mayDiscloseHandover) {
+          // A renter can see their selected times before approval, but a
+          // free-form model answer must not imply that collection is approved.
+          // Rebuild this part from the owned booking rather than trusting prose.
+          const allLines = Array.isArray(booking.lineItems)
+            ? bookingStockLines(booking)
+            : bookingStockLines({ ...booking, lineItems: [{ start: booking.start, end: booking.end }] });
+          const lines = allLines.slice(0, 6);
+          const date = (value: unknown) => typeof value === "number" && Number.isFinite(value) && Number.isFinite(new Date(value).getTime())
+            ? new Date(value).toISOString().slice(0, 10) : "date to be checked";
+          const clock = (value: unknown) => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : "time to be checked";
+          safeText = lines.length
+            ? `Your selected rental times (London time):\n${lines.map((line, index) => `• Item ${index + 1}: start ${date(line.start)} at ${clock(line.pickupTime)}, return ${date(line.end)} at ${clock(line.returnTime)}.`).join("\n")}\n\nThese are your selected times, not confirmation that the rental can proceed. Check your rental status for any remaining steps.${allLines.length > lines.length ? " Open the rental to see all items." : ""}`
+            : "Check your rental for your selected dates and times. This is not confirmation that the rental can proceed.";
+          safeBotMeta = { scheduleDisclosureV1: gafferScheduleDisclosureWitness(booking) };
+          answerComplete = false;
+        }
+      } else {
+        safeText = "I can’t safely confirm the current handover schedule here. Check this rental or message the team.";
+        safeBotMeta = {};
+        answerComplete = false;
+      }
+    }
     const resolved=answerComplete===true&&!!cleanedText&&!offerAfterHelp;
     const botMessageId=await postRentalMessage(ctx,{accountId,bookingId,sender:"bot",text:safeText,...(Object.keys(safeBotMeta).length?{meta:safeBotMeta}:{})});
     const updated=await rentalThread(ctx,accountId,bookingId);

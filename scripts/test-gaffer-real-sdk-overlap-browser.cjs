@@ -121,7 +121,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await client.evaluate(`(()=>{window.socket.emit({type:'audio',audio_event:{event_id:17,audio_base_64:btoa(String.fromCharCode(71,72,73,74))}});window.afterStaleChunk=window.played.slice()})()`);
     assert.deepEqual(await client.evaluate('window.afterStaleChunk'),await client.evaluate('window.afterStaleInterruption'),'A delayed chunk from before the replacement response never reaches the real worklet');
     await client.evaluate(`window.socket.emit({type:'audio',audio_event:{event_id:20,audio_base_64:btoa(String.fromCharCode(17,18,19,20))}});window.afterDuplicateChunk=window.played.slice()`);
-    assert.deepEqual(await client.evaluate('window.afterDuplicateChunk'),await client.evaluate('window.afterStaleChunk'),'A duplicate numbered audio chunk is never played twice');
+    assert.deepEqual(await client.evaluate('window.afterDuplicateChunk'),[...await client.evaluate('window.afterStaleChunk'),[17,18,19,20]],'Unaligned identical PCM is preserved because repeated audio or silence cannot be distinguished from a replay');
     await client.evaluate(`(()=>{
       const emitChunk = (bytes, alignment) => window.socket.emit({
         type:'audio',audio_event:{event_id:20,audio_base_64:btoa(String.fromCharCode(...bytes)),alignment}
@@ -138,10 +138,10 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       window.afterSamePCM=window.played.slice();
     })()`);
     const beforeSameEvent = await client.evaluate('window.afterDuplicateChunk');
-    assert.deepEqual(await client.evaluate('window.afterSameEventChunks'), [...beforeSameEvent, [19,20,21,22]],
-      'Distinct audio frames sharing an event ID play, while replays of either frame are ignored');
-    assert.deepEqual(await client.evaluate('window.afterSamePCM'), [...beforeSameEvent, [19,20,21,22], [23,24,25,26], [23,24,25,26]],
-      'Identical PCM with different alignment belongs to distinct points in the answer');
+    assert.deepEqual(await client.evaluate('window.afterSameEventChunks'), [...beforeSameEvent, [19,20,21,22], [17,18,19,20], [19,20,21,22]],
+      'Unaligned frames sharing an event ID are preserved even when their PCM repeats');
+    assert.deepEqual(await client.evaluate('window.afterSamePCM'), [...beforeSameEvent, [19,20,21,22], [17,18,19,20], [19,20,21,22], [23,24,25,26], [23,24,25,26]],
+      'Identical PCM at different aligned positions plays; a replay at the same position is suppressed');
     await client.evaluate(`(()=>{const emit=e=>window.socket.emit(e);window.realSession.updateMode('listening');emit({type:'user_transcript',user_transcription_event:{event_id:30,user_transcript:'Can you check my dates?'}});emit({type:'agent_chat_response_part',text_response_part:{type:'start',event_id:31}});emit({type:'agent_chat_response_part',text_response_part:{type:'stop',event_id:32}});emit({type:'agent_response',agent_response_event:{event_id:33,agent_response:'I can check your dates.'}});emit({type:'audio',audio_event:{event_id:34,audio_base_64:btoa(String.fromCharCode(21,22,23,24))}});window.afterTextBeforeAudio=window.played.slice()})()`);
     assert.deepEqual(await client.evaluate('window.afterTextBeforeAudio').then(played=>played.at(-1)),[21,22,23,24],'A response remains audible when its final text arrives before its first audio');
     await client.evaluate(`(()=>{const emit=e=>window.socket.emit(e),part=(type,id)=>emit({type:'agent_chat_response_part',text_response_part:{type,event_id:id}}),user=id=>emit({type:'user_transcript',user_transcription_event:{event_id:id,user_transcript:'A new question'}}),answer=id=>emit({type:'agent_response',agent_response_event:{event_id:id,agent_response:'A text-only answer'}});window.realSession.updateMode('listening');user(40);part('start',41);part('stop',42);answer(43);user(50);part('start',51);emit({type:'audio',audio_event:{event_id:52,audio_base_64:btoa(String.fromCharCode(25,26,27,28))}});window.afterSilentAnswer=window.played.slice()})()`);
@@ -329,6 +329,22 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       assert.deepEqual(await client.evaluate('Array.from(document.querySelectorAll("output"), node => node.textContent)'),
         ['idle','false','',expectedMessage]);
     }
+    await client.evaluate('document.querySelector("button").click()');
+    for(let attempt=0;attempt<100&&!await client.evaluate('document.querySelector("output")?.textContent==="live"');attempt++)await wait(30);
+    assert.equal(await client.evaluate('document.querySelector("output")?.textContent'),'live');
+    await client.evaluate(`(()=>{
+      const emit=e=>window.socket.emit(e);
+      emit({type:'user_transcript',user_transcription_event:{event_id:20,user_transcript:'Can you check this?'}});
+      emit({type:'agent_chat_response_part',text_response_part:{type:'start',event_id:21}});
+      emit({type:'audio',audio_event:{event_id:22,audio_base_64:'QUJDRA=='}});
+      emit({type:'agent_chat_response_part',text_response_part:{type:'start',event_id:23}});
+      emit({type:'agent_chat_response_part',text_response_part:{type:'stop',event_id:24}});
+    })()`);
+    for(let attempt=0;attempt<50&&!await client.evaluate('document.querySelectorAll("output")[2]?.textContent.includes("Please repeat")');attempt++)await wait(20);
+    assert.match(await client.evaluate('document.querySelectorAll("output")[2].textContent'),/Please repeat your last question/,'An ambiguous response explains how to recover');
+    await client.evaluate(`window.socket.emit({type:'user_transcript',user_transcription_event:{event_id:25,user_transcript:'Please check my return time.'}})`);
+    for(let attempt=0;attempt<50&&await client.evaluate('!!document.querySelectorAll("output")[2]?.textContent');attempt++)await wait(20);
+    assert.equal(await client.evaluate('document.querySelectorAll("output")[2].textContent'),'','A new caller turn clears the recovery prompt');
     console.log(`PASS real ElevenLabs SDK at ${mobile ? 390 : 1440}px with synthetic socket and microphone: overlapping audio, caller interruption, reconnect and a multi-part farewell verified.`);
   } finally {if(client)client.close();chrome.kill();await new Promise(resolve=>chrome.once('exit',resolve));server.close();try{fs.rmSync(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100})}catch{}}
 })().catch(error=>{console.error(error);process.exitCode=1});

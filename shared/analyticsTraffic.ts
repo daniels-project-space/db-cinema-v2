@@ -3,9 +3,10 @@ export const EXCLUDED_ANALYTICS_PREFIX = "excluded:";
 export const CHECKOUT_ATTEMPT_PREFIX = "checkout-attempt:";
 export const COMPLETE_SEARCH_HIT = "search_with_results";
 export const COMPLETE_SEARCH_MISS = "search_without_results";
+export const COMPLETE_SEARCH_FILTERED = "search_filtered_without_results";
 
 export function isAnalyticsTextSearch(type: string) {
-  return type === "search" || type === "search_no_results" || type === COMPLETE_SEARCH_HIT || type === COMPLETE_SEARCH_MISS;
+  return type === "search" || type === "search_no_results" || type === COMPLETE_SEARCH_HIT || type === COMPLETE_SEARCH_MISS || type === COMPLETE_SEARCH_FILTERED;
 }
 export const checkoutStages = {
   checkout_opened: "Checkout opened",

@@ -24,7 +24,7 @@ module.exports=async function(){
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
  let c;const errors=[],wait=ms=>new Promise(r=>setTimeout(r,ms));
  try{
-  c=await connect('about:blank');await c.cmd('Page.enable');await c.cmd('Runtime.enable');await c.cmd('Page.bringToFront');c.on(m=>{if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);});
+  c=await connect('about:blank');await c.cmd('Page.enable');await c.cmd('Runtime.enable');await c.cmd('Page.bringToFront');c.on(m=>{if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Runtime.consoleAPICalled'&&m.params.type==='error')errors.push(m.params.args.map(a=>a.description||a.value).join(' '));});
   await c.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});await c.cmd('Page.navigate',{url:origin});
   async function until(expr,label){for(let i=0;i<150;i++){if(await c.evaluate(expr))return;await wait(100);}throw Error(label+': '+await c.evaluate('JSON.stringify({body:document.body?.innerText?.slice(-1500),fixtureError:window.fixture?.error,fixtureReady:!!window.fixture})')+' ERRORS '+JSON.stringify(errors));}
   const has=text=>`document.body?.innerText?.includes(${JSON.stringify(text)})??false`;
@@ -254,6 +254,22 @@ module.exports=async function(){
    console.log('PASS related-item flow: selection, live multi-day quote/savings, extended-date availability fence, explicit revised-price confirmation, and server-priced basket insertion.');
    return;
   }
+  if(process.env.DBC_RECOMMENDATION_WINDOW_ONLY==='1'){
+   await until(has('Nanlite key light'),'Related lighting item');
+   await click(card('Nanlite key light'));
+   await until(`!!(${exact('Add 1 to kit')})`,'Selected add-on is ready');
+   await click(`document.querySelector('[data-testid="recommendation-day-minus"]')`);
+   await until(`document.querySelector('[data-testid="recommendation-rental-days"]')?.innerText==='1 day'`,'Shorter add-on is selected');
+   await until(`fixture.discoveryWindows().length>0&&fixture.discoveryWindows().every(window=>window.end===Date.parse(fixture.period.start+'T00:00:00Z'))`,'Discovery uses the shortened end date');
+   await click(`document.querySelector('[data-testid="recommendation-day-plus"]')`);
+   await click(`document.querySelector('[data-testid="recommendation-day-plus"]')`);
+   await until(`document.querySelector('[data-testid="recommendation-rental-days"]')?.innerText==='3 days'`,'Longer add-on is selected');
+   await until(`fixture.discoveryWindows().length>0&&fixture.discoveryWindows().every(window=>window.end===Date.parse(fixture.period.end+'T00:00:00Z')+86400000)`,'Discovery uses the lengthened end date');
+   await c.evaluate('fixture.setExtensionUnavailable(true)');
+   await until(`document.querySelector('[data-testid="recommendation-duration-quote"]')?.innerText.includes('not available')`,'The authoritative selected-item stock check rejects a conflict');
+   assert.equal(await c.evaluate('fixture.getBasket().length'),2,'A stock conflict cannot add the option');
+   console.log('PASS recommendation discovery tracks adjusted dates and retains the stock gate.');return;
+  }
   await c.evaluate(`fixture.patch('key-light',{pricing:{daily:55}})`);await until(`(${card('Nanlite key light')})?.textContent.includes('55/day')`,'Current price replaces original');
   await c.evaluate(`fixture.hold('key-light',20000)`);await until(`!(${card('Nanlite key light')})`,'Hold removes unavailable recommendation');
   for (let attempt = 0; attempt < 250 && !await c.evaluate(`!!(${card('Nanlite key light')})`); attempt++) await wait(100);
@@ -267,6 +283,7 @@ module.exports=async function(){
   await new Promise(resolve=>setTimeout(resolve,800));
   await c.evaluate(`document.querySelector('[aria-label="Message Gaffer"]').focus()`);await c.cmd('Input.insertText',{text:'Recommend a kit'});await c.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});await c.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
   await until(`document.querySelectorAll('[data-testid="gaffer-recommendation-card"]').length>0`,'Gaffer product cards render in the renter chat');
+  await until(`!!document.querySelector('[data-testid="gaffer-recommendation-primary-action"]')`,'Gaffer product actions are ready after their stock check');
   await until(`(()=>{
     const panel=document.querySelector('.gaffer-chat-panel');
     const cards=[...panel.querySelectorAll('[data-testid="gaffer-recommendation-card"]')];
@@ -375,4 +392,14 @@ module.exports=async function(){
   assert.deepEqual(errors,[]);console.log('PASS native actual React/query integration: new inventory, price changes, expiring holds, EF/E basket edits, stale Gaffer actions and explicit alternatives, and whole-assembly stock fencing; no model reruns or provider writes.');
  }finally{if(c){c.close();await fetch(process.env.DBC_CDP_URL+'/json/close/'+c.tabId).catch(()=>{});}await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});}
 };
-if(require.main===module)module.exports().catch(e=>{console.error(e);process.exitCode=1});
+if(require.main===module)(async()=>{
+ let chrome;
+ try {
+  if(!process.env.DBC_CDP_URL){
+   const {launchHeadlessChrome}=require('./lib/headlessChrome.cjs');
+   chrome=(await launchHeadlessChrome());
+   process.env.DBC_CDP_URL=`http://127.0.0.1:${chrome.port}`;
+  }
+  await module.exports();
+ } finally { if(chrome) chrome.chrome.kill(); }
+})().catch(e=>{console.error(e);process.exitCode=1});

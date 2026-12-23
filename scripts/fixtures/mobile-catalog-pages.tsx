@@ -4,6 +4,7 @@ import { GearCard } from "../../src/components/GearCard";
 import GearDetailClient from "../../src/app/gear/[slug]/GearDetailClient";
 import HowItWorksPage from "../../src/app/how-it-works/page";
 import FAQPage from "../../src/app/faq/page";
+import { CookieConsent } from "../../src/components/CookieConsent";
 
 const listing = {
   _id: "synthetic-arri-alexa-mini-lf",
@@ -36,6 +37,7 @@ function Fixture() {
   if (window.location.pathname === "/detail") {
     return <>
       <GearDetailClient slug={listing.slug} initialListing={listing as any} />
+      {new URLSearchParams(location.search).has("cookie-audit") && <CookieConsent />}
       {/* Mirror the global Gaffer's mobile positioning contract so this browser
           fixture catches collisions with the real product booking dock. */}
       <button

@@ -23,7 +23,11 @@ const icons: Record<string, string> = {
 const mobileNavigationQuery = "(max-width: 640px)";
 function HeaderAvatar({ url, name }: { url?: string | null; name: string }) {
   const photo = useRecoverablePhoto(url);
-  return url && !photo.failed ? <img ref={photo.imageRef} data-testid="account-header-avatar" src={url} alt="" referrerPolicy="no-referrer" onError={photo.onError} /> : name.slice(0, 1).toUpperCase();
+  return <>
+    {!photo.loaded && <span aria-hidden="true">{name.trim().slice(0, 1).toUpperCase() || "A"}</span>}
+    {url && !photo.failed && <img ref={photo.imageRef} data-testid="account-header-avatar" src={url} alt="" referrerPolicy="no-referrer"
+      onLoad={photo.onLoad} onError={photo.onError} style={{ opacity: photo.loaded ? 1 : 0 }} />}
+  </>;
 }
 const ProfileMenuContext = createContext<{
   open: boolean;
@@ -222,10 +226,10 @@ export function ManagementShell({ role, title, name, email, avatarUrl, subtitle,
               {profileMenuActions && <div className={styles.profileActions}>{profileMenuActions}</div>}
             </div>}
           </div> : <><span className={styles.avatar}>{name.slice(0, 1).toUpperCase()}</span><span>{name}<small>Administrator</small></span></>}
+          {role === "renter" && <CheckoutResumeControl placement="account-header" />}
           {actions}
         </div>
       </header>
-      {role === "renter" && <CheckoutResumeControl />}
     </div>
     <div className={styles.shell} data-management-role={role} data-management-screen={screen}>
     {mobileDrawerOpen && <div className={styles.mobileMenuBackdrop} aria-hidden="true" data-testid="management-menu-backdrop" onClick={() => setMenuOpen(false)} />}

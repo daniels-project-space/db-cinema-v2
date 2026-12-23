@@ -5,8 +5,10 @@ const { db, load, put, setMock, tables } = require("./lib/rentalTestHarness.cjs"
 
 let modelResult = { reply: "I can help with that.", handoff: false, offerCredit: false, resolved: false, suggestedAction: "none" };
 let modelUnavailable = false;
+let lastModelSystem = "";
 setMock("@openrouter/ai-sdk-provider", { createOpenRouter: () => () => ({}) });
-setMock("ai", { generateObject: async () => {
+setMock("ai", { generateObject: async (args) => {
+  lastModelSystem = String(args.system ?? "");
   if (modelUnavailable) throw new Error("Synthetic Gaffer model outage");
   return { object: modelResult };
 } });
@@ -57,12 +59,15 @@ const bookingFor = (stage = "confirmed", fulfilment = "pickup") => ({
   stage,
   status: stage,
   fulfilment,
-  items: [{ index: 0, listingId: "sony-fx3", slug: "sony-fx3", title: "Sony FX3 camera", qty: 1, start: Date.UTC(2030, 0, 2), end: Date.UTC(2030, 0, 3), pickupTime: "09:00", returnTime: "18:00", dailyRate: 48 }],
+  // Match the real chat context projection for a cleared rental: dates are
+  // ISO calendar strings and the handover gate is explicitly established.
+  handoverReady: stage === "confirmed" || stage === "active",
+  items: [{ index: 0, listingId: "sony-fx3", slug: "sony-fx3", title: "Sony FX3 camera", qty: 1, start: "2030-01-02", end: "2030-01-03", pickupTime: "09:00", returnTime: "18:00", dailyRate: 48 }],
   lineItemsComplete: true,
   verification: { status: "verified", source: "didit" },
 });
 
-async function answer(text, { stage = "confirmed", fulfilment = "pickup", bookingId = "booking", evidence = "fixture-evidence", suggestion = "none", modelReply = "I can help with that.", messages, deliveryLegs = "one_way", collectionEligible = false, changeLocked = false, providerFailure = false, returnStatementIssued = false, refundSettlement } = {}) {
+async function answer(text, { stage = "confirmed", fulfilment = "pickup", bookingId = "booking", evidence = "fixture-evidence", suggestion = "none", modelReply = "I can help with that.", messages, deliveryLegs = "one_way", collectionEligible = false, changeLocked = false, providerFailure = false, returnStatementIssued = false, refundSettlement, hoursVerified = false, hours = "09:00–22:00", holidayHours = null } = {}) {
   const booking = { ...bookingFor(stage, fulfilment), returnCollectionEligible: collectionEligible, changeLocked, returnStatementIssued, ...(fulfilment === "delivery" ? { delivery: { legs: deliveryLegs } } : {}), ...(refundSettlement ? { cancellation: { refundSettlement } } : {}) };
   facts = {
     escalated: false,
@@ -73,7 +78,9 @@ async function answer(text, { stage = "confirmed", fulfilment = "pickup", bookin
     booking: bookingId ? booking : null,
     accountCredit: {},
     checkoutUi: {},
-    hours: "09:00–22:00",
+    hours,
+    hoursVerified,
+    holidayHours,
     location: null,
   };
   modelResult = { reply: modelReply, handoff: false, offerCredit: false, resolved: false, suggestedAction: suggestion };
@@ -318,6 +325,51 @@ async function checkPublishedExtension(quoteStatus, locked) {
     if (text.includes("smoking")) assert.match(posted.text, /999/, "Safety handoff is never displaced");
   }
   const unscopedRefund = await answer("Please refund my rental charge.", { bookingId: null });
+  const setupFollowUp = await answer("Can you set it up?", { messages: [{ sender: "renter", text: "Can you deliver my camera?" }, { sender: "bot", text: "We can deliver the equipment." }, { _id: "message", sender: "renter", text: "Can you set it up?" }] });
+  assert.match(setupFollowUp.posted.text, /does not set it up/i, "A delivery follow-up receives the actual no-setup policy without the model");
+  for (const question of ["Does delivery include setting up the lights?", "Can the courier put my camera together?", "Could you deliver and mount the camera?"]) {
+    const result = await answer(question);
+    assert.match(result.posted.text, /does not set it up/i, `The rental handler answers ${question} without promising setup`);
+  }
+  const mixedAccountEquipment = await answer("Can you install the camera on site and set up my account?");
+  assert.match(mixedAccountEquipment.posted.text, /does not set it up/i, "An account request does not mask a separate on-site equipment service");
+  for (const question of ["Can you install the camera and set up my account?", "Could the courier mount my lens and install the app?", "Can you set the tripod up and set up my account?"]) {
+    const result = await answer(question);
+    assert.match(result.posted.text, /does not set it up/i, `A physical installation with an account/app question remains covered: ${question}`);
+  }
+  const mixedSetup = await answer("Does delivery include setting up the lights, and is the FX3 available?");
+  assert.match(mixedSetup.posted.text, /does not set it up.*check current gear and rental dates.*\[catalogue\]\(\/gear\)/i, "Both setup scope and a usable availability path are answered without asserting stock");
+  assert.doesNotMatch(mixedSetup.posted.text, /FX3 is available|stock is confirmed/i);
+  const mixedHours = await answer("Do you set up the lights and what time do you open?", { hoursVerified: true, holidayHours: "Holiday hours: collect by 22 Dec. Closed 23–27 Dec, back from 28 Dec. Closed 1 Jan." });
+  assert.match(mixedHours.posted.text, /does not set it up.*Usual hours: 09:00–22:00.*closed 23–27 Dec.*confirm a specific date or time/i, "Setup and the verified hours plus holiday exception are both answered");
+  assert.equal(mixedHours.posted.replyEvidence, "fixture-evidence", "Opening-hour answers use the current evidence fence");
+  const unknownHours = await answer("Do you set up the lights and what time do you open?");
+  assert.match(unknownHours.posted.text, /does not set it up.*can’t confirm the opening hours.*ask the team/i);
+  assert.doesNotMatch(unknownHours.posted.text, /09:00|22:00/, "Fallback defaults are not misrepresented as verified hours");
+  const normalHours = await answer("When are you open?", { hoursVerified: true, holidayHours: "Holiday hours: collect by 22 Dec. Closed 23–27 Dec, back from 28 Dec. Closed 1 Jan." });
+  assert.match(normalHours.posted.text, /Usual hours: 09:00–22:00.*Closed 23–27 Dec.*confirm a specific date/i);
+  assert.equal(normalHours.posted.replyEvidence, "fixture-evidence");
+  const ordinaryUnsafe = await answer("When are you open?", { hoursVerified: true, hours: "09:00–22:00. We set up equipment for free." });
+  assert.match(ordinaryUnsafe.posted.text, /can’t confirm the opening hours.*ask the team/i);
+  assert.doesNotMatch(ordinaryUnsafe.posted.text, /for free|09:00/);
+  await answer("Tell me about your services.", { hoursVerified: true, hours: "09:00–22:00. PRIVATE FAKE SERVICE PROMISE" });
+  assert.doesNotMatch(lastModelSystem, /PRIVATE FAKE SERVICE PROMISE/, "Unvalidated settings do not reach the model even for unrelated questions");
+  assert.match(lastModelSystem, /can’t confirm the opening hours/i);
+  for (const unsafe of [{ hours: "09:00–22:00. We set up equipment for free." }, { hours: "09:00–22:00 https://example.invalid/private" }, { holidayHours: "Call 07700 900000 for private hours." }]) {
+    const result = await answer("Do you set up the lights and what time do you open?", { hoursVerified: true, ...unsafe });
+    assert.match(result.posted.text, /can’t confirm the opening hours.*ask the team/i);
+    assert.doesNotMatch(result.posted.text, /07700|example\.invalid|for free|09:00/, "Unvalidated settings cannot become customer-visible facts");
+  }
+  const humanSetup = await answer("Can a human help and do you set up the lights?");
+  assert.equal(humanSetup.posted.handoff, true, "A human request is not swallowed by setup guidance");
+  for (const question of ["Can you set up my account?", "Can you install my software?", "How do I set up the camera myself?", "Can you set up the payment for the camera rental?", "Can you install the camera app on my phone?"]) {
+    const result = await answer(question);
+    assert.doesNotMatch(result.posted.text, /transports the equipment|does not set it up/i, `Self-help or account question remains distinct: ${question}`);
+  }
+  const accountSetup = await answer("Can you set it up?", { messages: [{ sender: "renter", text: "I need help with my account." }, { sender: "bot", text: "I can help with account setup." }, { _id: "message", sender: "renter", text: "Can you set it up?" }] });
+  assert.doesNotMatch(accountSetup.posted.text, /transports the equipment|does not set it up/i, "Account setup is not mistaken for equipment setup");
+  const handoffSetup = await answer("Can you set it up?", { messages: [{ sender: "renter", text: "Can you deliver my camera?" }, { sender: "owner", text: "I am handling the delivery." }, { _id: "message", sender: "renter", text: "Can you set it up?" }] });
+  assert.doesNotMatch(handoffSetup.posted.text, /transports the equipment|does not set it up/i, "Equipment context cannot cross an owner response");
   for (const options of [{ bookingId: null }, { evidence: null }, { stage: "returned" }, { stage: "cancelled" }, { changeLocked: true }]) {
     const { posted } = await answer("Show me my cancellation options.", options);
     assert.equal(posted.meta?.renterAction, undefined, "Reviewing options requires an eligible exact rental");
@@ -328,13 +380,17 @@ async function checkPublishedExtension(quoteStatus, locked) {
   const closedRefund = await answer("Please refund my rental charge.", { stage: "cancelled" });
   assert.equal(closedRefund.posted.meta?.renterAction, undefined);
   assert.equal(closedRefund.posted.handoff, true);
-  for (const text of ["Where's my refund?", "Is my refund still pending?", "Can I track my rental refund?", "How much has been refunded for this rental?"]) {
+  for (const text of ["Where's my refund?", "Is my refund still pending?", "Can I track my rental refund?", "How much has been refunded for this rental?", "When will my refund arrive?", "My refund has not arrived yet."]) {
     const options = { stage: "cancelled", providerFailure: true, refundSettlement: { confirmedPence: 1200, pendingPence: 500 } };
-    const { posted } = await answer(text, options);
+    const { posted } = await answer(text, { ...options, messages: [{ sender: "renter", text: "Has my rental been cancelled?" }, { sender: "bot", text: "Your rental is marked cancelled." }, { _id: "message", sender: "renter", text }] });
     assert.match(posted.text, /£12\.00.*confirmed.*£5\.00.*pending/i, text);
     assert.equal(posted.replyEvidence, "fixture-evidence");
     assert.equal(posted.handoff, undefined);
     assert.equal(posted.meta?.renterAction, undefined);
+    if (/arriv/i.test(text)) {
+      assert.match(posted.text, /can't see when your bank posts it|can’t see when your bank posts it/i);
+      assert.doesNotMatch(posted.text, /will arrive|within \d+|arrived in your bank/i);
+    }
     for (const unavailable of [{ bookingId: null }, { evidence: null }]) {
       const { posted } = await answer(text, { ...options, ...unavailable });
       assert.doesNotMatch(posted.text, /£12\.00|£5\.00/);
@@ -414,6 +470,8 @@ async function checkPublishedExtension(quoteStatus, locked) {
   const deliveryContext = { fulfilment: "delivery", deliveryLegs: "round_trip", providerFailure: true };
   const collectionTime = (await answer(courierQuestion, deliveryContext)).posted;
   assert.match(collectionTime.text, /scheduled return deadlines.*18:00/s);
+  const collectionWithoutWitness = (await answer(courierQuestion, { ...deliveryContext, evidence: null })).posted;
+  assert.doesNotMatch(collectionWithoutWitness.text, /18:00/, "A delivery schedule clock is withheld without its reply witness");
   for (const text of ["And delivery?", "What about the delivery time?", "How about my delivery?"]) {
     const { posted } = await answer(text, {
       ...deliveryContext,
@@ -489,6 +547,16 @@ async function checkPublishedExtension(quoteStatus, locked) {
   assert.deepEqual(activeReturn.posted.meta?.renterAction, { kind: "handover", handoverKind: "return" }, "an active rental can open its return-time request tile");
   const activePickup = await answer("Can I change my pickup time?", { stage: "active" });
   assert.equal(activePickup.posted.meta?.renterAction, undefined, "an active rental cannot open a pickup-time change tile");
+  const collectAtElevenFixture = await answer("Can I collect the kit at 11am?");
+  assert.deepEqual(collectAtElevenFixture.posted.meta?.renterAction, { kind: "handover", handoverKind: "pickup", suggestedTime: "11:00" },
+    "collection wording opens the pickup-time request");
+  const dropOffAtFiveFixture = await answer("Can I drop the kit off at 5pm?", { stage: "active" });
+  assert.deepEqual(dropOffAtFiveFixture.posted.meta?.renterAction, { kind: "handover", handoverKind: "return", suggestedTime: "17:00" },
+    "separable drop-off wording opens the return-time request");
+  const ambiguousCollectFixture = await answer("Can I collect and return the kit at 5pm?");
+  assert.equal(ambiguousCollectFixture.posted.meta?.renterAction, undefined, "two handovers must be clarified");
+  const blockedCollectFixture = await answer("Can I collect the kit at 11am?", { stage: "active" });
+  assert.equal(blockedCollectFixture.posted.meta?.renterAction, undefined, "active rentals cannot change pickup time");
 
   const modelSuggested = await answer("My shoot dates changed and I need to move my booking.", { suggestion: "dates" });
   assert.deepEqual(modelSuggested.posted.meta?.renterAction, { kind: "dates" }, "a clear date-change request opens the date-change tile");

@@ -5,6 +5,12 @@ import { rentalItemDateFingerprint } from "./rentalEmailQueue";
 import { bookingStockLines } from "../../shared/rentalWindow";
 import { returnHandoverDescription } from "../../shared/rentalHandover";
 
+export function renterDateMessageMeta(meta: any) {
+  if (!meta || meta.kind !== "rental_dates_updated") return meta;
+  const { dateFingerprint: _dateFingerprint, ...publicMeta } = meta;
+  return publicMeta;
+}
+
 export async function rentalDateMessageIsCurrent(ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings"> | null, message: Doc<"messages">) {
   if (message.sender !== "system" || message.meta?.kind !== "rental_dates_updated") return false;
   if (!booking || message.bookingId !== booking._id || !["pending_verification", "confirmed", "active"].includes(booking.status) ||
@@ -15,7 +21,7 @@ export async function rentalDateMessageIsCurrent(ctx: Pick<QueryCtx, "db">, book
   return latest?._id === message._id;
 }
 
-export async function currentRentalDateMessage(ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings"> | null, message: Doc<"messages">) {
+export async function currentRentalDateMessage(ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings"> | null, message: Doc<"messages">, _handoverReady = false) {
   if (message.sender !== "system" || message.meta?.kind !== "rental_dates_updated") return null;
   if (!booking || !await rentalDateMessageIsCurrent(ctx, booking, message)) return { current: false as const };
   const items = await Promise.all(bookingStockLines(booking).slice(0, 6).map(async line => {

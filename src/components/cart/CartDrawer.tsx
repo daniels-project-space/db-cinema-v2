@@ -32,12 +32,12 @@ export function CartDrawer() {
   const hasUnavailableListings = items.some(unavailableListing);
 
   return (
-    <>
+    <div className="pointer-events-none fixed inset-0 z-50 overflow-clip">
       {/* backdrop */}
       <div
         onClick={close}
-        className={`fixed inset-0 z-50 bg-black/65 transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "pointer-events-none opacity-0"
+        className={`absolute inset-0 bg-black/65 transition-opacity duration-300 ${
+          isOpen ? "pointer-events-auto opacity-100" : "opacity-0"
         }`}
         aria-hidden
       />
@@ -45,8 +45,8 @@ export function CartDrawer() {
       <aside
         aria-hidden={!isOpen}
         inert={!isOpen}
-        className={`fixed right-0 top-0 z-50 flex h-dvh w-full max-w-md flex-col border-l border-white/10 bg-charcoal-900/95 backdrop-blur-xl transition-transform duration-500 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)] ${
-          isOpen ? "translate-x-0" : "translate-x-full"
+        className={`absolute right-0 top-0 flex h-dvh w-full max-w-md flex-col border-l border-white/10 bg-charcoal-900/95 backdrop-blur-xl transition-transform duration-500 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)] ${
+          isOpen ? "pointer-events-auto translate-x-0" : "translate-x-full"
         }`}
       >
         <div className="flex items-center justify-between border-b border-white/5 px-5 py-4">
@@ -209,6 +209,6 @@ export function CartDrawer() {
           </div>
         )}
       </aside>
-    </>
+    </div>
   );
 }

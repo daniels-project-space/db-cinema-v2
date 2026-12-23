@@ -11,7 +11,7 @@ import { OrphanPriceRefunds } from "./OrphanPriceRefunds";
 import { PossibleRestrictedIdentityMatch } from "./PossibleRestrictedIdentityMatch";
 import { AccountDocuments } from "./AccountDocuments";
 import { AccountControlSearch } from "./AdminControlFinder";
-import { accountControls, findRentalControlTarget, focusOpenedRentalControl, unavailableRentalControlMessage, type AccountControl } from "./accountControlSearch";
+import { openRentalAdditionDraft, accountControls, findRentalControlTarget, focusOpenedRentalControl, openRentalCancellationDraft, openRentalLateOfferDraft, openRentalRemovalDraft, openRentalRefundDraft, openRentalReturnDraft, unavailableRentalControlMessage, type AccountControl } from "./accountControlSearch";
 import { AdminGaffer } from "./AdminGaffer";
 import { AdminDroneLicence } from "@/components/rentals/DroneLicence";
 import { Component, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -37,6 +37,12 @@ import {
 } from "@/lib/rentalPresentation";
 
 function gmailSyncIssue(error: string) {
+  if (/^Gmail history recovery is not configured/.test(error)) {
+    return { title: "Gmail history needs setup", detail: "Enable the inbox history recovery worker to import existing messages before syncing new mail.", reconnect: false };
+  }
+  if (/^Gmail API quota exceeded \(403\)/.test(error)) {
+    return { title: "Gmail rate limit reached", detail: "The inbox will retry automatically when Gmail allows more requests. New mail stays in Gmail.", reconnect: false };
+  }
   if (/^Gmail API resource unavailable \(404: message list\)/.test(error)) {
     return { title: "Gmail message listing unavailable", detail: "Check for new messages in Gmail. Reconnect if the business mailbox opens there but its messages are still missing here.", reconnect: true };
   }
@@ -57,10 +63,13 @@ function gmailSyncIssue(error: string) {
 
 function emailDate(timestamp?: number) {
   if (!timestamp || !Number.isFinite(timestamp)) return "Time unavailable";
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return "Time unavailable";
   return new Intl.DateTimeFormat("en-GB", {
     dateStyle: "medium",
     timeStyle: "short",
-  }).format(new Date(timestamp));
+    timeZone: "Europe/London",
+  }).format(date);
 }
 
 const EMAIL_REPLY_DEADLINE = "Email reply acknowledgement timed out";
@@ -495,17 +504,15 @@ function EmailConversationPanel({
   }
   return (
     <section aria-label="Email conversation" className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-sky-300/15 bg-slate-950/70">
-      <header className="border-b border-sky-300/10 bg-sky-400/[0.06] p-3 sm:p-5 [@media(max-height:500px)]:py-2">
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2">
-          <div className="min-w-0">
-            <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-sky-300/20 bg-sky-300/[0.08] px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-sky-100 [@media(max-height:500px)]:hidden">
-              <span aria-hidden="true">✉</span> Email
-            </div>
+      <header className="border-b border-white/10 bg-white/[0.025] p-3 sm:px-5 sm:py-4 [@media(max-height:500px)]:py-2">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="min-w-0 sm:flex-[1_1_12rem]">
             <h3 ref={threadHeading} tabIndex={-1} className="line-clamp-2 text-base font-semibold leading-5 text-white [overflow-wrap:anywhere] focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-sky-100 sm:text-lg" title={thread.subject || undefined}>{thread.subject || "Customer email"}</h3>
             <p className="mt-1 truncate text-xs text-white/65" title={[thread.name, thread.email].filter(Boolean).join(" · ")}>{thread.name ? `${thread.name} · ` : ""}{thread.email}</p>
             {thread.status === "human_requested" && <p role="status" className="mt-3 inline-flex rounded-full border border-rose-300/25 bg-rose-300/[0.08] px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-rose-100 [@media(max-height:500px)]:mt-1 [@media(max-height:500px)]:py-0">Human requested · urgent</p>}
             {thread.status === "closed" && <p role="status" className="mt-3 inline-flex rounded-full border border-emerald-300/25 bg-emerald-300/[0.08] px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-emerald-100">Resolved by Gaffer</p>}
           </div>
+          <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2">
           <button type="button" aria-label="Email details" aria-haspopup="dialog" onClick={() => detailsDialog.current?.showModal()} className="inline-flex min-h-11 items-center gap-1.5 self-center rounded-xl border border-sky-300/20 bg-sky-300/[0.05] px-2.5 text-xs font-medium text-sky-100 hover:bg-sky-300/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-100">
             <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-4 w-4 shrink-0"><circle cx="10" cy="10" r="7"/><path d="M10 9v4.25m0-7v1" strokeLinecap="round"/></svg>Details
           </button>
@@ -514,6 +521,7 @@ function EmailConversationPanel({
               {chatTargetLabel}
             </button>
           )}
+          </div>
         </div>
         {readMarkerFailed && !!thread.unreadOwner && <div role="status" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-100/20 bg-amber-100/[.04] px-3 text-xs text-amber-100/80">
           <span>Couldn’t mark as read.</span>
@@ -602,7 +610,7 @@ function EmailConversationPanel({
                 <div className="flex min-w-0 max-w-full items-baseline gap-2">
                   <span className={`min-w-0 truncate ${fromCustomer ? "text-white/70" : "text-sky-100/80"}`} title={fromCustomer ? thread.name || thread.email : undefined}>{fromCustomer ? (thread.name || thread.email) : "DB Cinema"}</span>
                   <span aria-hidden="true">·</span>
-                  <time className="shrink-0" dateTime={new Date(message.at).toISOString()}>{emailDate(message.at)}</time>
+                  <time className="shrink-0" dateTime={Number.isFinite(new Date(message.at).getTime()) ? new Date(message.at).toISOString() : undefined}>{emailDate(message.at)}</time>
                 </div>
                 {messageStateLabel && <span className={`rounded-full px-2 py-0.5 ${message.state === "uncertain" ? "border border-amber-200/25 bg-amber-200/15 font-semibold text-amber-50" : "bg-amber-200/10 text-amber-100/70"}`}>{messageStateLabel}</span>}
                 {deliveryUnconfirmed && <span className="rounded-full border border-amber-200/25 bg-amber-200/10 px-2 py-0.5 text-amber-50/85">Delivery unconfirmed</span>}
@@ -829,7 +837,7 @@ function InboxAttention({ token, pendingId, onOpen }: { token: string; pendingId
       const groups = categoryAlertGroups(reviewNotifications, category);
       if (!groups.length) return null;
       return <section key={category} aria-label={category}><h3 className="px-3 pt-3 text-xs font-semibold text-white/65">{category} · {groups.length}</h3>{groups.map(({alert:n,ids}) => <button key={n._id} type="button" onClick={() => onOpen(n, ids)} aria-label={`${n.rentalControlTarget ? ownerRentalControlLabel(n.rentalControlTarget.action) : n.accountControlTarget ? "Open customer profile" : n.requestMessageId ? "Open request in chat" : "Open alert and mark as read"}: ${n.title}${n.renterName ? ` for ${n.renterName}` : ""}`} aria-busy={pendingId===n._id} className={chatStyles.attentionItem}>
-      <span className="block text-xs font-medium text-white/85">{n.kind === "renter_message" && ids.length > 1 ? `${ids.length} new messages` : n.title}{(n.bookingId || n.accountId) && ` · ${n.renterName}`}</span>
+      <span className="block text-xs font-medium text-white/85">{n.kind === "renter_message" && ids.length > 1 ? `${ids.length} new messages` : n.title}{n.renterName && ` · ${n.renterName}`}</span>
       {n.conversationSummary ? <span className="grid gap-1 break-words text-[11px] leading-relaxed text-white/65" data-testid="admin-inbox-attention-summary">
         <span><strong className="font-medium text-white/85">Renter</strong> · {n.conversationSummary.question}</span>
         <span><strong className="font-medium text-amber-100">Gaffer</strong> · {n.conversationSummary.answer}</span>
@@ -883,7 +891,7 @@ function ScopedRentalInbox({
   const inboxRoot = useRef<HTMLElement>(null);
   const emailReplies = useEmailReplies();
   const [controlNotice, setControlNotice] = useState("");
-  const [controlIntent, setControlIntent] = useState<{bookingId:string; selector:string | null; label:string; focusOnly?:boolean; extensionReviewTarget?:string} | null>(null);
+  const [controlIntent, setControlIntent] = useState<{bookingId:string; selector:string | null; label:string; focusOnly?:boolean; extensionReviewTarget?:string; refundDraft?: AccountControl["refundDraft"]; additionDraft?: AccountControl["additionDraft"]; lateOfferDraft?: AccountControl["lateOfferDraft"]; removalDraft?: AccountControl["removalDraft"]; cancellationDraft?: AccountControl["cancellationDraft"]; returnDraft?: AccountControl["returnDraft"]} | null>(null);
   const [stage, setStage] = useState(focusAccountId ? "general" : "all"),
     [channelSearches, setChannelSearches] = useState<Record<InboxChannel, string>>({ rentals: "", general: "", emails: "" }),
     [selected, setSelected] = useState<string | null>(focusBookingId ?? focusAccountId ?? null);
@@ -948,7 +956,8 @@ function ScopedRentalInbox({
   const gmailInboundStatus = !gmailConnection?.authorized ? "Status unavailable"
     : !gmailConnection.connected ? "Gmail disconnected"
     : !gmailConnection.inboundSyncConfigured ? "Inbound sync off"
-    : gmailIssue ? "Sync needs attention"
+    : gmailIssue || gmailConnection.inboundHistoryGap ? "Sync needs attention"
+    : gmailConnection.inboundBackfillRequired && !gmailConnection.historyRecoveryConfigured ? "Sync needs setup"
     : !gmailConnection.inboundWorkerConfigured ? "Sync needs setup"
     : !gmailReadiness ? "Checking setup…"
     : !gmailReadiness.inboundReceiver ? "Sync needs setup"
@@ -1436,9 +1445,28 @@ function ScopedRentalInbox({
       }
       finished = true;
       for (let group = button.closest("details"); group && root.contains(group); group = group.parentElement?.closest("details") ?? null) group.open = true;
-      if (controlIntent.focusOnly) {
+      if (controlIntent.additionDraft) {
+        if (!openRentalAdditionDraft(button, controlIntent.additionDraft)) setControlNotice("Close the current equipment form before preparing another.");
+      }
+      else if (controlIntent.lateOfferDraft) {
+        if (!openRentalLateOfferDraft(button, controlIntent.lateOfferDraft)) setControlNotice("Close the current late offer before preparing another.");
+      }
+      else if (controlIntent.removalDraft) {
+        if (!openRentalRemovalDraft(button, controlIntent.removalDraft)) setControlNotice("Open the equipment change form to review this item.");
+      }
+      else if (controlIntent.focusOnly) {
+        if (target instanceof HTMLDetailsElement) target.open = true;
         const focusTarget = button instanceof HTMLDetailsElement ? button.querySelector<HTMLElement>("summary") ?? button : button;
         focusOpenedRentalControl(focusTarget, root);
+      }
+      else if (controlIntent.refundDraft) {
+        if (!openRentalRefundDraft(button, controlIntent.refundDraft)) setControlNotice("Close the current refund form before preparing another draft.");
+      }
+      else if (controlIntent.cancellationDraft) {
+        if (!openRentalCancellationDraft(button, controlIntent.cancellationDraft)) setControlNotice("Close the current cancellation form before preparing another.");
+      }
+      else if (controlIntent.returnDraft) {
+        if (!openRentalReturnDraft(button, controlIntent.returnDraft)) setControlNotice("Close the current return form before preparing another inspection.");
       }
       else if (button.getAttribute("aria-expanded") !== "true") button.click();
       button.scrollIntoView({block:"center", behavior:"auto"});
@@ -1458,7 +1486,7 @@ function ScopedRentalInbox({
     if (!focus) return;
     if (control.section === "rentals" && control.view === "actions") {
       if (focus.status === "support") {setControlNotice("Select a rental conversation first."); return;}
-      setControlIntent({bookingId:String(focus._id), selector:control.selector ?? null, label:control.label, focusOnly:control.focusOnly, extensionReviewTarget:control.extensionReviewTarget});
+      setControlIntent({bookingId:String(focus._id), selector:control.selector ?? null, label:control.label, focusOnly:control.focusOnly, extensionReviewTarget:control.extensionReviewTarget, refundDraft:control.refundDraft, additionDraft:control.additionDraft, lateOfferDraft:control.lateOfferDraft, removalDraft:control.removalDraft, cancellationDraft:control.cancellationDraft, returnDraft:control.returnDraft});
       return;
     }
     if (!focus.accountId || !focusedAccountEmail || !onOpenAccountControl) {setControlNotice("A linked customer account is required for this control."); return;}
@@ -1659,6 +1687,8 @@ function ScopedRentalInbox({
                 {gmailReadinessFailure !== "missing" && <button type="button" className="min-h-11 underline underline-offset-2" onClick={() => setGmailReadinessAttempt(attempt => attempt + 1)}>Retry setup check</button>}
               </div>}
               {gmailConnection?.authorized && !gmailConnection.inboundSyncConfigured && <p role="status" className="mt-2 break-words text-[11px] leading-5 text-amber-100">Incoming Gmail sync is off. New messages stay in Gmail.</p>}
+              {gmailConnection?.connected && gmailConnection.inboundSyncConfigured && gmailConnection.inboundBackfillRequired && !gmailConnection.historyRecoveryConfigured && <p role="status" className="mt-2 text-[11px] leading-5 text-amber-100">Existing Gmail messages need a history import. Enable the inbox history recovery worker before syncing.</p>}
+              {gmailConnection?.connected && gmailConnection.inboundHistoryGap && <p role="status" className="mt-2 text-[11px] leading-5 text-amber-100">Some Gmail messages could not be recovered. Check Gmail and the email review queue for missing conversations.</p>}
               {gmailConnection?.connected && gmailConnection.inboundSyncConfigured && !gmailConnection.lastSyncError && gmailInboundStatus === "Sync needs setup" && <p role="status" className="mt-2 text-[11px] leading-5 text-amber-100">Check Gmail inbound settings on the website and its sync worker. New email stays in Gmail while this inbox is unavailable.</p>}
             </section>
             {emailInbox?.authorized && <section aria-label="Outgoing email" className="mt-3 rounded-xl border border-white/10 bg-black/15 px-3 py-2.5">
@@ -1891,7 +1921,7 @@ function ScopedRentalInbox({
             )}
           </div>
         </aside>
-        <div ref={conversationPane} tabIndex={-1} aria-label="Conversation reader" data-testid="admin-inbox-conversation-pane" className={`${chatStyles.inboxConversationPane} ${selectedAny ? "flex min-h-0 min-w-0 flex-col" : "hidden min-w-0 lg:block"}`}>
+        <div ref={conversationPane} tabIndex={-1} aria-label="Conversation reader" data-testid="admin-inbox-conversation-pane" className={`${chatStyles.inboxConversationPane} ${selectedAny ? "flex min-h-0 min-w-0 flex-col" : "hidden min-h-0 min-w-0 flex-col lg:flex"}`}>
           {selectedAny && <button
             type="button"
             onClick={returnToConversationList}
@@ -1985,6 +2015,14 @@ function ScopedRentalInbox({
                 ) : undefined
               }
             />
+          </div>
+        ) : !selected && !selectedConversationFailed && !conversationRetryPending ? (
+          <div data-testid="admin-inbox-empty-state" className={chatStyles.inboxEmptyState}>
+            <span className={chatStyles.inboxEmptyGlyph} aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8H8l-4 2v-6a8 8 0 1 1 16-4Z"/><path d="M8 11h8m-8 4h5"/></svg>
+            </span>
+            <h3>{isRentalStage ? "Rental conversations" : "Support chats"}</h3>
+            <p>{stage === "general" ? "Choose a support conversation to start." : "Choose a rental to start."}</p>
           </div>
         ) : (
           <div role={selectedConversationFailed ? "alert" : selected ? "status" : undefined} className="grid min-h-0 flex-1 place-content-center gap-1 rounded-3xl border border-white/[0.06] p-5 text-center text-sm text-white/60">

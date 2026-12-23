@@ -1,4 +1,5 @@
 import { bookingStockLines, dateLabel, londonRentalInstant, rentalWindow, type RentalWindowInput } from "./rentalWindow";
+import { DELIVERY_SCOPE_NOTE } from "./deliveryScope";
 
 export type DeliveryQuoteLeg = { oneWayFee: number; roundTripFee: number };
 type DeliveryLegs = "one_way" | "round_trip" | "collection_only";
@@ -23,7 +24,7 @@ export function hasUnconfirmedDeliveryHandover(booking: DeliveryHandover, legs: 
   });
 }
 
-export const CHAT_DELIVERY_TERMS_VERSION = "2026-11-chat-delivery-v3";
+export const CHAT_DELIVERY_TERMS_VERSION = "2026-11-chat-delivery-v4";
 
 export function deliveryLineItemLabel(deliveryLegs: "one_way" | "round_trip" | undefined) {
   return deliveryLegs === "one_way" ? "One-way delivery" : "Delivery & collection";
@@ -92,5 +93,5 @@ export function deliveryQuoteTerms(baseText: string, deliveryLegs: "one_way" | "
   const legs = deliveryLegs === "one_way"
     ? "This quote covers delivery to your address only. Return the equipment at the agreed time in Trafalgar Square. We will share the exact meeting point after payment, verification and booking confirmation."
     : deliveryLegs === "collection_only" ? "This quote covers courier collection from your existing delivery address at the agreed return time. Your existing delivery remains unchanged." : "This quote covers courier delivery to your address and courier collection at the agreed return time.";
-  return `${baseText} ${legs}`;
+  return `${baseText} ${legs} ${DELIVERY_SCOPE_NOTE}`;
 }

@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { SmartImage } from "@/components/SmartImage";
 import { rentalTitle } from "@/lib/rentalPresentation";
+import { ChatAperture } from "./ChatAperture";
+import styles from "./GafferExtensionOfferCard.module.css";
 
 import { matchesExtensionItems, type ExtensionItem } from "@/lib/rentalExtensionSelection";
 
@@ -52,6 +54,34 @@ type ExtensionOffer = {
 };
 type ExtensionRequestStatus = "checking" | "read_failed" | "available" | "existing" | "unavailable";
 type BookedItemPhoto = { index?: number; listingId?: string; title: string; imageSources?: string[]; heroImage?: string | null };
+type ExtensionOfferCardProps = { offer: ExtensionOffer; bookingId?: string; legacy?: boolean; interactive?: boolean; bookingItems?: BookedItemPhoto[]; requestStatus?: ExtensionRequestStatus; currentItems?: readonly ExtensionItem[]; onRetryRequestStatus?: () => void; rentalChatHref?: string };
+
+// Historic chat metadata can predate the current quote schema. Never render an
+// incomplete quote as available: its prices, selections and actions may no
+// longer describe the same items. Keep the rest of the conversation usable.
+function safeExtensionOffer(value: unknown): value is ExtensionOffer {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const offer = value as Record<string, unknown>;
+  const optional = (v: unknown, type: "string" | "number" | "boolean") => v == null || typeof v === type && (type !== "number" || Number.isFinite(v));
+  const line = (value: unknown, depth = 0): boolean => {
+    if (!value || typeof value !== "object" || Array.isArray(value) || depth > 1) return false;
+    const row = value as Record<string, unknown>;
+    if (!["listingId", "title", "returnTime", "originalReturnTime", "heroImage", "image", "status", "reason", "availability"].every(key => optional(row[key], "string"))) return false;
+    if (!["index", "lineIndex", "qty", "days", "chargeDays"].every(key => optional(row[key], "number"))) return false;
+    if (!["available", "stockBlocked", "selectionConflict"].every(key => optional(row[key], "boolean"))) return false;
+    if (!["end", "originalEnd", "dueAt", "proposedEnd", "extensionEnd", "lineTotal", "total", "dailyRate"].every(key => row[key] == null || typeof row[key] === "string" || typeof row[key] === "number" && Number.isFinite(row[key]))) return false;
+    if (row.imageSources != null && (!Array.isArray(row.imageSources) || !row.imageSources.every(source => typeof source === "string"))) return false;
+    return row.alternatives == null || Array.isArray(row.alternatives) && row.alternatives.every(item => line(item, depth + 1));
+  };
+  if (!optional(offer.bookingId, "string") || !optional(offer.quoteStatus, "string") || !optional(offer.extraDays, "number")) return false;
+  if (![offer.total, offer.benefitSaving].every(amount => amount == null || typeof amount === "string" || typeof amount === "number" && Number.isFinite(amount))) return false;
+  if (offer.availableIndexes != null && (!Array.isArray(offer.availableIndexes) || !offer.availableIndexes.every(index => Number.isSafeInteger(index) && index >= 0))) return false;
+  if (!["items", "availableItems", "unavailableItems", "notSelectedItems", "alternatives"].every(key => offer[key] == null || Array.isArray(offer[key]) && (offer[key] as unknown[]).every(item => line(item)))) return false;
+  if (offer.benefit != null && typeof offer.benefit !== "string") {
+    if (typeof offer.benefit !== "object" || Array.isArray(offer.benefit) || !optional((offer.benefit as Record<string, unknown>).label, "string")) return false;
+  }
+  return true;
+}
 
 const pounds = (value: unknown) => {
   const amount = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
@@ -78,7 +108,7 @@ const lineImage = (item: OfferLine) => {
   return typeof fallback === "string" && fallback.trim() ? [fallback] : [];
 };
 
-function OfferItem({ item, bookingId, unavailable = false, notSelected = false, unchecked = false, legacy = false, interactive = true, showPrice = false, featured = false, alternatives = [] }: { item: OfferLine; bookingId?: string; unavailable?: boolean; notSelected?: boolean; unchecked?: boolean; legacy?: boolean; interactive?: boolean; showPrice?: boolean; featured?: boolean; alternatives?: OfferLine[] }) {
+function OfferItem({ item, bookingId, unavailable = false, notSelected = false, unchecked = false, legacy = false, interactive = true, showPrice = false, featured = false, photoInHeader = false, alternatives = [] }: { item: OfferLine; bookingId?: string; unavailable?: boolean; notSelected?: boolean; unchecked?: boolean; legacy?: boolean; interactive?: boolean; showPrice?: boolean; featured?: boolean; photoInHeader?: boolean; alternatives?: OfferLine[] }) {
   const due = dateLabel(item.originalEnd ?? item.dueAt ?? item.end);
   const proposed = dateLabel(item.proposedEnd ?? item.extensionEnd);
   const originalTime = timeLabel(item.originalReturnTime ?? item.returnTime);
@@ -86,12 +116,12 @@ function OfferItem({ item, bookingId, unavailable = false, notSelected = false, 
   const amount = pounds(item.lineTotal ?? item.total);
   const sources = lineImage(item);
   const title = rentalTitle(item.title ?? "Rental item");
-  const photoPanel = sources.length > 0;
+  const photoPanel = sources.length > 0 && !photoInHeader;
   const canRequest = !unavailable && !unchecked && !notSelected;
   const stockBlocked = unavailable && item.stockBlocked === true && item.selectionConflict !== true;
-  return <article data-testid="extension-offer-item" data-offer-status={notSelected ? "not-selected" : unavailable ? "unavailable" : unchecked ? "unchecked" : "available"} data-featured={featured && sources.length > 0 ? "true" : undefined} className={`min-w-0 overflow-hidden rounded-[20px] border p-3 shadow-[inset_0_1px_rgba(255,255,255,.06)] transition-[border-color,box-shadow,transform] duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:shadow-[inset_0_1px_rgba(255,255,255,.08),0_10px_24px_rgba(0,0,0,.2)] motion-reduce:transform-none motion-reduce:transition-none ${photoPanel ? "grid grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-2 @min-[230px]:grid-cols-[minmax(70px,33%)_minmax(0,1fr)] @min-[480px]:gap-x-5" : ""} ${unavailable ? "border-amber-200/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(221,177,106,.08),transparent_58%),linear-gradient(145deg,rgba(244,215,173,.075),rgba(255,255,255,.025))]" : "border-white/12 bg-[radial-gradient(ellipse_at_0%_0%,rgba(255,255,255,.045),transparent_60%),linear-gradient(145deg,rgba(255,255,255,.065),rgba(255,255,255,.02))]"}`}>
-    {photoPanel && <div className="min-w-0 self-start overflow-hidden rounded-[12px] border border-white/15 bg-[#15171a] shadow-[inset_0_1px_rgba(255,255,255,.1)]">
-      <SmartImage src={sources[0]} fallbackSources={sources.slice(1)} alt={`${title} listing photo`} className="block aspect-[4/3] w-full @min-[480px]:aspect-[16/10]" />
+  return <article data-testid="extension-offer-item" data-offer-status={notSelected ? "not-selected" : unavailable ? "unavailable" : unchecked ? "unchecked" : "available"} data-featured={featured && sources.length > 0 ? "true" : undefined} className={`min-w-0 overflow-hidden rounded-[20px] border p-3 shadow-[inset_0_1px_rgba(255,255,255,.06)] transition-[border-color,box-shadow,transform] duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:shadow-[inset_0_1px_rgba(255,255,255,.08),0_10px_24px_rgba(0,0,0,.2)] motion-reduce:transform-none motion-reduce:transition-none ${photoPanel ? "grid grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-2 @min-[230px]:grid-cols-[minmax(76px,25%)_minmax(0,1fr)] @min-[480px]:grid-cols-[minmax(90px,22%)_minmax(0,1fr)] @min-[480px]:gap-x-5" : ""} ${unavailable ? "border-amber-200/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(221,177,106,.08),transparent_58%),linear-gradient(145deg,rgba(244,215,173,.075),rgba(255,255,255,.025))]" : "border-white/12 bg-[radial-gradient(ellipse_at_0%_0%,rgba(255,255,255,.045),transparent_60%),linear-gradient(145deg,rgba(255,255,255,.065),rgba(255,255,255,.02))]"}`}>
+    {photoPanel && <div data-testid={featured ? "extension-offer-hero-photo" : undefined} className="min-w-0 self-start overflow-hidden rounded-[12px] border border-white/15 bg-[#15171a] shadow-[inset_0_1px_rgba(255,255,255,.1)]">
+      <SmartImage src={sources[0]} fallbackSources={sources.slice(1)} alt={`${title} listing photo`} className="block aspect-[4/3] w-full bg-[#15171a] object-contain" />
     </div>}
     <div className={`min-w-0 self-center ${photoPanel ? "@min-[480px]:border-l @min-[480px]:border-white/10 @min-[480px]:pl-3" : ""}`}>
       <div className={`flex min-w-0 gap-2.5 ${featured ? "items-start" : "items-center"}`}>
@@ -131,7 +161,17 @@ function OfferItem({ item, bookingId, unavailable = false, notSelected = false, 
   </article>;
 }
 
-export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, interactive = true, bookingItems = [], requestStatus, currentItems, onRetryRequestStatus, rentalChatHref }: { offer: ExtensionOffer; bookingId?: string; legacy?: boolean; interactive?: boolean; bookingItems?: BookedItemPhoto[]; requestStatus?: ExtensionRequestStatus; currentItems?: readonly ExtensionItem[]; onRetryRequestStatus?: () => void; rentalChatHref?: string }) {
+export function GafferExtensionOfferCard(props: ExtensionOfferCardProps) {
+  if (!safeExtensionOffer(props.offer)) return <p data-testid="gaffer-extension-card" role="status" className="mt-3 rounded-xl border border-amber-100/20 bg-amber-100/[.05] p-3 text-xs leading-relaxed text-amber-50">We couldn’t load this extension. Ask Gaffer or the team to check it again.</p>;
+  // Booking photos only decorate the quote; malformed historic photos should
+  // neither take down the chat nor change the quote's item identity.
+  const bookingItems = Array.isArray(props.bookingItems) ? props.bookingItems.filter(item => item && typeof item === "object" && typeof item.title === "string" &&
+    (item.listingId == null || typeof item.listingId === "string") && (item.heroImage == null || typeof item.heroImage === "string") &&
+    (item.imageSources == null || Array.isArray(item.imageSources) && item.imageSources.every(source => typeof source === "string"))) : [];
+  return <GafferExtensionOfferCardContent {...props} bookingItems={bookingItems} />;
+}
+
+function GafferExtensionOfferCardContent({ offer, bookingId, legacy = false, interactive = true, bookingItems = [], requestStatus, currentItems, onRetryRequestStatus, rentalChatHref }: ExtensionOfferCardProps) {
   const [showAllItems, setShowAllItems] = useState(false);
   const restoreStatusFocus = useRef(false);
   const statusHeading = useRef<HTMLHeadingElement>(null);
@@ -200,6 +240,8 @@ export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, int
   const canReviewInChat = !interactive && ownOffer && !!rentalChatHref && (requestStatus === "available" || requestStatus === "existing");
   const canStartFresh = interactive && mayStartFresh;
   const canOpenRequest = interactive && !!bookingId && ownOffer && (requestStatus === undefined || requestStatus === "available") && completeIdentity && matchesCurrentItems && (unchecked ? items.length > 0 && lineItemIndexes.length === items.length : hasLiveQuote && availableItems.length > 0 && lineItemIndexes.length === availableItems.length && new Set(availableItemIndexes).size === availableItems.length && availableItemIndexes.every(index => Number.isSafeInteger(index) && lineItemIndexes.includes(index!)));
+  const heroItem = !staleEstimate && canDisplayEstimate && hasLiveQuote && availableItems.length === 1 ? availableItems[0] : null;
+  const heroSources = heroItem ? lineImage(heroItem) : [];
   useEffect(() => {
     if (requestStatus === "read_failed" || requestStatus === "checking" || !restoreStatusFocus.current) return;
     restoreStatusFocus.current = false;
@@ -209,24 +251,23 @@ export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, int
     This estimate belongs to a different rental. Ask Gaffer or the team for a fresh extension check.
   </p>;
   return <section data-testid="gaffer-extension-card" aria-label="Extension options for your rental" className="@container mt-3 box-border w-full min-w-0 max-w-full overflow-hidden rounded-[24px] border border-white/[.18] bg-[radial-gradient(ellipse_at_50%_0%,rgba(232,218,196,.105),transparent_54%),radial-gradient(ellipse_at_100%_100%,rgba(211,166,107,.09),transparent_48%),linear-gradient(145deg,rgba(48,49,53,.9),rgba(22,23,27,.96)_58%,rgba(25,26,30,.97))] p-3.5 shadow-[inset_0_1px_rgba(255,255,255,.15),0_18px_42px_rgba(0,0,0,.28)] backdrop-blur-2xl sm:p-5">
-    <div data-testid="extension-offer-header" className="min-w-0">
-      <p className="mb-2 text-[10px] font-semibold uppercase tracking-[.19em] text-[#edc487] @min-[480px]:text-xs">Extension request</p>
-      <div className="flex min-w-0 items-center gap-2 @min-[250px]:gap-3 @min-[480px]:gap-4">
-        <span data-testid="extension-card-glyph" aria-hidden="true" className="relative grid h-9 w-8 shrink-0 place-items-center border-r border-[#e7c196]/35 pr-1.5 text-[#f3c987] @min-[250px]:h-11 @min-[250px]:w-11 @min-[250px]:pr-2.5 @min-[480px]:h-14 @min-[480px]:w-14 @min-[480px]:pr-3">
-          <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" className="relative h-full w-full drop-shadow-[0_0_9px_#f6b66045]"><rect x="5.5" y="8.5" width="29" height="26" rx="5" /><path d="M13 5v8m14-8v8M6 17h28m-21 7 4.5 4.5 9-9"/></svg>
-          <span className="pointer-events-none absolute right-3 top-1 h-0.5 w-0.5 rounded-full bg-[#ffe9c2] shadow-[0_0_8px_2px_#edb264] motion-safe:animate-[pulse_3.4s_ease-in-out_infinite]" data-testid="extension-calendar-glint" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h4 ref={statusHeading} tabIndex={-1} data-testid="extension-offer-title" className="min-w-0 rounded-sm text-[clamp(16px,7cqw,18px)] font-semibold leading-tight tracking-tight text-white [overflow-wrap:anywhere] focus:outline focus:outline-2 focus:outline-amber-100 @min-[250px]:text-[clamp(18px,4.4cqw,30px)]">{legacy ? "Check extra time" : hasLiveQuote ? "Extension options" : "Extension check"}</h4>
+    {heroItem && heroSources.length > 0 && <div data-testid="extension-offer-hero-photo" className={styles.heroPhoto} style={{ "--listing-photo": `url(${JSON.stringify(heroSources[0])})` } as React.CSSProperties}>
+      <SmartImage src={heroSources[0]} fallbackSources={heroSources.slice(1)} alt={`${rentalTitle(heroItem.title ?? "Rental item")} listing photo`} fit="contain" className={styles.heroImage} />
+    </div>}
+    <div data-testid="extension-offer-header" className={styles.header}>
+      <div className="min-w-0">
+          <p className={styles.eyebrow}>Gaffer · Extension quote</p>
+          <h4 ref={statusHeading} tabIndex={-1} data-testid="extension-offer-title" className="min-w-0 rounded-sm text-[clamp(18px,6cqw,30px)] font-semibold leading-tight tracking-tight text-white [overflow-wrap:anywhere] focus:outline focus:outline-2 focus:outline-amber-100 @min-[250px]:text-[clamp(18px,4.4cqw,30px)]">{legacy ? "Check extra time" : hasLiveQuote ? "Your extension options" : "Extension check"}</h4>
+          {hasLiveQuote && <p className="mt-1 text-sm leading-relaxed text-white/70">Here’s what’s available for a longer rental.</p>}
           <span data-testid="extension-offer-status" className="mt-1 inline-flex max-w-full rounded-full border border-amber-100/25 bg-amber-100/[.06] px-2 py-0.5 text-[10px] leading-snug text-amber-50/85 [overflow-wrap:anywhere]">{staleEstimate ? "Estimate out of date" : !canDisplayEstimate ? "Estimate needs checking" : statusLabel}</span>
-        </div>
       </div>
+      <div data-testid="extension-offer-aperture" aria-hidden="true" className={styles.art}><ChatAperture /></div>
     </div>
     {staleEstimate ? <>
       <p className="mt-3 text-center text-xs leading-relaxed text-white/75">{mayStartFresh ? "Your rental has changed. Check a new extension for the current kit and return times." : "Your rental has changed. Check your booking for the latest return times."}</p>
     </> : canDisplayEstimate && <>
     {unchecked && items.length > 0 && <div className={`mt-3 grid gap-2 ${visibleUncheckedItems.length > 1 ? "sm:grid-cols-2" : "grid-cols-1"}`} data-testid="extension-offer-unchecked-items"><p className={`${visibleUncheckedItems.length > 1 ? "sm:col-span-2 " : ""}text-[10px] font-medium uppercase tracking-[.13em] text-white/45`}>Items in this rental · choose extra days to check</p>{visibleUncheckedItems.map((item, index) => <OfferItem key={`unchecked-${lineIndex(item, index)}`} item={item} unchecked interactive={interactive} />)}</div>}
-    {availableItems.length > 0 && <div className="mt-3 grid grid-cols-1 gap-2" data-testid="extension-offer-available-items">{visibleAvailableItems.map((item, index) => <OfferItem key={`available-${lineIndex(item, index)}`} item={item} legacy={legacy} interactive={interactive} showPrice={hasLiveQuote && (availableItems.length > 1 || !total)} featured={availableItems.length === 1 && !unchecked} />)}</div>}
+    {availableItems.length > 0 && <div className="mt-3 grid grid-cols-1 gap-2" data-testid="extension-offer-available-items">{visibleAvailableItems.map((item, index) => <OfferItem key={`available-${lineIndex(item, index)}`} item={item} legacy={legacy} interactive={interactive} showPrice={hasLiveQuote && (availableItems.length > 1 || !total)} featured={availableItems.length === 1 && !unchecked} photoInHeader={item === heroItem && heroSources.length > 0} />)}</div>}
     {unavailableWithPhotos.length > 0 && <div className="mt-2 space-y-2" data-testid="extension-offer-unavailable-items">{visibleUnavailableItems.map((item, index) => <OfferItem key={`unavailable-${lineIndex(item, index)}`} item={item} bookingId={bookingId} unavailable interactive={interactive} alternatives={item.alternatives ?? alternatives.filter(candidate => {
       const itemIndex = item.lineIndex ?? item.index;
       const candidateIndex = candidate.lineIndex ?? candidate.index;

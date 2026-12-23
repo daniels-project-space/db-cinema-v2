@@ -107,7 +107,7 @@ export function HyggloTrustTile({ reviews }: { reviews: VerifiedHyggloHighlight[
         <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-br from-black/55 via-black/55 to-black/80" />
         <div className="relative z-10 flex h-full flex-col justify-between">
           <div className="flex items-center justify-between gap-1 sm:gap-3">
-            <span className="inline-flex min-w-0 items-center rounded-full border border-white/20 bg-black/35 px-1.5 py-1 font-sans text-[8px] font-semibold uppercase leading-[1.1] tracking-[.02em] text-white/75 sm:px-2 sm:text-[9px] xl:text-[10px]">
+            <span className="inline-flex min-w-0 items-center rounded-full border border-white/20 bg-black/35 px-1.5 py-1 font-sans text-[10px] font-semibold uppercase leading-[1.1] tracking-[.02em] text-white/85 sm:px-2 sm:text-[11px] xl:text-[12px]">
               Trust that is earned
             </span>
             <ReviewEye />
@@ -140,7 +140,7 @@ export function HyggloTrustTile({ reviews }: { reviews: VerifiedHyggloHighlight[
       <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-br from-black/55 via-black/55 to-black/80" />
       <div className="relative z-10 flex h-full flex-col justify-between">
       <div className="flex items-center justify-between gap-1 sm:gap-3">
-        <span className="inline-flex min-w-0 items-center rounded-full border border-white/20 bg-black/35 px-1.5 py-1 font-sans text-[8px] font-semibold uppercase leading-[1.1] tracking-[0.02em] text-white/75 sm:px-2 sm:text-[9px] xl:text-[10px]">
+        <span className="inline-flex min-w-0 items-center rounded-full border border-white/20 bg-black/35 px-1.5 py-1 font-sans text-[10px] font-semibold uppercase leading-[1.1] tracking-[0.02em] text-white/85 sm:px-2 sm:text-[11px] xl:text-[12px]">
           Trust that is earned
         </span>
         <ReviewEye />

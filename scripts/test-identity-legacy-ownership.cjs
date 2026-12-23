@@ -1,0 +1,34 @@
+/** A verified account can own its historic guest rental without a false match. */
+const assert = require("node:assert/strict");
+const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
+process.env.ADMIN_TOKEN = "fixture-admin";
+put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
+const account = put("accounts", { email: "renter@example.invalid", normalizedEmail: "renter@example.invalid", emailVerifiedAt: Date.now() - 1000 });
+const other = put("accounts", { email: "other@example.invalid", normalizedEmail: "other@example.invalid", emailVerifiedAt: Date.now() - 1000 });
+const key = "a".repeat(64), now = Date.now();
+const checks = { identity: "approved", selfie: "approved", address: "approved" };
+const old = put("bookings", { guestEmail: account.email, status: "returned", renterPersonKey: key, idVerificationSource: "didit", idVerifyStatus: "verified", diditSessionId: "old", idVerifiedAt: now - 1000, verificationChecks: checks });
+const current = put("bookings", { accountId: account._id, guestEmail: account.email, status: "confirmed", paidConfirmedAt: now, renterPersonKey: key, idVerificationSource: "didit", idVerifyStatus: "verified", diditSessionId: "new", idVerifiedAt: now, verificationChecks: checks });
+const foreign = put("bookings", { accountId: other._id, guestEmail: account.email, status: "returned", renterPersonKey: key });
+const { knownCaseRenter } = load("convex/lib/caseIdentity.ts");
+const { linkCaseIdentity, queueCaseIdentityScan } = load("convex/lib/caseIdentity.ts");
+const jobs = load("convex/caseIdentity.ts");
+const ctx = { db, scheduler: { runAfter: async () => {} } };
+(async () => {
+  assert.equal(await knownCaseRenter(ctx, old, current), true, "Verified unique account owns legacy guest booking");
+  assert.equal(await knownCaseRenter(ctx, foreign, current), false, "A foreign linked booking never becomes owned by matching email");
+  const record = put("rental_damage_cases", { bookingId: old._id, status: "closed", openedAt: now, title: "Case", details: "History" });
+  assert.equal(await linkCaseIdentity(ctx, record, old), true);
+  await queueCaseIdentityScan(ctx, current._id, key);
+  const scan = tables.get("rental_case_identity_scans").find(row => row.bookingId === current._id);
+  await jobs.processScan.handler(ctx, { id: scan._id, generation: scan.generation, attempt: scan.attempts });
+  assert.equal((tables.get("admin_notifications") ?? []).some(row => row.bookingId === current._id && row.kind === "identity_match" && !row.read), false);
+  const matches = await jobs.matchingCases.handler(ctx, { token: "fixture-admin", bookingId: current._id, paginationOpts: { cursor: null, numItems: 10 } });
+  assert.equal(matches.page[0].relationship, "known_renter");
+  const duplicate = put("accounts", { email: account.email, normalizedEmail: account.email, emailVerifiedAt: now });
+  assert.equal(await knownCaseRenter(ctx, old, current), false, "Ambiguous account email cannot establish ownership");
+  duplicate.normalizedEmail = "different@example.invalid";
+  account.blockedAt = now;
+  assert.equal(await knownCaseRenter(ctx, old, current), false, "Restricted account cannot inherit guest case ownership");
+  console.log("Legacy identity ownership and case alert regression passed.");
+})().catch(error => { console.error(error); process.exitCode = 1; });

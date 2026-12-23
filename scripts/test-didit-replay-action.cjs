@@ -1,0 +1,21 @@
+const assert = require('node:assert/strict');
+const { load } = require('./lib/rentalTestHarness.cjs');
+const { replayArchivedEvent } = load('convex/didit.ts');
+const { sealDiditInboxPayload, chunkDiditInboxPayload, diditPayloadDigest } = load('convex/lib/diditInboxCrypto.ts');
+Object.assign(process.env, { DIDIT_API_KEY:'test-only', DIDIT_WORKFLOW_ID:'workflow-1', DIDIT_WEBHOOK_SECRET:'secret', DIDIT_APPLICATION_ID:'application-1', DIDIT_ENVIRONMENT:'sandbox', DIDIT_WEBHOOK_INBOX_KEY:Buffer.alloc(32,7).toString('base64') });
+const now=Math.floor(Date.now()/1000);
+const event={timestamp:now,created_at:now,webhook_type:'status.updated',environment:'sandbox',application_id:'application-1',workflow_id:'workflow-1',event_id:'event-1',session_id:'session-1',vendor_data:'dbc-booking-booking-1',status:'In Progress'};
+const body=JSON.stringify(event);
+const binding={eventId:event.event_id,sessionId:event.session_id,vendorData:event.vendor_data,eventAt:now*1000,payloadDigest:diditPayloadDigest(body)};
+const row={...binding,chunks:chunkDiditInboxPayload(sealDiditInboxPayload(body,binding,process.env.DIDIT_WEBHOOK_INBOX_KEY))};
+let stored=row,claim=1,settlement=true,calls=[];
+const ctx={runQuery:async(ref)=>ref==='diditWebhookInbox.readReplayClaim'?stored:null,runMutation:async(ref,args)=>{calls.push({ref,args});if(ref==='diditWebhookInbox.claimForReplay')return claim;if(ref==='bookings.setDiditResult')return true;if(ref==='diditWebhookInbox.settleReplayClaim')return settlement;throw Error('unexpected '+ref)}};
+(async()=>{
+ assert.equal(await replayArchivedEvent.handler(ctx,{inboxId:'inbox-1'}),true);
+ assert.equal(calls.find(x=>x.ref==='bookings.setDiditResult').args.replayFence.generation,1);
+ assert.equal(calls.at(-1).args.succeeded,true);
+ calls=[];settlement=false;assert.equal(await replayArchivedEvent.handler(ctx,{inboxId:'inbox-1'}),false,'Expired settlement is not reported as success');settlement=true;
+ calls=[];stored={...row,sessionId:'foreign'};assert.equal(await replayArchivedEvent.handler(ctx,{inboxId:'inbox-1'}),false);assert(!calls.some(x=>x.ref==='bookings.setDiditResult'));assert.equal(calls.at(-1).args.succeeded,false);
+ calls=[];stored=row;claim=null;assert.equal(await replayArchivedEvent.handler(ctx,{inboxId:'inbox-1'}),false);assert.equal(calls.length,1);
+ console.log('PASS Didit archived replay binds event, claim, payload and settlement.');
+})().catch(err=>{console.error(err);process.exitCode=1});

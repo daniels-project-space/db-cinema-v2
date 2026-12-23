@@ -232,7 +232,7 @@ export const prepareSignup=internalMutation({args:{email:v.string(),credentialHa
  const account=emailLookup.ambiguous?null:emailLookup.account;
  if(!account||account.blockedAt!=null||!account.emailVerificationRequired||account.emailVerifiedAt||account.hash!==a.credentialHash)return null;
  if(!(await bump(ctx,`account-signup:${a.email}`,3,3600000)).allowed||!(await bump(ctx,"account-signup:global",120,3600000)).allowed)return null;
- await ctx.db.insert("account_access_links",{accountId:account._id,purpose:"signup",credentialHash:a.credentialHash,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+3600000});return {email:account.email};
+ await ctx.db.insert("account_access_links",{accountId:account._id,recipientEmail:account.email.trim().toLowerCase(),purpose:"signup",credentialHash:a.credentialHash,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+3600000});return {email:account.email};
 }});
 export const prepareSignIn=internalMutation({args:{email:v.string(),secretHash:v.string(),outbox:v.optional(v.object({nonce:v.string(),keyVersion:v.literal(1),transport:v.literal("gmail"),origin:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"),v.literal("invoices"))),destinationBookingId:v.optional(v.id("bookings"))}))},handler:async(ctx,a)=>{
  const email=a.email.trim().toLowerCase();
@@ -245,7 +245,7 @@ export const prepareSignIn=internalMutation({args:{email:v.string(),secretHash:v
  const links=await ctx.db.query("account_access_links").withIndex("by_account",q=>q.eq("accountId",account._id)).collect();
  for(const link of links)if(!link.bookingId&&!link.usedAt&&link.expiresAt>Date.now())await ctx.db.patch(link._id,{expiresAt:Date.now()});
  const now=Date.now();
- const linkId=await ctx.db.insert("account_access_links",{accountId:account._id,secretHash:a.secretHash,createdAt:now,expiresAt:now+3600000,...(a.outbox?{signInOutbox:{...a.outbox,recipientEmail:email}}:{})});
+ const linkId=await ctx.db.insert("account_access_links",{accountId:account._id,recipientEmail:email,secretHash:a.secretHash,createdAt:now,expiresAt:now+3600000,...(a.outbox?{signInOutbox:{...a.outbox,recipientEmail:email}}:{})});
  if(a.outbox)for(const delay of [0,6*60000,12*60000])await ctx.scheduler.runAfter(delay,internal.accountAccess.sendSignInOutbox,{linkId});
  return {email};
 }});
@@ -253,7 +253,8 @@ export const signInDeliveryEligible=internalQuery({args:{email:v.string(),secret
  const link=await ctx.db.query("account_access_links").withIndex("by_hash",q=>q.eq("secretHash",secretHash)).unique();
  if(!link||link.bookingId||link.purpose||link.usedAt||link.expiresAt<=Date.now())return false;
  const account=await ctx.db.get(link.accountId);
- return !!account&&account.blockedAt==null&&account.email.trim().toLowerCase()===email.trim().toLowerCase();
+ const recipientEmail=link.recipientEmail??link.signInOutbox?.recipientEmail;
+ return !!account&&!!recipientEmail&&account.blockedAt==null&&account.email.trim().toLowerCase()===recipientEmail&&recipientEmail===email.trim().toLowerCase();
 }});
 export const signInOutbox=internalQuery({args:{linkId:v.id("account_access_links")},handler:async(ctx,{linkId})=>{
  const link=await ctx.db.get(linkId);if(!link?.signInOutbox||link.bookingId||link.purpose||link.usedAt||link.expiresAt<=Date.now())return null;
@@ -307,7 +308,7 @@ export const prepareGuestRecovery=internalMutation({args:{token:v.string(),booki
  if(!account||!booking||!guestRecoveryEligible(account,booking)||!/^[a-f0-9]{64}$/.test(args.secretHash))return null;
  if(!booking.accountId&&!await hasUniqueVerifiedRentalEmail(ctx,account))return null;
  if(!(await bump(ctx,`guest-recovery:${account._id}`,3,3600000)).allowed||!(await bump(ctx,"guest-recovery:global",120,3600000)).allowed)return null;
- const claimId=await ctx.db.insert("account_access_links",{accountId:account._id,bookingId:booking._id,purpose:"guest_recovery",secretHash:args.secretHash,createdAt:Date.now(),expiresAt:Date.now()+3600000});
+ const claimId=await ctx.db.insert("account_access_links",{accountId:account._id,recipientEmail:account.email.trim().toLowerCase(),bookingId:booking._id,purpose:"guest_recovery",secretHash:args.secretHash,createdAt:Date.now(),expiresAt:Date.now()+3600000});
  return {email:account.email,claimId};
 }});
 export const guestRecoveryDeliveryEligible=internalQuery({
@@ -328,7 +329,7 @@ export const preparePendingVerification=internalMutation({args:{bookingId:v.id("
  if(!booking||booking.verificationProvider!=="didit"||!paidVerificationNoticeOpen(booking)||["verified","rejected"].includes(booking.idVerifyStatus??"")||!/^[a-f0-9]{64}$/.test(a.secretHash))return null;
  if(booking.accountAccessRequired===true&&booking.accountId&&!booking.accountAccessEmailVerifiedAt&&!await paidVerificationRecipient(ctx,booking))return null;
  const account=await ensurePaidBookingAccount(ctx,booking,true);if(!account||account.blockedAt!=null)return null;
- await ctx.db.insert("account_access_links",{accountId:account._id,bookingId:booking._id,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+24*60*60_000});
+ await ctx.db.insert("account_access_links",{accountId:account._id,recipientEmail:account.email.trim().toLowerCase(),bookingId:booking._id,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+24*60*60_000});
  return {email:account.email};
 }});
 export const prepare=internalMutation({args:{bookingId:v.id("bookings"),secretHash:v.string()},handler:async(ctx,a)=>{
@@ -338,7 +339,7 @@ export const prepare=internalMutation({args:{bookingId:v.id("bookings"),secretHa
  const account=await ensurePaidBookingAccount(ctx,b);if(!account)return null;
  if(account!.blockedAt!=null)return null;
  const previous=await ctx.db.query("account_access_links").withIndex("by_booking",q=>q.eq("bookingId",b._id)).collect();for(const link of previous)if(!link.usedAt)await ctx.db.patch(link._id,{expiresAt:Date.now()});
- const claimId=await ctx.db.insert("account_access_links",{accountId:account!._id,bookingId:b._id,secretHash:a.secretHash,expiresAt:Date.now()+3600000,createdAt:Date.now()});
+ const claimId=await ctx.db.insert("account_access_links",{accountId:account!._id,recipientEmail:account!.email.trim().toLowerCase(),bookingId:b._id,secretHash:a.secretHash,expiresAt:Date.now()+3600000,createdAt:Date.now()});
  await ctx.db.patch(b._id,{accountAccessEmailClaimId:claimId,accountAccessEmailLeaseUntil:Date.now()+5*60000,accountAccessEmailRetryAt:Date.now()+5*60000,accountAccessEmailAttempts:(b.accountAccessEmailAttempts??0)+1});
  return{email:account.email,bookingId:b._id,claimId};
 }});
@@ -401,6 +402,11 @@ export const exchange=internalMutation({args:{secretHash:v.string(),sessionToken
  }
  const account=await ctx.db.get(link.accountId);if(!account)throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This sign-in link is no longer valid."});
  if(account.blockedAt!=null)throw new ConvexError({code:"ACCOUNT_BLOCKED",message:"Please contact DB Cinema Rentals for help with your account."});
+ const recipientEmail=link.recipientEmail??link.signInOutbox?.recipientEmail;
+ // Legacy links without a recorded recipient cannot prove that the current
+ // account email received the link. Request a fresh link instead.
+ if(!recipientEmail||account.email.trim().toLowerCase()!==recipientEmail)
+  throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This sign-in link is no longer valid. Request a new link."});
  if(link.signInOutbox&&account.email.trim().toLowerCase()!==link.signInOutbox.recipientEmail)throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This sign-in link is no longer valid."});
  if(link.purpose==="guest_recovery"){
   const rental=link.bookingId?await ctx.db.get(link.bookingId):null;

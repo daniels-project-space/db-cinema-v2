@@ -446,9 +446,10 @@ function RentalAdditionForProposal({token,bookingId,r,onReply}:{token:string;boo
           : messageTeam("Ask for a fresh quote", "Can I get a fresh quote for the equipment I’m adding? The original quote has expired."))}
       </div>}
       {message && (
-        <p role="status" className="mt-2 text-xs text-amber-100">
-          {message}
-        </p>
+        <div className="mt-2 text-xs text-amber-100">
+          <p role="status">{message}</p>
+          {/\b(?:ask|contact) (?:the team|us)\b/i.test(message) && messageTeam("Message the team", "Could you help me check the status of the equipment I’m adding?")}
+        </div>
       )}
     </aside>
   );

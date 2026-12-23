@@ -17,7 +17,19 @@ export function rentalPaymentConfiguration() {
   const key = process.env.STRIPE_SECRET_KEY?.trim();
   const configurationId = process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID?.trim();
   const environment = process.env.DIDIT_ENVIRONMENT;
-  if (!key || !configurationId || !process.env.STRIPE_WEBHOOK_SECRET?.trim()) return null;
+  // A mutually consistent test key and sandbox verification still cannot take
+  // real payments. Never advertise that combination on the public live site.
+  try {
+    const host = new URL(process.env.APP_URL ?? "").hostname.toLowerCase();
+    if (["dbcinemarentals.com", "www.dbcinemarentals.com"].includes(host) && environment !== "live") return null;
+  } catch {
+    // The receipt-origin gate separately rejects missing or malformed URLs.
+  }
+  // A nonempty placeholder must never advertise payments as ready. Restricted
+  // Stripe keys are supported alongside standard secret keys.
+  if (!key || !/^(?:sk|rk|rkcs)_(?:live|test)_[A-Za-z0-9_]+$/.test(key) ||
+      !configurationId || !/^pmc_[A-Za-z0-9_]+$/.test(configurationId) ||
+      !process.env.STRIPE_WEBHOOK_SECRET?.trim()) return null;
   if ((/^(sk|rk|rkcs)_live_/.test(key) && environment !== "live") ||
       (/^(sk|rk|rkcs)_test_/.test(key) && environment !== "sandbox")) return null;
   return configurationId;
@@ -65,4 +77,19 @@ export function checkoutMailTransportReadiness(input: {
     confirmation: anyApprovedTransport,
     paidVerification: input.privateVerificationEnabled ? input.gmailReady : anyApprovedTransport,
   };
+}
+
+/** Configuration evidence only. Provider acceptance still needs an end-to-end check. */
+export function rentalLaunchChecks(acceptingOrders: boolean, gmailReady: boolean) {
+  const mail = checkoutMailTransportReadiness({ ...rentalMailConfiguration(), gmailReady });
+  return [
+    { key: "orders", label: "Rental checkout enabled", ready: process.env.RENTAL_CHECKOUT_ENABLED === "true" && acceptingOrders },
+    { key: "agreement", label: "Rental agreement released", ready: RENTAL_DRAFT_RELEASE_READY },
+    { key: "stock", label: "Rental Manager stock coordination configured", ready: checkoutStockAuthorityAvailable() },
+    { key: "verification", label: "Didit configuration", ready: rentalVerificationConfigured() },
+    { key: "payment", label: "Stripe payment configuration", ready: !!rentalPaymentConfiguration() },
+    { key: "receipt", label: "Invoice and reply configuration", ready: rentalReceiptConfigured() },
+    { key: "confirmation", label: "Confirmation email configuration", ready: mail.confirmation },
+    { key: "verificationEmail", label: "Verification email configuration", ready: mail.paidVerification },
+  ];
 }

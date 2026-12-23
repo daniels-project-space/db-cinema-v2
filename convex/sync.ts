@@ -1,3 +1,4 @@
+import { validPairedProjection } from "./lib/pairedStockProjection";
 import { calendarStockRequest, stockRequest, validateCalendarStockRequest, validateCartStockItems } from "./lib/stockRequest";
 import { action, internalAction, internalMutation, internalQuery, mutation } from "./_generated/server";
 import { internalMutation as fencedInternalMutation, mutation as fencedMutation } from "./fencedMutations";
@@ -301,11 +302,13 @@ export const applyCatalog = fencedInternalMutation({
         throw Error("A complete stock mapping requires physical components");
     }
     const physical = new Map<string,string>();
+    const physicalFacts = new Map<string, { name: string; quantityOwned: number; active: boolean; replacementCost: number }>();
     for (const item of items) for (const component of item.stockComponents ?? []) {
       const value = JSON.stringify([component.name,component.quantityOwned,component.active,component.replacementCost]);
       if (physical.has(component.masterItemId) && physical.get(component.masterItemId) !== value)
         throw Error("Conflicting source physical pool records");
       physical.set(component.masterItemId,value);
+      physicalFacts.set(component.masterItemId, component);
     }
     let unitCount = 0;
     let listingCount = 0;
@@ -317,9 +320,17 @@ export const applyCatalog = fencedInternalMutation({
     for (const item of items) {
       const evidence = validatedComponentReplacementEvidence(item.componentReplacementEvidence, item.stockComponents);
       if (!evidence) continue;
-      const rules = evidence.reviewedSubstitutions.filter(rule => !rule.replacementInventory.name ||
-        item.copySourceFingerprint && item.marketingOnly === false &&
-        (item.stockMappingStatus === "complete" || rule.declaredMissingOriginal));
+      const rules = evidence.reviewedSubstitutions.filter(rule => {
+        const inventory = rule.replacementInventory;
+        const physical = physicalFacts.get(inventory.masterItemId);
+        // A reviewed substitute may also be a normal catalogue component.
+        // Its evidence must agree with that authoritative physical pool.
+        if (physical && (physical.active !== inventory.active || physical.quantityOwned !== inventory.quantityOwned ||
+            physical.replacementCost !== inventory.replacementCost ||
+            (inventory.name !== undefined && physical.name !== inventory.name))) return false;
+        return !inventory.name || item.copySourceFingerprint && item.marketingOnly === false &&
+          (item.stockMappingStatus === "complete" || rule.declaredMissingOriginal);
+      });
       if (!rules.length) continue;
       reviewedEvidence.set(item.hyggloProductId, { ...evidence, reviewedSubstitutions: rules });
       for (const { replacementInventory } of rules) {
@@ -462,7 +473,9 @@ export const applyCatalog = fencedInternalMutation({
 
       // shared fields synced from RMv2 every run
       const synced = {
-        ...(it.inventoryFacts?{inventoryFacts:it.inventoryFacts}:{}),
+        // These facts belong to the current source snapshot. Omission must
+        // clear the previous facts rather than certify an obsolete packing list.
+        inventoryFacts: it.inventoryFacts,
         slug: existing?.slug ?? it.slug,
         ...(it.copySourceFingerprint?{copySourceFingerprint:it.copySourceFingerprint}:{}),
         title: it.title,
@@ -915,7 +928,7 @@ function matchesSharedStockFingerprint(previous: unknown, current: string) {
 /** Atomically replace shared occupancy and current capacity. Older parallel
  * responses cannot erase a newer source snapshot or release its held units. */
 export const applySharedStock = fencedInternalMutation({
-  args:{snapshot:v.object({version:v.number(),turnaroundBufferMinutes:v.optional(v.number()),checkedAt:v.number(),stockReviewEpoch:v.optional(v.number()),stockGeneration:v.optional(v.number()),units:v.array(v.object({masterItemId:v.string(),active:v.boolean(),quantityOwned:v.number(),windows:v.array(v.object({start:v.number(),end:v.number(),qty:v.number()}))}))}),checkSequence:v.optional(v.number()),leaseOwner:v.optional(v.string())},
+  args:{snapshot:v.object({version:v.number(),turnaroundBufferMinutes:v.optional(v.number()),checkedAt:v.number(),stockReviewEpoch:v.optional(v.number()),stockGeneration:v.optional(v.number()),pairedProjection:v.optional(v.any()),units:v.array(v.object({masterItemId:v.string(),active:v.boolean(),quantityOwned:v.number(),windows:v.array(v.object({start:v.number(),end:v.number(),qty:v.number()}))}))}),checkSequence:v.optional(v.number()),leaseOwner:v.optional(v.string())},
   handler:async(ctx,{snapshot,checkSequence,leaseOwner})=>{
     if(leaseOwner){const lease=await readSharedStockState(ctx);if(lease?.foregroundLeaseOwner!==leaseOwner || !lease.foregroundLeaseUntil || lease.foregroundLeaseUntil<=Date.now())throw Error('Stock refresh lease expired');}
     const key="shared-stock-v1", seen=new Set<string>();
@@ -935,6 +948,9 @@ export const applySharedStock = fencedInternalMutation({
         priorEnd=window.end;
       }
     }
+    if (snapshot.pairedProjection !== undefined &&
+        (snapshot.version !== 2 || JSON.stringify(snapshot.pairedProjection).length > 250000 || !validPairedProjection(snapshot.pairedProjection, snapshot.units, snapshot.checkedAt)))
+      throw Error("Invalid paired stock projection");
     const fingerprint = sharedStockSnapshotFingerprint(snapshot), state = await readSharedStockState(ctx);
     if (stockQuarantineEnabled() && (!state || !Number.isSafeInteger(checkSequence) || checkSequence! < 1 || checkSequence! > (state.stockCheckSequence ?? 0) || checkSequence! <= (state.stockCheckFailureSequence ?? 0)))
       throw Error("A newer stock check failed; refresh availability again.");
@@ -964,10 +980,11 @@ export const applySharedStock = fencedInternalMutation({
       throw Error("Stale shared stock review epoch");
     if(prior && snapshot.checkedAt<prior.checkedAt)throw Error("Stale shared stock snapshot");
     if(prior && snapshot.checkedAt===prior.checkedAt) {
-      if(!sameStock || prior.stockReviewEpoch !== snapshot.stockReviewEpoch || (generationContract && prior.stockGeneration !== snapshot.stockGeneration))throw Error("Conflicting shared stock snapshot");
+      if(!sameStock || JSON.stringify(prior.pairedProjection ?? null) !== JSON.stringify(snapshot.pairedProjection ?? null) || prior.stockReviewEpoch !== snapshot.stockReviewEpoch || (generationContract && prior.stockGeneration !== snapshot.stockGeneration))throw Error("Conflicting shared stock snapshot");
     }
     const cursor = JSON.stringify({
       checkedAt: snapshot.checkedAt,
+      ...(snapshot.pairedProjection ? { pairedProjection: snapshot.pairedProjection } : {}),
       version: snapshot.version,
       turnaroundBufferMinutes: snapshot.turnaroundBufferMinutes,
       fingerprint,
@@ -986,7 +1003,7 @@ export const applySharedStock = fencedInternalMutation({
     // full path so a newly mapped pool is still filled from the cached receipt.
     const generationMatches = !generationContract || prior?.stockGeneration === snapshot.stockGeneration;
     if (prior && sameStock && generationMatches && state?.status === "ok" && !state.stockMappingRefreshRequired && prior.stockReviewEpoch === snapshot.stockReviewEpoch) {
-      const needsCursorWrite = prior.fingerprint !== fingerprint || snapshot.checkedAt !== prior.checkedAt || checkSequence !== undefined || (quarantine && prior.quarantineGeneration !== quarantine.generation);
+      const needsCursorWrite = prior.fingerprint !== fingerprint || JSON.stringify(prior.pairedProjection ?? null) !== JSON.stringify(snapshot.pairedProjection ?? null) || snapshot.checkedAt !== prior.checkedAt || checkSequence !== undefined || (quarantine && prior.quarantineGeneration !== quarantine.generation);
       if (needsCursorWrite) await ctx.db.patch(state!._id, { lastSyncedAt: Date.now(), status: "ok", cursor, stockMappingRefreshRequired: undefined, ...(checkSequence === undefined ? {} : { stockCheckSuccessSequence: Math.max(checkSequence, state!.stockCheckSuccessSequence ?? 0) }) });
       return { mirrored: 0, rows: snapshot.units.length, alreadyApplied: true };
     }

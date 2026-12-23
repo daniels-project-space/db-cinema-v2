@@ -23,6 +23,7 @@ import { verificationDocumentMetadataMatches } from "./lib/verificationDocumentC
 import { diditProposedDateBinding } from "./lib/diditProposedDateBinding";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { noHandoverClosureBlocksRentalTransition } from "./lib/noHandoverClosureFence";
+import { DIDIT_INBOX_MAX_CHUNKS, DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION, validDiditInboxChunks } from "./lib/diditInboxLimits";
 
 async function verificationAdminRead(ctx: QueryCtx, token: string): Promise<boolean> {
   if (process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled") {
@@ -467,6 +468,12 @@ export const recordReadProof=internalMutation({args:{archiveId:v.id("verificatio
     releasedSlot=!!matchedSlot && !account?.activeDiditVerification;
   }
   if((!wasFresh||releasedSlot)&&archive.accountId)await ctx.scheduler.runAfter(0,internal.verificationArchive.resumeReuses,{accountId:archive.accountId,sourceBookingId:reuseSourceBookingId,cursor:null});
+  // The 24-hour activation may have run before the archive became readable.
+  // Recheck with the usual consent and ownership checks once proof is available.
+  if(archive.accountId){
+    const account=await ctx.db.get(archive.accountId);
+    if(account?.privateVerificationPortraitConsentVersion)await ctx.scheduler.runAfter(0,internal.privateVerificationPortrait.activate,{accountId:account._id});
+  }
   return true;
 }});
 export const resumeReuses=internalMutation({args:{accountId:v.id("accounts"),sourceBookingId:v.id("bookings"),cursor:v.union(v.string(),v.null())},handler:async(ctx,args)=>{
@@ -546,6 +553,10 @@ export const finishSupplemental=internalMutation({args:{archiveId:v.id("verifica
  const saved=args.observedSaved===true&&supplied.length>0&&supplied.length<=30&&supplied.every(kind=>copies.copies.some(copy=>copy.document.kind===kind&&copy.available));
  const confirmedOmission=args.observedResponse===true&&supplied.length===0&&archive.supplementalAssetsPending!==true;
  await ctx.db.patch(archive._id,{...(saved?{supplementalAssetsPending:false,supplementalCheckVersion:2}:confirmedOmission?{supplementalCheckVersion:2}:{}),supplementalLeaseUntil:undefined,supplementalStatus:args.complete?"complete":attention?"attention":"pending",supplementalDueAt:Date.now()+Math.min(3600000,30000*2**Math.min(attempts,7)),supplementalError:args.complete?undefined:"Additional verification images are unavailable or could not be copied."});
+ if(saved&&archive.accountId){
+   const account=await ctx.db.get(archive.accountId);
+   if(account?.privateVerificationPortraitConsentVersion)await ctx.scheduler.runAfter(0,internal.privateVerificationPortrait.activate,{accountId:account._id});
+ }
  if(args.complete&&archive.laterHandoverClaimId&&LATER_HANDOVER_REVERIFICATION_READY){await ctx.scheduler.runAfter(0,(internal as any).laterHandoverAuthority.tryRestorePromotedApproval,{claimId:archive.laterHandoverClaimId});await ctx.scheduler.runAfter(0,(internal as any).laterHandoverAuthority.tryPrepareOriginalSource,{claimId:archive.laterHandoverClaimId});}
  if(attention)await flagSupplementalFailure(ctx,archive);
 }});
@@ -582,7 +593,8 @@ export const accountDocuments = query({ args: { token: v.string(), accountId: v.
   return Promise.all(jobs.map(async archive => {
     const retention = await archiveRetention(ctx, archive, true);
     const { copies, ready } = await archiveCopies(ctx, archive, true);
-    return { ...archive, email: undefined, retention, retentionReview: await retentionReviewStatus(ctx, archive), readProofExpiresAt: archive.source === "drone" || !Number.isFinite(archive.readVerifiedAt) ? null : archive.readVerifiedAt! + READ_PROOF_MAX_AGE_MS, copiesReady: archive.status==="complete" && retention.viewable && ready && (archive.source==="drone"||hasFreshReadProof(archive)),
+    const latePayloadReviewReason = await lateDeletedInboxReviewReason(ctx, archive, Date.now());
+    return { ...archive, email: undefined, retention, retentionReview: await retentionReviewStatus(ctx, archive), latePayloadReview: !!latePayloadReviewReason, latePayloadMissingCompletion: latePayloadReviewReason === "missing_completion", readProofExpiresAt: archive.source === "drone" || !Number.isFinite(archive.readVerifiedAt) ? null : archive.readVerifiedAt! + READ_PROOF_MAX_AGE_MS, copiesReady: archive.status==="complete" && retention.viewable && ready && (archive.source==="drone"||hasFreshReadProof(archive)),
       documents: copies.map(({ document: d, available }) => ({ id: d._id, kind: d.kind, size: d.size, sha256: d.sha256, savedAt: d.savedAt, contentType: d.contentType, available: retention.viewable && available })) };
   }));
 } });
@@ -707,6 +719,111 @@ export const retentionHold = mutation({ args: { token: v.string(), archiveId: v.
   await ctx.db.patch(archive._id, { retentionHoldReason: reason || undefined, retentionHoldRevision: (archive.retentionHoldRevision ?? 0) + 1 });
 } });
 /** Retain through rentals and open claims; keep bytes 90 days after closure or case resolution. */
+// Old archives may have lost their reuse links before a late provider event
+// arrived. Surface the retained payload for review; a deleted archive can
+// never prove that the linked rental/case history is complete enough to purge.
+async function lateDeletedInboxPayload(ctx:any, archive:any, now:number) {
+  if(archive.status!=="deleted" || archive.source!=="didit" || !archive.sessionId || !archive.accountId || now<=DOCUMENT_RETENTION_MS) return null;
+  const booking=await ctx.db.get(archive.bookingId);
+  if(!booking || booking.accountId!==archive.accountId || !await ctx.db.get(archive.accountId)) return null;
+  const vendor=archive.shadowId ? `dbc-proposal-${archive.shadowId}` : `dbc-booking-${archive.bookingId}`;
+  for(const sourceBookingId of [archive.bookingId,undefined]) {
+    // Missing completion times cannot establish a deletion clock. Surface old
+    // receipts for manual reconciliation without considering them eligible.
+    const missing=await ctx.db.query("didit_webhook_inbox").withIndex("by_source_session_vendor_status_purged_completed_received",(q:any)=>q.eq("sourceBookingId",sourceBookingId).eq("sessionId",archive.sessionId).eq("vendorData",vendor).eq("status","done").eq("payloadPurgedAt",undefined).eq("completedAt",undefined).lte("receivedAt",now-DOCUMENT_RETENTION_MS)).first();
+    if(missing) return { event:missing, reason:"missing_completion" as const };
+  }
+  for(const sourceBookingId of [archive.bookingId,undefined]) {
+    const event=await ctx.db.query("didit_webhook_inbox").withIndex("by_source_session_vendor_status_purged_completed",(q:any)=>q.eq("sourceBookingId",sourceBookingId).eq("sessionId",archive.sessionId).eq("vendorData",vendor).eq("status","done").eq("payloadPurgedAt",undefined).gte("completedAt",1).lte("completedAt",now-DOCUMENT_RETENTION_MS)).first();
+    if(event) return { event, reason:"late" as const };
+  }
+  return null;
+}
+
+async function lateDeletedInboxReviewReason(ctx:any,archive:any,now:number) {
+  const candidate=await lateDeletedInboxPayload(ctx,archive,now);
+  if(!candidate) return null;
+  for(const status of ["pending","processing","failed"] as const) {
+    if(await ctx.db.query("didit_webhook_inbox").withIndex("by_session_status",(q:any)=>q.eq("sessionId",archive.sessionId).eq("status",status)).first()) return null;
+  }
+  // This reconstructed status is only used to suppress alerts for known
+  // holds; it must never authorize deletion after historical links were lost.
+  const hold=await archiveRetention(ctx,{...archive,status:"complete"});
+  if(hold.status==="active-rental" || hold.status==="insurance-case" || hold.permanent ||
+    (hold.status==="expires" && (hold.expiresAt===null || hold.expiresAt>now))) return null;
+  return candidate.reason;
+}
+
+export const notifyLateInboxRetention = internalMutation({args:{archiveId:v.id("verification_archives")},handler:async(ctx,{archiveId})=>{
+  const archive=await ctx.db.get(archiveId);
+  const reason=archive && await lateDeletedInboxReviewReason(ctx,archive,Date.now());
+  if(!archive || !reason) return false;
+  await queueOwnerNotification(ctx,{eventKey:`late-verification-retention:${archive._id}`,kind:"verification_archive",accountId:archive.accountId,bookingId:archive.bookingId,title:"Verification history needs review",body:reason==="missing_completion" ? "A retained provider event has no completion time. Open this renter’s documents to review its history." : "A retained provider event needs review. Open this renter’s documents to review the rental and its cases."});
+  return true;
+}});
+
+// Completed webhook payloads can contain the same personal information as
+// the private archive. Keep the event row as a replay/deduplication tombstone,
+// but remove its ciphertext only while its exact archive still has a current,
+// expired retention decision. Never infer eligibility from a deleted archive:
+// historical archives and events arriving after deletion remain protected
+// until a separate evidence-based reconciliation can establish their history.
+async function completedInboxPayloads(ctx:any, archive:any) {
+  if (archive.source !== "didit" || archive.status !== "complete" || !archive.sessionId) return null;
+  // An unresolved event could still alter the provider decision or require
+  // archive reconciliation. Keep both the archive and all payloads until
+  // the complete session sequence is settled.
+  for (const status of ["pending","processing","failed"] as const) {
+    const unresolved=await ctx.db.query("didit_webhook_inbox")
+      .withIndex("by_session_status",(q:any)=>q.eq("sessionId",archive.sessionId).eq("status",status)).first();
+    if(unresolved) return null;
+  }
+  const rows = await ctx.db.query("didit_webhook_inbox")
+    .withIndex("by_session_status",(q:any)=>q.eq("sessionId",archive.sessionId).eq("status","done"))
+    .take(DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION + 1);
+  if (rows.length > DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION) return null;
+  return rows.filter((row:any)=>row.payloadPurgedAt === undefined);
+}
+
+export const purgeExpiredInboxPayload = internalMutation({
+  args:{archiveId:v.id("verification_archives")},
+  handler:async(ctx,{archiveId})=>{
+    const now=Date.now();
+    const archive=await ctx.db.get(archiveId);
+    if(!archive || archive.source!=="didit" || archive.status!=="complete" || !archive.sessionId || !archive.accountId) return false;
+    // A session shared by multiple archives is ambiguous even if one of them
+    // has expired. Require one exact archive, and re-read that indexed range in
+    // this transaction so a concurrent archive insert causes a retry.
+    const sameSession=await ctx.db.query("verification_archives").withIndex("by_session",q=>q.eq("sessionId",archive.sessionId)).take(2);
+    if(sameSession.length!==1 || sameSession[0]._id!==archive._id) return false;
+    const booking=await ctx.db.get(archive.bookingId);
+    if(!booking || booking.accountId!==archive.accountId || !await ctx.db.get(archive.accountId)) return false;
+    if(archive.shadowId) {
+      if(!archive.shadowAttemptId) return false;
+      const shadow=await ctx.db.get(archive.shadowId);
+      if(shadow && (shadow.bookingId!==archive.bookingId || shadow.accountId!==archive.accountId || shadow.sessionId!==archive.sessionId || shadow.attemptId!==archive.shadowAttemptId)) return false;
+    }
+    const retention=await archiveRetention(ctx,archive);
+    if(retention.status!=="expires" || retention.permanent || retention.expiresAt===null || !Number.isSafeInteger(retention.expiresAt) || retention.expiresAt>now) return false;
+    const rows=await completedInboxPayloads(ctx,archive);
+    if(!rows || !rows.length) return false;
+    const expectedVendor=archive.shadowId ? `dbc-proposal-${archive.shadowId}` : `dbc-booking-${archive.bookingId}`;
+    const row=rows.find((event:any)=>event.vendorData===expectedVendor &&
+      (event.sourceBookingId===undefined || event.sourceBookingId===archive.bookingId) &&
+      Number.isSafeInteger(event.receivedAt) && event.receivedAt>0 &&
+      Number.isSafeInteger(event.completedAt) && event.completedAt>=event.receivedAt && event.completedAt<=now-DOCUMENT_RETENTION_MS &&
+      (!event.archiveRequired || event.archiveState==="captured"));
+    if(!row || !Number.isSafeInteger(row.chunkCount) || row.chunkCount<1 || row.chunkCount>DIDIT_INBOX_MAX_CHUNKS) return false;
+    const chunks=await ctx.db.query("didit_webhook_inbox_chunks").withIndex("by_inbox_ordinal",q=>q.eq("inboxId",row._id)).take(row.chunkCount+1);
+    if(chunks.length!==row.chunkCount || chunks.some((chunk,ordinal)=>chunk.ordinal!==ordinal) || !validDiditInboxChunks(chunks.map(chunk=>chunk.ciphertext))) return false;
+    for(const chunk of chunks) await ctx.db.delete(chunk._id);
+    await ctx.db.patch(row._id,{payloadPurgedAt:now});
+    // Each continuation rechecks rentals, cases and all bindings atomically.
+    if(rows.length>1) await ctx.scheduler.runAfter(0,internal.verificationArchive.purgeExpiredInboxPayload,{archiveId});
+    return true;
+  },
+});
+
 export const purgeExpired = internalMutation({ args: { generation:v.optional(v.number()) }, handler: async (ctx,args) => {
   let state = await ctx.db.query("verification_archive_sweeps").withIndex("by_key",q=>q.eq("key","retention")).unique();
   if (args.generation !== undefined && (!state || !state.active || state.generation !== args.generation)) return 0;
@@ -722,7 +839,16 @@ export const purgeExpired = internalMutation({ args: { generation:v.optional(v.n
   const page = await ctx.db.query("verification_archives").order("asc").paginate({cursor:state.cursor??null,numItems:25,maximumRowsRead:25});
   let removed = 0;
   for (const archive of page.page) {
-    if (archive.status === "deleted") continue;
+    if (archive.status === "deleted") {
+      const now=Date.now();
+      if ((archive.latePayloadReviewAfter ?? 0)<=now && await lateDeletedInboxPayload(ctx,archive,now) &&
+          !await ctx.db.query("admin_notifications").withIndex("by_event",q=>q.eq("eventKey",`late-verification-retention:${archive._id}`)).first()) {
+        // Bound periodic work and avoid duplicate jobs while a known case is open.
+        await ctx.db.patch(archive._id,{latePayloadReviewAfter:now+86400000});
+        await ctx.scheduler.runAfter(0,internal.verificationArchive.notifyLateInboxRetention,{archiveId:archive._id});
+      }
+      continue;
+    }
     const retention = await archiveRetention(ctx, archive);
     if (retention.permanent) continue;
     if ("missingRentalClosure" in retention && retention.missingRentalClosure) {
@@ -744,6 +870,15 @@ export const purgeExpired = internalMutation({ args: { generation:v.optional(v.n
     }
     const dueForDeletion = retention.status === "expires" || (retention.status === "unknown-closure" && retention.reviewWindowEligible);
     if (!dueForDeletion || retention.expiresAt === null || !Number.isFinite(retention.expiresAt) || retention.expiresAt > Date.now()) continue;
+    if (archive.source === "didit" && archive.status === "complete") {
+      const inboxPayloads = await completedInboxPayloads(ctx,archive);
+      // Keep the archive (and its live retention calculation) until every
+      // completed payload is purged; unknown or oversized histories fail closed.
+      if (!inboxPayloads || inboxPayloads.length) {
+        if (inboxPayloads?.length) await ctx.scheduler.runAfter(0,internal.verificationArchive.purgeExpiredInboxPayload,{archiveId:archive._id});
+        continue;
+      }
+    }
     const documents = await ctx.db.query("verification_documents").withIndex("by_archive", q => q.eq("archiveId", archive._id)).collect();
     for (const document of documents) await deletePrivateFile(ctx,document.storageId);
     await ctx.db.patch(archive._id, { status: "deleted", deletedAt: Date.now(), error: undefined, retentionHoldReason: undefined, retentionReviewStartedAt: undefined, supplementalStatus:undefined,supplementalDueAt:undefined,supplementalLeaseUntil:undefined });
@@ -763,7 +898,48 @@ export const purgeExpired = internalMutation({ args: { generation:v.optional(v.n
 } });
 export const purgeArchiveLinks = internalMutation({args:{sourceBookingId:v.id("bookings")},handler:async(ctx,{sourceBookingId})=>{
   const sources=await ctx.db.query("verification_archives").withIndex("by_booking",q=>q.eq("bookingId",sourceBookingId)).take(101);
-  if(sources.length>100||sources.some(source=>source.status!=="deleted"))return;
+  if(!sources.length||sources.length>100||sources.some(source=>source.status!=="deleted"))return;
+  // An earlier rejected or failed session may never have produced an archive.
+  // Its payload still belongs to this booking and needs the same reuse history.
+  if (await ctx.db.query("didit_webhook_inbox").withIndex("by_source_booking",q=>q.eq("sourceBookingId",sourceBookingId)).first()) return;
+  if (await ctx.db.query("didit_webhook_inbox").withIndex("by_vendor",q=>q.eq("vendorData",`dbc-booking-${sourceBookingId}`)).first()) return;
+  const shadows = await ctx.db.query("didit_shadow_verifications").withIndex("by_booking",q=>q.eq("bookingId",sourceBookingId)).take(31);
+  if (shadows.length > 30) return;
+  for (const shadow of shadows) {
+    if (await ctx.db.query("didit_webhook_inbox").withIndex("by_vendor",q=>q.eq("vendorData",`dbc-proposal-${shadow._id}`)).first()) return;
+  }
+  // Old proposal events predate sourceBookingId. A deleted shadow makes its
+  // owner unknowable, so no booking's reuse links can safely be discarded.
+  // Bind verifiable events in bounded batches to avoid a permanent global hold
+  // merely because the legacy backlog is large. Never guess a missing binding.
+  const legacy = await ctx.db.query("didit_webhook_inbox").withIndex("by_source_vendor",q=>q.eq("sourceBookingId",undefined).gte("vendorData","dbc-proposal-").lt("vendorData","dbc-proposal.")).take(31);
+  let sourceHasLegacyEvent = false;
+  for (const event of legacy.slice(0,30)) {
+    const shadowId = ctx.db.normalizeId("didit_shadow_verifications",event.vendorData.slice("dbc-proposal-".length));
+    const shadow = shadowId ? await ctx.db.get(shadowId) : null;
+    const booking = shadow ? await ctx.db.get(shadow.bookingId) : null;
+    if (!shadow || !booking || !shadow.sessionId || shadow.sessionId !== event.sessionId) return;
+    await ctx.db.patch(event._id,{sourceBookingId:shadow.bookingId});
+    if (shadow.bookingId === sourceBookingId) sourceHasLegacyEvent = true;
+  }
+  if (legacy.length > 30) {
+    await ctx.scheduler.runAfter(0,internal.verificationArchive.purgeArchiveLinks,{sourceBookingId});
+    return;
+  }
+  if (sourceHasLegacyEvent) return;
+  // Replay payloads can outlive the private document archive, including when
+  // delivery or reconciliation is still unresolved. Keep the reuse history
+  // needed to associate them with later rentals and their open cases. A
+  // missing session binding must also fail closed. Event tombstones remain
+  // after payload cleanup, so this is deliberately conservative until replay
+  // retention has its own durable binding and cleanup lifecycle.
+  for (const source of sources) {
+    if (source.source === "drone") continue;
+    if (!source.sessionId) return;
+    const inbox = await ctx.db.query("didit_webhook_inbox")
+      .withIndex("by_session_time", q => q.eq("sessionId", source.sessionId)).first();
+    if (inbox) return;
+  }
   const links=await ctx.db.query("verification_archive_links").withIndex("by_source_booking",q=>q.eq("sourceBookingId",sourceBookingId)).take(100);
   for(const link of links)await ctx.db.delete(link._id);
   if(links.length===100)await ctx.scheduler.runAfter(0,internal.verificationArchive.purgeArchiveLinks,{sourceBookingId});

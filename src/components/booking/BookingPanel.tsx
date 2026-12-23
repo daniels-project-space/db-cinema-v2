@@ -164,8 +164,8 @@ export function BookingPanel({
   const days = validRange ? rentalPricingDays(startMs, endMs) : 0;
   const meetsMinimum = !pickupPassed && validMinimum && days >= minimumDays;
   const q = useMemo(
-    () => meetsMinimum ? computeQuote(listing.pricing, days) : null,
-    [listing.pricing, days, meetsMinimum],
+    () => pricesReady && meetsMinimum ? computeQuote(listing.pricing, days) : null,
+    [listing.pricing, days, meetsMinimum, pricesReady],
   );
   const rateLadder = useMemo(
     () => validMinimum ? computeQuote(listing.pricing, 1).ladder.filter((tier) => tier.days >= minimumDays && (tier.days === 3 || tier.days === 7)) : [],
@@ -188,7 +188,8 @@ export function BookingPanel({
   const followingDay = end ? addDaysIso(end, 1) : null;
   const nextEnd = followingDay && validNewRentalDateRange(startMs, dayMs(followingDay)) ? followingDay : null;
   const kitFull = cart.items.length >= 100;
-  const canCheckSelection = validRange && !pickupPassed && !kitFull && !listing.marketingOnly && listing.bookable !== false;
+  const browseOnly = !!listing.marketingOnly || listing.bookable === false;
+  const canCheckSelection = validRange && !pickupPassed && !kitFull && !browseOnly;
   const subscriptions = useMemo((): RequestForQueries => {
     if (!canCheckSelection) return {};
     const stockInputs = cart.items.map(item => ({
@@ -215,10 +216,11 @@ export function BookingPanel({
   const extensionStockFailed = extensionResult instanceof Error || extensionTimedOut;
   const fit = fitResult instanceof Error ? undefined : fitResult;
   const durationExtensionAvailability = extensionResult instanceof Error ? undefined : extensionResult;
-  const extensionState = !nextEnd || !canCheckSelection ? "unavailable"
+  const extensionState = browseOnly && validRange && !pickupPassed && !kitFull && nextEnd ? "not-checked"
+    : !nextEnd || !canCheckSelection ? "unavailable"
     : extensionStockFailed ? "unknown"
     : stockDisplayState(durationExtensionAvailability?.lines.at(-1));
-  const canExtendDuration = extensionState === "available";
+  const canExtendDuration = extensionState === "available" || extensionState === "not-checked";
   function extendDuration() {
     if (nextEnd && canExtendDuration) onEndChange(nextEnd);
   }
@@ -228,7 +230,7 @@ export function BookingPanel({
     setSelectionReadAttempt(attempt => attempt + 1);
     void calendarStock.retry();
   }
-  const threeDayQuote = days === 2 && validMinimum && minimumDays <= 3 ? computeQuote(listing.pricing, 3) : null;
+  const threeDayQuote = pricesReady && days === 2 && validMinimum && minimumDays <= 3 ? computeQuote(listing.pricing, 3) : null;
   const thirdDayCost = threeDayQuote && q ? Math.round((threeDayQuote.total - q.total) * 100) / 100 : null;
   const thirdDayPrice = thirdDayCost === null ? null : thirdDayCost > 0
     ? `£${formatRate(thirdDayCost)} more in total`
@@ -371,6 +373,7 @@ export function BookingPanel({
 
         {days > 0 ? (
           <div className="mt-4 border-t border-white/5 pt-4">
+            {!pricesReady && <p role="status" className="text-sm text-white/60">Checking the live price…</p>}
             {q && (
               <>
                 <div className="flex items-baseline justify-between">
@@ -392,7 +395,7 @@ export function BookingPanel({
                 )}
               </>
             )}
-            {start && end && !listing.marketingOnly && listing.bookable !== false && (
+            {start && end && (
               <div className="mt-3 rounded-xl border border-white/[0.08] bg-black/20 p-2.5" data-testid="booking-duration-control">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-xs text-white/60">Rental length</span>
@@ -455,7 +458,7 @@ export function BookingPanel({
         </details>
 
         {/* availability (unit-aware, whole-cart) */}
-        {start && end && !listing.marketingOnly && (
+        {start && end && !browseOnly && (
           <div className="mt-3 flex justify-center text-xs">
             {pickupPassed ? (
               <span className="text-amber-200">The pickup date has passed. Choose new dates.</span>
@@ -471,6 +474,8 @@ export function BookingPanel({
               <span className="text-white/30">Checking availability…</span>
             ) : candidateState === "unknown" ? (
               <span className="text-amber-300">Stock check needs a refresh. <button type="button" className="min-h-11 underline" onClick={retrySelectionStock}>Retry availability</button></span>
+            ) : candidateState === "available" && !meetsMinimum ? (
+              <span data-testid="booking-minimum-status" className="text-amber-200">Select the minimum rental length to continue.</span>
             ) : candidateState === "available" ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-emerald-300">
                 <IconCheck className="h-3 w-3" /> Available for these dates
@@ -499,7 +504,7 @@ export function BookingPanel({
           data-testid="booking-add-to-kit"
           className="btn-primary mt-5 w-full py-3"
         >
-          {adding ? "Adding…" : !validRange || pickupPassed ? "Choose rental dates" : kitFull ? "Kit full" : canAddCopy ? "Add another to kit" : existingDateOnlyItem ? "Already in your kit" : listing.marketingOnly ? "Add to kit" : needsRequestReview ? "Add request to kit" : "Add to kit"}
+          {adding ? "Adding…" : !validRange || pickupPassed ? "Choose rental dates" : !pricesReady ? "Checking price…" : kitFull ? "Kit full" : canAddCopy ? "Add another to kit" : existingDateOnlyItem ? "Already in your kit" : listing.marketingOnly ? "Add to kit" : needsRequestReview ? "Add request to kit" : "Add to kit"}
         </button>
         {addError?.selection === selectionKey && <p role="alert" className="mt-3 text-center text-sm text-amber-200">{addError.message}</p>}
 

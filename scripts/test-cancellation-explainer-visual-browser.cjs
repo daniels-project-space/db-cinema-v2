@@ -108,6 +108,7 @@ async function main() {
           stageParts: [...(stageList?.children ?? [])].map(card => ({
             card: rect(card),
             glyph: rect(card.querySelector('.cancellation-stage-glyph')),
+            choice: rect(card.querySelector('.cancellation-stage-choice')),
             window: rect(card.querySelector('[data-testid="cancellation-stage-window-label"]')),
             range: rect(card.querySelector('[data-testid="cancellation-stage-range"]')),
             timing: rect(card.querySelector('[data-testid="cancellation-stage-timing"]')),
@@ -168,13 +169,13 @@ async function main() {
         }
         for (let partIndex = 1; partIndex < parts.length - 1; partIndex++) assert(parts[partIndex].bottom <= parts[partIndex + 1].y + 1, `Window ${index + 1} content keeps vertical order without overlap at ${width}px: ${JSON.stringify(parts)}`);
         if (width < 640) {
-          assert(stage.glyph.right + 8 <= stage.window.x && stage.glyph.y <= stage.range.y && stage.glyph.bottom > stage.window.y, `Window ${index + 1} aligns its glyph with the time heading at ${width}px`);
+          assert(stage.glyph.right + 8 <= stage.choice.x && Math.abs(stage.glyph.y - stage.choice.y) < 20 && stage.glyph.bottom <= stage.window.y + 1, `Window ${index + 1} places the glyph and choice above the time heading at ${width}px: ${JSON.stringify(stage)}`);
           assert(stage.timing.y - stage.range.bottom <= 14, `Window ${index + 1} keeps its timing note close to the title at ${width}px`);
-          assert(stage.card.height <= 290, `Window ${index + 1} fits comfortably on a phone at ${width}px: ${stage.card.height}px`);
+          assert(stage.card.height <= 340, `Window ${index + 1} fits comfortably on a phone at ${width}px: ${stage.card.height}px`);
         }
       }
       assert.deepEqual(layout.stageRanges, ["7+ days before the first item starts", "More than 48 hours before pickup", "48 hours or less before pickup"], `Each window leads with its time range at ${width}px`);
-      assert.deepEqual([...layout.fullText.matchAll(/Full refund or 100% account credit/g)].length, 1, `The first window communicates the refund/credit choice once at ${width}px`);
+      assert.equal(await browser.evaluate(`document.querySelector('[data-policy-summary-layout="current"] ol > li [data-testid="cancellation-stage-outcome"]').innerText.replace(/\\s+/g,' ').trim()`), "Full refund or 100% account credit", `The first window communicates the refund/credit choice once at ${width}px`);
       assert.match(layout.stageRangeLabels[0], /^7\+ days/);
       assert.match(layout.stageRangeLabels[1], /More than 48 hours/);
       assert.match(layout.stageRangeLabels[2], /48 hours or less/);
@@ -193,7 +194,7 @@ async function main() {
         assert.equal(layout.stageColumns, 3, `Desktop uses three equal renter cancellation windows at ${width}px`);
         assert(layout.stageRects.length === 3 && layout.stageRects.every(card => card.width > 0 && card.x >= -1 && card.right <= width + 1), `All three renter windows fit in one row at ${width}px`);
         assert(layout.company && layout.company.y > Math.max(...layout.stageRects.map(card => card.bottom)), `The full-width company protection strip sits below all three windows at ${width}px`);
-        const centers = [layout.companyGlyph, layout.companyTitle, layout.companyMeter, layout.companyOutcome].map(item => item.y + item.height / 2);
+        const centers = [layout.companyGlyph, layout.companyCopy, layout.companyMeter, layout.companyOutcome].map(item => item.y + item.height / 2);
         assert(Math.max(...centers) - Math.min(...centers) < 24, `Company guarantee icon, label, meter and outcome align on one horizontal row at ${width}px: ${JSON.stringify(centers)}`);
       } else {
         assert(layout.stageColumns < 3, `Narrower layouts stack renter windows without squeezing them at ${width}px`);

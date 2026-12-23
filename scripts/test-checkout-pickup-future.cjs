@@ -32,7 +32,7 @@ const { currentRentalSecurityPolicy } = harness.load('shared/rentalSecurity.ts')
       RENTAL_CHECKOUT_ENABLED: 'true', DIDIT_API_KEY: 'fixture', DIDIT_WORKFLOW_ID: 'fixture',
       DIDIT_WEBHOOK_SECRET: 'fixture', DIDIT_APPLICATION_ID: 'fixture', DIDIT_ENVIRONMENT: 'sandbox',
       STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_WEBHOOK_SECRET: 'fixture',
-      STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'fixture', INVOICE_SECRET: 'fixture',
+      STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'pmc_fixture', INVOICE_SECRET: 'fixture',
       APP_URL: 'https://fixture.invalid', BUSINESS_LEGAL_NAME: 'Fixture supplier', BUSINESS_INVOICE_ADDRESS: 'Fixture address',
       RESEND_API_KEY: 'fixture', RESEND_FROM: 'DB Cinema Rentals <bookings@dbcinemarentals.com>', INBOUND_REPLY_ADDRESS: "gaffer@example.invalid",
       PRIVATE_VERIFICATION_EMAIL_ENABLED: 'false',

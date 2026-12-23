@@ -70,8 +70,34 @@ export const verifyPaid=internalAction({args:{sessionId:v.string()},handler:asyn
   const payment=await stripe.paymentIntents.retrieve(paymentId);
   if(payment.id!==paymentId||payment.status!=="succeeded"||payment.currency!=="gbp"||payment.amount!==attempt.amountPence||payment.amount_received!==attempt.amountPence||payment.metadata?.activeExchangeAttemptId!==metadata.activeExchangeAttemptId||payment.metadata?.activeExchangeProposalId!==metadata.activeExchangeProposalId||payment.metadata?.bookingId!==metadata.bookingId||payment.metadata?.amountPence!==metadata.amountPence)throw Error("The equipment payment receipt needs review.");
   await ctx.runMutation((internal as any).activeExchangeCheckoutState.recordPaid,{id:attempt._id,sessionId,paymentIntentId:paymentId,amountPence:attempt.amountPence,proposalId:attempt.proposalId,bookingId:attempt.bookingId});
+  await ctx.runMutation((internal as any).activeExchangeRevenueEvidence.enqueue, { id: attempt._id });
   const swapStatus=await ctx.runQuery(internal.activeExchangeCheckoutState.receiptStatus,{id:attempt._id});
   return {bookingId:String(attempt.bookingId),paid:true,swapStatus};
+}});
+
+/** Read the captured charge's actual balance transaction for reporting. */
+export const recordRevenueEvidence=internalAction({args:{id:v.id("active_exchange_checkout_attempts"),expectedAttempts:v.number()},handler:async(ctx,{id,expectedAttempts}):Promise<void>=>{
+  const attempt:any=await ctx.runMutation((internal as any).activeExchangeRevenueEvidence.claim,{id,expectedAttempts});
+  const key=process.env.STRIPE_SECRET_KEY;
+  if(!key||!attempt||attempt.state!=="paid"||!attempt.sessionId||!attempt.paymentIntentId)return;
+  const livemode=attempt.sessionId.startsWith("cs_live_");
+  if(!(livemode?/^(sk|rk)_live_/:/^(sk|rk)_test_/).test(key))return;
+  const stripe=new Stripe(key);
+  const payment=await stripe.paymentIntents.retrieve(attempt.paymentIntentId,{expand:["latest_charge.balance_transaction"]});
+  const charge:any=typeof payment.latest_charge==="object"?payment.latest_charge:null;
+  const transaction:any=charge&&typeof charge.balance_transaction==="object"?charge.balance_transaction:null;
+  const source=transaction&&(typeof transaction.source==="string"?transaction.source:transaction.source?.id);
+  const intent=charge&&(typeof charge.payment_intent==="string"?charge.payment_intent:charge.payment_intent?.id);
+  if(payment.id!==attempt.paymentIntentId||payment.status!=="succeeded"||payment.livemode!==livemode||payment.currency!=="gbp"||
+      payment.amount_received!==attempt.amountPence||payment.metadata?.activeExchangeAttemptId!==String(id)||
+      payment.metadata?.activeExchangeProposalId!==String(attempt.proposalId)||payment.metadata?.bookingId!==String(attempt.bookingId)||
+      payment.metadata?.amountPence!==String(attempt.amountPence)||!charge||charge.object!=="charge"||charge.livemode!==livemode||
+      !charge.paid||!charge.captured||charge.disputed||intent!==payment.id||charge.currency!=="gbp"||charge.amount_captured!==attempt.amountPence||
+      !transaction||transaction.object!=="balance_transaction"||transaction.type!=="charge"||transaction.currency!=="gbp"||
+      transaction.amount!==attempt.amountPence||source!==charge.id||!Number.isSafeInteger(transaction.created))return;
+  await ctx.runMutation((internal as any).activeExchangeRevenueEvidence.record,{attemptId:id,sessionId:attempt.sessionId,
+    paymentIntentId:payment.id,sourceId:charge.id,transactionId:transaction.id,amountPence:attempt.amountPence,
+    occurredAt:transaction.created*1000,livemode});
 }});
 
 export const verifyTerminal=internalAction({args:{sessionId:v.string(),reason:v.union(v.literal("expired"),v.literal("failed"))},handler:async(ctx,{sessionId,reason}):Promise<{recorded:boolean;paid:boolean}>=>{

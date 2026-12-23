@@ -7,7 +7,7 @@ import { ChatAperture } from "./ChatAperture";
 export type RentalExtensionConfirmation = {
   items: { title: string; qty: number; end: number; imageSources: string[] }[];
   count: number;
-  returnTime: string;
+  returnTime: string | null;
   cardPaidPence: number;
   creditAppliedPence: number;
 };
@@ -29,7 +29,7 @@ export function RentalChangeReceiptCard({ receipt, detail }: { receipt: RentalEx
       <div className="min-w-0">
         <p className="text-[10px] font-semibold uppercase tracking-widest text-amber-100/80">{extension ? "Rental extension" : "Rental change"}</p>
         <h4 className="mt-1 text-lg font-semibold">{title}</h4>
-        {extension && <p className="mt-1 text-xs text-white/70">Return times agreed for this extension</p>}
+        {extension && <p className="mt-1 text-xs text-white/70">{receipt.returnTime ? "Return times agreed for this extension" : "Check your rental for current return details"}</p>}
       </div>
       <div aria-hidden="true" className="size-12 shrink-0"><ChatAperture small /></div>
     </header>
@@ -38,7 +38,7 @@ export function RentalChangeReceiptCard({ receipt, detail }: { receipt: RentalEx
         {item.imageSources[0] && <SmartImage fit="contain" src={item.imageSources[0]} fallbackSources={item.imageSources.slice(1)} alt={`${rentalTitle(item.title)} listing photo`} className="h-12 w-16 shrink-0 rounded-lg bg-black/20" />}
         <div className="min-w-0">
           <strong className="block text-xs [overflow-wrap:anywhere]">{item.qty} × {rentalTitle(item.title)}</strong>
-          <p className="mt-1 text-xs text-white/75">{extension ? `${dateFormat.format(item.end)} · ${receipt.returnTime} London time` : dateFormat.formatRange(receipt.start, receipt.end)}</p>
+          <p className="mt-1 text-xs text-white/75">{extension ? `${dateFormat.format(item.end)}${receipt.returnTime ? ` · ${receipt.returnTime} London time` : ""}` : dateFormat.formatRange(receipt.start, receipt.end)}</p>
         </div>
       </li>)}
     </ul>

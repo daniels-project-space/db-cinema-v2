@@ -11,6 +11,8 @@ export function gafferVerificationNeedsRenewal(verification: Verification): bool
 }
 
 const verificationLinkProblem = /\b(?:link|session)\b[^.!?\n]{0,80}\b(?:expired|timed out|no longer valid|invalid)\b|\b(?:expired|timed out|no longer valid|invalid)\b[^.!?\n]{0,80}\b(?:link|session)\b/;
+// Providers label capture screens “front of your ID” without naming Didit.
+const verificationCaptureTopic = /\b(?:front|back|reverse)\s+of\s+(?:(?:my|your|our|the|an?|their)\s+)?(?:id|identity (?:card|document)|passport|driv(?:ing|er['’]?s) licen[cs]e)\b/i;
 
 export function expiredVerificationLinkRequest(message: string) {
   const text = message.toLowerCase().replace(/[’‘]/g, "'");
@@ -37,16 +39,16 @@ export function verificationFollowUpMessage(messages: readonly { role: string; c
     return `${previousQuestion.content}\n${text}`;
   }
   if (!/\b(?:still|again|it|that|same)\b/i.test(text) || !/\b(?:stuck|missing|button|crash(?:es|ed|ing)?|freez(?:e|es|ing)|frozen|not working|not showing|isn't showing|is not showing|isn't working|doesn't work|does not work|can't|cannot|cant|won't|wont)\b/i.test(text) || /\b(?:camera|lens|equipment|gear|delivery|shipping|billing|collection|pickup|payment|checkout|booking|rental|refund|cancel|map)\b/i.test(text) || /\baddress\b/i.test(text) && !/\b(?:address\s+(?:page|document|upload|verification)|proof\s+of\s+address)\b/i.test(text)) return text;
-  const topic = /\b(?:didit|verif(?:y|ied|ication)|identity|selfie|proof of address|(?:my|our)\s+id|id (?:upload|capture|photo|document))\b/i;
+  const topic = (value: string) => /\b(?:didit|verif(?:y|ied|ication)|identity|selfie|proof of address|(?:my|our)\s+id|id (?:upload|capture|photo|document))\b/i.test(value) || verificationCaptureTopic.test(value);
   const captureGuidance = /\b(?:capture|scan|upload|continue)\b.{0,50}\b(?:button|screen|page|prompt)\b|\b(?:button|screen|page|prompt)\b.{0,50}\b(?:capture|scan|upload|continue)\b/i;
   const otherTopic = /\b(?:camera|lens|equipment|gear|delivery|payment|checkout|booking|rental|refund|cancel|map)\b/i;
   for (let index = turns.length - 2, steps = 0; index >= 1 && steps < 3; index -= 2, steps++) {
     const answer = turns[index], prior = turns[index - 1];
     if (prior.role !== "user" || answer.role !== "assistant") break;
     const finalSentence = answer.content.split(/[.!?]+/).map(part => part.trim()).filter(Boolean).at(-1) ?? "";
-    if (otherTopic.test(finalSentence) && !topic.test(finalSentence)) break;
-    if (!(topic.test(answer.content) || captureGuidance.test(answer.content) && !otherTopic.test(answer.content))) break;
-    if (topic.test(prior.content)) return `${prior.content}\n${text}`;
+    if (otherTopic.test(finalSentence) && !topic(finalSentence)) break;
+    if (!(topic(answer.content) || captureGuidance.test(answer.content) && !otherTopic.test(answer.content))) break;
+    if (topic(prior.content)) return `${prior.content}\n${text}`;
     if (!/\b(?:still|again|it|that|same)\b/i.test(prior.content) || !/\b(?:stuck|missing|button|crash(?:es|ed|ing)?|freez(?:e|es|ing)|frozen|not working|not showing|isn['’]t showing|is not showing|isn['’]t working|doesn['’]t work|does not work|can['’]t|cannot|cant|won['’]t|wont)\b/i.test(prior.content) || otherTopic.test(prior.content)) break;
   }
   return text;
@@ -54,7 +56,7 @@ export function verificationFollowUpMessage(messages: readonly { role: string; c
 
 export function verificationRecovery(message: string, verification: Verification): string | null {
   const text = message.toLowerCase().replace(/[’‘]/g, "'");
-  if (!/\b(didit|verif(?:y|ied|ication)|identity|selfie|proof of address|(?:my|our)\s+id|id (?:upload|capture|photo|document))\b/.test(text)) return null;
+  if (!/\b(didit|verif(?:y|ied|ication)|identity|selfie|proof of address|(?:my|our)\s+id|id (?:upload|capture|photo|document))\b/.test(text) && !verificationCaptureTopic.test(text)) return null;
   const cameraProblem = /\bcamera\b/.test(text) && /\b(?:permission|access|blocked|denied|not allowed|black screen|black|cannot|can't|cant|unable|not working|isn't working|doesn't work)\b/.test(text);
   const pageCrash = /\b(?:crash(?:es|ed|ing)?|freez(?:e|es|ing)|frozen)\b/.test(text);
   const expiredLink = expiredVerificationLinkRequest(text);
@@ -81,7 +83,7 @@ export function verificationRecovery(message: string, verification: Verification
     const recordedChecks = asksCurrentApproval && checks ? ` ${checks.summary}` : "";
     return `Your verification is recorded as needing review.${recordedChecks} I can't confirm from this status whether the provider is asking for another upload. The team can check the result; please don't send ID in chat.`;
   }
-  if ((documentRecovery || asksCurrentApproval) && (verification.status === "rejected" || verification.status === "requires_input")) {
+  if ((documentRecovery || asksCurrentApproval || !!verification.reason?.trim()) && (verification.status === "rejected" || verification.status === "requires_input")) {
     const reason = verification.reason || (verification.status === "rejected"
       ? "The verification was declined. I can’t confirm a specific reason from the recorded result."
       : "Verification needs another step. I can’t confirm a specific reason from the recorded result.");
@@ -89,7 +91,13 @@ export function verificationRecovery(message: string, verification: Verification
       ? "Open this rental’s Verification page and follow the retry or restart option shown there."
       : verification.status === "rejected" ? "Message the team in this rental conversation for help."
         : "Open this rental’s Verification page to see the current options, or ask the team here.";
-    return `${reason} ${next} Please don’t send ID in this conversation.`;
+    const troubleshooting = !verification.retryAvailable ? "" : cameraProblem
+      ? " Check camera permission in your browser or device settings, and close other apps using the camera."
+      : pageCrash ? " If the page freezes, reopen it from this rental in your browser."
+        : /\b(phone|mobile|iphone|ipad|android)\b/.test(text) && /\b(?:stuck|missing|nowhere|button|not (?:showing|visible))\b/.test(text)
+          ? " If the button is missing, scroll inside the page or use Open in browser."
+          : "";
+    return `${reason} ${next}${troubleshooting} Please don’t send ID in this conversation.`;
   }
   if (verification.status === "rejected") return "The verification is recorded as declined. Would you like help from the team? Please don't send your ID in chat.";
   const checkFacts = gafferVerificationCheckFacts(verification.checks, verification.source);
@@ -98,6 +106,13 @@ export function verificationRecovery(message: string, verification: Verification
     if (verification.status === "processing") return "Verification is still processing. Check this rental’s Verification page for the latest status.";
     if (verification.status === "required" || verification.status === "requires_input") return "Verification still needs information for this rental. Open this rental’s Verification page for the next step.";
     return "I can’t confirm a current approval for this rental. Open this rental’s Verification page to check the recorded status.";
+  }
+  if (expiredLink && text.includes("\n")) {
+    const [original, ...followUp] = text.split("\n");
+    const latest = followUp.join(" ");
+    if (expiredVerificationLinkRequest(original) && /\b(?:still|again|same)\b/.test(latest) &&
+        (/\b(?:not working|doesn\x27t work|does not work|can\x27t|cannot|cant|won\x27t|wont|stuck|missing|invalid|expired|timed out|no longer valid)\b/.test(latest)))
+      return "If reopening verification still fails, please tell me if you would like the team to help. You can also try opening the verification page in your browser. Please don’t send ID by email or in chat.";
   }
   if (expiredLink) return "Open verification from your rental to check its current status and restart there if prompted. Please don’t send ID by email or in chat.";
   if (cameraProblem) return "Check that camera access is allowed for the verification page in your browser or device settings, then reopen the page and try again. If the camera still shows a black screen, close other apps using it and retry. Please don't send your ID in chat. If you're still stuck, would you like help from the team?";

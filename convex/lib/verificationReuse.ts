@@ -1,10 +1,11 @@
 import { postRentalMessage } from "./rentalChat";
 import { accountForRental, belongsToRentalAccount, hasVerifiedRentalEmail } from "./rentalAccount";
+import { internal } from "../_generated/api";
 import { LEO_SUPPORT_PHONE } from "./pickupLocation";
 import { renterVerificationNote, verificationPickupIssue, verificationExpired, verificationValidUntil, VERIFICATION_APPROVAL_EXPIRED_NOTE } from "../../shared/verificationProgress";
 import { rentalVerificationSourceAllowed, renterRentalActionReadyWithSource } from "./renterRentalActionGate";
 import { WATERSTONES_MAP_URL } from "./pickupMap";
-import { hasValidPaidCheckoutTimestamp } from "../../shared/renterRentalActionGate";
+import { diditProviderStatusAllowsApproval, hasValidPaidCheckoutTimestamp } from "../../shared/renterRentalActionGate";
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { SOURCE_LEVEL_FENCE_READY } from "../../shared/verificationSourceRollout";
 import { verificationSourceReady } from "./verificationSourceFence";
@@ -59,7 +60,7 @@ export function validReuse(record: any, booking: any, now = Date.now(), pickupIn
     (SOURCE_LEVEL_FENCE_READY || !!verificationDetail(booking.agreementName) && !!verificationDetail(booking.billingAddress) && !!verificationDetail(record.address) && record.name === verificationDetail(booking.agreementName));
 }
 export function verificationRecordMatchesSource(record: any, source: any) {
-  return !!record && !!source && source.diditProviderPendingRevision == null && record.sourceBookingId === source._id &&
+  return !!record && !!source && source.diditProviderPendingRevision == null && diditProviderStatusAllowsApproval(source.diditProviderStatus) && (!SOURCE_LEVEL_FENCE_READY || !source.verificationReuseRevocation) && record.sourceBookingId === source._id &&
     (typeof record.sourceSessionId === "string" && record.sourceSessionId === source.diditSessionId || !record.sourceSessionId && !source.diditLaterHandoverSourceId) &&
     Number.isSafeInteger(record.verifiedAt) && record.verifiedAt === source.idVerifiedAt &&
     (SOURCE_LEVEL_FENCE_READY || record.name === verificationDetail(source.agreementName) && record.address === verificationDetail(source.billingAddress)) &&
@@ -68,7 +69,7 @@ export function verificationRecordMatchesSource(record: any, source: any) {
 export async function saveAccountDiditVerification(ctx: any, booking: any, verifiedAt: number, documentExpiresAt: number | undefined, checks: any, personKey: string | undefined, archiveAccess: {assertArchive: (ctx:any,booking:any)=>Promise<unknown>; hasIntegrity:(ctx:any,booking:any)=>Promise<boolean>}) {
   if (typeof archiveAccess?.assertArchive !== "function" || typeof archiveAccess?.hasIntegrity !== "function") throw Error("Verification archive checks are required.");
   if(SOURCE_LEVEL_FENCE_READY && !await verificationSourceReady(ctx,booking))return false;
-  if (booking.diditProviderPendingRevision != null || !await verificationReuseOwnerMatches(ctx,booking) || booking.verificationProvider !== "didit" ||
+  if (booking.diditProviderPendingRevision != null || !diditProviderStatusAllowsApproval(booking.diditProviderStatus) || !await verificationReuseOwnerMatches(ctx,booking) || booking.verificationProvider !== "didit" ||
       booking.idVerificationSource !== "didit" || booking.idVerifyStatus !== "verified" || !booking.diditSessionId ||
       booking.verificationReuseBlockedSessionId === booking.diditSessionId || !Number.isSafeInteger(verifiedAt) ||
       !Number.isSafeInteger(booking.idVerifiedAt) ||
@@ -97,6 +98,8 @@ export async function saveAccountDiditVerification(ctx: any, booking: any, verif
     try { await archiveAccess.assertArchive(ctx,booking); } catch { return false; }
   }
   await ctx.db.patch(account._id, { rentalVerification: { sourceBookingId: booking._id, sourceSessionId:booking.diditSessionId, name, address, verifiedAt: approvedAt, expiresAt } });
+  if (account.privateVerificationPortraitConsentVersion) await ctx.scheduler.runAt(
+    Math.max(Date.now(), approvedAt + 86400000), internal.privateVerificationPortrait.activate, { accountId: account._id });
   return true;
 }
 export function resubmissionChecksChanged(current: any, previous: any) {

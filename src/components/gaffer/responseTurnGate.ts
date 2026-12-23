@@ -144,6 +144,12 @@ export function createResponseTurnGate() {
       if (incomingId && (closedResponseIds.includes(incomingId) || discardedResponseIds.includes(incomingId))) return false;
       if (incomingId && activeResponseId && incomingId !== activeResponseId) return false;
       const incoming = eventId(event.event_id);
+      // Some provider starts have a response ID but no event ID. A delayed
+      // anonymous audio frame must still not cross the latest caller or
+      // interruption boundary into the new response.
+      if (incoming !== null && (latestCallerEventId !== null && incoming < latestCallerEventId ||
+          latestInterruptionEventId !== null && incoming < latestInterruptionEventId ||
+          latestStartEventId !== null && incoming < latestStartEventId)) return false;
       return incoming === null || activeStartEventId === null || incoming >= activeStartEventId;
     },
 

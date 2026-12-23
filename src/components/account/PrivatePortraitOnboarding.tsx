@@ -1,12 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 
 export function PrivatePortraitOnboarding({ token }: { token: string }) {
-  const prompt = useQuery(api.privateVerificationPortrait.onboarding, { token });
+  const [refresh, setRefresh] = useState(() => Math.floor(Date.now() / 3600000));
+  useEffect(() => {
+    const update = () => setRefresh(Math.floor(Date.now() / 3600000));
+    const timer = setInterval(update, 3600000);
+    document.addEventListener("visibilitychange", update);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", update); };
+  }, []);
+  const prompt = useQuery(api.privateVerificationPortrait.onboarding, { token, refresh });
   const save = useMutation(api.privateVerificationPortrait.setPreference);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);

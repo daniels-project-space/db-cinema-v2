@@ -108,6 +108,6 @@ export function useVerificationRefresh(
   }, [currentScope, bookingId, token, checkoutSessionId, admin, enabled, recovery, refresh]);
   const { error, checking, offline } = enabled && state.scope === currentScope ? state : idleRefresh;
   return { error, checking, offline, retry: () => {
-    if (enabled && retryCurrent.current?.scope === currentScope) retryCurrent.current.check(recovery === "booking_confirmation");
+    if (enabled && retryCurrent.current?.scope === currentScope) retryCurrent.current.check(true);
   } };
 }

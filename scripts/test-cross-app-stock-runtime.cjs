@@ -37,6 +37,11 @@ const dateTransferOnly = process.env.SYNTHETIC_DATE_TRANSFER_ONLY === 'true';
 const noHandoverOnly = process.env.SYNTHETIC_NO_HANDOVER_ONLY === 'true';
 const noHandoverFinance = process.env.SYNTHETIC_NO_HANDOVER_FINANCE === 'true';
 const calendarOnly = process.env.SYNTHETIC_CALENDAR_ONLY === 'true';
+const pairedCheckoutOnly = process.env.SYNTHETIC_PAIRED_CHECKOUT_ONLY === 'true';
+if (pairedCheckoutOnly && process.env.SYNTHETIC_OFFLINE !== 'true') throw Error('Paired checkout qualification requires an isolated offline runtime.');
+if (pairedCheckoutOnly && !fs.readFileSync(path.join(manager, 'convex', 'dbcinema_shared_stock.ts'), 'utf8').includes('reserveBooking')) {
+  throw Error('Paired checkout qualification requires a Rental Manager checkout with the reserveBooking stock operation.');
+}
 const catalogueOnly = process.env.SYNTHETIC_CATALOGUE_ONLY === 'true';
 const catalogueTagOrdering = process.env.SYNTHETIC_CATALOGUE_TAG_ORDERING === 'true';
 const catalogueLegacy = process.env.SYNTHETIC_CATALOGUE_LEGACY === 'true';
@@ -50,7 +55,7 @@ if (dateTransferOnly && process.env.SYNTHETIC_OFFLINE !== 'true') throw Error('D
 if (noHandoverOnly && process.env.SYNTHETIC_OFFLINE !== 'true') throw Error('No-handover qualification requires the isolated offline runtime.');
 if (substitutionOnly && process.env.SYNTHETIC_OFFLINE !== 'true') throw Error('Substitution qualification requires the isolated offline runtime.');
 if (calendarOnly && process.env.SYNTHETIC_OFFLINE !== "true") throw Error("Calendar qualification requires the isolated offline runtime.");
-if ([calendarOnly, paidPendingOnly, substitutionOnly, firstImportOnly, dateTransferOnly, noHandoverOnly, catalogueOnly, managerSwapOnly, additionAuthorityOnly, websiteAdditionOnly, extensionAuthorityOnly].filter(Boolean).length > 1) throw Error('Select one focused stock scenario.');
+if ([pairedCheckoutOnly, calendarOnly, paidPendingOnly, substitutionOnly, firstImportOnly, dateTransferOnly, noHandoverOnly, catalogueOnly, managerSwapOnly, additionAuthorityOnly, websiteAdditionOnly, extensionAuthorityOnly].filter(Boolean).length > 1) throw Error('Select one focused stock scenario.');
 if (dateTransferOnly) {
   const dateTransferIntegration = fs.readFileSync(path.join(manager, 'convex', 'sync_dbcinema_web.ts'), 'utf8');
   const dateTransferAuthority = fs.readFileSync(path.join(manager, 'convex', 'dbcinema_shared_stock.ts'), 'utf8');
@@ -60,7 +65,7 @@ if (dateTransferOnly) {
     throw Error('Date-transfer qualification requires a Rental Manager checkout with date acknowledgements, paid-pending v2 and active-return v3.');
   }
 }
-if (!calendarOnly && !paidPendingOnly && !substitutionOnly && !firstImportOnly && !dateTransferOnly && !noHandoverOnly && !catalogueOnly) {
+if (!pairedCheckoutOnly && !calendarOnly && !paidPendingOnly && !substitutionOnly && !firstImportOnly && !dateTransferOnly && !noHandoverOnly && !catalogueOnly) {
   const runtimeSources = ['http.ts', 'dbcinema_shared_stock.ts', 'dbcinema_shared_stock_swaps.ts']
     .map(name => path.join(manager, 'convex', name))
     .filter(file => fs.existsSync(file))
@@ -138,6 +143,20 @@ async function launch(name, source, fixture) {
   fs.symlinkSync(dependencies, path.join(dir, 'node_modules'), 'dir');
   if (dependencies !== path.join(source, 'node_modules')) console.log(`DEPENDENCIES ${name}: ${dependencies}; dependency-content=unverified`);
   fs.copyFileSync(path.join(__dirname, 'fixtures', fixture), path.join(dir, 'convex', 'cross_stock_fixture.ts'));
+  if (name === 'manager' && pairedCheckoutOnly) {
+    // PDF invoice ingestion is unrelated to stock authority. Do not let the
+    // local backend download an external package in the network-isolated run.
+    const configPath = path.join(dir, 'convex.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    assert.deepEqual(config.node.externalPackages, ['pdf-parse']);
+    config.node.externalPackages = [];
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    const invoicePath = path.join(dir, 'convex', 'invoice_sync.ts');
+    const invoice = fs.readFileSync(invoicePath, 'utf8');
+    const pdfImport = 'import { PDFParse } from "pdf-parse";';
+    assert.equal(invoice.split(pdfImport).length, 2);
+    fs.writeFileSync(invoicePath, invoice.replace(pdfImport, 'class PDFParse { constructor(..._args: any[]) { throw Error("PDF parsing is disabled in this stock-only fixture."); } }'));
+  }
   if (name === 'manager' && firstImportOnly) {
     const fixturePath = path.join(dir, 'convex', 'cross_stock_fixture.ts');
     const source = fs.readFileSync(fixturePath, 'utf8');
@@ -146,7 +165,7 @@ async function launch(name, source, fixture) {
     if (startOfOtherCases < 0 || !conversion) throw Error('Cannot isolate the Manager first-import fixture.');
     fs.writeFileSync(fixturePath, source.slice(0, startOfOtherCases)
       .replace('import { componentReplacementInventoryFingerprint } from "./lib/componentReplacementEvidence";\n', '') + conversion + '\n');
-  } else if (name === 'manager' && (catalogueTagOrdering || !fs.existsSync(path.join(dir, 'convex', 'lib', 'componentReplacementEvidence.ts')))) {
+  } else if (name === 'manager' && !pairedCheckoutOnly && (catalogueTagOrdering || !fs.existsSync(path.join(dir, 'convex', 'lib', 'componentReplacementEvidence.ts')))) {
     const fixturePath = path.join(dir, 'convex', 'cross_stock_fixture.ts');
     const source = fs.readFileSync(fixturePath, 'utf8');
     // The pinned date-transfer candidate predates the catalogue-only fixture.
@@ -273,7 +292,7 @@ async function launch(name, source, fixture) {
   if (name === 'website') {
     fs.copyFileSync(path.join(__dirname, 'fixtures', 'cross-stock-bridge.ts.fixture'), path.join(dir, 'convex', 'sharedStockBridge.ts'));
     fs.copyFileSync(path.join(__dirname, 'fixtures', 'cross-stock-stripe.ts.fixture'), path.join(dir, 'convex', 'cross_stock_stripe.ts'));
-    for (const name of ['rentalSwapPayments.ts', 'rentalExtensionPayments.ts', 'rentalAdditions.ts', ...(calendarOnly ? ['rentalDelivery.ts', 'checkout.ts'] : [])]) {
+    for (const name of ['rentalSwapPayments.ts', 'rentalExtensionPayments.ts', 'rentalAdditions.ts', ...(calendarOnly ? ['rentalDelivery.ts', 'checkout.ts'] : pairedCheckoutOnly ? ['checkout.ts', 'replacementStockReservationActions.ts'] : [])]) {
       const payments = path.join(dir, 'convex', name);
       const source = fs.readFileSync(payments, 'utf8');
       if (!source.includes('import Stripe from "stripe";')) throw Error('The synthetic payment adapter no longer matches the real payment handler.');
@@ -287,6 +306,18 @@ async function launch(name, source, fixture) {
       }
       fs.writeFileSync(payments, updated);
     }
+    if (pairedCheckoutOnly) {
+      fs.copyFileSync(path.join(__dirname, 'fixtures', 'cross-stock-paired-checkout.ts.fixture'), path.join(dir, 'convex', 'cross_stock_paired_checkout.ts'));
+      const syncPath = path.join(dir, 'convex', 'sync.ts');
+      const source = fs.readFileSync(syncPath, 'utf8');
+      const target = 'new URL("/dbcinema/storefront-read", base).href';
+      assert.equal(source.split(target).length, 2);
+      fs.writeFileSync(syncPath, source.replace(target, 'process.env.SYNTHETIC_STOCK_READ_ENDPOINT!'));
+      const pushPath = path.join(dir, 'convex', 'rmv2_webhook.ts');
+      const push = fs.readFileSync(pushPath, 'utf8');
+      assert.equal(push.split('const resp = await fetch(url, {').length, 2);
+      fs.writeFileSync(pushPath, push.replace('const resp = await fetch(url, {', 'const resp = await fetch(process.env.SYNTHETIC_STOCK_SYNC_ENDPOINT!, {'));
+    }
     if (calendarOnly) {
       const deliveryPath = path.join(dir, 'convex', 'delivery.ts');
       const deliverySource = fs.readFileSync(deliveryPath, 'utf8');
@@ -299,7 +330,7 @@ async function launch(name, source, fixture) {
     const scheduledPush = 'await ctx.scheduler.runAfter(0, internal.rmv2_webhook.push, { bookingId });';
     if (!syncSource.includes(scheduledPush)) throw Error('The synthetic runtime fixture could not isolate automatic RMV2 scheduling.');
     // This integration test drives every delivery explicitly so its lost-response and race assertions are deterministic.
-    fs.writeFileSync(syncQueue, syncSource.replace(scheduledPush, '// Manual delivery is controlled by the synthetic test transport.'));
+    fs.writeFileSync(syncQueue, syncSource.replace(scheduledPush, 'void 0; /* Manual delivery is controlled by the synthetic test transport. */'));
     const authorityPath = path.join(dir, 'convex', 'lib', 'rentalSwapAuthority.ts');
     const authoritySource = fs.readFileSync(authorityPath, 'utf8');
     const transportCheck = 'sharedStockTransportConfigured(process.env.RMV2_WEBHOOK_URL, process.env.SHARED_STOCK_WEBSITE_SECRET)';
@@ -1399,7 +1430,7 @@ async function runPaidDeliveryCalendar(siteBackend, managerBackend, seed, inspec
       assert.ok(quote.amountPence > 0);
       const readQuote = () => website.query(makeFunctionReference('rentalDeliveryState:customerQuote'), { ...booking, token, id: quote.id });
       const offeredTerms = await readQuote();
-      assert.match(offeredTerms.termsVersion, /\+2026-11-chat-delivery-v3$/);
+      assert.match(offeredTerms.termsVersion, /\+2026-11-chat-delivery-v4$/);
       assert.match(offeredTerms.termsText, deliveryLegs === 'one_way' ? /Trafalgar Square/ : deliveryLegs === 'collection_only' ? /existing delivery remains unchanged/ : /courier delivery to your address and courier collection/);
       await assert.rejects(website.action(makeFunctionReference('rentalDelivery:accept'), { token, id: quote.id, accepted: false }), /tick the delivery-terms box/);
       assert.equal(sessions.size, priorSessionCount, 'A refused terms checkbox cannot create a payment session');
@@ -3207,7 +3238,7 @@ async function startSwapProvider(siteBackend, testKey) {
       if (req.method === 'POST' && req.url === '/session') {
         const input = JSON.parse(payload), existing = [...sessions.values()].find(session => session.idempotency === input.options.idempotencyKey);
         if (existing) value = existing;
-        else { const id = `cs_test_synthetic_${sessions.size + 1}`; value = { id, idempotency: input.options.idempotencyKey, url: `https://checkout.stripe.com/c/pay/${id}`, status: 'open', payment_status: 'unpaid', mode: 'payment', currency: 'gbp', amount_total: input.body.line_items[0].price_data.unit_amount, metadata: input.body.metadata, expires_at: input.body.expires_at, created: Math.floor(Date.now() / 1000) }; sessions.set(id, value); }
+        else { const id = `cs_test_synthetic_${sessions.size + 1}`; value = { id, idempotency: input.options.idempotencyKey, url: `https://checkout.stripe.com/c/pay/${id}`, status: 'open', payment_status: 'unpaid', mode: 'payment', currency: 'gbp', amount_total: input.body.line_items.reduce((total, line) => total + line.price_data.unit_amount * line.quantity, 0), payment_method_types:['card'], metadata: input.body.metadata, expires_at: input.body.expires_at, created: Math.floor(Date.now() / 1000) }; sessions.set(id, value); }
         if (!existing && loseDeliveryCreateReply.delete(input.body.metadata.rentalDeliveryQuoteId)) {
           res.destroy();
           return;
@@ -3221,7 +3252,7 @@ async function startSwapProvider(siteBackend, testKey) {
         if (value?.status === 'open') value.status = 'expired';
       } else if (req.method === 'GET' && req.url.startsWith('/session/')) value = sessions.get(req.url.slice('/session/'.length));
       else if (req.method === 'GET' && req.url.startsWith('/payment/')) value = payments.get(req.url.slice('/payment/'.length));
-      else if (calendarOnly && req.method === 'GET' && req.url === '/payment-method-configuration/pmc_synthetic') value = { id: 'pmc_synthetic' };
+      else if ((calendarOnly || pairedCheckoutOnly) && req.method === 'GET' && req.url === '/payment-method-configuration/pmc_synthetic') value = { id:'pmc_synthetic', active:true, card:{display_preference:{value:'on'}}, apple_pay:{display_preference:{value:'off'}}, google_pay:{display_preference:{value:'off'}}, link:{display_preference:{value:'off'}} };
       else if (calendarOnly && req.method === 'GET' && decodeURIComponent(req.url) === '/postcode/SW1A1AA') value = { result: { latitude: 51.503, longitude: -0.141, region: 'London' } };
       else if (req.method === 'GET' && req.url.startsWith('/refunds/')) value = [...syntheticRefunds.values()].filter(refund => refund.payment_intent === req.url.slice('/refunds/'.length));
       else if (req.method === 'GET' && req.url.startsWith('/refund/')) value = syntheticRefunds.get(req.url.slice('/refund/'.length));
@@ -4386,12 +4417,113 @@ async function qualifyAdditionReserve(managerBackend, seed, inspect, call) {
   console.log('PASS Rental Manager addition authority: reserves only extra stock, blocks competing use, and converts once after exact funding evidence.');
 }
 
+async function qualifyPairedCheckout(site, manager) {
+  const payment = await startSwapProvider(site);
+  const url = new URL(manager.site);
+  const readEndpoint = new URL('/dbcinema/storefront-read', url).href;
+  const syncEndpoint = new URL('/dbcinema/booking-sync', url).href;
+  const config = {
+    RMV2_WEBHOOK_URL: 'https://synthetic.convex.site/dbcinema/booking-sync',
+    RMV2_WEBHOOK_SECRET: 'synthetic-sync-secret', SHARED_STOCK_WEBSITE_SECRET: secret,
+    RMV2_OUTBOUND_ENABLED: 'true', SHARED_STOCK_PAIRED_CHECKOUT_ENABLED: 'true',
+    COMPONENT_REPLACEMENT_BOOKING_EXPERIMENT: 'true', COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT: 'true',
+    COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED: 'true', RENTAL_CHECKOUT_ENABLED: 'true',
+    DIDIT_API_KEY: 'synthetic', DIDIT_WORKFLOW_ID: 'synthetic', DIDIT_WEBHOOK_SECRET: 'synthetic',
+    DIDIT_APPLICATION_ID: 'synthetic', DIDIT_ENVIRONMENT: 'sandbox', STRIPE_WEBHOOK_SECRET: 'whsec_synthetic',
+    STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'pmc_synthetic', INVOICE_SECRET: 'synthetic',
+    APP_URL: 'https://fixture.invalid', BUSINESS_LEGAL_NAME: 'Fixture', BUSINESS_INVOICE_ADDRESS: 'London',
+    RESEND_API_KEY: 'synthetic', RESEND_FROM: 'DB Cinema Rentals <bookings@dbcinemarentals.com>',
+    INBOUND_REPLY_ADDRESS: 'rental-replies@dbcinemarentals.com',
+    SYNTHETIC_STOCK_READ_ENDPOINT: readEndpoint, SYNTHETIC_STOCK_SYNC_ENDPOINT: syncEndpoint,
+  };
+  const configFile = path.join(workspace, 'paired-synthetic.env');
+  fs.writeFileSync(configFile, Object.entries(config).map(([key,value]) => `${key}=${JSON.stringify(value)}`).join('\n'), {mode:0o600});
+  try { await run(site.cli, ['env','set','--force','--from-file',configFile], {cwd:site.dir,env:site.env}); }
+  finally { fs.rmSync(configFile,{force:true}); }
+  const seed = makeFunctionReference('cross_stock_paired_checkout:seed');
+  const inspect = makeFunctionReference('cross_stock_paired_checkout:inspect');
+  const issue = makeFunctionReference('componentReplacementQuote:issueForCustomer');
+  const accept = makeFunctionReference('componentReplacementQuote:acceptForCustomer');
+  const start = makeFunctionReference('checkout:start');
+  const finalize = makeFunctionReference('checkout:finalize');
+  const webhook = makeFunctionReference('cross_stock_paired_checkout:webhook');
+  const seedItem = (name) => manager.client.mutation(makeFunctionReference('cross_stock_fixture:seed'), {name});
+  const [body, original, substitute] = await Promise.all(['Paired body','Paired original','Paired substitute'].map(seedItem));
+  const kit = await site.client.mutation(seed, {body, original, substitute});
+  const day = Math.floor(Date.now()/86400000)*86400000 + 14*86400000;
+  const token = 'synthetic-paired-renter-token';
+  const customer = { email:'paired@example.invalid', name:'Synthetic Renter', phone:'+44 7700 900123',
+    billingAddress:'123 Fixture Street, London SW1A 1AA', billingPostcode:'SW1A 1AA' };
+  const makeQuote = async requestId => {
+    const capability = require('node:crypto').randomBytes(32).toString('base64url');
+    const hash = createHash('sha256').update(capability).digest('hex');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2cAAAAASUVORK5CYII=','base64');
+    await site.client.action(makeFunctionReference('cross_stock_paired_checkout:stagePhoto'), {hash,email:customer.email,png:Uint8Array.from(png).buffer});
+    const item = {listingId:kit.listingId, title:'Synthetic camera kit', qty:1, start:day, end:day, total:100, deposit:0};
+    const base = {token, customer, fulfilment:'pickup', pickupTime:'09:00', returnTime:'17:00'};
+    const quote = await site.client.action(issue, {input:{...base,items:[{...item,componentReplacementOptionId:kit.optionId}]},requestId});
+    await site.client.action(accept, {quoteId:quote.quoteId,token,presentedOffer:quote.offer,accepted:true});
+    return {...base,checkoutPhotoCapability:capability,items:[item], deliveryFee:0, expectedTotalDue:quote.offer.totalDuePence/100,
+      expectedSavedCardLimit:quote.offer.savedCardLimitPence/100,
+      agreement:{name:customer.name,requestId,securityHoldConsent:true,laterChargeConsent:true,documents:quote.offer.documents.map(({kind,version})=>({kind,version}))},
+      replacementQuote:{quoteId:quote.quoteId}};
+  };
+  const first = await makeQuote('paired-checkout-first-0001');
+  const second = await makeQuote('paired-checkout-second-0002');
+  const result = await site.client.action(start, first);
+  let session = payment.sessions.get(result.sessionId);
+  assert(session && session.metadata.pairedReplacementStockVersion === '1', 'real checkout creates a paired Stripe session');
+  let state = await site.client.query(inspect, {});
+  assert.equal(state.paired[0].state,'bound');
+  let remote = await manager.client.query(makeFunctionReference('cross_stock_fixture:inspect'), {});
+  assert(remote.claims.some(c => c.holdsStock && c.requestId === `booking_${state.paired[0].bookingId}`), 'Manager holds before payment');
+  const retried = await site.client.action(start, first);
+  assert.equal(retried.sessionId, session.id, 'retry reuses the same session');
+  await assert.rejects(site.client.action(start, {...first, agreement:{...first.agreement, requestId:'paired-checkout-wrong-0003'}}),
+    /quote|request|checkout|terms|changed|stock/i, 'a mismatched request cannot reuse the reservation');
+  assert.equal((await site.client.action(start, first)).sessionId, session.id, 'mismatched request cannot retire the original session');
+  await assert.rejects(site.client.action(start, {...second, agreement:first.agreement}),
+    /quote|request|checkout|terms|changed|stock/i, 'a different quote cannot reuse the original reservation');
+  assert.equal((await site.client.action(start, first)).sessionId, session.id, 'unrelated quote cannot retire the original session');
+  await assert.rejects(site.client.action(start, second), /stock|available|reserve|checkout/i, 'competing checkout cannot reserve the same unit');
+  assert.equal(payment.sessions.size,1,'no second Stripe session for unavailable stock');
+  // An expiry reported by Stripe releases only the bound unpaid reservation.
+  Object.assign(session,{status:'expired',payment_status:'unpaid'});
+  const expired = await site.client.action(finalize,{sessionId:session.id});
+  assert.equal(expired.expired,true);
+  assert.equal((await site.client.action(finalize,{sessionId:session.id})).expired,true,'expiry replay is idempotent');
+  state = await site.client.query(inspect,{});
+  assert.equal(state.paired[0].state,'released');
+  remote = await manager.client.query(makeFunctionReference('cross_stock_fixture:inspect'),{});
+  assert(!remote.claims.some(c => c.holdsStock && c.requestId === `booking_${state.paired[0].bookingId}`), 'Manager releases expired stock');
+  const next = await site.client.action(start,second);
+  session = payment.sessions.get(next.sessionId);
+  assert(session, 'released stock can be booked again');
+  const paidId = 'pi_synthetic_paired';
+  Object.assign(session,{status:'complete',payment_status:'paid',payment_intent:paidId,customer:'cus_synthetic'});
+  payment.payments.set(paidId,{id:paidId,status:'succeeded',amount_received:session.amount_total,currency:'gbp',customer:'cus_synthetic',setup_future_usage:'off_session',payment_method:'pm_synthetic'});
+  const bodyEvent = JSON.stringify({id:'evt_synthetic_paired',type:'checkout.session.completed',data:{object:session}});
+  const sig = new (require('stripe'))('sk_test_synthetic_fixture').webhooks.generateTestHeaderString({payload:bodyEvent,secret:'whsec_synthetic'});
+  assert.equal(await site.client.action(webhook,{body:bodyEvent,sig}),true);
+  assert.equal(await site.client.action(webhook,{body:bodyEvent,sig}),true,'paid replay is idempotent');
+  state = await site.client.query(inspect,{});
+  const booking = state.bookings.find(b => b.stripeCheckoutSessionId === session.id);
+  assert.equal(booking.status,'pending_verification');
+  assert.equal(booking.checkoutPaymentStatus,'paid');
+  remote = await manager.client.query(makeFunctionReference('cross_stock_fixture:inspect'),{});
+  assert(remote.claims.some(c => c.holdsStock && c.requestId === `booking_${booking._id}`), 'paid pending stock remains held');
+  assert.equal((await site.client.action(finalize,{sessionId:session.id})).paid,true);
+  await assert.rejects(site.client.action(start, first), /stock|available|reserve|checkout|expired|closed/i,'expired checkout cannot be reused');
+  console.log('PAIRED CHECKOUT PASS: real quote, Stripe session, Manager prepayment hold, retry, competitor, expiry replay, rebooking, paid webhook replay and paid pending stock.');
+}
+
 async function main() {
   console.log(`HARNESS sha256=${digestEntries(website, ['scripts/test-cross-app-stock-runtime.cjs', 'scripts/lib/stockHarnessProvenance.cjs', 'scripts/lib/stripeTestCheckout.cjs', 'scripts/fixtures/cross-stock-manager.ts.fixture', 'scripts/fixtures/cross-stock-website.ts.fixture', 'scripts/fixtures/cross-stock-bridge.ts.fixture', 'scripts/fixtures/cross-stock-stripe.ts.fixture'])}`);
-  const managerBackend = await launch('manager', manager, 'cross-stock-manager.ts.fixture');
+  const managerBackend = await launch('manager', manager, pairedCheckoutOnly ? 'cross-stock-paired-manager.ts.fixture' : 'cross-stock-manager.ts.fixture');
   for (const [key, value] of [['DBCINEMA_SHARED_STOCK_ENABLED', 'true'], ['SHARED_STOCK_AUTHORITY_EXPERIMENTAL', 'true'], ['SHARED_STOCK_RECEIPT_CONVERSION_EXPERIMENTAL', 'true'], ['DBCINEMA_SHARED_STOCK_SECRET', secret], ['SHARED_STOCK_WEBSITE_SECRET', secret], ['DBCINEMA_WEBHOOK_SECRET', 'synthetic-sync-secret'], ['BETTER_AUTH_SECRET', 'synthetic-auth-secret-12345678901234567890']]) await run(managerBackend.cli, ['env', 'set', key, value], { cwd: managerBackend.dir, env: managerBackend.env });
   const siteBackend = await launch('website', website, 'cross-stock-website.ts.fixture');
   for (const [key, value] of [['ADMIN_TOKEN', 'synthetic-test-admin-only'], ['RENTAL_ITEM_SWAP_ENABLED', 'true'], ['SHARED_STOCK_AUTHORITY_READY', 'enabled'], ['SHARED_STOCK_CHECKOUT_AUTHORITY_READY', 'enabled'], ['SHARED_STOCK_BRIDGE_EXPERIMENTAL', 'true'], ['RMV2_OUTBOUND_ENABLED', 'false'], ['SYNTHETIC_STOCK_SITE', managerBackend.site]]) await run(siteBackend.cli, ['env', 'set', key, value], { cwd: siteBackend.dir, env: siteBackend.env });
+  if (pairedCheckoutOnly) { await qualifyPairedCheckout(siteBackend, managerBackend); return; }
   if (catalogueOnly) { await runCatalogue(siteBackend, managerBackend); return; }
   const testKey = process.env.STRIPE_TEST_SECRET_KEY;
   if (testKey) {

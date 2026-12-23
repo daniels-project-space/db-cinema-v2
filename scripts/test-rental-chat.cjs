@@ -61,6 +61,8 @@ const booking = put("bookings", {
       start: Date.now() + 86400000,
       end: Date.now() + 86400000,
       qty: 1,
+      pickupTime: "10:37",
+      returnTime: "18:43",
       lineTotal: 100,
       physicalAllocation: { version: "component-allocation-v1", id: "private-allocation", replacementValuePence: 987654, components: [{ inventoryUnitId: "private-inventory-unit", qty: 1 }] },
     },
@@ -78,6 +80,32 @@ const { TRAFALGAR_PICKUP_AREA } = load("shared/pickupLocation.ts");
 const { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } = load("convex/lib/pickupLocation.ts");
 process.env.ADMIN_TOKEN = "fixture-owner-only";
 (async () => {
+  // The pending proposal witness must survive the 12-message model window but
+  // must be rechecked atomically against the exact owned request on posting.
+  const proposalBooking = put("bookings", { ...booking, _id: "bookings-proposal-witness", accountId: a._id, status: "active" });
+  const proposalRequest = put("booking_change_requests", { bookingId: proposalBooking._id, accountId: a._id, type: "extend", status: "pending", requestedReturnTime: "19:25" });
+  const proposalSource = put("messages", { accountId: a._id, bookingId: proposalBooking._id, sender: "renter", text: "Extension request", at: Date.now() - 60000, meta: { kind: "extension_request", requestId: proposalRequest._id, returnTime: "19:25" } });
+  const laterProposalMessages = [];
+  for (let i = 0; i < 15; i++) laterProposalMessages.push(put("messages", { accountId: a._id, bookingId: proposalBooking._id, sender: "renter", text: `Later message ${i}`, at: Date.now() - 10000 + i }));
+  const latestProposalMessage = put("messages", { accountId: a._id, bookingId: proposalBooking._id, sender: "renter", text: "What did I propose?", at: Date.now() + 100 });
+  const proposalContext = () => chat._gafferContext.handler(ctx, { accountId: a._id, focusBookingId: proposalBooking._id });
+  const firstProposalContext = await proposalContext();
+  assert.equal(firstProposalContext.booking.pendingExtension.renterProposedReturnTime, "19:25", "The exact older renter submission is projected");
+  assert(!firstProposalContext.messages.some(message => message._id === proposalSource._id), "The proof comes from the exact request index, not the recent-message window");
+  const replyWithProposal = snapshot => ({ accountId: a._id, bookingId: proposalBooking._id, replyTo: latestProposalMessage._id, generation: snapshot.gafferGeneration, replyEvidence: snapshot.replyEvidence, text: "Your proposed time was 19:25; it is not confirmed." });
+  const scheduledBeforeProposal = scheduled.length;
+  await db.patch(proposalSource._id, { meta: { ...proposalSource.meta, returnTime: "20:00" } });
+  assert.equal(await chat._postBot.handler(ctx, replyWithProposal(firstProposalContext)), false, "A changed source message blocks the stale reply");
+  assert.equal((await proposalContext()).booking.pendingExtension.renterProposedReturnTime, null, "A mismatched source clock is not attributed");
+  await db.patch(proposalSource._id, { meta: { ...proposalSource.meta, returnTime: "19:25" } });
+  const beforeDeletion = await proposalContext();
+  await db.delete(proposalSource._id);
+  assert.equal(await chat._postBot.handler(ctx, replyWithProposal(beforeDeletion)), false, "A deleted source message blocks the stale reply");
+  assert.equal((await proposalContext()).booking.pendingExtension.renterProposedReturnTime, null, "A missing source cannot prove the proposal");
+  assert(!tables.get("messages").some(message => message.bookingId === proposalBooking._id && message.sender === "bot" && message.text.includes("19:25")), "Neither stale answer was published");
+  for (const message of [...laterProposalMessages, latestProposalMessage]) await db.delete(message._id);
+  await db.delete(proposalRequest._id); await db.delete(proposalBooking._id);
+  scheduled.length = scheduledBeforeProposal;
   const verificationBooking = put("bookings", {guestEmail:a.email, accountId:a._id, status:"pending_verification", verificationProvider:"didit", diditSessionId:"session-current", idVerifyStatus:"requires_input", verificationEvidenceRevision:12, verificationChecks:{identity:"approved",selfie:"approved",address:"requires_input",privateNote:"never disclose"}});
   const verificationMessage = put("messages", {accountId:a._id,bookingId:verificationBooking._id,sender:"system",text:"Please update a document",meta:{kind:"verification_update",status:"requires_input",verificationRevision:12},at:Date.now()});
   const verificationPage = () => rental.messages.handler(ctx,{token:"valid",bookingId:verificationBooking._id,paginationOpts:{numItems:10,cursor:null}});
@@ -148,7 +176,9 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   await db.patch(a._id, { avatarStorageId: "renter-uploaded-profile-photo", avatarOwnedStorageId: "renter-uploaded-profile-photo" });
   const uploadedAvatarThread = await rental.messages.handler(ctx, { token: "valid", bookingId: booking._id, paginationOpts: { numItems: 10, cursor: null } });
   assert.equal(uploadedAvatarThread.renter.photo, "https://storage.example.invalid/renter-uploaded-profile-photo", "a renter-uploaded profile image takes precedence in their chat once it is account-bound");
-  const archivedAt=Date.now()-1000;put("chat_threads",{accountId:a._id,bookingId:booking._id,escalated:false,updatedAt:archivedAt,caseArchivedAt:archivedAt});
+  const archivedAt=Date.now()-1000;const oldSchedule="Recorded scheduled pickup details (not confirmation that the rental can proceed):\n• Camera: 10:37";
+  const archiveThread=put("chat_threads",{accountId:a._id,bookingId:booking._id,escalated:false,updatedAt:archivedAt,caseArchivedAt:archivedAt,lastMessage:oldSchedule,lastSender:"bot"});
+  const oldScheduleMessage=put("messages",{accountId:a._id,bookingId:booking._id,sender:"bot",text:oldSchedule,at:archivedAt});
   const archivedOwner=await rental.messages.handler(ctx,{token:"fixture-owner-only",admin:true,bookingId:booking._id,paginationOpts:{numItems:10,cursor:null}});
   const archivedRenter=await rental.messages.handler(ctx,{token:"valid",bookingId:booking._id,paginationOpts:{numItems:10,cursor:null}});
   assert.equal(archivedOwner.caseArchivedAt,archivedAt,"Admins can see the permanent archive marker on the rental chat");
@@ -159,11 +189,19 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   assert.equal(renterBooking.items[0].qty, 1);
   assert.equal(renterBooking.items[0].lineTotal, 100);
   const renterRentals = await rental.mine.handler(ctx, { token: "valid" });
+  const ownedRental = renterRentals.find(row => row._id === booking._id);
+  assert.equal(ownedRental.items[0].pickupTime, "10:37", "Renters can see their selected pickup time before handover approval");
+  assert.equal(ownedRental.items[0].returnTime, "18:43", "Renters can see their selected return time before handover approval");
+  assert.match(ownedRental.lastMessage, /not confirmation/i, "The schedule preview does not imply the pending rental is confirmed");
+  assert.equal(ownedRental.handoverDetails, null, "The address and contact remain gated");
   assert.equal(renterRentals.find(row => row._id === booking._id).items[0].physicalAllocation, undefined, "Legacy account rental lists use the same private projection");
   const renterPage = await rental.minePage.handler(ctx, { token: "valid", paginationOpts: { numItems: 10, cursor: null } });
   assert.equal(renterPage.page.find(row => row._id === booking._id).items[0].physicalAllocation, undefined, "Paginated account rental lists use the same private projection");
   const adminBooking = await rental.getConversation.handler(ctx, { token: "fixture-owner-only", bookingId: booking._id, admin: true });
   assert.equal(adminBooking.items[0].physicalAllocation.id, "private-allocation", "The authenticated admin projection retains its allocation data");
+  assert.equal(adminBooking.items[0].pickupTime,"10:37","Admins retain the recorded handover time");
+  delete booking.lineItems[0].pickupTime; delete booking.lineItems[0].returnTime;
+  await db.delete(oldScheduleMessage._id); await db.patch(archiveThread._id,{lastMessage:undefined,lastSender:undefined});
   assert.equal(await rental.getConversation.handler(ctx, { token: "foreign", bookingId: booking._id }), null, "A forwarded rental link cannot disclose another account's conversation");
   assert.equal(await rental.getConversation.handler(ctx, { token: "valid", bookingId: "not-a-booking-id" }), null, "Malformed deep links are safely unavailable");
   assert.equal(await rental.getConversation.handler(ctx, { token: "expired", bookingId: booking._id }), null, "An expired session cannot open a rental link");
@@ -218,6 +256,10 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   put("chat_threads", { accountId: a._id, bookingId: contactBooking._id, escalated: false, updatedAt: Date.now(), lastMessage: "Fixture message" });
   const adminInbox = await rental.adminInbox.handler(ctx, { token: "fixture-owner-only" });
   assert.equal(adminInbox.items.find(row => row._id === contactBooking._id).items[0].physicalAllocation.id, "admin-inbox-allocation", "The authenticated inbox keeps its admin projection");
+  contactBooking.lineItems[0].pickupTime = "25:00";
+  const invalidTimeInbox = await rental.adminInbox.handler(ctx, { token: "fixture-owner-only" });
+  assert.equal(invalidTimeInbox.items.find(row => row._id === contactBooking._id).items[0].stockAvailability, null, "A malformed historical clock leaves stock unknown without breaking the admin inbox");
+  contactBooking.lineItems[0].pickupTime = "10:00";
   assert.equal(pendingCard.items[0].heroImage, "https://images.example.test/camera-reviewed.jpg", "the restored pending row carries the actual listing photo");
   assert.deepEqual(pendingCard.items[0].imageSources, [
     "https://images.example.test/camera-reviewed.jpg",
@@ -287,6 +329,46 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   assert.equal(confirmedHandover.returnAddress, confirmedHandover.pickupAddress);
   assert.match(confirmedHandover.phone, /^\+44/);
   assert.match(confirmedHandover.pickupInstructions, /Waterstones bookstore/);
+  // Real reminder payloads contain raw schedule instants in metadata. They
+  // must be checked internally before projection, never returned after the
+  // same booking loses its handover clearance.
+  const beforeReminderLines = contactBooking.lineItems;
+  await db.patch(contactBooking._id, { lineItems: beforeReminderLines.map(line => ({ ...line, returnTime: "18:00" })) });
+  const { rentalChatReminderPlan, rentalChatReminderKey } = load("shared/rentalChatReminders.ts");
+  const reminderEvents = rentalChatReminderPlan(contactBooking).filter(event => event.kind === "pickup" || event.kind === "return");
+  assert.equal(reminderEvents.length, 2);
+  const reminderMessages = [];
+  for (const event of reminderEvents) {
+    reminderMessages.push(put("messages", { accountId: a._id, bookingId: contactBooking._id, sender: "system", at: Date.now() + reminderMessages.length + 100,
+      text: event.kind === "pickup" ? "Scheduled pickup: 10:00 London time. Items: 1× Camera." : "Return: 18:00 London time. Items: 1× Camera.",
+      meta: { kind: "rental_chat_reminder", reminderKind: event.kind, reminderDueAt: event.dueAt,
+        reminderKey: await rentalChatReminderKey(event.key), reminderLines: event.lines, reminderHandover: event.kind === "pickup" ? "pickup" : "return" } }));
+  }
+  const reminderFeeds = [
+    () => rental.messages.handler(ctx, { token: "valid", bookingId: contactBooking._id, paginationOpts: { numItems: 10, cursor: null } }).then(result => result.page),
+    () => chat.myThread.handler(ctx, { token: "valid", bookingId: contactBooking._id }),
+  ];
+  for (const feed of reminderFeeds) for (const original of reminderMessages) {
+    const displayed = (await feed()).find(row => row._id === original._id);
+    assert.equal(displayed.text, original.text, "Cleared renters retain their reminder text");
+    assert.deepEqual(displayed.meta.reminderLines, original.meta.reminderLines, "Cleared reminder matching keeps the original line metadata");
+    assert.equal(displayed.reminderNeedsChecking, undefined, "Current reminder freshness uses its internal metadata");
+  }
+  await db.patch(contactBooking._id, { idVerifyStatus: "requires_input" });
+  for (const feed of reminderFeeds) for (const original of reminderMessages) {
+    const displayed = (await feed()).find(row => row._id === original._id);
+    assert.match(displayed.text, /Check your rental status before pickup/);
+    assert.match(displayed.text, original.meta.reminderKind === "pickup" ? /10:00/ : /18:00/, "Selected times remain available to the renter");
+    assert.doesNotMatch(displayed.text, /Trafalgar|\+44 7933 019849/, "Uncleared reminders do not reveal handover contact details");
+  }
+  const adminReminderPage = await rental.messages.handler(ctx, { token: "fixture-owner-only", admin: true, bookingId: contactBooking._id, paginationOpts: { numItems: 10, cursor: null } });
+  for (const original of reminderMessages) {
+    const adminReminder = adminReminderPage.page.find(row => row._id === original._id);
+    assert.equal(adminReminder.text, original.text, "Admin history retains the stored reminder");
+    assert.deepEqual(adminReminder.meta.reminderLines, original.meta.reminderLines, "Admin retains internal reminder evidence");
+    await db.delete(original._id);
+  }
+  await db.patch(contactBooking._id, { idVerifyStatus: "verified", lineItems: beforeReminderLines });
   const approvalAt = contactBooking.idVerifiedAt;
   await db.patch(contactBooking._id, { verificationEvidenceRevision: 12 });
   const approvalUpdate = put("messages", {
@@ -486,8 +568,25 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   });
   assert.equal(await chat._gafferRentalPlannerContext.handler(ctx, { accountId: a._id, bookingId: booking._id }), null, "the planner cannot infer missing handover times");
   await db.patch(booking._id, { pickupTime: "10:00", returnTime: "18:00", guestAddress: "PRIVATE-PLANNER-ADDRESS", stripePaymentMethodId: "PRIVATE-PLANNER-CARD" });
+  assert.equal(await chat._gafferRentalPlannerContext.handler(ctx, { accountId: a._id, bookingId: booking._id }), null, "the external planner cannot receive booked clocks before payment, verification and confirmation");
+  const priorPlannerGate = { status: booking.status, paidConfirmedAt: booking.paidConfirmedAt, verificationProvider: booking.verificationProvider, idVerifyStatus: booking.idVerifyStatus, idVerificationSource: booking.idVerificationSource, idVerifiedAt: booking.idVerifiedAt, verificationChecks: booking.verificationChecks };
+  await db.patch(booking._id, { status: "confirmed", paidConfirmedAt: Date.now() - 2000, verificationProvider: "didit", idVerifyStatus: "verified", idVerificationSource: "didit", idVerifiedAt: Date.now() - 1000, verificationChecks: { identity: "approved", selfie: "approved", address: "approved" } });
   const planner = await chat._gafferRentalPlannerContext.handler(ctx, { accountId: a._id, bookingId: booking._id });
   assert.deepEqual(planner.lines, [{ listingId: item._id, title: "Camera", qty: 1, start: booking.lineItems[0].start, end: booking.lineItems[0].end, pickupTime: "10:00", returnTime: "18:00" }]);
+  const readyPlannerGate = { status: booking.status, paidConfirmedAt: booking.paidConfirmedAt, idVerifyStatus: booking.idVerifyStatus, idVerificationSource: booking.idVerificationSource, idVerifiedAt: booking.idVerifiedAt, diditProviderPendingRevision: booking.diditProviderPendingRevision, verificationChecks: booking.verificationChecks };
+  for (const [label, change] of [
+    ["pending confirmation", { status: "pending_verification" }],
+    ["missing payment", { paidConfirmedAt: undefined }],
+    ["verification needs review", { idVerifyStatus: "manual_review" }],
+    ["provider update pending", { diditProviderPendingRevision: 1 }],
+    ["approval expires before pickup", { idVerifiedAt: Date.now() - 90 * 86400000 + 3600000 }],
+    ["reused approval without a source", { idVerificationSource: "reused_didit" }],
+    ["cancelled booking", { status: "cancelled" }],
+  ]) {
+    await db.patch(booking._id, { ...readyPlannerGate, ...change });
+    assert.equal(await chat._gafferRentalPlannerContext.handler(ctx, { accountId: a._id, bookingId: booking._id }), null, `the planner cannot receive booked clocks with ${label}`);
+  }
+  await db.patch(booking._id, readyPlannerGate);
   const plannerLines = booking.lineItems;
   for (const field of ['pickupTime', 'returnTime']) {
     await db.patch(booking._id, { lineItems: [{ ...plannerLines[0], [field]: null }] });
@@ -540,13 +639,14 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
     await db.patch(booking._id, { status: "cancelled" });
     assert.equal(await chat._postBot.handler(ctx, proposed), false, "a changed rental suppresses stale planner cards");
     assert(scheduled.slice(beforeRetry).some(job => job.ref === "gaffer.gafferReply"), "the changed rental triggers a fresh context check");
-    await db.patch(booking._id, { status: "pending_payment" });
+    await db.patch(booking._id, { status: "confirmed" });
     assert(!tables.get("messages").some(message => message.meta?.catalogueItems?.some(item => item.listingId === "synthetic-alternative")), "no stale alternative card was posted");
     for (let index = 0; index < 101; index++) put("messages", { accountId: a._id, bookingId: booking._id, sender: "renter", text: `Earlier preference ${index}`, at: Date.now() + index });
     assert.equal(await chat._gafferRentalPlannerContext.handler(ctx, { accountId: a._id, bookingId: booking._id }), null, "the planner must not silently truncate older preferences");
     console.log("PASS rental planner scope: ownership, redaction, complete times and bounded history");
     return;
   }
+  await db.patch(booking._id, priorPlannerGate);
   const creditExpiry=Date.now()+365*86400000;
   const earnedCredit=put('credits',{accountId:a._id,amount:10,remaining:10,kind:'earned',status:'active',createdAt:Date.now(),expiresAt:creditExpiry});
   const refundCreditExpiry=creditExpiry+86400000;
@@ -811,10 +911,11 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
     quoteItems: [{ listingId: booking.lineItems[0].listingId, title: "Extension fixture camera", qty: 1, end: Date.UTC(2030, 0, 4) }],
   });
   const extensionNote = (overrides = {}) => put("messages", {
-    accountId: a._id, bookingId: booking._id, sender: "system", text: "Extension was recorded.", at: Date.now(),
+    accountId: a._id, bookingId: booking._id, sender: "system", text: "Extension confirmed · £30.00 total.\n1× Camera → return 2030-01-04 at 18:00 London time\nSecurity amounts are unchanged.", at: Date.now(),
     meta: { kind: "extension_confirmed", requestId: extension._id, settledAt: extensionSettledAt }, ...overrides,
   });
   const validExtension = extensionNote();
+  assert.equal((await load('convex/lib/rentalExtensionMessage.ts').confirmedRentalExtensionMessage(ctx, booking, validExtension, true))?.returnTime, '18:00', 'Cleared handovers retain the agreed extension time');
   const wrongTimestamp = extensionNote({ meta: { ...validExtension.meta, settledAt: extensionSettledAt - 1 } });
   const wrongSender = extensionNote({ sender: "owner" });
   const [addedLine, ...otherLines] = booking.lineItems;
@@ -831,7 +932,7 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   for (const messages of [(await rental.messages.handler(ctx, { token: "valid", bookingId: booking._id, paginationOpts: emailLinkPage })).page,
     await chat.myThread.handler(ctx, { token: "valid", bookingId: booking._id })]) {
     const receipt = messages.find(message => message._id === validExtension._id)?.rentalExtensionConfirmation;
-    assert.equal(receipt?.returnTime, "18:00");
+    assert.equal(receipt?.returnTime, "18:00", "An owned extension receipt retains the renter's selected return time");
     assert.equal(receipt?.cardPaidPence, 2000);
     assert.equal(receipt?.creditAppliedPence, 1000);
     assert.equal(receipt?.items[0].title, "Extension fixture camera");

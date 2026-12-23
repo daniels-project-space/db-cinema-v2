@@ -22,17 +22,19 @@ export const listPublished = query({
           q.eq("published", true).eq("source", source),
         )
         .order("desc");
-      const isPublic = (review: Doc<"reviews">) => !!review.text && review.text.trim().length > 8 && (
+      const isPublic = (review: Doc<"reviews">) => !!review.text && review.text.trim().length > 8 &&
+        Number.isInteger(review.rating) && review.rating >= 1 && review.rating <= 5 && (
         (source === "native" && (review.moderationStatus === undefined || review.moderationStatus === "approved")) ||
         (source === "hygglo" && review.sourceRatingVerified === true && review.sourceRating === 5 &&
           review.rating === 5 && review.sourcePhotoVerified === true &&
           review.authorImage?.startsWith("https://hygglo.imgix.net/"))
       );
-      let page = await ordered().paginate({ cursor: null, numItems: pageSize });
-      const selected = page.page.filter(isPublic);
-      while (selected.length < count && !page.isDone) {
-        page = await ordered().paginate({ cursor: page.continueCursor, numItems: pageSize });
-        selected.push(...page.page.filter(isPublic));
+      const first = await ordered().take(pageSize);
+      let selected = first.filter(isPublic);
+      // Avoid multiple paginations in one Convex query. Bound the fallback
+      // when legacy or unverified rows displace eligible public reviews.
+      if (selected.length < count && first.length === pageSize) {
+        selected = (await ordered().take(500)).filter(isPublic);
       }
       return selected.slice(0, count);
     };
@@ -68,7 +70,7 @@ export const listVerifiedHyggloHighlights = query({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, { limit }) => {
     const count = Math.min(100, Math.max(1, Math.floor(limit ?? 100)));
-    const candidates = await ctx.db
+    const ordered = () => ctx.db
       .query("reviews")
       .withIndex("by_published_source_verified_date", (q) =>
         q.eq("published", true)
@@ -77,17 +79,21 @@ export const listVerifiedHyggloHighlights = query({
           .eq("sourceRatingVerified", true)
           .eq("sourcePhotoVerified", true),
       )
-      .order("desc")
-      .take(200);
-    return candidates
-      .filter((review) =>
+      .order("desc");
+    const displayable = (review: Doc<"reviews">) =>
         review.sourceRatingVerified === true &&
         review.sourceRating === review.rating &&
         review.rating === 5 &&
         review.sourcePhotoVerified === true &&
         !!review.text && review.text.trim().length > 8 &&
-        !!review.authorImage && review.authorImage.startsWith("https://hygglo.imgix.net/"),
-      )
+        !!review.authorImage && review.authorImage.startsWith("https://hygglo.imgix.net/");
+    const candidates = await ordered().take(200);
+    let eligible = candidates.filter(displayable);
+    // Older imported rows can have verified flags but no usable public text.
+    if (eligible.length < count && candidates.length === 200) {
+      eligible = (await ordered().take(500)).filter(displayable);
+    }
+    return eligible
       .slice(0, count)
       .map((review) => ({
         _id: review._id,
@@ -104,23 +110,28 @@ export const listNativePublished = query({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, { limit }) => {
     const count = Math.min(100, Math.max(1, Math.floor(limit ?? 18)));
-    const rows = await ctx.db
+    const ordered = () => ctx.db
       .query("reviews")
       .withIndex("by_published_source_date", (q) =>
         q.eq("published", true).eq("source", "native"),
       )
-      .order("desc")
-      .take(count);
-    const withText = rows.filter((review) =>
+      .order("desc");
+    const isDisplayable = (review: Doc<"reviews">) =>
       review.source === "native" &&
       (review.moderationStatus === undefined || review.moderationStatus === "approved") &&
       !!review.text &&
       review.text.trim().length > 8 &&
       Number.isInteger(review.rating) &&
       review.rating >= 1 &&
-      review.rating <= 5,
-    );
-    return Promise.all(withText.map(async (review) => {
+      review.rating <= 5;
+    // Legacy published rows can lack usable text or a valid rating. Expand
+    // the bounded read when they displace displayable reviews.
+    const rows = await ordered().take(count);
+    let withText = rows.filter(isDisplayable);
+    if (withText.length < count && rows.length === count) {
+      withText = (await ordered().take(500)).filter(isDisplayable);
+    }
+    return Promise.all(withText.slice(0, count).map(async (review) => {
       const account = review.authorImageStorageId && review.authorAccountId ? await ctx.db.get(review.authorAccountId) : null;
       const photo = await consentedReviewAvatar(ctx, account, review);
       return {
@@ -146,10 +157,10 @@ export const stats = query({
       .query("reviews")
       .withIndex("by_published", (q) => q.eq("published", true))
       .collect();
-    const ordinary = rows.filter(r =>
+    const ordinary = rows.filter(r => Number.isInteger(r.rating) && r.rating >= 1 && r.rating <= 5 && (
       (r.source === "native" && (r.moderationStatus === undefined || r.moderationStatus === "approved") && (!r.incentivized || (r.encoreReward === true && r.prizeEntry !== true))) ||
-      (r.source === "hygglo" && r.sourceRatingVerified === true && r.sourceRating === r.rating),
-    );
+      (r.source === "hygglo" && r.sourceRatingVerified === true && r.sourceRating === r.rating)
+    ));
     if (ordinary.length === 0) return { count: 0, average: 0, withText: 0 };
     const sum = ordinary.reduce((n, r) => n + r.rating, 0);
     return {
@@ -325,14 +336,18 @@ export const submitNative = mutation({
       throw new Error("You've already reviewed this booking.");
     if (revisionOf !== existing?.date)
       throw new ConvexError({ message: "A newer review revision is available. Load the latest review before resending." });
-    const authorImageStorageId = showProfilePhoto === true && profilePhotoId &&
-      profilePhotoId === acct.avatarOwnedStorageId && await uploadedReviewAvatar(ctx, acct) ? profilePhotoId : undefined;
+    // Never silently submit a different photo choice if the upload changed or
+    // became unavailable between the renter's selection and submission.
+    if (showProfilePhoto === true && (!profilePhotoId || profilePhotoId !== acct.avatarOwnedStorageId || !await uploadedReviewAvatar(ctx, acct)))
+      throw new ConvexError({ message: "Your profile photo changed or is unavailable. Check your photo choice and send your review again." });
+    const authorImageStorageId = showProfilePhoto === true ? profilePhotoId : undefined;
     const review = {
       source: "native" as const,
       author: acct.name ?? acct.email.split("@")[0],
       authorAccountId: acct._id,
       authorImagePublic: authorImageStorageId !== undefined,
       authorImageStorageId,
+      authorImageRevision: (existing?.authorImageRevision ?? 0) + 1,
       rating,
       text: text.trim(),
       product: b.lineItems[0]?.title,
@@ -365,7 +380,26 @@ export const withdrawNativePhoto = mutation({
     if (!review || review.source !== "native" || review.authorAccountId !== account._id)
       throw Error("This review is not available to your account.");
     if (review.authorImagePublic === true || review.authorImageStorageId)
-      await ctx.db.patch(review._id, { authorImagePublic: false, authorImageStorageId: undefined });
+      await ctx.db.patch(review._id, { authorImagePublic: false, authorImageStorageId: undefined, authorImageRevision: (review.authorImageRevision ?? 0) + 1 });
     return { photoPublic: false as const };
+  },
+});
+
+/** Share only the currently uploaded account photo, with explicit per-review consent. */
+export const shareNativePhoto = mutation({
+  args: { token: v.string(), bookingId: v.id("bookings"), profilePhotoId: v.id("_storage"), reviewDate: v.number(), photoRevision: v.number() },
+  handler: async (ctx, { token, bookingId, profilePhotoId, reviewDate, photoRevision }) => {
+    const account = await accountForToken(ctx, token, true);
+    if (!account) throw Error("Sign in again to manage your review photo.");
+    await ownedBooking(ctx, account, bookingId);
+    const review = await ctx.db.query("reviews").withIndex("by_booking", q => q.eq("verifiedBookingId", bookingId)).first();
+    if (!review || review.source !== "native" || review.authorAccountId !== account._id || (review.moderationStatus ?? (review.published ? "approved" : "pending")) === "rejected")
+      throw Error("This review is not available to your account.");
+    if (review.date !== reviewDate || (review.authorImageRevision ?? 0) !== photoRevision)
+      throw new ConvexError({ message: "This review changed. Reload before sharing a photo." });
+    if (profilePhotoId !== account.avatarOwnedStorageId || !await uploadedReviewAvatar(ctx, account))
+      throw new ConvexError({ message: "Your uploaded profile photo changed or is unavailable. Try again." });
+    await ctx.db.patch(review._id, { authorImagePublic: true, authorImageStorageId: profilePhotoId, authorImageRevision: photoRevision + 1 });
+    return { photoPublic: true as const };
   },
 });

@@ -19,6 +19,7 @@ import { createPublicListingCopy } from "./lib/publicListingCopy";
 import { parseMounts } from "./lib/mount";
 import { deriveItemType } from "./lib/taxonomy";
 import { CHECKOUT_ACCESSORY_OFFER, CHECKOUT_ACCESSORY_OFFER_LIMIT, checkoutAccessoryAlreadySupplied, checkoutAccessoryCompatible, checkoutAccessoryPercent, checkoutAccessoryTotals, isCheckoutAccessory } from "../shared/checkoutAccessoryOffer";
+import { accessoryReviewReadBudget, reviewedAccessoryOnly } from "./lib/checkoutAccessoryReview";
 
 const group = v.object({ key: v.string(), types: v.optional(v.array(v.string())), listingId: v.optional(v.id("listings")),
   start: v.optional(v.number()), end: v.optional(v.number()), pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()),
@@ -173,6 +174,13 @@ export const checkoutAccessoryOffers = query({
       return { offers: [], status: "refresh_required" as const, percent: null };
     if ([...records.values()].some(row => !isPubliclyBookable(row)))
       return { offers: [], status: "not_eligible" as const, percent: null };
+    const reviewBudget = accessoryReviewReadBudget();
+    for (const item of items.filter(item => item.offerType === CHECKOUT_ACCESSORY_OFFER)) {
+      const row = records.get(String(item.listingId));
+      if (!isCheckoutAccessory({ ...row, catalogItemType: row.itemType ?? null }) ||
+          !await reviewedAccessoryOnly(ctx, row, reviewBudget))
+        return { offers: [], status: reviewBudget.exhausted ? "refresh_required" as const : "not_eligible" as const, percent: null };
+    }
     const baseLines = items.flatMap(item => {
       if (item.offerType === CHECKOUT_ACCESSORY_OFFER) return [];
       const row = records.get(String(item.listingId));
@@ -216,6 +224,11 @@ export const checkoutAccessoryOffers = query({
     let stockReadFailed = false;
     for (const candidate of candidates) {
       if (offers.length >= CHECKOUT_ACCESSORY_OFFER_LIMIT - offerCount) break;
+      // The listing's type/title alone cannot prove that a mixed kit excludes cameras or lenses.
+      if (!await reviewedAccessoryOnly(ctx, candidate.row, reviewBudget)) {
+        if (reviewBudget.exhausted) { stockReadFailed = true; break; }
+        continue;
+      }
       cache.records.set(String(candidate.row._id), candidate.row);
       let availableWindow: typeof candidate.windows[number] | undefined;
       for (const window of candidate.windows) {

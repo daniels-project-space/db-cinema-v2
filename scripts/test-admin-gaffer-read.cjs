@@ -4,16 +4,16 @@ const { load, db, put, setMock, tables } = require('./lib/rentalTestHarness.cjs'
 let providerCalls = 0, prompt, systemPrompt, providerHook = async () => {}, checkoutEvidenceHook = async () => {};
 setMock('@openrouter/ai-sdk-provider', { createOpenRouter: () => () => ({}) });
 setMock('ai', { generateObject: async options => { providerCalls++; prompt = options.prompt; systemPrompt = options.system; await providerHook(); return { object: { answer: 'The address check is waiting.' } }; } });
-const { answer } = load('convex/adminGaffer.ts');
+const { answer, refreshVerification } = load('convex/adminGaffer.ts');
 const { adminRentalDocumentAvailability } = load('convex/bookings.ts');
 const { setStarred, setStarredFromRental, addNote, setEncoreLevel } = load('convex/accountAdmin.ts');
 const { ownerDraftContext } = load('convex/rentalChat.ts');
-const { selectedRentalRequests, selectedChatReminder } = load('convex/adminGafferRequests.ts');
-const { checkoutEvidence, selectedRentalCash, selectedRentalRefundCapacity, selectedPriceProposal, selectedEquipmentProposal, selectedDeliveryPayment, selectedExtensionPayment, selectedAdditionPayment } = load('convex/adminGafferPayment.ts');
+const { selectedRentalRequests, selectedChatReminder, selectedRenterDecision, selectedOpenCase } = load('convex/adminGafferRequests.ts');
+const { checkoutEvidence, selectedRentalCash, selectedRentalCashTimeline, selectedRentalRefundCapacity, selectedRentalRefundItem, selectedCancellationEntry, selectedPriceProposal, selectedEquipmentProposal, selectedDeliveryPayment, selectedExtensionPayment, selectedAdditionPayment } = load('convex/adminGafferPayment.ts');
 const { selectedRentalArchive } = load('convex/adminGafferArchive.ts');
 const { selectedAdminStatus: selectedReviewInvitation } = load('convex/reviewInvitations.ts');
 const { accountRentalHistory } = load('convex/adminGafferHistory.ts');
-const { recheck, encoreAction, starAction, customerContact, creditAction, deliveryAction, selectedRentalItems, selectedHandoverStatus, findCustomerByEmail, findCustomerByBookingId } = load('convex/adminGafferScope.ts');
+const { recheck, awaitingVerification, encoreAction, starAction, customerContact, creditAction, deliveryAction, selectedRentalItems, selectedHandoverStatus, selectedEquipmentChangeEntry, selectedCaseDraft, selectedRestriction, findCustomerByEmail, findCustomerByBookingId } = load('convex/adminGafferScope.ts');
 const { lookup: adminGafferDirectoryLookup } = load('convex/adminGafferDirectory.ts');
 const { grantAdmin } = load('convex/accountCredits.ts');
 const { previewAdditionalPayment, propose: proposePrice } = load('convex/rentalPriceState.ts');
@@ -57,8 +57,19 @@ put('messages', { accountId: account._id, bookingId: booking._id, sender: 'rente
 put('messages', { accountId: other._id, bookingId: booking._id, sender: 'renter', text: 'FOREIGN CHAT CONTENT', at: 101 });
 put('messages', { accountId: account._id, bookingId: 'other-booking', sender: 'owner', text: 'OTHER BOOKING CONTENT', at: 102 });
 let contextReads = 0;
-const context = { db };
-const ctx = { runQuery: async (ref, args) => {
+const context = { db, scheduler: { runAfter: async () => {} } };
+const ctx = { runAction: async (ref, args) => {
+  assert.equal(args.token, 'admin-fixture');
+  assert.equal(args.accountId, account._id);
+  assert.equal(args.bookingId, booking._id);
+  if (ref === 'didit.inspectForAdminGaffer') return {
+    state: 'recorded', decision: 'In Review', checks: [{ feature: 'proof of address', status: 'In Review' }],
+    addressMismatch: true, checkedAt: 123,
+  };
+  assert.equal(ref, 'adminGafferPaidStock.status');
+  return { state: 'local_evidence_ready', managerChecked: false };
+}, runQuery: async (ref, args) => {
+  if (ref === 'adminGafferScope.awaitingVerification') return awaitingVerification.handler(context, args);
   if (ref === 'rentalChat.ownerDraftContext') return ownerDraftContext.handler(context, args);
   if (ref === 'chat._gafferContext') {
     contextReads++;
@@ -68,10 +79,15 @@ const ctx = { runQuery: async (ref, args) => {
       membership: { active: false }, accountCredit: { available: 0 } };
   }
   if (ref === 'adminGafferRequests.selectedRentalRequests') return selectedRentalRequests.handler(context, args);
+  if (ref === 'adminGafferRequests.selectedOpenCase') return selectedOpenCase.handler(context, args);
+  if (ref === 'adminGafferRequests.selectedRenterDecision') return selectedRenterDecision.handler(context, args);
   if (ref === 'adminGafferRequests.selectedChatReminder') return selectedChatReminder.handler(context, args);
   if (ref === 'adminGafferPayment.checkoutEvidence') { const result = await checkoutEvidence.handler(context, args); await checkoutEvidenceHook(); return result; }
   if (ref === 'adminGafferPayment.selectedRentalRefundCapacity') return selectedRentalRefundCapacity.handler(context, args);
+  if (ref === 'adminGafferPayment.selectedRentalRefundItem') return selectedRentalRefundItem.handler(context, args);
+  if (ref === 'adminGafferPayment.selectedCancellationEntry') return selectedCancellationEntry.handler(context, args);
   if (ref === 'adminGafferPayment.selectedRentalCash') return selectedRentalCash.handler(context, args);
+  if (ref === 'adminGafferPayment.selectedRentalCashTimeline') return selectedRentalCashTimeline.handler(context, args);
   if (ref === 'adminGafferPayment.selectedPriceProposal') return selectedPriceProposal.handler(context, args);
   if (ref === 'rentalPriceState.previewAdditionalPayment') return previewAdditionalPayment.handler(context, args);
   if (ref === 'adminGafferPayment.selectedEquipmentProposal') return selectedEquipmentProposal.handler(context, args);
@@ -85,6 +101,9 @@ const ctx = { runQuery: async (ref, args) => {
   if (ref === 'adminGafferScope.deliveryAction') return deliveryAction.handler(context, args);
   if (ref === 'adminGafferScope.selectedRentalItems') return selectedRentalItems.handler(context, args);
   if (ref === 'adminGafferScope.selectedHandoverStatus') return selectedHandoverStatus.handler(context, args);
+  if (ref === 'adminGafferScope.selectedEquipmentChangeEntry') return selectedEquipmentChangeEntry.handler(context, args);
+  if (ref === 'adminGafferScope.selectedRestriction') return selectedRestriction.handler(context, args);
+  if (ref === 'adminGafferScope.selectedCaseDraft') return selectedCaseDraft.handler(context, args);
   if (ref === 'adminGafferScope.encoreAction') return encoreAction.handler(context, args);
   if (ref === 'adminGafferScope.starAction') return starAction.handler(context, args);
   if (ref === 'adminGafferScope.customerContact') return customerContact.handler(context, args);
@@ -96,6 +115,35 @@ const ctx = { runQuery: async (ref, args) => {
 } };
 const args = { token: 'admin-fixture', accountId: account._id, bookingId: booking._id, question: 'What is the address verification status?' };
 (async () => {
+  const inspection = await answer.handler(ctx, { ...args, question: 'Show live Didit checks' });
+  assert.match(inspection.answer, /Live Didit decision: In Review/);
+  assert.match(inspection.answer, /proof of address: In Review/);
+  assert.match(inspection.answer, /address mismatch/);
+  assert.match(inspection.answer, /not changed/);
+  assert.deepEqual(inspection.controlIds, ['verification']);
+  const pendingRental = put('bookings', { accountId: other._id, status: 'pending_verification', idVerifyStatus: 'manual_review' });
+  const activeReturn = put('bookings', { accountId: account._id, guestEmail: account.email, status: 'active' });
+  const returnScope = { token: args.token, accountId: account._id, bookingId: activeReturn._id };
+  for (const [choice, enabled] of [['with', true], ['without', false]]) {
+    const result = await answer.handler(ctx, { ...returnScope, question: `Preview a rental return ${choice} a review email` });
+    assert.deepEqual(result.returnDraft, { sendReviewRequest: enabled });
+    assert.deepEqual(result.controlIds, []);
+    assert.equal(activeReturn.status, 'active', 'Preparing an inspection never records a return');
+  }
+  await assert.rejects(answer.handler(ctx, { ...returnScope, token: 'bad', question: 'Preview a rental return with a review email' }), /unauthorized/);
+  await assert.rejects(answer.handler(ctx, { ...returnScope, accountId: other._id, question: 'Preview a rental return with a review email' }), /Conversation unavailable/);
+  activeReturn.status = 'confirmed';
+  const notActive = await answer.handler(ctx, { ...returnScope, question: 'Preview a rental return with a review email' });
+  assert.equal(notActive.returnDraft, undefined, 'Uncollected rentals cannot prepare a return');
+  activeReturn.status = 'active';
+  activeReturn.returnDecision = { startedAt: Date.now() };
+  const alreadyStarted = await answer.handler(ctx, { ...returnScope, question: 'Preview a rental return without a review email' });
+  assert.equal(alreadyStarted.returnDraft, undefined, 'Saved decisions cannot be overwritten by a draft');
+  const pendingAnswer = await answer.handler(ctx, { ...args, question: 'Show rentals awaiting verification' });
+  assert.deepEqual(pendingAnswer.pendingVerifications.map(item => [item.accountId, item.bookingId, item.status]), [[other._id, pendingRental._id, 'Needs review']]);
+  assert.equal(providerCalls, 0, 'Directory result does not rely on model output');
+  await assert.rejects(answer.handler(ctx, { ...args, token: 'wrong', question: 'Show rentals awaiting verification' }), /unauthorized|Conversation unavailable/i);
+  await db.delete(pendingRental._id);
   await assert.rejects(answer.handler(ctx, { ...args, token: 'renter-token' }), /unauthorized/);
   await assert.rejects(answer.handler(ctx, { ...args, accountId: other._id }), /Conversation unavailable/);
   await assert.rejects(answer.handler(ctx, { ...args, question: '  ' }), /Ask a question/);
@@ -142,11 +190,18 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   const handoverArgs = { token: args.token, accountId: args.accountId, bookingId: handoverBooking._id };
   const pickupStatus = () => answer.handler(ctx, { ...handoverArgs, question: "Was the gear picked up?" });
   const returnStatus = () => answer.handler(ctx, { ...handoverArgs, question: "When was the kit returned?" });
+  const reviewReturn = () => answer.handler(ctx, { ...handoverArgs, question: "Mark this rental as returned" });
+  assert.deepEqual((await reviewReturn()).controlIds, [], 'A confirmed rental cannot be returned before activation');
   assert.deepEqual((await pickupStatus()).controlIds, ['record-pickup']);
   assert.match((await returnStatus()).answer, /no return time is recorded/i);
   const pickedUpAt = Date.UTC(2025, 6, 1, 16, 5);
   const actualReturnedAt = Date.UTC(2025, 6, 2, 15, 15);
   await db.patch(handoverBooking._id, { status: 'active', pickedUpAt });
+  assert.deepEqual((await reviewReturn()).controlIds, ['record-return']);
+  assert.match((await reviewReturn()).answer, /until you confirm/i);
+  assert.equal((await db.get(handoverBooking._id)).status, 'active', 'Opening review does not record a return');
+  await assert.rejects(answer.handler(ctx, { ...handoverArgs, token: 'renter-token', question: 'Mark this rental as returned' }), /unauthorized/);
+  await assert.rejects(answer.handler(ctx, { ...handoverArgs, accountId: other._id, question: 'Mark this rental as returned' }), /Conversation unavailable/);
   assert.match((await pickupStatus()).answer, /17:05 \(London\)/);
   await db.patch(handoverBooking._id, { returnDecision: { actualReturnedAt } });
   assert.match((await returnStatus()).answer, /not marked returned/i);
@@ -156,6 +211,7 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
     returnDecision: { returnTimeEstimate: { source: 'scheduled_return', scheduledAt: actualReturnedAt } },
   });
   const estimatedReturn = await returnStatus();
+  assert.deepEqual((await reviewReturn()).controlIds, [], 'An already returned rental cannot be returned again');
   assert.match(estimatedReturn.answer, /estimated return time.*16:15 \(London\)/i);
   assert.doesNotMatch(estimatedReturn.answer, /17:15/, 'The closure timestamp is not the physical return time');
   assert.deepEqual(estimatedReturn.controlIds, ['invoices']);
@@ -167,6 +223,7 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   });
   assert.match((await returnStatus()).answer, /still being reconciled/i);
   await db.patch(handoverBooking._id, { status: 'no_handover_closed' });
+  assert.deepEqual((await reviewReturn()).controlIds, [], 'A no-pickup closure cannot be returned');
   assert.match((await returnStatus()).answer, /closed without pickup/i);
   assert.deepEqual((await returnStatus()).controlIds, ['no-handover-closure']);
   await db.patch(handoverBooking._id, { pickedUpAt });
@@ -215,16 +272,27 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
     ['Open the pickup stock review panel', 'pickup-stock-review'],
     ['Why is pickup blocked?', 'pickup-stock-review'],
     ['Check stock before collection', 'pickup-stock-review'],
+    ['Reconcile paid stock', 'paid-stock-recovery'],
   ]) {
     const navigation = await answer.handler(ctx, { ...args, question });
     assert.deepEqual(navigation.controlIds, [control], 'Explicit admin navigation opens only the requested control');
     assert.equal(navigation.proposedAction, undefined, 'Opening a control does not prepare a write');
   }
   assert.equal(providerCalls, providersBeforeItems, 'Explicit navigation never needs a model call');
+  for (const question of ['Do not reconcile paid stock', 'Reconcile paid stock and refund the rental']) {
+    const navigation = await answer.handler(ctx, { ...args, question });
+    assert.deepEqual(navigation.controlIds, [], 'Negated or mixed stock recovery never opens a privileged action');
+    assert.equal(navigation.proposedAction, undefined);
+  }
   const ambiguousStock = await answer.handler(ctx, { ...args, question: 'Check stock before pickup and cancel this rental' });
   assert.deepEqual(ambiguousStock.controlIds, []);
   assert.equal(ambiguousStock.proposedAction, undefined);
   assert.equal(providerCalls, providersBeforeItems, 'Ambiguous pickup stock and cancellation never runs a different action');
+  const paidStockStatus = await answer.handler(ctx, { ...args, question: 'What is the paid stock recovery status?' });
+  assert.match(paidStockStatus.answer, /saved evidence is ready/i);
+  assert.match(paidStockStatus.answer, /Rental Manager was not checked/i);
+  assert.deepEqual(paidStockStatus.controlIds, []);
+  await assert.rejects(answer.handler(ctx, { ...args, token: 'renter-token', question: 'What is the paid stock recovery status?' }), /unauthorized/);
   for (const question of ["Do not close without pickup", "Close without pickup and refund £20", "How do I cancel this booking and send a delivery quote?"]) {
     const navigation = await answer.handler(ctx, { ...args, question });
     assert.deepEqual(navigation.controlIds, [], 'Negated or mixed closure requests do not open a privileged action');
@@ -302,7 +370,43 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert.equal(deliveryProposal.deliveryQuoteAddress, '10 Example Street, London, WC2N 5EJ');
   assert.equal(deliveryProposal.deliveryQuoteExpectedSourceAddress, deliveryBooking.address);
   assert.equal(deliveryProposal.deliveryQuoteExpectedFingerprint, deliveryQuoteMath.rentalDeliveryBookingFingerprint(deliveryBooking));
+  const suffixDelivery = await answer.handler(ctx, { ...args, bookingId: deliveryBooking._id, question: 'Send delivery quote to 10 Example Street, London, WC2N 5EJ both ways please' });
+  assert.equal(suffixDelivery.deliveryQuoteLegs, 'round_trip');
+  assert.equal(suffixDelivery.deliveryQuoteAddress, '10 Example Street, London, WC2N 5EJ', 'delivery instructions are not saved as part of the address');
+  const postcodeOnlyDelivery = await answer.handler(ctx, { ...args, bookingId: deliveryBooking._id, question: 'Send delivery quote to WC2N 5EJ both ways' });
+  assert.equal(postcodeOnlyDelivery.proposedAction, undefined, 'delivery instructions do not count as premises in an incomplete address');
+  assert.match(postcodeOnlyDelivery.answer, /complete delivery address/i);
+  for (const suffix of ['delivery and collection', 'delivery + collection', 'deliver and collect']) {
+    const incomplete = await answer.handler(ctx, { ...args, bookingId: deliveryBooking._id, question: `Send delivery quote to WC2N 5EJ ${suffix}` });
+    assert.equal(incomplete.proposedAction, undefined, `${suffix} must not count as an address`);
+    assert.match(incomplete.answer, /complete delivery address/i);
+    const complete = await answer.handler(ctx, { ...args, bookingId: deliveryBooking._id, question: `Send delivery quote to 10 Example Street, London, WC2N 5EJ ${suffix}` });
+    assert.equal(complete.deliveryQuoteAddress, '10 Example Street, London, WC2N 5EJ');
+    assert.equal(complete.deliveryQuoteLegs, 'round_trip');
+  }
   assert.equal(providerCalls, 0, 'Preparing the quote proposal does not involve the model');
+  const oldCollectionFlag = process.env.RENTAL_COLLECTION_QUOTE_ENABLED;
+  try {
+    const collectionBooking = put('bookings', { ...deliveryBooking, _id: undefined, fulfilment: 'delivery', deliveryLegs: 'one_way' });
+    const collectionContext = { ...ctx, runQuery: async (ref, queryArgs) => ref === 'rentalDeliveryState.bookingContext'
+      ? { booking: collectionBooking, paidOneWayEvidence: 'fixture-paid-receipt', deliveryRequest: { status: 'approved', requestedDeliveryLegs: 'collection_only' } }
+      : ctx.runQuery(ref, queryArgs) };
+    process.env.RENTAL_COLLECTION_QUOTE_ENABLED = 'true';
+    const collection = await answer.handler(collectionContext, { ...args, bookingId: collectionBooking._id, question: 'Send a return collection quote' });
+    assert.equal(collection.proposedAction, 'deliveryQuote');
+    assert.equal(collection.deliveryQuoteLegs, 'collection_only');
+    assert.equal(collection.deliveryQuoteAddress, collectionBooking.address);
+    assert.equal(collection.deliveryQuoteExpectedFingerprint, deliveryQuoteMath.rentalDeliveryBookingFingerprint(collectionBooking));
+    const unready = { ...collectionContext, runQuery: async (ref, queryArgs) => ref === 'rentalDeliveryState.bookingContext'
+      ? { booking: collectionBooking, paidOneWayEvidence: null, deliveryRequest: { status: 'approved', requestedDeliveryLegs: 'collection_only' } }
+      : collectionContext.runQuery(ref, queryArgs) };
+    assert.equal((await answer.handler(unready, { ...args, bookingId: collectionBooking._id, question: 'Send a return collection quote' })).proposedAction, undefined);
+    process.env.RENTAL_COLLECTION_QUOTE_ENABLED = 'false';
+    assert.equal((await answer.handler(collectionContext, { ...args, bookingId: collectionBooking._id, question: 'Send a return collection quote' })).proposedAction, undefined);
+  } finally {
+    if (oldCollectionFlag === undefined) delete process.env.RENTAL_COLLECTION_QUOTE_ENABLED;
+    else process.env.RENTAL_COLLECTION_QUOTE_ENABLED = oldCollectionFlag;
+  }
   const ambiguousDelivery = await answer.handler(ctx, { ...args, bookingId: deliveryBooking._id, question: 'Send a one-way and round-trip delivery quote to 10 Example Street, London, WC2N 5EJ' });
   assert.equal(ambiguousDelivery.proposedAction, undefined, 'conflicting delivery legs never produce an actionable proposal');
   assert.match(ambiguousDelivery.answer, /Choose one delivery type/);
@@ -396,6 +500,11 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
     assert.match(result.answer, response);
     assert.equal(providerCalls, providerCallsBeforeEmailStatus);
   }
+  await db.patch(pickupDelivery._id, { recipientEmail: 'different@example.invalid', providerDeliveryStatus: 'delivery_delayed' });
+  const delayedWrongRecipient = await answer.handler(ctx, { ...args, question: 'Was the pickup reminder email delivered?' });
+  assert.match(delayedWrongRecipient.answer, /recipient does not match the current account/i);
+  assert.match(delayedWrongRecipient.answer, /delivery is delayed/i);
+  await db.patch(pickupDelivery._id, { recipientEmail: account.email });
   await db.patch(pickupDelivery._id, { providerDeliveryStatus: 'delivered' });
   const pickupDeliveryFollowup = await answer.handler(ctx, {
     ...args,
@@ -488,11 +597,40 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert.equal(extraDraft.extraPaymentDraft.delta, 12.5);
   assert.match(extraDraft.answer, /accept and pay/);
   assert.equal((await db.get(cashBooking._id)).activePriceAdjustmentId, undefined, 'Preview cannot create or send a proposal');
+  for (const question of [
+    'Prepare a payment link for an extra £12.50 on this rental',
+    'Please preview a payment request for an additional £12.50 for this booking',
+  ]) {
+    const naturalDraft = await answer.handler(ctx, { ...extraDraftRequest, question });
+    assert.deepEqual(naturalDraft.extraPaymentDraft, extraDraft.extraPaymentDraft, 'Natural payment-link requests use the same scoped preview');
+    assert.equal((await db.get(cashBooking._id)).activePriceAdjustmentId, undefined, 'Natural language cannot send a proposal');
+  }
+  for (const question of [
+    'Prepare a payment link for an extra £0.00 on this rental',
+    'Prepare a payment link for an extra £12.50 and £20 on this rental',
+    'Prepare a payment link for an extra £12.555 on this rental',
+    'Send a payment link for an extra £12.50 on this rental',
+  ]) {
+    const { parseAdminGafferExtraPaymentDraft } = load('shared/adminGafferExtraPaymentDraft.ts');
+    assert.ok([null, 0].includes(parseAdminGafferExtraPaymentDraft(question)), 'Only explicit single-amount drafts can be previewed');
+  }
   await assert.rejects(answer.handler(ctx, { ...extraDraftRequest, token: 'renter-token' }), /unauthorized/i);
   await assert.rejects(answer.handler(ctx, { ...extraDraftRequest, accountId: other._id }), /Conversation unavailable/i);
   const sendExtraDraft = { token: args.token, bookingId: cashBooking._id, requestId: 'gaffer-price-draft-fixture', confirmed: true, newTotal: 112.5, expectedSnapshot: extraDraft.extraPaymentDraft.snapshot };
   await assert.rejects(proposePrice.handler(context, { ...sendExtraDraft, expectedAccountId: other._id }), /Conversation unavailable/i);
   await assert.rejects(proposePrice.handler(context, { ...sendExtraDraft, expectedAccountId: account._id, expectedSnapshot: 'stale-price' }), /changed after price review/i);
+  await assert.rejects(proposePrice.handler(context, { ...sendExtraDraft, expectedAccountId: account._id, renterNote: 'x'.repeat(501) }), /500 characters/i);
+  const noteBooking = put('bookings', { ...cashBooking, _id: 'bookings-note-fixture' });
+  const notePreview = await previewAdditionalPayment.handler(context, { token: args.token, accountId: account._id, bookingId: noteBooking._id, additionalPence: 1250 });
+  const priceNoteProposal = { ...sendExtraDraft, bookingId: noteBooking._id, requestId: 'gaffer-note-draft-fixture', expectedAccountId: account._id, expectedSnapshot: notePreview.snapshot, note: 'Private accounting note', renterNote: 'Additional equipment transport' };
+  const priceNoteId = await proposePrice.handler(context, priceNoteProposal);
+  assert.equal((await db.get(priceNoteId)).renterNote, 'Additional equipment transport');
+  assert.equal(await proposePrice.handler(context, priceNoteProposal), priceNoteId);
+  await assert.rejects(proposePrice.handler(context, { ...priceNoteProposal, renterNote: 'Changed message' }), /different price decision/i);
+  const noteMessages = await db.query('messages').collect();
+  const noteMessage = noteMessages.find(message => message.meta?.priceAdjustmentId === priceNoteId);
+  assert.match(noteMessage.text, /Additional equipment transport/);
+  assert.doesNotMatch(noteMessage.text, /Private accounting note/);
   const checkoutPaymentQuestion = { ...cashQuestion, question: 'Was this booking paid for?' };
   const beforeCheckoutPaymentAnswer = providerCalls;
   for (const question of [checkoutPaymentQuestion.question, "Did the payment go through?"]) {
@@ -519,6 +657,108 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert.deepEqual(refundCapacity.controlIds, ['refund']);
   assert.equal(refundCapacity.proposedAction, undefined);
   assert.doesNotMatch(JSON.stringify(refundCapacity), /pi_PRIVATE|re_PRIVATE/);
+  await db.patch(cashBooking._id, { lineItems: [{ listingId: 'listing-fixture', title: 'Camera', qty: 1, start: 100, end: 200 }] });
+  const { parseAdminGafferLateOfferDraft } = load('shared/adminGafferLateOfferDraft.ts');
+  const { parseAdminGafferAdditionDraft, validAdminGafferAdditionDraft } = load("shared/adminGafferAdditionDraft.ts");
+  const additionQuestion = { ...cashQuestion, question: 'Preview adding 2 x "Sony FX3" to this rental' };
+  assert.deepEqual(parseAdminGafferAdditionDraft(additionQuestion.question), { search: "Sony FX3", quantity: 2 });
+  for (const invalid of ['Preview adding 0 x "Sony FX3"', 'Preview adding 21 x "Sony FX3"', 'Add 2 Sony FX3', 'Preview adding 2 x "Sony FX3" and charge now'])
+    assert.equal(parseAdminGafferAdditionDraft(invalid), null);
+  assert.equal(validAdminGafferAdditionDraft({ search: "Sony FX3", quantity: NaN }), false);
+  cashBooking.status = "returned";
+  assert.equal((await answer.handler(ctx, additionQuestion)).additionDraft, undefined, "Returned rentals cannot prepare additions");
+  cashBooking.status = "active";
+  assert.deepEqual((await answer.handler(ctx, additionQuestion)).additionDraft, { search: "Sony FX3", quantity: 2 });
+  await assert.rejects(answer.handler(ctx, { ...additionQuestion, token: "bad" }), /unauthorized/);
+  cashBooking.status = "confirmed";
+  const lateQuestion = { ...cashQuestion, question: 'Preview late rental offer for 2 days until 2026-12-10 17:00' };
+  const lateDraft = { days: 2, returnDate: '2026-12-10', returnTime: '17:00' };
+  assert.deepEqual(parseAdminGafferLateOfferDraft(lateQuestion.question), lateDraft);
+  assert.deepEqual(parseAdminGafferLateOfferDraft('Preview late offer for two days until 10/12/2026 17:00'), lateDraft);
+  assert.deepEqual(parseAdminGafferLateOfferDraft('Preview late offer for two days until 10/12/2026 at 5pm'), lateDraft);
+  assert.deepEqual(parseAdminGafferLateOfferDraft('Preview late offer for four days until 10/12/2026 at 9:00'), { days: 4, returnDate: '2026-12-10', returnTime: '09:00' });
+  assert.equal(parseAdminGafferLateOfferDraft('Preview late offer for two days until 10/12/2026 at 13pm'), null);
+  assert.equal(parseAdminGafferLateOfferDraft('Preview late offer for one day until 30/02/2026 17:00'), null);
+  for (const invalid of ['Preview late rental offer for 0 days until 2026-12-10 17:00',
+    'Preview late rental offer for 2 days until 2026-02-30 17:00',
+    'Preview late rental offer for 2 days until 2026-12-10 17:30']) assert.equal(parseAdminGafferLateOfferDraft(invalid), null);
+  assert.equal((await answer.handler(ctx, lateQuestion)).lateOfferDraft, undefined, 'Confirmed rentals cannot prepare late offers');
+  await db.patch(cashBooking._id, { status: 'active', pickedUpAt: 123 });
+  const late = await answer.handler(ctx, lateQuestion);
+  assert.deepEqual(late.lateOfferDraft, lateDraft);
+  assert.deepEqual(late.controlIds, []);
+  assert.equal((await db.get(cashBooking._id)).status, 'active');
+  await assert.rejects(answer.handler(ctx, { ...lateQuestion, token: 'renter-token' }), /unauthorized/i);
+  await db.patch(cashBooking._id, { status: 'confirmed', pickedUpAt: undefined });
+  const removalQuestion = { ...cashQuestion, question: 'Preview removal of item 1' };
+  const removal = await answer.handler(ctx, removalQuestion);
+  assert.ok(removal.removalDraft, JSON.stringify(removal));
+  assert.equal(removal.removalDraft.index, 0);
+  assert.equal(removal.removalDraft.title, 'Camera');
+  assert.deepEqual(removal.controlIds, []);
+  assert.equal(cashBooking.status, 'confirmed', 'Preparing removal cannot change the rental');
+  assert.equal((await answer.handler(ctx, { ...removalQuestion, question: 'Preview removal of item 99' })).removalDraft, undefined);
+  const { parseAdminGafferRemovalRequest } = load('shared/adminGafferRemovalDraft.ts');
+  assert.equal(parseAdminGafferRemovalRequest('Remove item 1 now'), null);
+  const replacementQuestion = { ...cashQuestion, question: 'Preview replacement for item 1' };
+  const replacement = await answer.handler(ctx, replacementQuestion);
+  assert.deepEqual(replacement.removalDraft, { ...removal.removalDraft, action: 'replace' });
+  assert.deepEqual(replacement.controlIds, []);
+  assert.equal((await db.get(cashBooking._id)).status, 'confirmed', 'Replacement draft cannot change the rental');
+  assert.equal((await answer.handler(ctx, { ...replacementQuestion, question: 'Preview replacement for item 99' })).removalDraft, undefined);
+  await assert.rejects(answer.handler(ctx, { ...replacementQuestion, token: 'renter-token' }), /unauthorized/i);
+  await db.patch(cashBooking._id, { returnDecision: { startedAt: 123 } });
+  assert.equal((await answer.handler(ctx, removalQuestion)).removalDraft, undefined);
+  await db.patch(cashBooking._id, { returnDecision: undefined });
+  await db.patch(cashBooking._id, { lineItems: [] });
+  const refundDraftQuestion = { ...cashQuestion, question: 'Prepare a rental refund of £25.50 reason: Duplicate rental charge' };
+  for (const [choice, phrase] of [["refund", "with a refund"], ["credit", "with credit"], ["no_refund", "with no refund"]]) {
+    const result = await answer.handler(ctx, { ...cashQuestion, question: `Preview rental cancellation ${phrase} reason: Production cancelled` });
+    assert.deepEqual(result.cancellationDraft, { choice, reason: "Production cancelled" });
+    assert.deepEqual(result.controlIds, []);
+    assert.equal(cashBooking.status, "confirmed", "A cancellation draft does not cancel the rental");
+  }
+  await assert.rejects(selectedCancellationEntry.handler(context, { token:"bad", accountId:account._id, bookingId:cashBooking._id }), /unauthorized/);
+  await assert.rejects(selectedCancellationEntry.handler(context, { token:args.token, accountId:other._id, bookingId:cashBooking._id }), /Conversation unavailable/);
+  await db.patch(cashBooking._id, { returnDecision: { startedAt: 123 } });
+  assert.equal((await answer.handler(ctx, { ...cashQuestion, question:"Preview rental cancellation with a refund reason: Production cancelled" })).cancellationDraft, undefined);
+  await db.patch(cashBooking._id, { returnDecision: undefined });
+  const refundDraft = await answer.handler(ctx, refundDraftQuestion);
+  assert.deepEqual(refundDraft.refundDraft, { amountPence: 2550, reason: 'Duplicate rental charge' });
+  assert.deepEqual(refundDraft.controlIds, []);
+  assert.equal(refundDraft.proposedAction, undefined);
+  assert.match(refundDraft.answer, /No money has been sent/);
+  await db.patch(cashBooking._id, { lineItems: [{ listingId: "listing-one", title: "Camera", qty: 1, start: 100, end: 200 }] });
+  const itemQuestion = { ...refundDraftQuestion, question: "Prepare a rental refund of £25.50 for item 1 reason: Duplicate rental charge" };
+  const itemDraft = await answer.handler(ctx, itemQuestion);
+  assert.deepEqual(itemDraft.refundDraft, {
+    amountPence: 2550, reason: "Duplicate rental charge",
+    item: { index: 0, identity: JSON.stringify([0, null, "listing-one", 1, 100, 200]), title: "Camera" },
+  });
+  assert.deepEqual(itemDraft.controlIds, []);
+  assert.equal(itemDraft.proposedAction, undefined, "Item drafts cannot execute a refund");
+  assert.equal((await answer.handler(ctx, { ...itemQuestion, question: "Preview refund £5 for item 2 reason: Duplicate rental charge" })).refundDraft, undefined);
+  assert.equal((await answer.handler(ctx, { ...itemQuestion, question: "Preview refund £86 for item 1 reason: Duplicate rental charge" })).refundDraft, undefined);
+  await assert.rejects(selectedRentalRefundItem.handler(context, { token: "renter-token", accountId: account._id, bookingId: cashBooking._id, index: 0 }), /unauthorized/);
+  await assert.rejects(selectedRentalRefundItem.handler(context, { token: args.token, accountId: other._id, bookingId: cashBooking._id, index: 0 }), /Conversation unavailable/);
+  assert.equal(await selectedRentalRefundItem.handler(context, { token: args.token, accountId: account._id, bookingId: cashBooking._id, index: -1 }), null);
+  const creditBooking = put("bookings", { ...cashBooking, _id: undefined });
+  const creditQuestion = { ...refundDraftQuestion, bookingId: creditBooking._id, question: "Preview account credit £25.50 for item 1 reason: Duplicate rental charge" };
+  assert.equal((await answer.handler(ctx, creditQuestion)).refundDraft, undefined, "Credit requires verified item funding");
+  await db.patch(creditBooking._id, { checkoutLineFunding: [{ listingId: "listing-one", qty: 1, start: 100, end: 200, card: 50 }] });
+  const creditDraft = await answer.handler(ctx, creditQuestion);
+  assert.equal(creditDraft.refundDraft?.settlement, "credit");
+  assert.equal(creditDraft.refundDraft?.item.title, "Camera");
+  assert.match(creditDraft.answer, /No credit has been issued/);
+  assert.equal((await answer.handler(ctx, { ...creditQuestion, question: "Preview account credit £50.01 for item 1 reason: Duplicate rental charge" })).refundDraft, undefined);
+  await db.delete(creditBooking._id);
+  const excessiveRefund = await answer.handler(ctx, { ...refundDraftQuestion, question: 'Draft a refund of £86 reason: Duplicate rental charge' });
+  assert.equal(excessiveRefund.refundDraft, undefined);
+  assert.deepEqual(excessiveRefund.controlIds, ['rental-refund-status']);
+  const { parseAdminGafferRefundDraft } = load('shared/adminGafferRefundDraft.ts');
+  for (const invalid of ['Prepare refund £0 reason: Duplicate charge', 'Prepare refund £2 reason: bad', 'Prepare refund £20 for camera', 'Refund £20 reason: Duplicate charge']) {
+    assert.equal(parseAdminGafferRefundDraft(invalid), null);
+  }
   const issuedCredit = put('credit_issues', { bookingId: cashBooking._id, accountId: account._id, amountPence: 500 });
   assert.match((await answer.handler(ctx, capacityQuestion)).answer, /£80\.00/);
   await db.patch(issuedCredit._id,{amountPence:8500});
@@ -535,12 +775,31 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   await assert.rejects(selectedRentalRefundCapacity.handler(context, { token:args.token, accountId:other._id, bookingId:cashBooking._id }), /Conversation unavailable/);
   const readsBeforeCash = contextReads, providerCallsBeforeCash = providerCalls;
   const cashAnswer = await answer.handler(ctx, cashQuestion);
+  const timelineQuestion = { ...cashQuestion, question: "Show rental payment history" };
+  const timeline = await answer.handler(ctx, timelineQuestion);
+  assert.match(timeline.answer, /Rental cash after refunds: £85\.00.*Refundable security is excluded/);
+  assert.match(timeline.answer, /2 reconciled event\(s\) have no confirmed date/);
+  assert.doesNotMatch(timeline.answer, /pi_PRIVATE|re_PRIVATE/);
+  assert.deepEqual(timeline.controlIds, ["invoices"]);
+  await assert.rejects(selectedRentalCashTimeline.handler(context, { token: "renter-token", accountId: account._id, bookingId: cashBooking._id }), /unauthorized/i);
+  await assert.rejects(answer.handler(ctx, { ...timelineQuestion, accountId: other._id }), /Conversation unavailable/i);
+  const datedBooking = put("bookings", { ...cashBooking, _id: "bookings-dated-timeline", stripeCheckoutSessionId: "cs_timeline", stripePaymentIntentId: "pi_timeline" });
+  const datedReceipt = put("rental_checkout_payment_receipts", {
+    bookingId: datedBooking._id, sessionId: "cs_timeline", paymentIntentId: "pi_timeline",
+    eventId: "evt_timeline", succeededAt: Date.UTC(2025, 10, 30, 12), amountPence: 12000, currency: "GBP", livemode: false,
+  });
+  const datedTimeline = await answer.handler(ctx, { ...timelineQuestion, bookingId: datedBooking._id });
+  assert.match(datedTimeline.answer, /30 Nov 2025.*Payment £100\.00/);
+  assert.doesNotMatch(datedTimeline.answer, /pi_timeline|evt_timeline/);
+  await db.delete(datedReceipt._id);
+  await db.delete(datedBooking._id);
   assert.match(cashAnswer.answer, /£85\.00/);
   assert.doesNotMatch(cashAnswer.answer, /pi_PRIVATE|re_PRIVATE|£120\.00/);
   assert.equal(contextReads, readsBeforeCash); assert.equal(providerCalls, providerCallsBeforeCash, 'Revenue is answered from the selected rental ledger');
   await assert.rejects(answer.handler(ctx, { ...cashQuestion, accountId: other._id }), /Conversation unavailable/);
   await assert.rejects(selectedRentalCash.handler(context, { token: 'renter-token', accountId: account._id, bookingId: cashBooking._id }), /unauthorized/);
   await db.patch(cashBooking._id, { checkoutPaymentStatus: 'pending' });
+  assert.match((await answer.handler(ctx, timelineQuestion)).answer, /can’t reconcile/i);
   assert.match((await answer.handler(ctx, checkoutPaymentQuestion)).answer, /cannot establish.*checkout payment/i);
   assert.match((await answer.handler(ctx, cashQuestion)).answer, /can’t confirm/i, 'Incomplete accounting must not be reported as a zero balance');
   await db.delete(refund._id);
@@ -684,8 +943,8 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   await setStarredFromRental.handler(context, { ...starArgs, starred: false, expectedRevision: removeProposal.expectedStarRevision, requestId: '22345678-1234-4234-8234-123456789012' });
   assert.equal((await db.get(account._id)).adminStarred, undefined);
   const staleProposal = await answer.handler(ctx, { ...args, question: 'Star this customer' });
-  await setStarred.handler(context, { token: 'admin-fixture', accountId: account._id, starred: true });
-  await setStarred.handler(context, { token: 'admin-fixture', accountId: account._id, starred: false });
+  await setStarred.handler(context, { token: 'admin-fixture', accountId: account._id, starred: true, expectedRevision: account.adminStarRevision ?? 0, requestId: '42345678-1234-4234-8234-123456789012' });
+  await setStarred.handler(context, { token: 'admin-fixture', accountId: account._id, starred: false, expectedRevision: account.adminStarRevision ?? 0, requestId: '52345678-1234-4234-8234-123456789012' });
   await assert.rejects(setStarredFromRental.handler(context, { ...starArgs, expectedRevision: staleProposal.expectedStarRevision, requestId: '32345678-1234-4234-8234-123456789012' }), /changed in another session/);
   await assert.rejects(setStarredFromRental.handler(context, starArgs), /changed in another session/, 'a retry after another change never reapplies old state');
   const noteProposal = await answer.handler(ctx, { ...args, question: 'Add customer note: Customer prefers afternoon collection.' });
@@ -722,9 +981,52 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   await load('convex/accountAdmin.ts').setRentalAccess.handler(context, { token: args.token, accountId: account._id, level: 'automatic', expectedLevel: 'automatic', encoreLevel: 'automatic', expectedEncoreLevel: 1, expectedRevision: account.adminEncoreRevision ?? 0, reason: 'Another admin restored tier' });
   await assert.rejects(setEncoreLevel.handler(context, { ...encoreArgs, level: 3, expectedLevel: staleEncore.expectedEncoreLevel, expectedRevision: staleEncore.expectedEncoreRevision, requestId: '12345678-1234-4234-8234-123456789015', reason: staleEncore.encoreReason }), /changed in another session/, 'A changed-and-restored tier invalidates the old proposal across both mutation paths');
   const creditProposal = await answer.handler(ctx, { ...args, question: 'Grant £12.50 account credit: Service recovery' });
+  const creditNow = Date.now();
+  const balanceAccount = put('accounts', { email: 'balance@example.invalid' });
+  const balanceBooking = put('bookings', { accountId: balanceAccount._id, guestEmail: balanceAccount.email, status: 'confirmed' });
+  const balanceArgs = { ...args, accountId: balanceAccount._id, bookingId: balanceBooking._id };
+  const validBalanceCredit = put('credits', { accountId: balanceAccount._id, kind: 'earned', currency: 'GBP', amount: 25, remaining: 25,
+    createdAt: creditNow - 1000, expiresAt: creditNow + 86400000, status: 'active' });
+  const expiredBalanceCredit = put('credits', { accountId: balanceAccount._id, kind: 'earned', currency: 'GBP', amount: 100, remaining: 100,
+    createdAt: creditNow - 86400000, expiresAt: creditNow - 1, status: 'active' });
+  const balanceProposal = await answer.handler(ctx, { ...balanceArgs, question: 'Grant £12.50 account credit: Service recovery' });
+  assert.equal(balanceProposal.proposedAction, 'credit');
+  assert.equal(balanceProposal.creditBalancePence, 2500, 'Credit proposal shows current usable balance, excluding expired credit');
+  assert.equal(balanceProposal.creditAmount, 12.50);
+  for (const question of ['What is the available account credit balance?', 'How much credit does this customer have?']) {
+    const balance = await answer.handler(ctx, { ...balanceArgs, question });
+    assert.match(balance.answer, /Available account credit is £25\.00/);
+    assert.deepEqual(balance.controlIds, ['credits']);
+    assert.equal(balance.proposedAction, undefined, 'Balance lookup cannot issue credit');
+  }
+  await assert.rejects(creditAction.handler(context, { token: 'renter-token', accountId: account._id, bookingId: booking._id, includeBalance: true }), /unauthorized/i);
+  await assert.rejects(creditAction.handler(context, { ...args, accountId: other._id, includeBalance: true }), /Conversation unavailable/);
+  const invalidReservation = put('bookings', { accountId: balanceAccount._id, guestEmail: balanceAccount.email,
+    status: 'pending_payment', creditApplied: -1 });
+  const uncertainBalance = await answer.handler(ctx, { ...balanceArgs, question: 'Check the account credit balance' });
+  assert.match(uncertainBalance.answer, /needs reconciliation/i, 'Invalid reservations never produce a misleading balance');
+  assert.equal(uncertainBalance.proposedAction, undefined);
+  const uncertainProposal = await answer.handler(ctx, { ...balanceArgs, question: 'Grant £12.50 account credit: Service recovery' });
+  assert.equal(uncertainProposal.creditBalancePence, null, 'Unreconciled balance is never presented as zero');
+  assert.equal(uncertainProposal.proposedAction, 'credit', 'An independent admin grant remains available');
+  await db.delete(invalidReservation._id);
+  const revokedBalanceContext = { ...ctx, runQuery: async (ref, queryArgs) => {
+    if (ref === 'adminGafferScope.recheck') throw Error('Access revoked');
+    return ctx.runQuery(ref, queryArgs);
+  } };
+  await assert.rejects(answer.handler(revokedBalanceContext, { ...balanceArgs, question: 'Check the account credit balance' }), /Access revoked/);
+  await assert.rejects(answer.handler(revokedBalanceContext, { ...balanceArgs, question: 'Grant £12.50 account credit: Service recovery' }), /Access revoked/);
+  await db.delete(validBalanceCredit._id);
+  await db.delete(expiredBalanceCredit._id);
   assert.equal(creditProposal.proposedAction, 'credit');
   assert.equal(creditProposal.creditAccountLabel, account.email);
   assert.equal(creditProposal.creditAmount, 12.5);
+  const naturalCredit = await answer.handler(ctx, { ...args, question: 'Grant £12.50 account credit because Service recovery' });
+  assert.equal(naturalCredit.proposedAction, 'credit', 'a clear reason introduced by because prepares the same scoped credit');
+  assert.equal(naturalCredit.creditAmount, 12.5);
+  assert.equal(naturalCredit.creditReason, 'Service recovery');
+  assert.equal(naturalCredit.expectedCreditRevision, creditProposal.expectedCreditRevision);
+  assert.equal((await db.query('credits').collect()).length, 0, 'a natural-language proposal still requires confirmation');
   assert.equal((await db.query('credits').collect()).length, 0, 'proposal does not grant credit');
   for (const question of ['Issue £15 account credit for one item', 'Grant £15 credit for the Sony FX3', 'Grant £15 account credit: For the camera only', 'Account credit for an item']) {
     const itemCredit = await answer.handler(ctx, { ...args, question });
@@ -924,8 +1226,9 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert.doesNotMatch(JSON.stringify(priceStatus),/private.fixture/);
   assert.equal(providerCalls,modelCallsBeforePrice,'Price status uses current exact records, without a model or payment call');
   const withdrawal = await answer.handler(ctx, { ...args, question: 'Withdraw the pending extra payment proposal' });
-  assert.match(withdrawal.answer,/£15\.00.*review the withdrawal.*confirmation checks the latest payment/i);
-  assert.deepEqual(withdrawal.controlIds,['price-adjustment']);
+  assert.match(withdrawal.answer,/withdrawal.*£15\.00.*latest payment/i);
+  assert.deepEqual(withdrawal.controlIds,[]);
+  assert.deepEqual(withdrawal.priceWithdrawal,{proposalId:activeProposal._id,delta:15});
   assert.equal((await db.get(activeProposal._id)).status,'awaiting_payment','Gaffer does not execute withdrawal');
   await assert.rejects(selectedPriceProposal.handler(context,{token:'renter-token',accountId:account._id,bookingId:booking._id}),/unauthorized/);
   await assert.rejects(selectedPriceProposal.handler(context,{...args,accountId:other._id}),/Conversation unavailable/);
@@ -966,9 +1269,50 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert.deepEqual(swapStatus.controlIds,['manage-rental']);
   assert.doesNotMatch(JSON.stringify(swapStatus),/private-swap/);
   assert.equal(swapStatus.proposedAction,undefined);
+  const withdrawSwapQuestion = 'Withdraw the pending equipment swap';
+  assert.equal((await answer.handler(ctx, {...args,question:withdrawSwapQuestion})).equipmentWithdrawal,undefined,
+    'An accepted or payment-stage swap cannot be withdrawn through Gaffer');
+  await db.patch(activeSwap._id,{status:'awaiting_acceptance'});
+  const withdrawSwap = await answer.handler(ctx, {...args,question:withdrawSwapQuestion});
+  assert.deepEqual(withdrawSwap.equipmentWithdrawal,{swapId:activeSwap._id,delta:25});
+  assert.deepEqual(withdrawSwap.controlIds,[]);
+  await db.patch(activeSwap._id,{acceptedAt:Date.now()});
+  assert.equal((await answer.handler(ctx, {...args,question:withdrawSwapQuestion})).equipmentWithdrawal,undefined,
+    'An accepted proposal cannot be offered for direct withdrawal');
+  await db.patch(activeSwap._id,{status:'awaiting_payment',acceptedAt:undefined});
   assert.equal(providerCalls,modelCallsBeforePrice,'Swap status uses its exact saved quote');
+  const draftBooking = put('bookings', { accountId: account._id, guestEmail: account.email, status: 'active' });
+  const savedExchange = put('active_exchange_proposals', { bookingId: draftBooking._id, accountId: account._id,
+    status: 'draft', createdAt: Date.now(), oldLine: { title: 'Sony FX3', qty: 1 },
+    newLine: { title: 'Sony FX6', qty: 1 }, quote: { deltaPence: -1200 }, quoteSnapshot: 'private-draft' });
+  const draftAnswer = await answer.handler(ctx, { ...args, bookingId: draftBooking._id, question: swapQuestion });
+  assert.match(draftAnswer.answer, /Sony FX3.*Sony FX6.*£12\.00.*saved team draft/s);
+  assert.match(draftAnswer.answer, /nothing has been sent or settled/i);
+  assert.deepEqual(draftAnswer.controlIds, ['swap']);
+  assert.doesNotMatch(JSON.stringify(draftAnswer), /private-draft/);
+  await db.patch(savedExchange._id, { accountId: other._id });
+  assert.match((await answer.handler(ctx, { ...args, bookingId: draftBooking._id, question: swapQuestion })).answer,
+    /needs review/i, 'A draft linked to a different account must not disclose its contents');
+  assert.equal(providerCalls,modelCallsBeforePrice,'Saved draft lookup does not call the model or payment provider');
   await assert.rejects(selectedEquipmentProposal.handler(context,{token:'renter-token',accountId:account._id,bookingId:booking._id}),/unauthorized/);
   await assert.rejects(selectedEquipmentProposal.handler(context,{...args,accountId:other._id}),/Conversation unavailable/);
+  const exchange = put('active_exchange_proposals', { bookingId:booking._id,accountId:account._id,
+    status:'accepted',oldLine:{title:'Sony FX3',qty:1},newLine:{title:'Sony FX6',qty:1},
+    quote:{deltaPence:-1000},quoteSnapshot:'private-exchange-snapshot' });
+  await db.patch(booking._id,{activeItemSwapId:undefined,activeExchangeProposalId:exchange._id});
+  const downgrade = put('active_exchange_downgrade_operations', {proposalId:exchange._id,bookingId:booking._id,
+    accountId:account._id,quoteSnapshot:exchange.quoteSnapshot,refundPence:1000,
+    refundSources:[{paymentIntentId:'pi_private',amountPence:1000}],refundIntent:{},
+    refundAttempts:[{paymentIntentId:'pi_private',amountPence:1000,status:'awaiting_approval'}]});
+  const downgradeAnswer = await answer.handler(ctx, {...args,question:swapQuestion});
+  assert.match(downgradeAnswer.answer,/£10\.00 quoted reduction.*accepted/s);
+  assert.match(downgradeAnswer.answer,/awaiting Stripe approval/);
+  assert.doesNotMatch(JSON.stringify(downgradeAnswer),/pi_private|private-exchange-snapshot/);
+  await db.patch(downgrade._id,{refundAttempts:[{paymentIntentId:'pi_private',amountPence:1000,status:'succeeded'}]});
+  assert.match((await answer.handler(ctx,{...args,question:swapQuestion})).answer,/succeeded.*still needs reconciliation/i);
+  await db.patch(downgrade._id,{quoteSnapshot:'changed'});
+  assert.match((await answer.handler(ctx,{...args,question:swapQuestion})).answer,/needs review/i);
+  await db.patch(booking._id,{activeItemSwapId:activeSwap._id,activeExchangeProposalId:undefined});
   await db.patch(activeSwap._id,{expiresAt:Date.now()-1});
   const staleSwap = await answer.handler(ctx, { ...args, question: swapQuestion });
   assert.match(staleSwap.answer,/past its saved deadline/i);
@@ -1063,6 +1407,11 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert.match(selectedReview.extensionReviewTarget,/^[a-f0-9]{64}$/);
   assert.deepEqual(selectedReview.controlIds,[]);
   assert.equal(selectedReview.proposedAction,undefined);
+  const declineReview = await answer.handler(ctx, { ...args, question: "Decline the extension request" });
+  assert.equal(declineReview.extensionDecline.requestId,activeExtension._id);
+  assert.equal(declineReview.extensionDecline.reviewTarget,selectedReview.extensionReviewTarget);
+  assert.deepEqual(declineReview.controlIds,[]);
+  assert.equal((await db.get(activeExtension._id)).status,'pending','Gaffer does not decline without an admin reason and confirmation');
   await db.patch(activeExtension._id,{requestedReturnTime:'17:00'});
   const changedReview = await reviewExtension();
   assert.match(changedReview.extensionReviewTarget,/^[a-f0-9]{64}$/);
@@ -1187,6 +1536,23 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   const naturalReturn = await answer.handler(handoverContext, { ...args, question: 'Change the return to 16:30' });
   assert.equal(naturalReturn.proposedAction, 'handover');
   assert.equal(naturalReturn.handoverKind, 'return');
+  const itemHandover = await answer.handler(handoverContext, { ...args, question: 'Change return time for item 1 to 17:30' });
+  assert.equal(itemHandover.proposedAction, 'handover');
+  assert.deepEqual(itemHandover.handoverLineIndexes, [0]);
+  assert.match(itemHandover.answer, /item 1/);
+  assert.deepEqual(handoverChecks.at(-1), { token: args.token, expectedAccountId: args.accountId, bookingId: booking._id, lineIndexes: [0], kind: 'return', time: '17:30', reason: 'Check proposed all-item handover time' });
+  const unknownItem = await answer.handler(handoverContext, { ...args, question: 'Change return time for item 2 to 17:30' });
+  assert.equal(unknownItem.proposedAction, undefined);
+  assert.match(unknownItem.answer, /missing or repeated/);
+  const subsetContext = { ...handoverContext, runQuery: async (ref, params) => ref === 'chat._gafferContext' ? { booking: { lineItemsComplete: true, items: [{index:0},{index:1},{index:2}] } } : handoverContext.runQuery(ref, params) };
+  const subset = await answer.handler(subsetContext, { ...args, question: 'Change return times for items 3 and 1 to 17:30' });
+  assert.equal(subset.proposedAction, 'handover');
+  assert.deepEqual(subset.handoverLineIndexes, [0,2]);
+  assert.deepEqual(handoverChecks.at(-1).lineIndexes, [0,2]);
+  assert.match(subset.answer, /items 1, 3/);
+  const duplicated = await answer.handler(subsetContext, { ...args, question: 'Change pickup time for items 1, 1 to 11:00' });
+  assert.equal(duplicated.proposedAction, undefined);
+  assert.match(duplicated.answer, /missing or repeated/);
   assert.deepEqual(naturalReturn.controlIds, ['return-time']);
   const incompleteHandover = await answer.handler({ ...handoverContext, runQuery: async (ref, params) => ref === 'chat._gafferContext' ? { booking: { lineItemsComplete: false, items: [{ index: 0, title: 'Camera' }] } } : handoverContext.runQuery(ref, params) }, { ...args, question: 'Can you set all return times to 18:00?' });
   assert.equal(incompleteHandover.proposedAction, undefined, 'Incomplete line mapping cannot produce a handover action');
@@ -1267,6 +1633,145 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   await assert.rejects(answer.handler(savedCardNavigation, { ...args, question: savedCardQuestion, token: 'renter-token' }), /unauthorized/i);
   await assert.rejects(answer.handler(savedCardNavigation, { ...args, question: savedCardQuestion, accountId: other._id }), /Conversation unavailable/i);
   const promptBeforeFindControl = prompt;
+  {
+  const verificationBooking = put('bookings', { accountId: account._id, guestEmail: account.email, status: 'pending_verification', verificationProvider: 'didit', idVerifyStatus: 'manual_review' });
+  const verificationArgs = { ...args, bookingId: verificationBooking._id };
+  let refreshCalls = 0;
+  const refreshCtx = { ...ctx, runAction: async (ref, params) => {
+    refreshCalls++;
+    assert.equal(ref, 'didit.refreshProgress');
+    assert.deepEqual(params, { bookingId: verificationBooking._id, accountToken: 'admin-fixture', admin: true });
+    return { status: 'verified' };
+  } };
+  const refreshDraft = await answer.handler(refreshCtx, { ...verificationArgs, question: 'Refresh verification status' });
+  assert.equal(refreshDraft.verificationRefreshReady, true);
+  assert.equal(refreshCalls, 0, 'Drafting must not contact Didit');
+  const refreshArgs = { token: 'admin-fixture', accountId: account._id, bookingId: verificationBooking._id };
+  assert.deepEqual(await refreshVerification.handler(refreshCtx, refreshArgs), { status: 'verified' });
+  assert.equal(refreshCalls, 1);
+  await assert.rejects(refreshVerification.handler(refreshCtx, { ...refreshArgs, token: 'renter-token' }), /unauthorized/i);
+  await assert.rejects(refreshVerification.handler(refreshCtx, { ...refreshArgs, accountId: other._id }), /Conversation unavailable/i);
+  verificationBooking.verificationProvider = 'manual';
+  await assert.rejects(refreshVerification.handler(refreshCtx, refreshArgs), /No Didit verification/i);
+  assert.equal(refreshCalls, 1, 'Invalid scope and provider do not contact Didit');
+  verificationBooking.verificationProvider = 'didit';
+  const openCase = put('rental_damage_cases', { accountId: account._id, bookingId: booking._id, caseType: 'loss', status: 'open', title: 'Camera', openedAt: 123 });
+  const caseUpdateResult = await answer.handler({ ...ctx, runMutation: async () => assert.fail('Draft cannot save') }, { ...args, question: 'Add loss case update: Camera has been located.' });
+  assert.deepEqual(caseUpdateResult.caseUpdate, { caseId: openCase._id, title: 'Camera', details: 'Camera has been located.' });
+  await assert.rejects(selectedOpenCase.handler(context, { token: 'renter-token', accountId: account._id, bookingId: booking._id, caseType: 'loss' }), /unauthorized/i);
+  await assert.rejects(selectedOpenCase.handler(context, { token: 'admin-fixture', accountId: other._id, bookingId: booking._id, caseType: 'loss' }), /Conversation unavailable/i);
+  const closeDraft = await answer.handler({ ...ctx, runMutation: async () => assert.fail('Draft cannot close a case') }, { ...args, question: 'Close loss case: Camera recovered and checked.' });
+  assert.deepEqual(closeDraft.caseClose, { caseId: openCase._id, title: 'Camera', resolution: 'Camera recovered and checked.', version: 0, updateCount: 0 });
+  assert.equal((await db.get(openCase._id)).status, 'open');
+  const oldPrompt = prompt;
+  await answer.handler(ctx, { ...args, question: 'What is the rental status?', previousQuestions: ['Add loss case update: PRIVATE CASE BODY'] });
+  assert.doesNotMatch(prompt, /PRIVATE CASE BODY/);
+  prompt = oldPrompt;
+  const secondCase = put('rental_damage_cases', { accountId: account._id, bookingId: booking._id, caseType: 'loss', status: 'open', title: 'Lens', openedAt: 124 });
+  assert.equal((await answer.handler(ctx, { ...args, question: 'Add loss case update: Camera has been located.' })).caseUpdate, undefined);
+  await db.delete(openCase._id); await db.delete(secondCase._id);
+  const emailDraftCtx = { ...ctx, runQuery: async (ref, params) => ref === 'emailInbox.rentalOwnerEmailTarget'
+    ? { email: account.email } : ctx.runQuery(ref, params), runMutation: async () => assert.fail('Draft cannot send email') };
+  const emailDraftResult = await answer.handler(emailDraftCtx, { ...args, question: 'Send a rental email: Your kit is ready.' });
+  assert.deepEqual(emailDraftResult.emailDraft, { text: 'Your kit is ready.', email: account.email });
+  const unavailableEmail = await answer.handler({ ...emailDraftCtx, runQuery: async (ref, params) => ref === 'emailInbox.rentalOwnerEmailTarget'
+    ? null : ctx.runQuery(ref, params) }, { ...args, question: 'Send a rental email: Your kit is ready.' });
+  assert.equal(unavailableEmail.emailDraft, undefined);
+  const emailPrompt = prompt;
+  await answer.handler(ctx, { ...args, question: 'What is the rental status?', previousQuestions: ['Send a rental email: PRIVATE EMAIL BODY'] });
+  assert.doesNotMatch(prompt, /PRIVATE EMAIL BODY/);
+  prompt = emailPrompt;
+  const chatDraftResult = await answer.handler({ ...ctx, runMutation: async () => assert.fail('Draft cannot send') }, { ...args, question: 'Send a chat message: Your kit is ready.' });
+  assert.equal(chatDraftResult.chatDraft, 'Your kit is ready.');
+  const savedPrompt = prompt;
+  await answer.handler(ctx, { ...args, question: 'What is the rental status?', previousQuestions: ['Send a chat message: PRIVATE MESSAGE BODY'], previousAnswers: ['Review this message before sending it to the selected rental chat.'] });
+  assert.doesNotMatch(prompt, /PRIVATE MESSAGE BODY/);
+  prompt = savedPrompt;
+  await assert.rejects(answer.handler(ctx, { ...args, question: 'Send a chat message: ' + 'x'.repeat(2001) }), /1,000 characters/);
+  const declineBooking = put('bookings', { accountId: account._id, guestEmail: account.email, status: 'confirmed' });
+  const declineRequest = put('rental_change_requests', { accountId: account._id, bookingId: declineBooking._id, kind: 'refund', status: 'pending', detail: 'Please refund my booking.' });
+  const declineArgs = { ...args, bookingId: declineBooking._id, question: 'Decline the refund request' };
+  const draftDecline = await answer.handler({ ...ctx, runMutation: async () => assert.fail('Draft cannot decide') }, declineArgs);
+  assert.equal(draftDecline.renterDecision.requestId, declineRequest._id);
+  assert.equal(draftDecline.renterDecision.kind, 'refund');
+  assert.equal((await db.get(declineRequest._id)).status, 'pending');
+  const draftApproval = await answer.handler({ ...ctx, runMutation: async () => assert.fail('Draft cannot approve') }, { ...declineArgs, question: 'Approve the refund request' });
+  assert.equal(draftApproval.renterDecision.requestId, declineRequest._id);
+  assert.equal(draftApproval.renterDecision.decision, 'approved');
+  assert.match(draftApproval.answer, /does not.*refund/i);
+
+  await assert.rejects(selectedRenterDecision.handler(context, { token: 'renter-token', accountId: account._id, bookingId: declineBooking._id, kind: 'refund' }), /unauthorized/i);
+  await assert.rejects(selectedRenterDecision.handler(context, { token: 'admin-fixture', accountId: other._id, bookingId: declineBooking._id, kind: 'refund' }), /Conversation unavailable/i);
+  const { review: reviewRenterRequest } = load('convex/rentalRequests.ts');
+  await db.patch(declineRequest._id, { detail: 'Changed request' });
+  await assert.rejects(reviewRenterRequest.handler(context, { token: 'admin-fixture', bookingId: declineBooking._id, id: declineRequest._id, decision: 'declined', note: 'Not available', expectedReviewSnapshot: draftDecline.renterDecision.snapshot }), /changed/);
+  await db.patch(declineRequest._id, { detail: 'Please refund my booking.' });
+  await reviewRenterRequest.handler(context, { token: 'admin-fixture', bookingId: declineBooking._id, id: declineRequest._id, decision: 'declined', note: 'Not available', expectedReviewSnapshot: draftDecline.renterDecision.snapshot });
+  assert.equal((await db.get(declineRequest._id)).status, 'declined');
+  put('rental_change_requests', { accountId: account._id, bookingId: declineBooking._id, kind: 'refund', status: 'pending' });
+  put('rental_change_requests', { accountId: account._id, bookingId: declineBooking._id, kind: 'refund', status: 'pending' });
+  const ambiguousDecline = await answer.handler(ctx, declineArgs);
+  assert.equal(ambiguousDecline.renterDecision, undefined);
+  assert.deepEqual(ambiguousDecline.controlIds, ['customer-requests']);
+
+  const restrictionContext = { ...ctx, runMutation: async () => assert.fail('Drafting must not restrict an account') };
+  const membership = await answer.handler(restrictionContext, { ...args, question: 'Set membership tier to pro: Approved upgrade' });
+  assert.equal(membership.accessDraft.membership, 'pro');
+  assert.equal(membership.accessDraft.expectedMembership, 'automatic');
+  assert.equal(membership.accessDraft.encore, membership.accessDraft.expectedEncore);
+  assert.equal(membership.accessDraft.expectedRevision, account.adminEncoreRevision ?? 0);
+  const sameMembership = await answer.handler(restrictionContext, { ...args, question: 'Set membership tier to automatic: Reset override' });
+  assert.equal(sameMembership.accessDraft, undefined);
+  await assert.rejects(answer.handler(restrictionContext, { ...args, question: 'Set membership tier to pro: Approved upgrade', token: 'renter-token' }), /unauthorized/i);
+  await assert.rejects(answer.handler(restrictionContext, { ...args, question: 'Set membership tier to pro: Approved upgrade', accountId: other._id }), /Conversation unavailable/i);
+
+  const restriction = await answer.handler(restrictionContext, { ...args, question: 'Restrict this account access only: Account security investigation' });
+  assert.equal(restriction.restrictionDraft.blocked, true);
+  assert.equal(restriction.restrictionDraft.restrictionClass, 'access_only');
+  assert.equal(restriction.restrictionDraft.expected.revision, account.restrictionRevision ?? 0);
+  assert.equal(restriction.restrictionDraft.expected.blockedAt, account.blockedAt ?? null);
+  const blacklist = await answer.handler(restrictionContext, { ...args, question: 'Block this account identity safety blacklist: Confirmed identity safety issue' });
+  assert.equal(blacklist.restrictionDraft.restrictionClass, 'identity_safety_blacklist');
+  const restore = await answer.handler(restrictionContext, { ...args, question: 'Restore this account: Issue resolved' });
+  assert.equal(restore.restrictionDraft, undefined);
+  account.blockedAt = 123456;
+  account.restrictionClass = 'identity_safety_blacklist';
+  account.blockedReason = 'Confirmed issue';
+  account.restrictionRevision = 7;
+  const restoreReady = await answer.handler(restrictionContext, { ...args, question: 'Restore this account: Issue resolved' });
+  assert.equal(restoreReady.restrictionDraft.blocked, false);
+  assert.equal(restoreReady.restrictionDraft.restrictionClass, 'identity_safety_blacklist');
+  assert.equal(restoreReady.restrictionDraft.expected.revision, 7);
+  const reclassify = await answer.handler(restrictionContext, { ...args, question: 'Restrict this account access only: Review completed' });
+  assert.equal(reclassify.restrictionDraft.expected.blockedAt, 123456);
+  assert.match(reclassify.answer, /restriction type/i);
+  const unchanged = await answer.handler(restrictionContext, { ...args, question: 'Block this account identity safety blacklist: Confirmed issue' });
+  assert.equal(unchanged.restrictionDraft, undefined);
+  delete account.blockedAt; delete account.restrictionClass; delete account.blockedReason; delete account.restrictionRevision;
+  const missingReason = await answer.handler(restrictionContext, { ...args, question: 'Restrict this account access only: no' });
+  assert.equal(missingReason.restrictionDraft, undefined);
+  await assert.rejects(selectedRestriction.handler(context, { token: 'renter-token', accountId: account._id, bookingId: booking._id }), /unauthorized/i);
+  await assert.rejects(selectedRestriction.handler(context, { token: 'admin-fixture', accountId: other._id, bookingId: booking._id }), /Conversation unavailable/i);
+  const caseBooking = put('bookings', { accountId: account._id, guestEmail: account.email, status: 'confirmed', lineItems: [{ title: 'Sony FX3', qty: 1 }] });
+  const caseArgs = { ...args, bookingId: caseBooking._id, question: 'Prepare a damage case for "Sony FX3": Mount was damaged during return.' };
+  const caseContext = { ...ctx, runMutation: async () => assert.fail('Drafting must not open a case') };
+  const caseAnswer = await answer.handler(caseContext, caseArgs);
+  assert.deepEqual(caseAnswer.caseDraft, { itemKey: 'legacy:0:0', itemTitle: 'Sony FX3', caseType: 'damage', details: 'Mount was damaged during return.' });
+  await assert.rejects(answer.handler(caseContext, { ...caseArgs, token: 'renter-token' }), /unauthorized/i);
+  await assert.rejects(answer.handler(caseContext, { ...caseArgs, accountId: other._id }), /Conversation unavailable/i);
+  const missingCase = await answer.handler(caseContext, { ...caseArgs, question: 'Prepare a damage case for "Unknown": Mount was damaged during return.' });
+  assert.equal(missingCase.caseDraft, undefined);
+  caseBooking.lineItems[0].qty = 2;
+  const ambiguousCase = await answer.handler(caseContext, caseArgs);
+  assert.equal(ambiguousCase.caseDraft, undefined);
+  assert.match(ambiguousCase.answer, /exact item name/i);
+  }
+  const swapEnv = ['RENTAL_ITEM_SWAP_ENABLED', 'RMV2_OUTBOUND_ENABLED', 'SHARED_STOCK_AUTHORITY_READY', 'SHARED_STOCK_BRIDGE_EXPERIMENTAL', 'RMV2_WEBHOOK_URL', 'SHARED_STOCK_WEBSITE_SECRET'];
+  const savedSwapEnv = Object.fromEntries(swapEnv.map(key => [key, process.env[key]]));
+  const originalBooking = { ...booking };
+  Object.assign(process.env, { RENTAL_ITEM_SWAP_ENABLED: 'true', RMV2_OUTBOUND_ENABLED: 'true', SHARED_STOCK_AUTHORITY_READY: 'enabled', SHARED_STOCK_BRIDGE_EXPERIMENTAL: 'true', RMV2_WEBHOOK_URL: 'https://manager-fixture.convex.site/dbcinema/booking-sync', SHARED_STOCK_WEBSITE_SECRET: 'x'.repeat(32) });
+  const verifiedAt = Date.now() - 60000;
+  Object.assign(booking, { paidConfirmedAt: verifiedAt, verificationProvider: 'didit', idVerifyStatus: 'verified', idVerificationSource: 'didit', idVerifiedAt: verifiedAt, verificationChecks: { identity: 'approved', selfie: 'approved', address: 'approved' }, pickupTime: '10:00', lineItems: [{ start: Math.floor(Date.now() / 86400000) * 86400000 + 86400000 }] });
   for (const [question, controlId] of [
     ['Find the refund form for this rental', 'refund'],
     ['How do I refund this rental?', 'refund'],
@@ -1291,13 +1796,15 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
     ['How do I add an item to this rental?', 'add-item'],
     ['Where can I quote one-way delivery?', 'delivery'],
     ['How do I request an extra payment?', 'price-adjustment'],
+    ['Request a payment link for an extra £15 on this rental', 'price-adjustment'],
+    ['Open the additional payment link for this rental', 'price-adjustment'],
     ['How do I quote a late fee?', 'late-offer'],
     ['How do I extend this rental?', 'extension'],
   ]) {
     const navigationContext = {
       ...savedCardNavigation,
       runQuery: async (ref, params) => {
-        assert(['rentalChat.ownerDraftContext', 'adminGafferScope.recheck'].includes(ref), `A named control must not run a directory or data lookup (${ref})`);
+        assert(['rentalChat.ownerDraftContext', 'adminGafferScope.recheck', ...(controlId === 'swap' ? ['adminGafferScope.selectedEquipmentChangeEntry'] : [])].includes(ref), `A named control must not run a directory or data lookup (${ref}): ${question}`);
         return ctx.runQuery(ref, params);
       },
     };
@@ -1308,6 +1815,35 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
     await assert.rejects(answer.handler(navigationContext, { ...args, question, token: 'renter-token' }), /unauthorized/i);
     await assert.rejects(answer.handler(navigationContext, { ...args, question, accountId: other._id }), /Conversation unavailable/i);
   }
+  const equipmentEntryQuestion = 'Open the equipment change form';
+  booking.status = 'active';
+  const entryActiveSwap = await answer.handler(savedCardNavigation, { ...args, question: equipmentEntryQuestion });
+  assert.deepEqual(entryActiveSwap.controlIds, ['swap']);
+  assert.match(entryActiveSwap.answer, /estimat.*preview.*do not change stock or charge/i);
+  booking.activeItemSwapId = 'pending-swap';
+  const entryBlockedSwap = await answer.handler(savedCardNavigation, { ...args, question: equipmentEntryQuestion });
+  assert.deepEqual(entryBlockedSwap.controlIds, []);
+  assert.match(entryBlockedSwap.answer, /operation in progress/i);
+  delete booking.activeItemSwapId;
+  booking.status = 'returned';
+  const entryClosedSwap = await answer.handler(savedCardNavigation, { ...args, question: equipmentEntryQuestion });
+  assert.deepEqual(entryClosedSwap.controlIds, []);
+  assert.match(entryClosedSwap.answer, /confirmed or active/i);
+  booking.status = 'confirmed';
+  booking.idVerifyStatus = 'manual_review';
+  const entryUnreadySwap = await answer.handler(savedCardNavigation, { ...args, question: equipmentEntryQuestion });
+  assert.deepEqual(entryUnreadySwap.controlIds, []);
+  assert.match(entryUnreadySwap.answer, /verification/i);
+  booking.idVerifyStatus = 'verified';
+  process.env.RENTAL_ITEM_SWAP_ENABLED = 'false';
+  const entryUnavailableSwap = await answer.handler(savedCardNavigation, { ...args, question: equipmentEntryQuestion });
+  assert.deepEqual(entryUnavailableSwap.controlIds, []);
+  assert.match(entryUnavailableSwap.answer, /unavailable/i);
+  await assert.rejects(selectedEquipmentChangeEntry.handler(context, { token: 'renter-token', accountId: account._id, bookingId: booking._id }), /unauthorized/i);
+  await assert.rejects(selectedEquipmentChangeEntry.handler(context, { token: 'admin-fixture', accountId: other._id, bookingId: booking._id }), /Conversation unavailable/i);
+  for (const key of Object.keys(booking)) if (!(key in originalBooking)) delete booking[key];
+  Object.assign(booking, originalBooking);
+  for (const key of swapEnv) if (savedSwapEnv[key] === undefined) delete process.env[key]; else process.env[key] = savedSwapEnv[key];
   const coordinatedGuide = await answer.handler(savedCardNavigation, { ...args, question: 'How do I swap equipment and refund this rental?' });
   assert.deepEqual(coordinatedGuide.controlIds, []);
   assert.equal(coordinatedGuide.proposedAction, undefined);
@@ -1329,7 +1865,19 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert(caseAnswer.controlIds.includes('internal-case'), 'Gaffer can navigate to an internal case form without opening or submitting a case');
   assert(JSON.parse(prompt).availableControls.some(control => control.id === 'internal-case' && /internal/i.test(control.label)));
   const reviewAnswer = await answer.handler(ctx, { ...args, question: 'request a renter review' });
-  assert(reviewAnswer.controlIds.includes('review-request'), 'Gaffer can navigate to the feedback request without sending it');
+  assert(reviewAnswer.controlIds.includes('review-request') || reviewAnswer.reviewInvitationReady, 'Gaffer checks feedback eligibility before offering an action');
+  const readyReviewContext = { ...ctx, runQuery: async (ref, params) => ref === 'reviewInvitations.selectedAdminStatus'
+    ? { state: 'ready', explicitlyDisabled: false } : ctx.runQuery(ref, params) };
+  const invitation = await answer.handler(readyReviewContext, { ...args, question: 'Send a review invitation' });
+  assert.equal(invitation.reviewInvitationReady, true, 'An eligible invitation offers an explicit confirmation');
+  assert.deepEqual(invitation.controlIds, []);
+  await assert.rejects(answer.handler(readyReviewContext, { ...args, token: 'renter-token', question: 'Send a review invitation' }), /unauthorized/);
+  await assert.rejects(answer.handler(readyReviewContext, { ...args, accountId: other._id, question: 'Send a review invitation' }), /Conversation unavailable/);
+  const revokedReviewContext = { ...readyReviewContext, runQuery: async (ref, params) => {
+    if (ref === 'adminGafferScope.recheck') throw Error('Access revoked');
+    return readyReviewContext.runQuery(ref, params);
+  } };
+  await assert.rejects(answer.handler(revokedReviewContext, { ...args, question: 'Send a review invitation' }), /Access revoked/);
   await answer.handler(ctx, { ...args, question: 'refund' });
   assert(JSON.parse(prompt).availableControls.some(control => control.id === 'refund'));
   assert.match(JSON.parse(prompt).operationalNote, /not proof that an action is available or has been executed/);
@@ -1347,6 +1895,12 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert(nearest.controlIds.includes('verification') && !nearest.controlIds.includes('refund'), 'the most recent actionable topic wins');
   const chainedNavigation = await answer.handler(ctx, { ...args, question: 'where do I open it?', previousQuestions: ['refund', 'How do I do that?'] });
   assert.deepEqual(chainedNavigation.controlIds, ['refund'], 'Only generic follow-ups can be skipped while locating their subject');
+  for (const question of ['Take me there', 'Can you take me there?', 'Navigate to that']) {
+    const navigation = await answer.handler(ctx, { ...args, question, previousQuestions: ['refund'] });
+    assert.deepEqual(navigation.controlIds, ['refund'], `Natural navigation follow-up keeps the scoped control: ${question}`);
+    const unrelatedTopic = await answer.handler(ctx, { ...args, question, previousQuestions: ['refund', 'Do not refund this rental'] });
+    assert.deepEqual(unrelatedTopic.controlIds, [], 'An unrelated latest topic cannot revive an earlier action');
+  }
   for (const previousTopic of ['How much did we actually make on this rental?', 'Change pickup time and open an insurance case', 'Do not refund this rental']) {
     const newTopic = await answer.handler(ctx, { ...args, question: 'where do I open it?', previousQuestions: ['refund', previousTopic] });
     assert.deepEqual(newTopic.controlIds, [], `A newer unmapped or ambiguous topic must not resurrect the older refund: ${previousTopic}`);

@@ -4,8 +4,9 @@ const {reminderHistoryNeedsChecking} = load('convex/lib/reminderHistory.ts');
 const {rentalChatReminderPlan, rentalChatReminderKey} = load('shared/rentalChatReminders.ts');
 
 (async () => {
-  const line = {listingId:'camera',title:'Camera',qty:2,start:Date.UTC(2030,5,1),end:Date.UTC(2030,5,3),pickupTime:'10:00',returnTime:'18:00'};
-  const booking = {status:'confirmed',lineItems:[line]};
+  const start = Math.floor(Date.now()/86400000)*86400000 + 3*86400000;
+  const line = {listingId:'camera',title:'Camera',qty:2,start,end:start+2*86400000,pickupTime:'10:00',returnTime:'18:00'};
+  const booking = {status:'confirmed',paidConfirmedAt:Date.now()-2000,verificationProvider:'didit',idVerificationSource:'didit',diditSessionId:'fixture-session',idVerifyStatus:'verified',idVerifiedAt:Date.now()-1000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[line]};
   const event = rentalChatReminderPlan(booking).find(item => item.kind === 'pickup');
   const originalPickup = 'Scheduled pickup: 10:00 London time. Items: 2× Camera.';
   const message = {sender:'system',at:100, text:originalPickup,meta:{kind:'rental_chat_reminder',reminderKind:'pickup',reminderDueAt:event.dueAt,reminderKey:await rentalChatReminderKey(event.key)}};

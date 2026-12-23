@@ -10,6 +10,7 @@ import type { ResendDeliveryStatus } from "../../../../../shared/emailDeliverySt
 import { redactAccountBearerLinks } from "../../../../../shared/redactAccountBearerLinks";
 import { emailHtmlToText } from "../../../../../shared/emailHtmlToText";
 import { accountAccessDestination } from "../../../../../shared/accountAccess";
+import { NO_HOURS_USED } from "../../../../../shared/gafferHours";
 
 export const runtime = "nodejs";
 export const maxDuration = 180;
@@ -188,7 +189,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
           : "Open your rental chat and tell us what gear you want to add. The team can check the right booking and send a price there.",
         `[Open rental chat](https://dbcinemarentals.com${accountAccessDestination(addition.bookingId ?? undefined, "chat")})`,
       ].join("\n\n"),
-      cards: [], suggestions: [], booking: null, resolvedInquiry: false,
+      cards: [], suggestions: [], booking: null, resolvedInquiry: false, hoursEvidence: NO_HOURS_USED,
     } : await handleChat(
       { messages: claim.history, channel: "email", emailSubject: safeSubject },
       claim.rentalContext ?? null,
@@ -235,6 +236,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       threadId: stored.threadId,
       inboundId: stored.inboundId,
       text: replyText,
+      ...(assistant.hoursEvidence ? { hoursEvidence: assistant.hoursEvidence } : {}),
       humanRequested,
       resolvedInquiry,
       ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
@@ -249,12 +251,9 @@ async function processGafferInboundEmail(message: InboundEmail) {
     return NextResponse.json({ ok: true, replied: true, humanRequested, resolvedInquiry, linkedProfile: !!stored.accountId });
   } catch (error) {
     if (stored?.inboundId) {
-      // A failed answer needs visible human attention as well as a retry.
-      {
-        try {
-          await client.mutation(api.emailInbox.markHumanRequested, { secret, inboundId: stored.inboundId, ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}) });
-        } catch { /* don't replace the original delivery error */ }
-      }
+      // failInbound raises the actionable failure alert while leaving the
+      // message eligible for a retry. Marking a human request here would put
+      // the whole thread in handoff and prevent the next automatic attempt.
       try {
         await client.mutation(api.emailInbox.failInbound, {
           secret,

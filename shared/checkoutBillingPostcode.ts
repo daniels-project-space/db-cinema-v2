@@ -13,7 +13,12 @@ export function billingAddressContainsPostcode(address: string, postcode: string
   if (!compact) return false;
   const ukPostcode = normalizeDeliveryPostcode(postcode);
   if (ukPostcode) return postcodeFromAddress(address) === ukPostcode;
-  return address.split(/[,\n]/).some(part => normalize(part) === compact);
+  // International addresses often end a locality with the postal code rather
+  // than placing it in its own comma-separated field. Match a complete token
+  // at the end of a component, keeping letters and digits as boundaries.
+  const escaped = Array.from(compact, character => character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*");
+  const token = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}$`, "iu");
+  return address.split(/[,\n]/).some(part => token.test(part.trim()));
 }
 
 export function billingAddressHasStreetOrLocality(address: string, postcode: string): boolean {

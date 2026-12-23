@@ -30,6 +30,7 @@ window.renderFixture();`;
     stdin: { contents: entry.replace('<GafferExtensionOfferCard offer=', '<GafferExtensionOfferCard bookingId="fixture-booking" offer='), resolveDir: root, loader: "tsx" },
     bundle: true,
     write: false,
+    outfile: path.join(os.tmpdir(), "dbc-extension-selection-fixture.js"),
     platform: "browser",
     format: "iife",
     jsx: "automatic",
@@ -63,11 +64,11 @@ window.renderFixture();`;
     if (/^\/fonts\/[a-zA-Z0-9._-]+\.woff2$/.test(request.url)) { response.setHeader('content-type', 'font/woff2'); return response.end(fs.readFileSync(path.join(root,'public',request.url))); }
     if (request.url === "/style.css") {
       response.setHeader("content-type", "text/css");
-      return response.end(fs.readFileSync(path.join(root,'src/app/fonts.css'),'utf8')+'\n'+css.css+'\nbody{font-family:Inter,"Inter Fallback",sans-serif}');
+      return response.end(fs.readFileSync(path.join(root,'src/app/fonts.css'),'utf8')+'\n'+css.css+'\n'+(bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? '')+'\nbody{font-family:Inter,"Inter Fallback",sans-serif}');
     }
     if (request.url === "/bundle.js") {
       response.setHeader("content-type", "text/javascript");
-      return response.end(bundle.outputFiles[0].text);
+      return response.end(bundle.outputFiles.find(file => file.path.endsWith('.js')).text);
     }
     response.setHeader("content-type", "text/html");
   response.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"></head><body style="background:#151515;color:#eee"><div id="root"></div><script>window.requests=[];window.actionCalls=[];window.quoteCalls=[];window.fixture={state:{status:"active",actionReady:true,locked:false,pickupTime:"10:00",returnTime:"17:00",items:[{index:0,listingId:"body",title:"Camera body",qty:1,start:1896048000000,end:1896134400000,returnTime:"17:00",imageSources:["https://hygglo.imgix.net/products/73d7d0_sony-fx-3-4k-mirrorless-full-frame-cinema-camera-audio-handle-24-70mm-f28-g-master-zoom-lens-set-gmaster-g-master-sony-fx3-fx3-a7siii-a7s-iii-a7-siii-alpha-camera-cannon-nikon-fuji.jpg?cs=strip&fm=pjpg&q=70"]},{index:1,listingId:"lens",title:"Lens kit",qty:1,start:1896048000000,end:1896134400000,returnTime:"17:00",imageSources:["https://hygglo.imgix.net/fat-llama/products/gmaster-lens-sony-2470mm-f28-21919134.jpeg?cs=strip&fm=pjpg&q=70"]}],requests:[],paymentsEnabled:true},quote(args){const indexes=args.lineItemIndexes??[0,1];window.quoteCalls.push({indexes,requestedReturnTime:args.requestedReturnTime});const conflict=indexes.length===2;const index=conflict?0:indexes[0];return {available:true,requestedReturnTime:args.requestedReturnTime,partialAvailability:conflict,availableIndexes:conflict?[0]:indexes,individuallyAvailableIndexes:conflict?[0,1]:indexes,selectionConflictItems:conflict?[{lineIndex:1,title:"Lens kit",qty:1,reason:"This item can be extended on its own."}]:[],unavailableItems:[],items:[{lineIndex:index,title:index===0?"Camera body":"Lens kit",qty:1,start:1896220800000,end:1896307200000,lineTotal:index===0?12.34:24.68}],priceDelta:index===0?12.34:24.68,baseLines:"fixture-base",benefitSaving:0}}};</script><script src="/bundle.js"></script>');
@@ -204,7 +205,7 @@ window.renderFixture();`;
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-card"] img[alt="Lens kit listing photo"]').getAttribute('src')`), "https://pub-761e4d18b3b84542809dddc11936a8df.r2.dev/listings/1048233/0.jpg");
     const offerMobile = await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="gaffer-extension-card"]'),rect=card.getBoundingClientRect();return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,cardWidth:rect.width,cardHeight:rect.height,x:rect.x,y:rect.y}})()`);
     assert.equal(offerMobile.scrollWidth <= offerMobile.width, true, `the Gaffer extension card fits a 320px phone: ${JSON.stringify(offerMobile)}`);
-    assert.match(await client.evaluate("document.querySelector('[data-testid=\"gaffer-extension-card\"]').textContent"), /Keep on the original return/);
+    assert.match(await client.evaluate("document.querySelector('[data-testid=\"gaffer-extension-card\"]').textContent"), /Original return times still apply/);
     assert.match(await client.evaluate("document.querySelector('[data-testid=\"extension-offer-unavailable-items\"]').textContent"), /17:00/);
     assert.match(await client.evaluate("document.querySelector('[data-testid=\"gaffer-extension-card\"]').textContent"), /£12\.34/);
     assert.match(await client.evaluate(`document.querySelector('[data-testid="extension-offer-available-items"]').textContent`), /3 chargeable days/, 'A single-line chat quote explains the chargeable duration even when price is shown as a total');
@@ -291,7 +292,7 @@ window.renderFixture();`;
     await client.evaluate(`(()=>{window.fixture.quote=window.originalQuote;window.renderFixture()})()`);await wait(80);
     await client.evaluate(`document.querySelectorAll('fieldset input[type="checkbox"]')[1].click()`);
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="extension-selection-conflicts"]')`); attempt++) await wait(50);
-    assert.match(await client.evaluate("document.body.textContent"), /These items conflict on the new dates/);
+    assert.match(await client.evaluate("document.body.textContent"), /These items can be extended separately, but not together/);
     assert.deepEqual(await client.evaluate("window.replacementArgs.lineItemIndexes"), [0, 1], "A joint stock conflict checks replacements against the whole requested selection");
     assert.match(await client.evaluate(`document.querySelector('[data-testid="extension-selection-conflicts"]').textContent`),/due .*17:00 London/,'The original return deadline includes the booking clock');
     await client.evaluate(`(()=>{window.fixture.alternatives={unavailableItems:[{index:1,alternatives:[{slug:'compatible-lens',title:'Compatible lens',total:11.5,imageSources:['https://cdn.example.invalid/compatible-lens.jpg']}]}]};window.renderFixture()})()`);await wait(80);
@@ -310,7 +311,7 @@ window.renderFixture();`;
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-send-request"]').textContent.trim()`), 'Change item selection', 'The disabled action explains what must change before submitting');
     assert.equal(await client.evaluate(`document.querySelectorAll('fieldset input[type="checkbox"]')[1].disabled`), false, "the individually available conflict line remains toggleable");
     assert(await client.evaluate(`document.querySelector('[data-testid="extension-quote-line-1"]').getBoundingClientRect().height >= 44`), "the select-this-item-only quote action is touch sized");
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-quote-line-1"]').textContent.trim()`),'Only this','The control makes clear that it replaces the current selection');
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-quote-line-1"]').textContent.trim()`),'Select this','The control selects the named item');
     assert.match(await client.evaluate(`document.querySelector('[data-testid="extension-quote-line-1"]').getAttribute('aria-label')`),/select only .* and check its extension price/i);
     const conflictLayout = await client.evaluate(`(()=>{const panel=document.querySelector('[data-testid="rental-extension-panel"]'),form=document.querySelector('[data-testid="extension-request-form"]'),r=panel.getBoundingClientRect(),f=form.getBoundingClientRect();return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,panelHeight:r.height,formHeight:f.height}})()`);
     assert.equal(conflictLayout.scrollWidth<=conflictLayout.width,true,`The 320px extension request stays within the screen: ${JSON.stringify(conflictLayout)}`);

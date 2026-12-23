@@ -405,13 +405,13 @@ function RentalExtensionPanelForBooking({ token, bookingId, admin = false, compa
       <label className="grid gap-1 text-xs text-white/65">New return time<select required data-testid="extension-return-time" value={returnTime} disabled={busy} onChange={e => { setReturnTime(e.target.value); }} className="min-h-11 w-full rounded-xl border border-white/10 bg-white/[.045] px-3 py-2 text-base text-white [color-scheme:dark] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100"><option value="">Choose time</option>{returnTimeOptions(quotedReturnTime).map(time => <option key={time} value={time}>{time}</option>)}</select></label>
       </div>
       <p className="-mt-1 text-[10px] leading-snug text-white/40">{HOURS_LABEL} London · team confirms the final time.</p>
-      {state.items.length > 1 && <fieldset><legend className="mb-1.5 text-[10px] font-medium text-white/45">Select items to extend</legend><div className="grid gap-1.5 sm:grid-cols-2">{state.items.map(item => {
+      {state.items.length > 1 && <fieldset><legend className="mb-1.5 text-xs font-medium text-white/65">Select items to extend</legend><div className="grid gap-1.5 sm:grid-cols-2">{state.items.map(item => {
         const unavailable = liveQuote?.unavailableItems?.some(row => row.lineIndex === item.index);
         const selectionConflict = liveQuote?.selectionConflictItems?.some(row => row.lineIndex === item.index);
         const canExtend = !unavailable;
         const checked = selected === null || selected.includes(item.index);
         return <label key={item.index} className={`flex min-w-0 items-center gap-2 rounded-xl border p-2 text-xs ${unavailable ? "border-amber-200/15 bg-amber-100/[0.035]" : selectionConflict ? "border-sky-200/20 bg-sky-200/[0.045]" : "border-white/[0.07] bg-white/[0.025]"}`}>
-          <input type="checkbox" disabled={busy || !canExtend} checked={canExtend && checked} onChange={e => { setSelected(s => { const current = s ?? state.items.map(row => row.index); return e.target.checked ? [...new Set([...current, item.index])].sort((a, b) => a - b) : current.filter(i => i !== item.index); }); }} className="accent-sky-300" />
+          <input type="checkbox" disabled={busy || !canExtend} checked={canExtend && checked} onChange={e => { setSelected(s => { const current = s ?? state.items.map(row => row.index); return e.target.checked ? [...new Set([...current, item.index])].sort((a, b) => a - b) : current.filter(i => i !== item.index); }); }} className="h-4 w-4 shrink-0 accent-sky-300" />
           <SmartImage src={item.imageSources?.[0]} fallbackSources={item.imageSources?.slice(1)} alt={item.title} className="h-10 w-10 shrink-0 rounded-lg" />
           <span className="min-w-0 flex-1"><span className="block break-words leading-snug text-white/75 [overflow-wrap:anywhere]">{item.qty}× {rentalTitle(item.title)}</span><span className={`mt-0.5 block break-words text-[10px] leading-snug ${unavailable ? "text-amber-100/70" : selectionConflict ? "text-sky-100/75" : "text-white/35"}`}>{selectionConflict ? "Can extend alone · selection conflict" : `Due ${originalReturn(item)}`}</span></span>
         </label>;
@@ -427,16 +427,15 @@ function RentalExtensionPanelForBooking({ token, bookingId, admin = false, compa
             <span className="min-w-0 flex-1 text-xs text-white/70"><span className="line-clamp-2 break-words leading-snug [overflow-wrap:anywhere]">{item.qty}× {rentalTitle(item.title)}</span><span className="mt-0.5 block line-clamp-2 break-words text-[10px] leading-snug text-white/40">Return {date(item.end)}{returnTime ? ` · ${returnTime} London` : " · choose a time"} · {formatGbp(item.lineTotal)}</span>{chargeDays && chargeDays !== days ? <span className="mt-0.5 block text-[10px] leading-snug text-amber-100/80">{chargeDays} chargeable days</span> : null}</span>
           </div>;
         })}</div>}
-        {liveQuote.selectionConflictItems?.length > 0 && <div data-testid="extension-selection-conflicts" className="mt-2 rounded-xl border border-sky-200/15 bg-sky-200/[0.04] p-2.5">
-          <p className="text-[11px] font-medium text-sky-100">These items conflict on the new dates. Extend one at a time.</p>
-          <div className="mt-2 space-y-2">{liveQuote.selectionConflictItems.map(item => {
+        {liveQuote.selectionConflictItems?.length > 0 && <div data-testid="extension-selection-conflicts" className="mt-2 border-t border-white/10 pt-3">
+          <p className="text-xs font-medium leading-relaxed text-sky-100">These items can be extended separately, but not together.</p>
+          <div className="mt-2 divide-y divide-white/10">{liveQuote.selectionConflictItems.map(item => {
             const detail = state.items.find(row => row.index === item.lineIndex);
-            return <div key={item.lineIndex} className="rounded-xl border border-white/[0.07] bg-black/15 p-2.5"><div className="flex min-w-0 items-center gap-2">
-              {detail && <SmartImage src={detail.imageSources?.[0]} fallbackSources={detail.imageSources?.slice(1)} alt={`${rentalTitle(item.title)} listing photo`} className="h-11 w-11 shrink-0 rounded-lg" />}
-              <span className="min-w-0 flex-1 text-xs text-white/75">{item.qty}× {rentalTitle(item.title)}<span className="mt-0.5 block text-[10px] text-sky-100/60">Available alone · due {originalReturn(detail)}</span></span>
-              <button type="button" disabled={busy} aria-label={`Select only ${rentalTitle(item.title)} and check its extension price`} data-testid={`extension-quote-line-${item.lineIndex}`} onClick={() => { setSelected([item.lineIndex]); }} className="min-h-11 shrink-0 rounded-lg border border-sky-100/20 px-2 py-2 text-[11px] text-sky-100 transition hover:bg-sky-100/[0.08] disabled:opacity-40">Only this</button>
-            </div><details key={JSON.stringify([days, returnTime, selectedIndexes])} className="mt-1 text-[11px] text-sky-100/85">
-              <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-100">Replacement options <span aria-hidden="true">⌄</span></summary>
+            return <div key={item.lineIndex} className="min-w-0 py-2"><div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <span className="min-w-0 flex-1 basis-28 break-words text-xs leading-relaxed text-white/80 [overflow-wrap:anywhere]">{item.qty}× {rentalTitle(item.title)}<span className="block text-[11px] text-sky-100/70">Original return due {originalReturn(detail)}</span></span>
+              <button type="button" disabled={busy} aria-label={`Select only ${rentalTitle(item.title)} and check its extension price`} data-testid={`extension-quote-line-${item.lineIndex}`} onClick={() => { setSelected([item.lineIndex]); }} className="min-h-11 max-w-full rounded-xl border border-sky-100/25 bg-sky-100/[0.06] px-3 py-2 text-xs font-medium text-sky-100 transition hover:bg-sky-100/[0.1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-100 disabled:opacity-40">Select this</button>
+            </div><details key={JSON.stringify([days, returnTime, selectedIndexes])} className="mt-1 text-xs text-sky-100/85">
+              <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-100">Replacement options <span aria-hidden="true">⌄</span></summary>
               {replacementOptions(item.lineIndex, item.title)}
             </details></div>;
           })}</div>

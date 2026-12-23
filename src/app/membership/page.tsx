@@ -74,8 +74,8 @@ export default function MembershipPage() {
           <details className="mt-4 border-t border-white/10 pt-3 text-xs leading-6 text-white/55">
             <summary className="cursor-pointer text-white/80">Joining with a rental: thresholds and first-booking details</summary>
             <p className="mt-2">Starter is available from £100 of rental and delivery charges before VAT; Pro from £200; Studio from £300. Any separately payable rental-security amount does not count towards these thresholds. A paid plan added in rental checkout includes a one-time joining credit: £5 for Starter or £10 for Pro and Studio.</p>
-            <p className="mt-2">Refund credit is separate: it can pay remaining eligible rental and delivery charges after a saving. It cannot pay membership fees or any separately payable rental-security amount.</p>
-            <p className="mt-2">Your first paid month’s credit can pay the remaining rental charge after savings. Membership does not itself waive rental-security terms or authorise future rental claims; those are shown in the final quote and accepted rental agreement. Other member perks begin after that combined booking is confirmed. A separately purchased membership follows its activation status.</p>
+            <p className="mt-2">Earned and refund credit can pay remaining eligible rental and delivery charges after a saving. Credit cannot pay membership fees or separately payable rental security.</p>
+            <p className="mt-2">Your first paid month’s credit can pay the remaining rental charge after savings. Membership does not itself waive rental-security terms or authorise future rental claims; those are shown in the final quote and accepted rental agreement. Other rental perks begin after your first clean completed rental and while your paid membership is active.</p>
           </details>
         </section>
         {!current && <section className="membership-welcome mx-auto mt-8 max-w-2xl" aria-label="Choose your welcome offer">
@@ -88,7 +88,7 @@ export default function MembershipPage() {
               </button>
             </div>)}
           </div><details className="membership-offer-details"><summary>Full offer details</summary><p><strong>Your first week, on us.</strong> £0 membership fee for 7 days, then your plan renews monthly. No paid monthly credit is issued during the free week. Rental verification and the security terms in each accepted rental agreement still apply.</p><p><strong>Start with your next shoot.</strong> Pay the first month today. Add it in your rental checkout to use the first month’s credit on that rental. Any unused credit stays on your account after payment.</p></details></>}
-          <label className="mt-5 flex items-start justify-center gap-2 text-xs text-white/55"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} className="mt-0.5 accent-[#acd17c]"/><span>I agree to the <Link href="/legal/membership" className="text-accent-300 underline">membership terms</Link>, monthly renewal and selected welcome offer. Cancel in account settings.</span></label>
+          <label className="mt-5 flex items-start justify-center gap-2 text-xs text-white/55"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} className="mt-0.5 accent-[#acd17c]"/><span>I agree to the <Link href={`/legal/membership?version=${MEMBERSHIP_TERMS_VERSION}`} className="text-accent-300 underline">membership terms</Link>, monthly renewal and selected welcome offer. Cancel in account settings.</span></label>
         </section>}
         <div id="membership-plans" className="membership-plans mt-8 scroll-mt-28 grid grid-cols-1 gap-5">
           {TIERS.map((t, i) => {

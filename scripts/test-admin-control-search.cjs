@@ -1,13 +1,67 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const Module = require("node:module");
-const { transformSync } = require("esbuild");
+const { buildSync } = require("esbuild");
 const path = require("node:path");
 const filename = path.resolve(__dirname, "../src/components/admin/accountControlSearch.ts");
 const loaded = new Module(filename, module);
-loaded._compile(transformSync(fs.readFileSync(filename, "utf8"), { loader: "ts", format: "cjs" }).code, filename);
+loaded._compile(buildSync({ entryPoints: [filename], bundle: true, platform: "node", format: "cjs", write: false }).outputFiles[0].text, filename);
 const { accountControls, findAccountControls, findInteractiveAccountControls, findSuggestedAccountControls, isPickupStockReviewRequest } = loaded.exports;
 const ids = query => findAccountControls(query).map(control => control.id);
+for (const query of [
+  "Subscription credit recovery",
+  "Check subscription credit sync",
+  "Review missing membership invoice credit",
+  "Recover the plan credit for an invoice",
+]) {
+  for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    const controls = search(query);
+    assert.deepEqual(controls.map(control => control.id), ["subscription-credit-recovery"], query);
+    assert.equal(controls[0].section, "billing");
+    assert.equal(controls[0].view, "invoices");
+    assert.equal(controls[0].profileSelector, "membership-invoice-recovery");
+    assert(!controls[0].rental, "Recovery is scoped to the selected account");
+  }
+}
+for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+  assert.deepEqual(search("Do not check subscription credit sync"), []);
+  assert.deepEqual(search("Check subscription credit sync and refund the rental"), []);
+  assert.deepEqual(search("Check subscription credit sync and change the rental dates"), []);
+  assert.equal(search("Check account credit balance")[0]?.id, "credits");
+  assert.equal(search("Change subscription")[0]?.id, "membership");
+}
+for (const query of ["Check in gear", "Check in the equipment", "Check in rented items", "Check in this rental"]) {
+  for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    const controls = search(query);
+    assert.deepEqual(controls.map(control => control.id), ["record-return"], query);
+    assert.equal(controls[0].selector, "rental-action-return", query);
+  }
+}
+assert.deepEqual(findInteractiveAccountControls("Do not check in gear"), []);
+for (const query of ["Reconcile paid stock", "Check paid rental stock", "Paid stock recovery"]) {
+  for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    const [control, ...rest] = search(query);
+    assert.equal(control?.id, "paid-stock-recovery", query);
+    assert.equal(control.selector, "paid-rental-stock-reconcile");
+    assert.equal(control.focusOnly, true);
+    assert.deepEqual(rest, []);
+  }
+}
+assert.deepEqual(findSuggestedAccountControls("Reconcile paid stock and refund the rental"), []);
+assert.deepEqual(findInteractiveAccountControls("Do not reconcile paid stock"), []);
+for (const [id, queries] of [
+  ["addition-review", ["Check equipment addition payment recovery", "View equipment addition status", "Review the item addition"]],
+  ["swap-review", ["Equipment change needs review", "Review equipment change", "Check swap payment", "View exchange status"]],
+]) {
+  for (const query of queries) for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    const controls = search(query);
+    assert.deepEqual(controls.map(control => control.id), [id], query);
+    assert.equal(controls[0].focusOnly, true, query);
+    assert.equal(controls[0].rental, true, query);
+  }
+}
+assert.deepEqual(findInteractiveAccountControls("Review equipment change and refund the rental"), []);
+assert.deepEqual(findInteractiveAccountControls("Do not review equipment addition"), []);
 assert.equal(new Set(accountControls.map(control => control.id)).size, accountControls.length);
 assert.equal(ids("")[0], "refund");
 assert.equal(ids("return money")[0], "refund");
@@ -105,6 +159,37 @@ assert.deepEqual(findInteractiveAccountControls("£20"), [], "An amount alone mu
 assert.deepEqual(findInteractiveAccountControls("refund the delivery fee because the lens arrived late"), [], "Ambiguous requests must not suggest a single action");
 assert.equal(findInteractiveAccountControls("")[0].id, "refund", "The default list remains visible on focus");
 assert.equal(ids("add £15 account credit")[0], "credits", "An amount must not hide the credit control");
+for (const query of [
+  "Check available account credit balance",
+  "How much credit does this customer have?",
+  "Show available credit",
+  "Check credit balance",
+  "Check credit expiry",
+]) {
+  for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    assert.deepEqual(search(query).map(control => control.id), ["credits"], query);
+  }
+}
+for (const [id, queries] of [
+  ["credit-history", ["Show account credit history", "Open credit ledger"]],
+  ["membership-access", ["Change rental access tier", "Open Encore level override"]],
+  ["subscription-billing", ["Open subscription billing", "Open billing portal"]],
+  ["retention-history", ["Review document retention history", "Check verification retention history"]],
+]) {
+  for (const query of queries) for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    assert.deepEqual(search(query).map(control => control.id), [id], query);
+    assert.deepEqual(search(`Do not ${query}`), [], query);
+  }
+}
+for (const query of [
+  "Check account credit balance and refund the rental",
+  "Check credit balance and change pickup time",
+  "Do not check account credit balance",
+]) {
+  for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    assert.deepEqual(search(query), [], query);
+  }
+}
 assert.deepEqual(findSuggestedAccountControls("£20"), [], "An amount alone must not suggest an action");
 for (const query of [
   "Request an additional rental payment",
@@ -186,6 +271,11 @@ assert.deepEqual(findInteractiveAccountControls("don't refund"), [], "The search
 for (const query of ["refund not received", "customer hasn't received refund", "refund has not yet received"]) {
   assert.deepEqual(findInteractiveAccountControls(query).map(control => control.id), ["rental-refund-status"], `${query} must open the existing refund, not initiate another`);
 }
+for (const query of ["where is my refund", "where has the refund gone", "has my refund arrived", "how long will the refund take", "when will refund arrive", "why is refund taking so long"]) {
+  assert.deepEqual(findInteractiveAccountControls(query).map(control => control.id), ["rental-refund-status"], `${query} checks an existing refund`);
+}
+assert.equal(findInteractiveAccountControls("where is the deposit refund")[0]?.id, "deposit-refund-status");
+assert.equal(findInteractiveAccountControls("please refund renter")[0]?.id, "refund");
 assert.equal(findInteractiveAccountControls("deposit refund not received")[0]?.id, "deposit-refund-status");
 assert.deepEqual(findInteractiveAccountControls("not received"), [], "A missing subject must not list arbitrary actions");
 assert.deepEqual(findInteractiveAccountControls("don't refund, customer has not received it"), [], "A separately negated action remains blocked");
@@ -373,9 +463,33 @@ assert.match(adminSource, /if \(authed !== true\)/);
 assert.match(adminSource, /<AccountAdmin token=\{token\}/);
 assert.doesNotMatch(renterSource, /AccountAdmin|admin-control-search/);
 assert.match(accountSource, /button instanceof HTMLButtonElement && button\.disabled/);
-assert.match(accountSource, /if \(controlIntent\.focusOnly\)\s*\{[\s\S]*?HTMLDetailsElement[\s\S]*?querySelector<HTMLElement>\("summary"\)[\s\S]*?focusOpenedRentalControl\(focusTarget, root\);\s*\}\s*else if \(button\.getAttribute\("aria-expanded"\) !== "true"\) button\.click\(\)/, "details receive keyboard focus on their summary and already open controls are not closed");
+assert.match(accountSource, /if \(controlIntent\.focusOnly\)\s*\{[\s\S]*?HTMLDetailsElement[\s\S]*?querySelector<HTMLElement>\("summary"\)[\s\S]*?focusOpenedRentalControl\(focusTarget, root\);\s*\}[\s\S]*?else if \(controlIntent\.refundDraft\)[\s\S]*?else if \(button\.getAttribute\("aria-expanded"\) !== "true"\) button\.click\(\)/, "details receive keyboard focus on their summary and already open controls are not closed");
 assert.match(fs.readFileSync(path.resolve(__dirname, "../src/components/admin/accountControlSearch.ts"), "utf8"), /function focusOpenedRentalControl[\s\S]*focusTarget\.focus\(\)/, "opening a parent disclosure restores focus to the searched summary");
 assert.match(accountSource, /group = group\.parentElement\?\.closest\("details"\)/, "all nested disclosure ancestors open before focusing the control");
 assert.match(accountSource, /selected\.id !== controlIntent\.accountId/);
 assert.match(accountSource, /managedRental\?\.id !== controlIntent\.bookingId/);
 console.log("Admin control search: synonym, typo, scope and guarded-action checks passed.");
+
+for (const [id, queries] of [
+  ["contact", ["Where is the customer phone number?", "Where's the renter email?"]],
+  ["checkout-payment-status", ["Check whether the renter has paid", "See if the customer paid for this booking"]],
+]) for (const query of queries) for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+  const controls = search(query);
+  assert.deepEqual(controls.map(control => control.id), [id], query);
+  assert.equal(controls[0].focusOnly === true || id === "contact", true, query);
+}
+assert.deepEqual(findInteractiveAccountControls("Check whether the renter has paid and refund the rental"), []);
+
+for (const query of ["Check cancellation settlement", "Review cancellation refund choice", "Open cancellation choice email", "Check refund or credit choice"]) {
+  for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    const controls = search(query);
+    assert.deepEqual(controls.map(control => control.id), ["cancellation-settlement"], query);
+    assert.equal(controls[0].selector, "operator-cancellation-settlement");
+    assert.equal(controls[0].focusOnly, true);
+    assert.equal(controls[0].rental, true);
+  }
+}
+assert.deepEqual(findInteractiveAccountControls("Do not check cancellation settlement"), []);
+assert.deepEqual(findInteractiveAccountControls("Check cancellation settlement and refund the rental"), []);
+const settlementSource = fs.readFileSync(path.resolve(__dirname, "../src/components/admin/OperatorCancellationStatus.tsx"), "utf8");
+assert.match(settlementSource, /data-testid="operator-cancellation-settlement" tabIndex=\{-1\}/);
