@@ -294,10 +294,10 @@ globalThis.fetch = async (input, init) => {
         await browser.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}))`);
         await until(() => browser.evaluate(`!document.querySelector('[role="dialog"][aria-label="Chat with Gaffer"]') && document.activeElement?.matches(${JSON.stringify(checkoutGaffer)})`), "Escape did not close Gaffer chat and restore focus");
       } else {
-        assert(help.inlineHeight === 0 && help.floatingVisible, "Desktop keeps the floating launcher and hides the phone shortcut");
+        assert(help.inlineHeight >= 44 && !help.floatingVisible, "Desktop checkout uses the inline help target without covering checkout controls");
       }
     }
-    console.log("PASS real checkout: narrow help stays in flow, opens Gaffer and restores focus on Escape; desktop keeps its launcher.");
+    console.log("PASS real checkout: inline help stays in flow on phone and desktop, opens Gaffer and restores focus on Escape.");
     const widths = [320, 390, 768, 1024, 1440];
     await checkLayout(browser, {
       origin, name: "checkout-details", widths, anchor: '[data-testid="checkout-step-heading-01"]', label: 'label[for="co-email"]',
