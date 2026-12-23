@@ -560,6 +560,9 @@ body:has([data-mobile-booking-dock]) {
 }
 
 /* Keep the lower camera readouts clear of the landing actions on short viewports. */
+@media (max-width: 1023px), (orientation: portrait) {
+  .home-hero-brand-strip { position: relative; inset: auto; }
+}
 @media (min-width: 1024px) and (max-height: 800px) and (orientation: landscape) {
   .hero-actions-stack { bottom: 13%; }
 }

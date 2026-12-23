@@ -134,7 +134,7 @@ async function removeWithRetry(directory) {
       assert.equal(layout.horizontalOverflow, false, `The hero has no horizontal page overflow at ${width}×${height}`);
       if (width === 768 && height === 600) assert(layout.hero.height >= width * 9 / 16 - 1, `The landscape video frame is not unnecessarily cropped at ${width}×${height}: ${JSON.stringify(layout.hero)}`);
       assert(layout.reviewScrollWidth <= layout.reviewClientWidth + 1, `The review line is not clipped at ${width}×${height}`);
-      assert.equal(layout.reviewHitsMarquee, false, `The review link clears the brand strip at ${width}×${height}`);
+      assert.equal(layout.reviewHitsMarquee, false, `The review link clears the brand strip at ${width}×${height}: ${JSON.stringify(layout)}`);
       assert.equal(layout.actionsHitLocation, false, `Hero controls clear the location label at ${width}×${height}`);
       assert.equal(layout.actionsHitIso, false, `Hero controls clear the ISO label at ${width}×${height}`);
       assert.equal(layout.actionsHitPlay, false, `Hero controls clear the video play control at ${width}×${height}`);
