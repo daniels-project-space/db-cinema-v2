@@ -433,6 +433,8 @@ function RentalOrderToolsForScope({
   const paidDiditDateCorrection = b.status === "pending_verification" &&
     b.verificationProvider === "didit" && b.idVerifyStatus === "verified" &&
     b.verificationConfirmationIssue === "rental_window_expired";
+  const paidUnverifiedDateCorrection = b.status === "pending_verification" &&
+    b.verificationProvider === "didit" && ["required", "requires_input"].includes(b.idVerifyStatus ?? "");
   const processing = b.rentalRefunds.find(
     (r) => (!refundMarker || (r.requestId === refundMarker && !(attemptStatus?.state === "found" && ["review", "succeeded", "failed"].includes(attemptStatus.status))))
       && (r.status === "prepared" || r.status === "pending") && !r.refundStatusConflict && !r.refundAmbiguity,
@@ -1057,7 +1059,7 @@ function RentalOrderToolsForScope({
     setRefundReviewKey(null); setReason(validAdminGafferRefundDraft(draft) ? draft.reason.trim() : ""); setMode("refund"); setError("");
   }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Refund rental payment only</button>;
   const paymentButtons = <>{cancellationButton}{refundButton}</>;
-  const hasChangeActions = ["pending_payment", "confirmed", "active"].includes(b.status) || paidDiditDateCorrection;
+  const hasChangeActions = ["pending_payment", "confirmed", "active"].includes(b.status) || paidDiditDateCorrection || paidUnverifiedDateCorrection;
   const hasHandoverActions = b.pickupStockNeedsReview || b.status === "confirmed" || b.status === "active" && b.lineItems.every(line => !!line.lineInstanceId) || showReturn && (b.status === "active" || !!b.returnDecision && b.status !== "returned");
   const hasCancellationActions = !!cancellationButton;
   const hasRefundActions = !!refundButton;
