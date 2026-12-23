@@ -69,7 +69,7 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
         `${description} has an offscreen control ${selector}: ${JSON.stringify(rect)}`);
     }
     assert.match(layout.labelFont ?? "", /\bInter\b/, description);
-    assert.match(layout.headingFont ?? "", /\bInter\b/, description);
+    assert.match(layout.headingFont ?? "", width >= 1120 ? /Instrument Serif/ : /\bInter\b/, description);
     assert.match(layout.amountFont ?? "", /\bInter\b/, description);
     assert.match(layout.amountNumerals ?? "", /\btabular-nums\b/, `${description} keeps the total aligned with tabular figures`);
     assert(layout.fonts.includes("Inter"), `${description} is missing the actual Inter font face`);
