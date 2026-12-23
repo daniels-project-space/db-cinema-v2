@@ -253,18 +253,22 @@ globalThis.fetch = async (input, init) => {
     await browser.cmd("Page.navigate", {url:base + "/checkout"});
     const formattedTotal = new Intl.NumberFormat("en-GB", {style:"currency",currency:"GBP"}).format(expectedTotal);
     await until(() => browser.evaluate(`document.querySelector('[data-testid=checkout-due]')?.textContent?.trim()===${JSON.stringify(formattedTotal)}`), "Checkout did not price the new three-day basket", 40_000);
-    // Chromium and Node can use different ICU versions and range separators.
-    // Format the expected dates in the same browser that renders the checkout.
-    const formattedDates = await browser.evaluate(`new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Europe/London"}).formatRange(new Date(${JSON.stringify(first + "T12:00:00Z")}), new Date(${JSON.stringify(end + "T12:00:00Z")}))`);
-    await until(() => browser.evaluate(`(() => {
+    // Server and browser ICU versions can use different spacing around the range dash.
+    const normalizeDateRange = value => value.replace(/\s*([–—-])\s*/gu, "$1").replace(/\s+/gu, " ").trim();
+    const formattedDates = normalizeDateRange(new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Europe/London"}).formatRange(new Date(first + "T12:00:00Z"), new Date(end + "T12:00:00Z")));
+    const readDates = `(() => {
       const item = document.querySelector('[data-testid=checkout-summary-item]');
       const dates = document.querySelector('[data-testid=checkout-summary-dates]');
-      return !!item && (dates?.textContent ?? item.textContent).includes(${JSON.stringify(formattedDates)});
+      return item ? (dates?.textContent ?? item.textContent) : null;
+    })()`;
+    await until(() => browser.evaluate(`(() => {
+      const dates = ${readDates};
+      return typeof dates === 'string' && dates.replace(/\\s*([–—-])\\s*/gu, '$1').replace(/\\s+/gu, ' ').trim().includes(${JSON.stringify(formattedDates)});
     })()`), "Checkout did not display the edited rental date range " + formattedDates);
-    const checkout = await browser.evaluate(`({title:document.title,path:location.pathname,dates:document.querySelector('[data-testid=checkout-summary-dates]')?.textContent ?? document.querySelector('[data-testid=checkout-summary-item]')?.textContent,paid:!document.querySelector('[data-testid=checkout-pay-button]')?.disabled})`);
+    const checkout = await browser.evaluate(`({title:document.title,path:location.pathname,dates:${readDates},paid:!document.querySelector('[data-testid=checkout-pay-button]')?.disabled})`);
     assert.equal(checkout.path, "/checkout");
     assert.match(checkout.title, /DB Cinema/i);
-    assert(checkout.dates?.includes(formattedDates), "Checkout shows the edited rental date range " + formattedDates);
+    assert(checkout.dates && normalizeDateRange(checkout.dates).includes(formattedDates), "Checkout shows the edited rental date range " + formattedDates);
     assert.equal(checkout.paid, false, "Without payment details or consent the payment button must stay disabled");
     console.log("PASS real browser and local Convex: changed cart dates carried into checkout with the authoritative three-day total of " + formattedTotal + ".");
     const checkoutGaffer = '[data-testid="checkout-gaffer-help"]';
