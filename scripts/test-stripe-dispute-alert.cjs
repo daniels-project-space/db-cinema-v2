@@ -189,6 +189,11 @@ function event(id,type,intent,{disputeId='dp_fixture',chargeId,status='needs_res
  assert.equal(await checkout.stripeWebhook.handler(ctx,event('evt_related_mismatch','charge.dispute.created','pi_related_mismatch',{disputeId:'dp_related_mismatch',created:7001})),true);
  assert.equal(mismatchedBooking.stripeDisputedAt,undefined,'a payment tied to a different account cannot be attributed automatically');
  assert.equal((h.tables.get('stripe_dispute_cases')??[]).find(row=>row.disputeId==='dp_related_mismatch').linkStatus,'unresolved');
+ const directMismatch=h.put('bookings',{accountId:account._id,status:'returned',stripePaymentIntentId:'pi_direct_original',total:50});
+ h.put('rental_additions',{bookingId:directMismatch._id,customerAccountId:differentAccount._id,paymentIntentId:'pi_direct_mismatch'});
+ await disputes.record.handler(ctx,{eventId:'evt_direct_mismatch',eventType:'charge.dispute.created',disputeId:'dp_direct_mismatch',paymentIntentId:'pi_direct_mismatch',status:'needs_response',eventCreatedAt:7002});
+ assert.equal((h.tables.get('stripe_dispute_cases')??[]).find(row=>row.disputeId==='dp_direct_mismatch').linkStatus,'unresolved','The shared handler rejects a different addition customer');
+ assert.equal(directMismatch.stripeDisputedAt,undefined,'An account mismatch cannot change the rental dispute marker');
  assert(!JSON.stringify(h.tables.get('admin_notifications')).includes('pi_unique'),'payment reference is not exposed in notification copy');
  assert(scheduled.some(job=>job.ref==='adminPushDelivery.deliver'));
  console.log('PASS signed synthetic disputes: signature rejection, idempotent delivery, booking waiver-risk marker, charge-to-payment fallback, durable unresolved case alerts, saved-card assessment linkage and collection pause, monotonic same-second lifecycle ordering, owner alerts, ambiguity handling and no payment mutation.');
