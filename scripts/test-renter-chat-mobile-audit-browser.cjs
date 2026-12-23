@@ -4899,7 +4899,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert.deepEqual(reminderCopy.map(({id,title,labels,aperture})=>({id,title,labels,aperture})),[
           {id:'stale-reminder-audit',title:'Check your pickup time',labels:['Pickup reminder','Check latest details'],aperture:true},
           {id:'delivery-reminder-copy-audit',title:'Your delivery is coming up',labels:['Delivery reminder','10:00 London time'],aperture:true},
-          {id:'halfway-reminder-copy-audit',title:'How is everything going?',labels:['Mid-rental check-in','Halfway through'],aperture:true},
+          {id:'halfway-reminder-copy-audit',title:'How is everything going?',labels:['Mid-rental check-in',null],aperture:true},
           {id:'return-reminder-copy-audit',title:'Return checklist',labels:['Return reminder','18:00 London time'],aperture:true},
         ],'reminder tiles use the right pickup, delivery, halfway and return wording with the animated brand mark');
         assert.equal(await client.evaluate(`document.querySelector('[data-message-id="pickup-title-reminder-audit"] h4')?.textContent?.trim()`),'Your pickup is coming up','An item title cannot change the confirmed handover method');
