@@ -96,7 +96,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     if (request.url === "/fixture.css") { response.setHeader("content-type", "text/css"); return response.end(css + "\n" + fs.readFileSync(path.join(directory, "fixture.css"), "utf8")); }
     if (request.url === "/fixture-fx3.jpg") { response.setHeader("content-type", "image/jpeg"); return response.end(fs.readFileSync(path.join(root, "scripts/fixtures/listing-photos/sony-fx3-16-35mm-kit.jpg"))); }
     if (request.url === "/fixture-fx6.jpg") { response.setHeader("content-type", "image/jpeg"); return response.end(fs.readFileSync(path.join(root, "scripts/fixtures/listing-photos/sony-fx6-alternative.jpg"))); }
-    response.setHeader("content-type", "text/html"); response.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;background:#111;color:white}.fixture-spacer{height:calc(56px + 72svh)}</style><div id="root"></div>'+(request.url==='/auth'?'<script>window.fixtureAccount={token:"fixture-token",me:{_id:"fixture-account"}};window.fixtureThreads={support:[{_id:"support-1",sender:"bot",text:"Support conversation"}],rentalA:[{_id:"rental-1",sender:"bot",text:"Rental conversation"}]}</script>':'')+'<script src="/fixture.js"></script>');
+    response.setHeader("content-type", "text/html"); response.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;background:#111;color:white}.fixture-spacer{height:calc(56px + 72svh)}</style><div id="root"></div>'+(new URL(request.url,'http://127.0.0.1').pathname==='/auth'?'<script>window.fixtureAccount={token:"fixture-token",me:{_id:"fixture-account"}};window.fixtureThreads={support:[{_id:"support-1",sender:"bot",text:"Support conversation"}],rentalA:[{_id:"rental-1",sender:"bot",text:"Rental conversation"}]}</script>':'')+'<script src="/fixture.js"></script>');
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   let client, browser;
@@ -1867,15 +1867,22 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     if (process.env.DBC_WIDGET_EXTENSION_LINK_ONLY === "1") {
       for (const width of [320,768,1280]) {
         await client.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,mobile:width<600,deviceScaleFactor:1});
-        await client.cmd("Page.navigate",{url:origin+"/auth"});
-        for(let i=0;i<80&&!await client.evaluate(`!!window.fixtureThreads && !!document.querySelector('.launcher')`);i++)await wait(30);
+        const fixtureSearch = `?extension-link=${width}`;
+        await client.cmd("Page.navigate",{url:origin+"/auth"+fixtureSearch});
+        for(let i=0;i<160&&!await client.evaluate(`location.search === ${JSON.stringify(fixtureSearch)} && !!window.fixtureThreads && !!document.querySelector('.launcher')`);i++)await wait(30);
+        assert.equal(await client.evaluate(`location.search === ${JSON.stringify(fixtureSearch)} && !!window.fixtureThreads && !!document.querySelector('.launcher')`),true,"The new fixture document must be ready before updating the thread");
         await client.evaluate(`window.fixtureRentalActions={rentalA:{status:'confirmed',actionReady:true,canRequestDelivery:true}};window.fixtureExtensionState={rentalA:{actionReady:true,locked:false,requests:[]}};window.fixtureThreads.rentalA=[{_id:'estimate-a',sender:'bot',text:'Here are your extension dates.',meta:{extensionOffer:{bookingId:'rentalA',quoteStatus:'duration_required',items:[{index:0,title:'Camera',qty:1}]} }},{_id:'return-action-a',sender:'bot',text:'You can ask for another return time.',meta:{renterAction:{kind:'handover',handoverKind:'return'}}},{_id:'owner-delivery',sender:'owner',text:'Choose how to receive this rental.',meta:{renterAction:{kind:'delivery'}}},{_id:'user-copy-a',sender:'renter',text:'My message',meta:{renterAction:{kind:'cancel'}}},{_id:'verification-action-a',sender:'bot',text:['Please keep your documents private.','[Open the old verification](/account/verification/rentalA)','[Continue now](https://verify.didit.me/earlier-link)','[Open contact form](/contact)'].join(String.fromCharCode(10)),meta:{renterAction:{kind:'verification'}}},{_id:'verification-only-a',sender:'bot',text:'[Continue verification](https://verify.didit.me/old-only)',meta:{renterAction:{kind:'verification'}}}];window.dispatchEvent(new CustomEvent('dbc:open-gaffer-chat',{detail:{bookingId:'rentalA'}}))`);
         await client.evaluate(`{
           window.fixtureRentalActions.rentalA={...window.fixtureRentalActions.rentalA,start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,4),items:[{title:'Sony FX3',qty:1,imageSources:['/fixture-fx3.jpg']},{title:'Sony lens',qty:2,imageSources:['/fixture-fx6.jpg']}]};
           window.fixtureThreads.rentalA.push({_id:'cancel-summary',sender:'renter',text:'Please cancel this rental.',meta:{type:'rental_change_request',kind:'cancel',cancellationChoice:'credit'}});
           window.dispatchEvent(new Event('fixture-thread'));
         }`);
-        for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-message-id="cancel-summary"] [data-testid="cancellation-rental-kit"]')`);i++)await wait(30);
+        // Navigation can finish before the chat and query subscriptions mount.
+        // Re-dispatch the fixture notifications until the actual card appears.
+        for(let i=0;i<160&&!await client.evaluate(`!!document.querySelector('[data-message-id="cancel-summary"] [data-testid="cancellation-rental-kit"]')`);i++) {
+          await client.evaluate(`window.dispatchEvent(new CustomEvent('dbc:open-gaffer-chat',{detail:{bookingId:'rentalA'}}));window.dispatchEvent(new Event('fixture-thread'))`);
+          await wait(30);
+        }
         const cancellation=await client.evaluate(`(()=>{const card=document.querySelector('[data-message-id="cancel-summary"] [data-testid="rental-schedule-request-card"]');if(!card)return null;return {text:card.innerText,rows:card.querySelectorAll('[data-testid="cancellation-rental-kit"] li').length,fits:card.scrollWidth<=card.clientWidth+1&&card.getBoundingClientRect().right<=innerWidth};})()`);
         assert(cancellation && cancellation.rows===2 && cancellation.fits, `Cancellation summary fits at ${width}: ${JSON.stringify(cancellation)}`);
         assert.match(cancellation.text,/Rental dates.*Items in this rental.*Sony FX3.*Sony lens/s);
