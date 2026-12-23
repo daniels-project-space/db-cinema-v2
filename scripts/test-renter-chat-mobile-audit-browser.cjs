@@ -4730,7 +4730,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         for(let i=0;i<100&&!await client.evaluate(`document.querySelector('[data-testid="renter-cancellation-progress"]')?.innerText.includes('£13.00 applied')`);i++)await wait(30);
         const split = await client.evaluate(`document.querySelector('[data-testid="renter-cancellation-progress"]')?.innerText??''`);
         assert.match(split,/£45\.00 refunded/);
-        assert.match(split,/Rental refund £25\.00[\s\S]*Refundable security £20\.00/);
+        assert.match(split,/Rental refund\s+£25\.00[\s\S]*Refundable security\s+£20\.00/);
         assert.equal(await client.evaluate(`document.querySelector('[data-testid="cancellation-receipt-breakdown"]')?.children.length`),4);
         assert.match(split,/£7\.00 account credit issued/);
         assert.match(split,/£13\.00 applied to a previous membership credit reversal/);

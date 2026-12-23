@@ -253,7 +253,9 @@ globalThis.fetch = async (input, init) => {
     await browser.cmd("Page.navigate", {url:base + "/checkout"});
     const formattedTotal = new Intl.NumberFormat("en-GB", {style:"currency",currency:"GBP"}).format(expectedTotal);
     await until(() => browser.evaluate(`document.querySelector('[data-testid=checkout-due]')?.textContent?.trim()===${JSON.stringify(formattedTotal)}`), "Checkout did not price the new three-day basket", 40_000);
-    const formattedDates = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Europe/London"}).formatRange(new Date(first + "T12:00:00Z"), new Date(end + "T12:00:00Z"));
+    // Chromium and Node can use different ICU versions and range separators.
+    // Format the expected dates in the same browser that renders the checkout.
+    const formattedDates = await browser.evaluate(`new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"Europe/London"}).formatRange(new Date(${JSON.stringify(first + "T12:00:00Z")}), new Date(${JSON.stringify(end + "T12:00:00Z")}))`);
     await until(() => browser.evaluate(`(() => {
       const item = document.querySelector('[data-testid=checkout-summary-item]');
       const dates = document.querySelector('[data-testid=checkout-summary-dates]');
