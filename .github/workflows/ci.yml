@@ -437,6 +437,7 @@ jobs:
               DBC_REMINDER_ONLY=1 node scripts/test-renter-chat-mobile-audit-browser.cjs
               ;;
             operations)
+              node scripts/test-marketing-conflict-browser.cjs
               DBC_ADMIN_CANCEL_PENCE_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
               DBC_ADMIN_CANCEL_RECOVERY_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
               DBC_ADMIN_CANCELLATION_STATUS_ONLY=1 node scripts/test-rental-approved-request-actions-browser.cjs
@@ -622,6 +623,8 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Prepare local Convex binary
         run: node scripts/test-membership-atomic-runtime.cjs
+      - name: Verify concurrent marketing preflight recovery
+        run: node scripts/test-marketing-conflict-runtime.cjs
       - name: Run isolated full membership browser regression
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" node scripts/test-membership-browser-local.cjs
       - name: Exercise checkout and address selection on isolated Convex

@@ -1,0 +1,12 @@
+import { action, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { v } from "convex/values";
+
+export const seed = mutation({ args: {}, handler: async ctx => ctx.db.insert("listings", {
+  slug: "fixture-camera", title: "Synthetic camera", category: "Cameras", pricing: { daily: 10 },
+  depositAmount: 0, components: [], active: true, marketingOnly: false,
+  marketingOnlySource: "rental_manager", marketingOnlyUpdatedAt: 12, hyggloProductId: 42,
+}) });
+export const revision = mutation({ args: { listingId: v.id("listings"), value: v.number() }, handler: async (ctx, { listingId, value }) => ctx.db.patch(listingId, { marketingOnlyUpdatedAt: value }) });
+export const prepare = action({ args: { requestId: v.string(), listingId: v.id("listings"), expected: v.number() }, handler: async (ctx, { requestId, listingId, expected }): Promise<any> => ctx.runMutation(internal.marketingAdmin.prepareSave, { requestId, changes: [{ listingId, marketingOnly: true, expectedUpdatedAt: expected }], conflictRecovery: true }) });
+export const inspect = query({ args: { requestId: v.string() }, handler: async (ctx, { requestId }) => ctx.db.query("marketing_save_operations").withIndex("by_request", q => q.eq("requestId", requestId)).collect() });

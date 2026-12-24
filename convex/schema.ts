@@ -135,8 +135,10 @@ export default defineSchema({
   }).index("by_created", ["createdAt"]),
   marketing_save_operations: defineTable({
     requestId: v.string(), requestBody: v.string(), createdAt: v.number(),
-    state: v.union(v.literal("pending"), v.literal("complete")),
+    state: v.union(v.literal("pending"), v.literal("complete"), v.literal("rejected")),
     changes: v.array(v.object({ listingId: v.id("listings"), marketingOnly: v.union(v.boolean(), v.null()), expectedUpdatedAt: v.optional(v.number()), productId: v.optional(v.number()) })),
+    conflicts: v.optional(v.array(v.object({ listingId: v.id("listings"), reason: v.union(v.literal("changed"), v.literal("removed")), latestUpdatedAt: v.union(v.number(), v.null()), marketingOnly: v.union(v.boolean(), v.null()) }))),
+    rejection: v.optional(v.union(v.literal("conflict"), v.literal("source_identity"), v.literal("duplicate_product"))),
     saved: v.optional(v.number()),
     managerReceipt: v.optional(v.array(v.object({ productId: v.number(), marketingOnly: v.boolean(), mode: v.union(v.literal("automatic"), v.literal("manual")), updatedAt: v.number() }))),
     recoveryDueAt: v.optional(v.number()), recoveryLeaseUntil: v.optional(v.number()), recoveryGeneration: v.optional(v.number()), recoveryAttempts: v.optional(v.number()), recoveryError: v.optional(v.string()),
