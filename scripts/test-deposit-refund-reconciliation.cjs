@@ -39,6 +39,7 @@ const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConf
   returnedBalance={...validBalance,...change};await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/returned.*balance|returned.*funds/i);assert.equal(h.calls.length,before);
  }
  returnedBalance=validBalance;
+ old.failure_balance_transaction={id:'txn_fixture'};
  const originalMutation=h.ctx.runMutation,validToken=process.env.ADMIN_TOKEN;
  h.ctx.runMutation=async(ref,args)=>{if(ref==='bookings.beginDepositRefundRetry')process.env.ADMIN_TOKEN='revoked-fixture';return originalMutation(ref,args)};
  try{await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/unauthorized/i,'Authority is rechecked in the atomic reservation');}finally{h.ctx.runMutation=originalMutation;process.env.ADMIN_TOKEN=validToken;}

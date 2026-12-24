@@ -625,6 +625,9 @@ jobs:
         run: node scripts/test-membership-atomic-runtime.cjs
       - name: Verify concurrent marketing preflight recovery
         run: node scripts/test-marketing-conflict-runtime.cjs
+      - name: Verify concurrent refund retry reservations
+        timeout-minutes: 5
+        run: node scripts/test-refund-retry-atomic-convex-runtime.cjs
       - name: Run isolated full membership browser regression
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" node scripts/test-membership-browser-local.cjs
       - name: Exercise checkout and address selection on isolated Convex

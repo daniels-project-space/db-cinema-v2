@@ -1,0 +1,24 @@
+import { action, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { v } from "convex/values";
+import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
+
+export const seed = mutation({ args: {}, handler: async ctx => {
+  const account = await ctx.db.insert("accounts", { email:"fixture@example.invalid",createdAt:Date.now() } as any);
+  const listing = await ctx.db.insert("listings",{slug:"fixture",title:"Fixture",category:"camera",pricing:{daily:1},depositAmount:0,components:[],active:true} as any);
+  const bookingBase={accountId:account,lineItems:[],fulfilment:"pickup",deliveryFee:0,subtotal:0,discount:0,depositAmount:0,total:0,currency:"GBP"};
+  const depositBooking = await ctx.db.insert("bookings", { ...bookingBase,status:"returned", returnDecision:{legacyRefundTracked:true,actualReturnedAt:Date.now(),damageKept:0,chargeLate:false,startedAt:Date.now()}, depositReturnReceipts:[{paymentIntentId:"pi_deposit",stripeRefundId:"re_deposit",amountPence:5000,attemptedAt:Date.now()-1000,status:"failed"}] } as any);
+  const deposit = await ctx.db.get(depositBooking);
+  const rentalBooking = await ctx.db.insert("bookings", { ...bookingBase,status:"active" } as any);
+  const rentalJob = await ctx.db.insert("rental_refunds", { bookingId:rentalBooking,expectedAccountId:account,requestId:"original-rental-fixture",reason:"Fixture",amountPence:3000,status:"failed",createdAt:Date.now(),updatedAt:Date.now(),allocations:[{paymentIntentId:"pi_rental",amountPence:3000}],parts:[{paymentIntentId:"pi_rental",stripeRefundId:"re_rental",amountPence:3000,status:"failed"}],refundReceipts:[{paymentIntentId:"pi_rental",stripeRefundId:"re_rental",amountPence:3000,attemptedAt:Date.now()-1000,status:"failed"}] } as any);
+  const swapBooking = await ctx.db.insert("bookings", { ...bookingBase,status:"active" } as any);
+  const swap = await ctx.db.insert("rental_item_swaps", { bookingId:swapBooking,accountId:account,requestId:"swap-fixture",baseSnapshot:"fixture",quoteSnapshot:"fixture",lineIndex:0,oldListingId:listing,newListingId:listing,oldLine:{},newLine:{},status:"review",quote:{deltaPence:-2000},createdAt:Date.now(),updatedAt:Date.now(),expiresAt:Date.now()+60000 } as any);
+  const swapJob = await ctx.db.insert("rental_refunds", { bookingId:swapBooking,expectedAccountId:account,requestId:`swap-${swap}`,reason:"Fixture",amountPence:2000,status:"failed",createdAt:Date.now(),updatedAt:Date.now(),allocations:[{paymentIntentId:"pi_swap",amountPence:2000}],parts:[{paymentIntentId:"pi_swap",stripeRefundId:"re_swap",amountPence:2000,status:"failed"}],refundReceipts:[{paymentIntentId:"pi_swap",stripeRefundId:"re_swap",amountPence:2000,attemptedAt:Date.now()-1000,status:"failed"}] } as any);
+  await ctx.db.patch(swap,{refundJobId:swapJob});
+  return {account,depositBooking,depositSnapshot:rentalControlsSnapshot(deposit!,[]),rentalBooking,rentalJob,swapBooking,swap,swapJob};
+}});
+
+export const deposit = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.bookings.beginDepositRefundRetry,input) });
+export const rental = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.rentalOperations.beginRentalRefundRetry,input) });
+export const swap = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.rentalSwapState.beginRefundRetry,input) });
+export const inspect = query({ args:{id:v.string()}, handler:async(ctx,{id}) => ctx.db.get(id as any) });

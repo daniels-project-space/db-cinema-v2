@@ -417,6 +417,11 @@ async function assertManagerSwapClaimHeld(swapId){const claim=await db.query("sw
  assert.equal(partialJob.parts.filter(part=>part.status==="succeeded").length,1);
  assert.equal(partialJob.parts.filter(part=>part.status==="failed").length,1);
  const succeededPartial=partialJob.parts.find(part=>part.status==="succeeded"),failedPartial=partialJob.parts.find(part=>part.status==="failed");
+ const succeededReceipt=partialJob.refundReceipts.find(row=>row.stripeRefundId===succeededPartial.stripeRefundId);
+ succeededPartial.status='failed';succeededReceipt.status='failed';
+ try{
+  await assert.rejects(state.beginRefundRetry.handler(ctx,{token:'swap-owner',id:partialId,requestId:'duplicate-proof-fixture-123',reason:'Verify distinct returned funds',providerBookingId:partialReview.bookingId,providerAccountId:partialReview.accountId,providerRefundJobId:partialJob._id,failedParts:[succeededPartial,failedPartial].map(part=>({paymentIntentId:part.paymentIntentId,stripeRefundId:part.stripeRefundId,failureBalanceTransactionId:'txn_shared',failureBalanceVerifiedAt:Date.now()}))}),/own returned-funds proof/i,'Two swap refunds cannot share one balance transaction');
+ }finally{succeededPartial.status='succeeded';succeededReceipt.status='succeeded';}
  const partialSync=await payments.syncFailedRefundReview.handler(resumeCtx,{token:"swap-owner",id:partialId});
  assert.equal(partialSync.status,"failed");assert.equal(partialSync.newRefundCreated,false);
  const beforePartialRetry=refundCreates;

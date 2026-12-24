@@ -938,6 +938,7 @@ export const beginRefundRetry=internalMutation({args:{token:v.string(),id:v.id("
   if(!allocations.length||allocations.length!==partIds.size||parts.length!==allocations.length||allocations.some((row:any)=>!Number.isSafeInteger(row.amountPence)||row.amountPence<=0)||allocations.reduce((sum:number,row:any)=>sum+row.amountPence,0)!==refund.amountPence||parts.some((part:any)=>!allocationIds.has(part.paymentIntentId)||!(["succeeded","failed"].includes(part.status))))throw Error("The refund allocations need complete reconciliation before retrying.");
   const failed=parts.filter((part:any)=>part.status==="failed").sort((a:any,b:any)=>a.paymentIntentId.localeCompare(b.paymentIntentId));
   if(failed.length!==expected.length)throw Error("All failed refund parts must be reviewed together.");
+  if(new Set(expected.map(row=>row.failureBalanceTransactionId)).size!==expected.length)throw Error("Each failed refund needs its own returned-funds proof.");
   const receipts=[...(refund.refundReceipts??[])],now=Math.max(Date.now(),...receipts.map((row:any)=>row.attemptedAt+1));
   const retryRows=[];
   for(let index=0;index<failed.length;index++){

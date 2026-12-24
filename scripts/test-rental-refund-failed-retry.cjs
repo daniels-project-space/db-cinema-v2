@@ -62,6 +62,13 @@ const ctx={db,scheduler:{runAfter:async()=>{}},runQuery:async(ref,a)=>ops[ref.sp
  await assert.rejects(checkout.retryRentalRefund.handler(ctx,{...args,refundId:split._id,requestId:'retry-split-000001'}),/Stripe no longer/);
  assert.equal(creates,1,'an unconfirmed previously successful part blocks the whole retry');
  receipts.get('re_a').status='succeeded';
+ split.parts[0].status='failed';split.refundReceipts[0].status='failed';receipts.get('re_a').status='failed';
+ receipts.get('re_a').failure_balance_transaction='txn_first';balances.set('txn_first',{id:'txn_first',source:'re_a',type:'refund_failure',currency:'gbp',amount:1000,status:'available'});
+ delete receipts.get('re_b').failure_balance_transaction;
+ await assert.rejects(checkout.retryRentalRefund.handler(ctx,{...args,refundId:split._id,requestId:'retry-split-000001'}),/returned.*balance|returned.*funds/i,'Every failed allocation needs returned-funds proof');
+ assert.equal(creates,1,'One missing proof cannot start any part of a split retry');assert.equal(split.retryHistory,undefined);
+ await assert.rejects(ops.beginRentalRefundRetry.handler(ctx,{token:args.token,id:split._id,requestId:'retry-split-000001',confirmed:true,providerBookingId:booking2._id,failedParts:['pi_a','pi_b'].map((paymentIntentId,index)=>({paymentIntentId,stripeRefundId:index?'re_b':'re_a',failureBalanceTransactionId:'txn_first',failureBalanceVerifiedAt:Date.now()}))}),/own returned-funds proof/i,'Two refunds cannot share one balance transaction');
+ split.parts[0].status='succeeded';split.refundReceipts[0].status='succeeded';receipts.get('re_a').status='succeeded';receipts.get('re_b').failure_balance_transaction='txn_split';
  assert.equal((await checkout.retryRentalRefund.handler(ctx,{...args,refundId:split._id,requestId:'retry-split-000001'})).status,'succeeded');
  assert.equal(creates,2,'only the failed part is refunded again');
  assert.equal(split.parts.find(p=>p.paymentIntentId==='pi_a').stripeRefundId,'re_a');

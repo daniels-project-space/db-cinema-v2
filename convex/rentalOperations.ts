@@ -2489,6 +2489,7 @@ export const beginRentalRefundRetry = internalMutation({
       throw Error("The refund allocations need complete reconciliation before retrying.");
     const failed = parts.filter(p=>p.status==="failed").sort((a,b)=>a.paymentIntentId.localeCompare(b.paymentIntentId));
     if (failed.length !== expected.length) throw Error("All failed refund parts must be reviewed together.");
+    if(new Set(expected.map(row=>row.failureBalanceTransactionId)).size!==expected.length)throw Error("Each failed refund needs its own returned-funds proof.");
     const now = Math.max(Date.now(), ...receipts.map(row=>row.attemptedAt+1));
     const failedParts = failed.map((part,index)=>{
       const request=expected[index], latest=receipts.filter(row=>row.paymentIntentId===part.paymentIntentId)
