@@ -10,7 +10,7 @@ import { attestedCheckoutRecipient, belongsToRentalAccount, currentUncertainRent
 import { accountForToken } from "./lib/rentalChat";
 import { recordGuestDiditFence } from "./lib/diditGuestClaimFence";
 import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp, hasValidPaidConfirmationTimestamp, renterRentalActionReady } from "../shared/renterRentalActionGate";
-import { isCheckoutPhone } from "../shared/checkoutPhone";
+import { isPhoneLike } from "../shared/checkoutPhone";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { assertNormalizedAccountEmailAvailable, findAccountByNormalizedEmail } from "./lib/normalizedAccountEmail";
 import { queueRentalEmail } from "./lib/rentalEmailQueue";
@@ -68,7 +68,7 @@ function checkoutPhotoRevisionPatch(booking:any, account:any) {
 }
 function missingCheckoutContactPatch(account:any,booking:any,customer:any=null) {
  const patch:any={};
- const phone=[booking?.guestPhone,customer?.phone].find(value=>typeof value==="string"&&isCheckoutPhone(value));
+ const phone=[booking?.guestPhone,customer?.phone].find(value=>typeof value==="string"&&isPhoneLike(value));
  if(!String(account?.phone??"").trim()&&typeof phone==="string")patch.phone=phone.trim();
  const address=[booking?.billingAddress,customer?.savedAddress].find(value=>typeof value==="string"&&value.trim().length>=10&&value.trim().length<=1000);
  const normalizedAddress=typeof address==="string"?address.trim():"";
@@ -120,7 +120,7 @@ export async function ensurePaidBookingAccount(ctx: any, booking: any, allowPend
   return account;
  }
  const customer=await checkoutCustomerForAccount(ctx,booking,email);
- const details={name:[booking.guestName,customer?.name,booking.agreementName].find(value=>typeof value==="string"&&value.trim())?.trim(),phone:[booking.guestPhone,customer?.phone].find(value=>typeof value==="string"&&isCheckoutPhone(value))?.trim(),address:[booking.billingAddress,customer?.savedAddress].find(value=>typeof value==="string"&&value.trim().length>=10&&value.trim().length<=1000)?.trim()};
+ const details={name:[booking.guestName,customer?.name,booking.agreementName].find(value=>typeof value==="string"&&value.trim())?.trim(),phone:[booking.guestPhone,customer?.phone].find(value=>typeof value==="string"&&isPhoneLike(value))?.trim(),address:[booking.billingAddress,customer?.savedAddress].find(value=>typeof value==="string"&&value.trim().length>=10&&value.trim().length<=1000)?.trim()};
  if(!account){
   await assertNormalizedAccountEmailAvailable(ctx,email);
   const acceptance=acceptedAccountTerms(booking);

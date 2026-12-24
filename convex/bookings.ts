@@ -3260,7 +3260,7 @@ export const invoiceData = query({
     // the renter's billing contact from their verified, ownership-bound account;
     // the delivery destination below remains booking-specific.
     const verifiedAccountContact = account && hasVerifiedRentalEmail(account) ? account : null;
-    const bookingGuestPhone = isCheckoutPhone(b.guestPhone) ? b.guestPhone.trim() : null;
+    const bookingGuestPhone = isPhoneLike(b.guestPhone) ? b.guestPhone.trim() : null;
     const invoiceCustomerPhone = bookingGuestPhone ?? verifiedAccountContact?.phone ?? null;
     const invoiceCustomerEmail = [b.invoiceSnapshot?.email, b.guestEmail, verifiedAccountContact?.email]
       .find((value): value is string => typeof value === "string" && !!value.trim())?.trim() ?? null;

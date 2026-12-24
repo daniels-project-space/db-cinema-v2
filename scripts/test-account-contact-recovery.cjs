@@ -51,6 +51,11 @@ function booking(owner, extra = {}) {
   assert.equal(guestAccount.row.address, '12 Verified Road, London SW1A 1AA');
   assert.equal(guestBooking.accountId, undefined, 'guest booking must remain unlinked until email ownership is proven');
 
+  const legacyGuest=account('legacy-phone-guest@example.invalid');
+  const legacyBooking=booking(legacyGuest.row,{accountId:undefined,accountAccessRequired:true,status:'pending_verification',verificationProvider:'didit',stripeCheckoutSessionId:'cs_legacy_contact_fixture',paidCheckoutRecipientEmail:legacyGuest.row.email,checkoutRecipientEmail:legacyGuest.row.email,guestPhone:'0000000000'});
+  await claims.ensurePaidBookingAccount(ctx,legacyBooking,true);
+  assert.equal(legacyGuest.row.phone,'0000000000','Recovery preserves the original phone from an already paid legacy booking');
+
   const unverifiedGuest = account('unverified-guest@example.invalid', { emailVerifiedAt: undefined });
   const unverifiedBooking = booking(unverifiedGuest.row, {
     accountId: undefined,
