@@ -1,0 +1,12 @@
+import { mutation, query } from './_generated/server';
+import { v } from 'convex/values';
+export const seed = mutation({args:{},handler:async ctx=>{
+ const now=Date.now();
+ const account=await ctx.db.insert('accounts',{email:'fixture@example.invalid',createdAt:now} as any);
+ const base={accountId:account,lineItems:[],fulfilment:'pickup',deliveryFee:0,subtotal:0,discount:0,depositAmount:0,total:0,currency:'GBP',status:'returned',returnDecision:{actualReturnedAt:now,damageKept:0,depositKept:0,chargeLate:false,startedAt:now,capturedHoldRefunds:[]}};
+ const statement={number:'fixture',issuedAt:now,actualReturnedAt:now,supplierName:'Fixture',customerEmail:'fixture@example.invalid',lineItems:[],subtotal:0,discount:0,deliveryFee:0,creditApplied:0,checkoutPaid:0,securityPaid:0,securityRefunded:0,damageTotal:0,damageFromHold:0,lateAssessed:0,lateWaived:0,lateBreakdown:[]};
+ const issued=await ctx.db.insert('bookings',{...base,returnStatement:statement} as any);
+ const unissued=await ctx.db.insert('bookings',base as any);
+ return {issued,unissued};
+}});
+export const inspect=query({args:{id:v.id('bookings')},handler:async(ctx,{id})=>ctx.db.get(id)});
