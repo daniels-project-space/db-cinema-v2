@@ -25,6 +25,13 @@ import { action, mutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { reserveCheckoutSnapshot, bindPendingBookingInTransaction, bindCheckoutForBookingInTransaction } from "./guestBasketSnapshot";
 export const seed = mutation({args:{},handler:async(ctx)=>ctx.db.insert("listings",{slug:"fixture-camera",title:"Fixture camera",category:"camera",pricing:{daily:10},depositAmount:0,components:[],active:true})});
+export const seedAccounts = mutation({args:{},handler:async(ctx)=>{
+  const now=Date.now();
+  for(const name of ["alpha","beta","expired"]) {
+    const accountId=await ctx.db.insert("accounts",{email:name+"@fixture.invalid",createdAt:now,emailVerifiedAt:now});
+    await ctx.db.insert("sessions",{token:"fixture-account-"+name,accountId,expiresAt:now+(name==="expired"?-1000:3600000)});
+  }
+}});
 export const reservePaid = mutation({args:{nonce:v.string(),revision:v.number(),fingerprint:v.string(),listingId:v.id("listings")},handler:async(ctx,a)=>{
   const leaseId="fixture-paid-lease-0001",sessionId="cs_test_fixture_paid",start=Date.parse("2030-01-01T00:00:00Z"),end=Date.parse("2030-01-02T00:00:00Z");
   const item={listingId:a.listingId,start,end,qty:1,pickupTime:"10:00",returnTime:"10:00"};
@@ -52,7 +59,7 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   for (let attempt = 0; attempt < 180 && !output.includes("Convex functions ready!") && child.exitCode === null && child.signalCode === null; attempt++) await delay(1000);
   if (!output.includes("[Local]") || !output.includes("Convex functions ready!")) throw Error("Disposable local backend did not become ready");
   const gatewaySecret = "fixture_gateway_secret_0123456789abcdef", clientKey = "2".repeat(64);
-  for (const [name, value] of [["GUEST_BASKET_INGRESS_ENABLED", "true"], ["GUEST_BASKET_GATEWAY_SECRET", gatewaySecret], ["GUEST_BASKET_SIGNING_SECRET", "fixture_signing_secret_0123456789abcdef"]]) {
+  for (const [name, value] of [["GUEST_BASKET_INGRESS_ENABLED", "true"], ["GUEST_BASKET_GATEWAY_SECRET", gatewaySecret], ["GUEST_BASKET_SIGNING_SECRET", "fixture_signing_secret_0123456789abcdef"], ["ACCOUNT_BASKET_SNAPSHOT_ENABLED", "true"], ["ACCOUNT_BASKET_SNAPSHOT_SECRET", "fixture_account_secret_0123456789abcdef"]]) {
     execFileSync(cli, ["env", "set", name, value], { cwd: workspace, env, stdio: "ignore", timeout: 30000 });
   }
   const client = new ConvexHttpClient(`http://127.0.0.1:${cloudPort}`);
@@ -77,6 +84,25 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   assert.equal(cleared.revision, 2);
   await assert.rejects(() => client.mutation(ref("execute"), requests[winner]), /changed|previous attempt/i, "An old retry cannot replace the later clear");
   const fixture = name => makeFunctionReference(`basket_runtime_fixture:${name}`);
+  await client.mutation(fixture("seedAccounts"), {});
+  const accountRef = name => makeFunctionReference(`accountBasketSnapshot:${name}`);
+  const alpha = "fixture-account-alpha", beta = "fixture-account-beta";
+  const alphaInitial = await client.mutation(accountRef("read"), {token:alpha});
+  const betaInitial = await client.mutation(accountRef("read"), {token:beta});
+  assert.deepEqual(alphaInitial.snapshot, {items:[],promo:null,membership:null});
+  assert.deepEqual(betaInitial.snapshot, {items:[],promo:null,membership:null});
+  await assert.rejects(() => client.mutation(accountRef("read"), {token:"fixture-account-expired"}), /unavailable/i, "Expired account session cannot read a basket");
+  await assert.rejects(() => client.mutation(accountRef("read"), {token:"fixture-account-unknown"}), /unavailable/i, "Unknown account session cannot read a basket");
+  const accountRequests = ["ALPHA1","ALPHA2"].map((promo,index)=>({token:alpha,expectedRevision:alphaInitial.revision,requestId:`account-fixture-race-000${index}`,command:{type:"promo",promo}}));
+  const accountRace=await Promise.allSettled(accountRequests.map(args=>client.mutation(accountRef("execute"),args)));
+  const accountWinner=accountRace.findIndex(result=>result.status==="fulfilled");
+  assert.notEqual(accountWinner,-1);
+  assert.equal(accountRace.filter(result=>result.status==="fulfilled").length,1,"Account concurrent writes share one revision fence");
+  const accountCommitted=accountRace[accountWinner].value;
+  assert.deepEqual(await client.mutation(accountRef("execute"),accountRequests[accountWinner]),accountCommitted,"Account retry is idempotent");
+  await assert.rejects(()=>client.mutation(accountRef("execute"),accountRequests[1-accountWinner]),/changed|previous attempt/i);
+  assert.deepEqual(await client.mutation(accountRef("read"),{token:beta}),betaInitial,"Other account basket remains independent");
+  assert.deepEqual(await client.mutation(ref("read"),{gatewaySecret,clientKey,capability:issued.capability}),cleared,"Account changes do not modify guest basket");
   const listingId = await client.mutation(fixture("seed"), {});
   const paidLine = { key: "fixture-paid", listingId, start: "2030-01-01", end: "2030-01-02", pickupTime: "10:00", returnTime: "10:00" };
   const beforePay = await client.mutation(ref("execute"), { ...common, expectedRevision: 2, requestId: "fixture-paid-add-0001", command: { type: "add", line: paidLine } });
@@ -93,7 +119,7 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   const newer = await client.mutation(ref("execute"), { ...common, expectedRevision: afterPay.revision, requestId: "fixture-new-cart-0001", command: { type: "add", line: { ...paidLine, key: "newer" } } });
   assert.deepEqual(await client.action(fixture("reconcile"), { bookingId }), { outcome: "already_resolved" }, "A delayed paid retry does not repeat cleanup");
   assert.deepEqual(await client.mutation(ref("read"), { gatewaySecret, clientKey, capability: issued.capability }), newer, "A delayed paid retry preserves the newer basket");
-  console.log("PASS disposable Convex guest basket: competing revisions, retry, lease and synthetic paid reconciliation; no production cutover");
+  console.log("PASS disposable Convex guest and account baskets: isolation, competing revisions, retry, lease and synthetic paid reconciliation; no production cutover");
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; }).finally(async () => {
   if (child?.pid) {
