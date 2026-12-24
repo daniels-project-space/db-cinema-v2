@@ -22,7 +22,13 @@ const actionCtx={runQuery:async(ref,a)=>state[ref.split('.')[1]].handler(ctx,a),
  balance={id:'txn_security',source:previous.id,type:'refund_failure',currency:'gbp',amount:1000,status:'pending'};
  await assert.rejects(actions.refundPayment.handler(actionCtx,{token:process.env.ADMIN_TOKEN,id:charge._id,reason:'Correct assessment'}),/returned.*balance|returned.*funds/i);
  balance.status='available';
+ charge.refundReceipt={...receipt,paymentIntentId:'pi_other'};
+ await assert.rejects(actions.refundPayment.handler(actionCtx,{token:process.env.ADMIN_TOKEN,id:charge._id,reason:'Correct assessment'}),/refund payment changed/i);
+ charge.refundReceipt=receipt;
  const args={token:process.env.ADMIN_TOKEN,id:charge._id,reason:'Correct assessment',amountPence:1000,expectedBookingId:booking._id,expectedAccountId:account._id,expectedIntentId:'pi_security',expectedAttemptedAt:receipt.attemptedAt,expectedReceiptAmount:receipt.amountPence,expectedReceiptPayment:receipt.paymentIntentId,expectedRefundId:receipt.stripeRefundId,expectedReceiptStatus:receipt.status,expectedNonce:0};
+ charge.refundReceipt={...receipt,paymentIntentId:'pi_other'};
+ await assert.rejects(state.beginRefund.handler(ctx,{...args,expectedReceiptPayment:'pi_other',failedProof:{refundId:previous.id,transactionId:'txn_security',verifiedAt:Date.now()}}),/refund payment changed/i,'The atomic reservation also rejects mismatched original payments');
+ charge.refundReceipt=receipt;
  await assert.rejects(state.beginRefund.handler(ctx,args),/returned.*balance|returned.*funds/i,'Atomic reservation cannot bypass provider proof');
  await assert.rejects(state.beginRefund.handler(ctx,{...args,failedProof:{refundId:previous.id,transactionId:'txn_security',verifiedAt:Date.now()-121000}}),/returned.*balance|returned.*funds/i,'Stale proof cannot reserve');
  const originalMutation=actionCtx.runMutation;

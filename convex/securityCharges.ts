@@ -507,6 +507,7 @@ export const refundPayment=action({args:{token:v.string(),...idArgs,reason:v.str
  let failedProof: {refundId?:string;approvalId?:string;transactionId?:string;verifiedAt:number}|undefined;
  if(r.refundReceipt?.status==='failed'){
   const saved=r.refundReceipt;
+  if(saved.paymentIntentId!==r.intentId)throw new RefundReviewRequired('The failed assessment refund payment changed. Reconcile it before retrying.');
   if(saved.stripeRefundId){
    const refund=await sb.refunds.retrieve(saved.stripeRefundId);
    const payment=typeof refund.payment_intent==='string'?refund.payment_intent:refund.payment_intent?.id;

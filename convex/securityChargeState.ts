@@ -506,6 +506,7 @@ export const beginRefund=internalMutation({args:{...idArgs,token:v.string(),reas
  }
  if(r.refundReceipt?.status==='failed'){
   const prior=r.refundReceipt,p=a.failedProof,now=Date.now();
+  if(prior.paymentIntentId!==r.intentId)throw Error('The failed assessment refund payment changed. Reconcile it before retrying.');
   if(prior.stripeRefundId){
    if(p?.refundId!==prior.stripeRefundId||!validReturnedRefundBalance(p?.transactionId,p?.verifiedAt,now))throw Error('Returned funds are not confirmed in the Stripe balance. Reconcile this refund before retrying.');
   }else if(!prior.approvalRequestId||p?.approvalId!==prior.approvalRequestId||!Number.isSafeInteger(p?.verifiedAt)||p!.verifiedAt<now-120000||p!.verifiedAt>now+5000)throw Error('The failed assessment refund needs provider review before retrying.');
