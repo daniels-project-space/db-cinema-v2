@@ -17,14 +17,17 @@ function reserveRequest(budget: Budget) {
 }
 
 function paymentId(refund: any) { return typeof refund?.payment_intent === "string" ? refund.payment_intent : refund?.payment_intent?.id; }
-function matches(refund: any, bookingId: string, allocation: Allocation, attemptKey: string | undefined, capturedHold: boolean) {
+function sameIdentity(refund: any, bookingId: string, allocation: Allocation, attemptKey: string | undefined, capturedHold: boolean) {
   const metadata = refund?.metadata ?? {};
-  return typeof refund?.id === "string" && /^re_[A-Za-z0-9_]+$/.test(refund.id) &&
-    paymentId(refund) === allocation.paymentIntentId && refund.amount === allocation.amountPence && refund.currency === "gbp" &&
-    metadata.dbc_deposit_return_booking === bookingId && metadata.dbc_deposit_return_source === allocation.paymentIntentId &&
+  return metadata.dbc_deposit_return_booking === bookingId && metadata.dbc_deposit_return_source === allocation.paymentIntentId &&
     metadata.dbc_deposit_return_pence === String(allocation.amountPence) &&
     (metadata.dbc_deposit_return_attempt || undefined) === attemptKey &&
     (metadata.dbc_deposit_return_type || undefined) === (capturedHold ? "captured_hold" : undefined);
+}
+function matches(refund: any, bookingId: string, allocation: Allocation, attemptKey: string | undefined, capturedHold: boolean) {
+  return typeof refund?.id === "string" && /^re_[A-Za-z0-9_]+$/.test(refund.id) &&
+    paymentId(refund) === allocation.paymentIntentId && refund.amount === allocation.amountPence && refund.currency === "gbp" &&
+    sameIdentity(refund, bookingId, allocation, attemptKey, capturedHold);
 }
 function validPlan(expectedPence: number, allocations: Allocation[], receipts: Receipt[], history: Receipt[]) {
   if (!Number.isSafeInteger(expectedPence) || expectedPence < 0 || !Array.isArray(allocations) || !Array.isArray(receipts) || !Array.isArray(history) ||
@@ -42,7 +45,7 @@ function validPlan(expectedPence: number, allocations: Allocation[], receipts: R
   }
   return history.every(row => row && amounts.get(row.paymentIntentId) === row.amountPence && typeof row.stripeRefundId === "string" && !!row.stripeRefundId);
 }
-async function lookup(provider: any, bookingId: string, row: Receipt, capturedHold: boolean, budget: Budget): Promise<{ state: State; refund?: any }> {
+async function lookup(provider: any, bookingId: string, row: Receipt, capturedHold: boolean, budget: Budget, pages: Map<string, any[]>): Promise<{ state: State; refund?: any }> {
   if (row.approvalRequestId && !row.stripeRefundId) {
     if (!/^apreq_[A-Za-z0-9]+$/.test(row.approvalRequestId)) return { state: "unavailable" };
     reserveRequest(budget);
@@ -58,23 +61,26 @@ async function lookup(provider: any, bookingId: string, row: Receipt, capturedHo
     reserveRequest(budget);
     refund = await provider.refunds.retrieve(row.stripeRefundId);
     if (refund?.id !== row.stripeRefundId || !matches(refund, bookingId, row, row.attemptKey, capturedHold)) return { state: "unavailable" };
-  } else {
+  }
+  let candidates = pages.get(row.paymentIntentId);
+  if (!candidates) {
     reserveRequest(budget);
     const page = await provider.refunds.list({ payment_intent: row.paymentIntentId, limit: MAX_PROVIDER_REFUNDS });
     if (!Array.isArray(page?.data) || page.data.length > MAX_PROVIDER_REFUNDS || page.has_more !== false) return { state: "unavailable" };
-    for (const candidate of page.data) {
-      if (!matches(candidate, bookingId, row, row.attemptKey, capturedHold)) continue;
-      if (refund) return { state: "unavailable" };
-      refund = candidate;
-    }
-    if (!refund) return { state: "unobserved" };
+    candidates = page.data;
+    pages.set(row.paymentIntentId, candidates!);
   }
+  const found = candidates!.filter(candidate => sameIdentity(candidate, bookingId, row, row.attemptKey, capturedHold));
+  if (found.some(candidate => !matches(candidate, bookingId, row, row.attemptKey, capturedHold)) || found.length > 1) return { state: "unavailable" };
+  if (!found.length) return { state: row.stripeRefundId ? "unavailable" : "unobserved" };
+  if (refund && (found[0].id !== refund.id || found[0].status !== refund.status)) return { state: "unavailable" };
+  refund ??= found[0];
   if (refund.status === "succeeded") return { state: "succeeded", refund };
   if (refund.status === "failed" || refund.status === "canceled") return { state: "failed", refund };
   if (refund.status === "pending" || refund.status === "requires_action") return { state: "pending", refund };
   return { state: "unavailable" };
 }
-async function observeGroup(provider: any, bookingId: string, expectedPence: number, allocations: Allocation[], receipts: Receipt[], history: Receipt[], capturedHold: boolean, budget: Budget): Promise<Result> {
+async function observeGroup(provider: any, bookingId: string, expectedPence: number, allocations: Allocation[], receipts: Receipt[], history: Receipt[], capturedHold: boolean, budget: Budget, pages: Map<string, any[]>): Promise<Result> {
   const unavailable = (): Result => ({ state: "unavailable", expectedPence: Number.isSafeInteger(expectedPence) && expectedPence >= 0 ? expectedPence : 0, confirmedPence: 0 });
   if (!validPlan(expectedPence, allocations, receipts, history)) return unavailable();
   if (!expectedPence) return { state: "not_due", expectedPence: 0, confirmedPence: 0 };
@@ -84,7 +90,7 @@ async function observeGroup(provider: any, bookingId: string, expectedPence: num
     for (const old of history) {
       if (!old.stripeRefundId || refundIds.has(old.stripeRefundId) || !old.failureBalanceTransactionId) return unavailable();
       refundIds.add(old.stripeRefundId);
-      const observed = await lookup(provider, bookingId, old, capturedHold, budget);
+      const observed = await lookup(provider, bookingId, old, capturedHold, budget, pages);
       if (observed.state !== "failed" || !observed.refund) return unavailable();
       reserveRequest(budget);
       const returned = await returnedRefundBalance(provider, observed.refund);
@@ -93,7 +99,7 @@ async function observeGroup(provider: any, bookingId: string, expectedPence: num
     for (const allocation of allocations) {
       const current = receipts.find(row => row.paymentIntentId === allocation.paymentIntentId);
       if (!current) { anyUnobserved = true; continue; }
-      const observed = await lookup(provider, bookingId, current, capturedHold, budget);
+      const observed = await lookup(provider, bookingId, current, capturedHold, budget, pages);
       if (observed.refund?.id && refundIds.has(observed.refund.id)) return unavailable();
       if (observed.refund?.id) refundIds.add(observed.refund.id);
       if (observed.state === "unavailable") return unavailable();
@@ -121,8 +127,9 @@ export async function observeReturnRefunds(provider: any, bookingId: string, boo
     const holdAllocations: Allocation[] = decision.capturedHoldRefunds ?? [];
     const holdPence = Array.isArray(decision.capturedHoldRefunds) ? holdAllocations.reduce((sum, row) => sum + row.amountPence, 0) : NaN;
     const budget = { used: 0 };
-    const cash = await observeGroup(provider, bookingId, cashPence, cashAllocations, booking.depositReturnReceipts ?? [], booking.depositReturnReceiptHistory ?? [], false, budget);
-    const capturedHold = await observeGroup(provider, bookingId, holdPence, holdAllocations, booking.depositHoldReturnReceipts ?? [], booking.depositHoldReturnReceiptHistory ?? [], true, budget);
+    const pages = new Map<string, any[]>();
+    const cash = await observeGroup(provider, bookingId, cashPence, cashAllocations, booking.depositReturnReceipts ?? [], booking.depositReturnReceiptHistory ?? [], false, budget, pages);
+    const capturedHold = await observeGroup(provider, bookingId, holdPence, holdAllocations, booking.depositHoldReturnReceipts ?? [], booking.depositHoldReturnReceiptHistory ?? [], true, budget, pages);
     return { cash, capturedHold, checkedAt: Date.now(), stale: false };
   } catch {
     return { cash: { state: "unavailable" as const, expectedPence: 0, confirmedPence: 0 }, capturedHold: { state: "unavailable" as const, expectedPence: 0, confirmedPence: 0 }, checkedAt: Date.now(), stale: false };

@@ -6,6 +6,8 @@ A complete implementation must inspect all frozen cash and captured-hold allocat
 
 The prototype now uses a dedicated provider client with a 1.5-second request timeout and no retries, allows at most 12 provider requests across both groups, and refuses truncated list pages. Missing historical amounts or hold allocations are unavailable rather than a zero refund. The review displays provider observations separately from the immutable issued statement and warns if the source changes during the read; static UI and synthetic provider tests pass in a loopback-only network namespace.
 
+A stored refund ID is not enough to establish uniqueness. The prototype also reads a complete bounded page for each original payment, caches it across saved attempts, and requires exactly one matching identity with consistent status. Duplicate matches, conflicting amounts/statuses and incomplete pages are unconfirmed. This is a point-in-time read, not an atomic guarantee against a new provider event after observation; the existing settlement/retry boundary remains authoritative. The shared request budget can require manual review for large histories.
+
 An isolated stalled loopback HTTP server verified the installed Stripe SDK aborts a refund read after approximately 1.5 seconds and does not retry (`/root/vps-reconciliation-20261223/dbc-stripe-timeout-probe.cjs`). This verifies that request case, not every possible DNS or network failure.
 
 An isolated browser fixture renders the actual review component at 320, 390 and 1280 pixels, checking the saved/current distinction, stale warning and horizontal overflow. It does not establish that the real authenticated admin flow or the deployed build has been verified.
