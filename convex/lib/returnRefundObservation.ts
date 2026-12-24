@@ -109,10 +109,13 @@ export async function observeReturnRefunds(provider: any, bookingId: string, boo
   try {
     const decision = booking?.returnDecision;
     if (!decision) return null;
-    const savedKept = decision.depositKept ?? booking.depositKept;
+    // getForRefund projects an absent booking-level amount as zero. Only the
+    // frozen decision proves the amount retained for this return.
+    const savedKept = decision.depositKept;
     const cashKnown = decision.legacyRefundTracked === true ||
       (typeof booking.depositAmount === "number" && Number.isFinite(booking.depositAmount) &&
-       typeof savedKept === "number" && Number.isFinite(savedKept));
+       typeof savedKept === "number" && Number.isFinite(savedKept) &&
+       booking.depositAmount >= 0 && savedKept >= 0 && savedKept <= booking.depositAmount);
     const cashPence = decision.legacyRefundTracked ? decision.legacyRefundPence : cashKnown ? Math.round(Math.max(0, booking.depositAmount - savedKept) * 100) : NaN;
     const cashAllocations = securityReturnPlan(booking.paymentSources ?? [], cashPence);
     const holdAllocations: Allocation[] = decision.capturedHoldRefunds ?? [];
