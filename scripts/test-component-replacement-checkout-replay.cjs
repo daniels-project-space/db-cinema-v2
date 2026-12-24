@@ -37,6 +37,14 @@ function assertPaidStockReconciled() {
   assert(!trace.includes('componentReplacementQuote.checkoutPricing'),'Paid receipt must reconcile without revalidating an expired quote');
   assertPaidStockReconciled();
   trace.length=0;
+  const legacyPaid=await checkout.start.handler(ctx,{...structuredClone(args),customer:{...args.customer,phone:'0000000000'}});
+  assert.deepEqual(legacyPaid,{bookingId:'bookings-saved',alreadyPaid:true,sessionId:'cs-saved'},'A paid legacy session must reconcile its existing receipt without retroactively rejecting its saved phone');
+  assertPaidStockReconciled();
+  trace.length=0;fingerprintMatches=false;
+  const changedPaid=await checkout.start.handler(ctx,{...structuredClone(args),customer:{...args.customer,phone:'0000000000'}});
+  assert.deepEqual(changedPaid,{bookingId:'bookings-saved',alreadyPaid:true,sessionId:'cs-saved'},'An already-paid receipt is reconciled from the saved booking, not from altered checkout inputs');
+  assertPaidStockReconciled();fingerprintMatches=true;
+  trace.length=0;
   const paidOffHours=await checkout.start.handler(ctx,{...structuredClone(args),pickupTime:'07:00'});
   assert.deepEqual(paidOffHours,{bookingId:'bookings-saved',alreadyPaid:true,sessionId:'cs-saved'},'An existing paid receipt retains its agreed hours');
   assert(!trace.includes('stripe.expire'),'Replaying an off-hours paid receipt must not expire it');
