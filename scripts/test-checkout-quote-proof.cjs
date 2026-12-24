@@ -16,4 +16,9 @@ assert.notEqual(checkoutQuoteSemantic(price,input),checkoutQuoteSemantic({...pri
 assert.notEqual(issueCheckoutQuoteProof(price,input,secret,now+1),proof,'reissuing the same semantic quote creates a fresh expiry');
 assert(!checkoutQuoteProofMatches(`${now+60000}.${'0'.repeat(64)}`,price,input,secret,now),'unsigned proofs fail');
 assert.equal(issueCheckoutQuoteProof(price,input,undefined,now),undefined);
+const campaignPrice={...price,marketingPromoTerms:{id:'promo-fixture',type:'percent',value:20,minSubtotal:null,expiry:null,onceOnly:true,revision:1}};
+const campaignProof=issueCheckoutQuoteProof(campaignPrice,input,secret,now);
+const reactivatedPrice={...campaignPrice,marketingPromoTerms:{...campaignPrice.marketingPromoTerms,revision:3}};
+assert(!checkoutQuoteProofMatches(campaignProof,reactivatedPrice,input,secret,now),'A reactivated offer must require a fresh customer quote even when the amount is unchanged');
+assert.notEqual(checkoutQuoteSemantic(campaignPrice,input),checkoutQuoteSemantic(reactivatedPrice,input),'Campaign revision participates in the persisted quote identity');
 console.log('PASS signed checkout quote proof: expiry, alteration, fulfilment, forgery and rotation');
