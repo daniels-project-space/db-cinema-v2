@@ -154,6 +154,7 @@ export const marketingOfferBySlug = query({
       value: promo.value,
       minSubtotal: promo.minSubtotal ?? null,
       expiry: promo.expiry ?? null,
+      onceOnly: promo.onceOnly === true,
     };
   },
 });

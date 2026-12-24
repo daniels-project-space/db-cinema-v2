@@ -143,9 +143,10 @@ try {
     const publicOffer = await promo.marketingOfferBySlug.handler(ctx, { slug: input.offerSlug });
     assert.equal(publicOffer.code, "spring20");
     assert.equal(publicOffer.campaignName, input.campaignName);
+    assert.equal(publicOffer.onceOnly, true);
     assert.deepEqual(
       Object.keys(publicOffer).sort(),
-      ["campaignName", "code", "type", "value", "minSubtotal", "expiry"].sort(),
+      ["campaignName", "code", "type", "value", "minSubtotal", "expiry", "onceOnly"].sort(),
       "public offer pages must not expose internal campaign, project, tag, or redemption metadata",
     );
 

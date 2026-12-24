@@ -55,6 +55,11 @@ const env = { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS
   assert.equal(shell.headers.get("X-DBC-Hosting"), "cloudflare-static");
   assert.equal(await shell.text(), "<html>shell</html>");
   assert.equal(new URL(shellRequest.url).pathname, "/cf-shell/gear");
+  const offer = await worker.fetch(new Request("https://dbcinemarentals.com/offer/fixture-campaign"), env);
+  assert.equal(offer.headers.get("X-DBC-Hosting"), "cloudflare-static");
+  assert.equal(new URL(shellRequest.url).pathname, "/cf-shell/offer");
+  const offerPost = await worker.fetch(new Request("https://dbcinemarentals.com/offer/fixture-campaign", { method: "POST", body: "fixture", duplex: "half" }), env);
+  assert.equal(offerPost.headers.get("X-DBC-Hosting"), "cloudflare-proxy");
   assert.equal(bundled.DOQueueHandler, undefined);
 
   global.fetch = async () => ({ status: 101, headers: new Headers(), body: null });

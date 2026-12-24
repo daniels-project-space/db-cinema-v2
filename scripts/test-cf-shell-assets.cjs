@@ -11,6 +11,7 @@ assert.deepEqual(shells, [
   "/cf-shell/gear",
   "/cf-shell/kit",
   "/cf-shell/cart-quote",
+  "/cf-shell/offer",
   "/cf-shell/admin",
   "/cf-shell/account",
   "/cf-shell/verify",

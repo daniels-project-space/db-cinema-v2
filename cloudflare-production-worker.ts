@@ -16,10 +16,11 @@ interface ProductionEnv {
   DBC_CF_INGRESS_SECRET?: string;
 }
 
-const SHELLS: Array<{ pattern: RegExp; shell: string }> = [
+const SHELLS: Array<{ pattern: RegExp; shell: string; getOnly?: boolean }> = [
   { pattern: /^\/gear\/[^/]+\/?$/, shell: "/cf-shell/gear" },
   { pattern: /^\/kit\/[^/]+\/?$/, shell: "/cf-shell/kit" },
   { pattern: /^\/cart\/quote\/[^/]+\/?$/, shell: "/cf-shell/cart-quote" },
+  { pattern: /^\/offer\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/, shell: "/cf-shell/offer", getOnly: true },
   { pattern: /^\/admin(?:\/.*)?$/, shell: "/cf-shell/admin" },
   { pattern: /^\/account\/(?:access|setup|verification-claim|verification(?:\/[^/]+)?)\/?$/, shell: "/cf-shell/account" },
   { pattern: /^\/verify(?:\/.*)?$/, shell: "/cf-shell/verify" },
@@ -53,7 +54,7 @@ export default {
       const asset = await env.ASSETS.fetch(request);
       if (asset.status !== 404) return tagged(asset, "cloudflare-static");
     }
-    const shell = SHELLS.find((entry) => entry.pattern.test(url.pathname));
+    const shell = SHELLS.find((entry) => entry.pattern.test(url.pathname) && (!entry.getOnly || request.method === "GET" || request.method === "HEAD"));
     if (shell && env.ASSETS) return serveShell(request, env, shell.shell);
 
     const target = new URL(url.pathname + url.search, convexSite(env));
