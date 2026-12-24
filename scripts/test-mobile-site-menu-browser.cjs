@@ -254,6 +254,12 @@ const plugin = {
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
     const accountButton = `[...document.querySelectorAll('button[aria-label="Account"]')].find(button=>button.getClientRects().length)`;
     const signInLink = `[...document.querySelectorAll('header a')].find(link=>link.textContent.trim()==='Sign in')`;
+    await browser.evaluate(`document.querySelector('[aria-label="Open menu"]').click()`);
+    await until(`document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='false'`, 'menu opens before focus race');
+    await browser.evaluate(`(()=>{const raf=window.requestAnimationFrame;window.requestAnimationFrame=callback=>{window.pendingMenuFocus=callback;return 0};document.querySelector('[data-mobile-menu-close]').click();window.requestAnimationFrame=raf})()`);
+    await until(`document.querySelector('[aria-label="Open menu"]').getAttribute('aria-expanded')==='false'`, 'menu closes before focus race');
+    await browser.evaluate(`(${accountButton}).focus();window.pendingMenuFocus(performance.now())`);
+    assert(await browser.evaluate(`document.activeElement===${accountButton}`), 'A delayed menu close must not steal focus from a later account action');
     await browser.evaluate(`(${accountButton}).focus();(${accountButton}).click()`);
     await until(`!!(${signInLink})`, "the desktop account menu opens");
     await browser.evaluate(`(${signInLink}).focus();document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
