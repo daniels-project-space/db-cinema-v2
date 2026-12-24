@@ -39,11 +39,13 @@ export async function assertRecoveryCodeReservation(ctx: any, email: string, cod
   if (!normalized || !await recoveryCodeAvailable(ctx, normalized)) {
     throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
   }
-  const pending = await ctx.db.query("bookings")
-    .withIndex("by_guestEmail_status", (query: any) => query.eq("guestEmail", normalized).eq("status", "pending_payment"))
-    .collect();
-  if (pending.some((booking: any) => booking.promoCode?.trim().toLowerCase() === CHECKOUT_RECOVERY_CODE)) {
-    throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
+  for (const status of ["pending_payment", "pending_verification"] as const) {
+    const pending = await ctx.db.query("bookings")
+      .withIndex("by_guestEmail_status", (query: any) => query.eq("guestEmail", normalized).eq("status", status))
+      .collect();
+    if (pending.some((booking: any) => booking.promoCode?.trim().toLowerCase() === CHECKOUT_RECOVERY_CODE)) {
+      throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
+    }
   }
 }
 
