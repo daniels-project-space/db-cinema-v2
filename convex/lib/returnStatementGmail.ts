@@ -1,5 +1,5 @@
 import { accountForRental } from "./rentalAccount";
-import { returnStatementDeliverySnapshot, suppressUncollectedReturnStatement } from "./returnStatementDelivery";
+import { returnStatementDeliverySnapshot, returnStatementRecipient, suppressUncollectedReturnStatement } from "./returnStatementDelivery";
 import { rentalReplyDomain } from "../../shared/businessEmail";
 
 /** Private evidence for one exact Gmail return-statement attempt. */
@@ -27,7 +27,11 @@ export async function currentReturnStatementGmail(ctx: any, evidence: ReturnStat
       (reconcile ? !["processing", "uncertain"].includes(outbound.state) : outbound.state !== "processing" || (outbound.leaseUntil ?? 0) <= Date.now()) ||
       outbound.recipient !== recipient || booking.returnStatement.customerEmail?.trim().toLowerCase() !== recipient) return null;
   const [thread, account, snapshot] = await Promise.all([ctx.db.get(outbound.threadId), accountForRental(ctx, booking), returnStatementDeliverySnapshot(ctx, booking)]);
-  const currentRecipient = account?.email ?? (booking.accountId ? null : booking.guestEmail);
+  // A prior Gmail send may already have succeeded; blocking the account must
+  // not prevent reconciling its receipt, but must fence a new dispatch.
+  const currentRecipient = reconcile
+    ? account?.email ?? (booking.accountId ? null : booking.guestEmail)
+    : returnStatementRecipient(booking, account);
   const domain = rentalReplyDomain(process.env.INBOUND_REPLY_ADDRESS);
   const replyTo = domain && /^[a-f0-9]{24}$/i.test(thread?.replyKey ?? "") ? `gaffer+${thread.replyKey.toLowerCase()}@${domain}` : null;
   const replyBytes = replyTo ? new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(replyTo))) : null;

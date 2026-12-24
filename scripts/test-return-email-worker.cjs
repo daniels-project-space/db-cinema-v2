@@ -48,6 +48,28 @@ const ctx = { db, scheduler:{runAfter:async()=>{}}, runMutation:async(ref,args)=
   const React=require('react'), {Document,Page,Text,renderToBuffer}=await import('@react-pdf/renderer');
   pdf=await renderToBuffer(React.createElement(Document,null,React.createElement(Page,null,
     React.createElement(Text,null,'Fixture completion: £100 paid; £25 retained; £75 refunded. '+statement.damageNote))));
+  const blockedAccount=put('accounts',{email:'blocked-fixture@example.invalid',blockedAt:Date.now(),emailVerifiedAt:Date.now()-1000});
+  const blockedBooking=put('bookings',{status:'returned',accountId:blockedAccount._id,guestEmail:blockedAccount.email,pickedUpAt:Date.now()-86400000,returnStatement:{...statement,customerEmail:blockedAccount.email}});
+  const beforeBlocked=deliveries.length;
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:blockedBooking._id});
+  assert.equal(deliveries.length,beforeBlocked,'Blocked rental accounts do not receive automated return statements');
+  const newlyBlockedAccount=put('accounts',{email:'newly-blocked@example.invalid',emailVerifiedAt:Date.now()-1000});
+  const newlyBlockedBooking=put('bookings',{status:'returned',accountId:newlyBlockedAccount._id,guestEmail:newlyBlockedAccount.email,pickedUpAt:Date.now()-86400000,returnStatement:{...statement,customerEmail:newlyBlockedAccount.email}});
+  afterOutboxClaim=async()=>await db.patch(newlyBlockedAccount._id,{blockedAt:Date.now()});
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:newlyBlockedBooking._id});
+  afterOutboxClaim=undefined;
+  assert.equal(deliveries.length,beforeBlocked,'Blocking an account after outbox claim fences dispatch');
+  await db.patch(blockedAccount._id,{blockedAt:undefined});
+  deliver=true;
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:blockedBooking._id});
+  assert.equal(deliveries.length,beforeBlocked+1,'A later retry can send after the account is unblocked');
+  assert.equal(blockedBooking.returnStatementEmailStatus,'sent');
+  await db.patch(blockedAccount._id,{blockedAt:Date.now()});
+  await db.patch(blockedBooking._id,{returnStatementEmailStatus:'failed',returnStatementEmailAmbiguous:false});
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:blockedBooking._id});
+  assert.equal(deliveries.length,beforeBlocked+1,'A saved sent receipt never sends again after blocking');
+  assert.equal(blockedBooking.returnStatementEmailStatus,'sent','A saved sent receipt can finalize after blocking');
+  deliveries.length=beforeBlocked;deliver=false;
   const tasks=[];
   const localCtx={...ctx,scheduler:{runAfter:async(...args)=>tasks.push(args)}};
   const noShowAccount=put('accounts',{email:'no-show@example.invalid'});

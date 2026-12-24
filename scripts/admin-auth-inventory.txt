@@ -2496,6 +2496,7 @@ export convex/lib/returnStatementDelivery.ts:currentSecurityRefundMessage
 export convex/lib/returnStatementDelivery.ts:isCurrentReturnStatementMessage
 export convex/lib/returnStatementDelivery.ts:issuedRentalReturnStatement
 export convex/lib/returnStatementDelivery.ts:returnStatementDeliverySnapshot
+export convex/lib/returnStatementDelivery.ts:returnStatementRecipient
 export convex/lib/returnStatementDelivery.ts:suppressUncollectedReturnStatement
 export convex/lib/returnStatementGmail.ts:ReturnStatementGmailEvidence
 export convex/lib/returnStatementGmail.ts:currentReturnStatementGmail
