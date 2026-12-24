@@ -1,6 +1,7 @@
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internalMutation as fencedInternalMutation, mutation as fencedMutation } from "./fencedMutations";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { automaticMarketingFields, isMarketingOnly, marketingRedirect } from "./lib/marketingInventory";
@@ -10,6 +11,13 @@ import { queueOwnerNotification } from "./lib/adminPush";
 
 const changeValidator = v.object({ listingId: v.id("listings"), marketingOnly: v.union(v.boolean(), v.null()), expectedUpdatedAt: v.optional(v.number()) });
 const managerResultValidator = v.object({ productId: v.number(), marketingOnly: v.boolean(), mode: v.union(v.literal("automatic"), v.literal("manual")), updatedAt: v.number() });
+type SaveConflict = { listingId: Id<"listings">; reason: "changed" | "removed"; latestUpdatedAt: number | null; marketingOnly: boolean | null };
+type PreflightRejection = "conflict" | "source_identity" | "duplicate_product";
+const rejectionMessage: Record<PreflightRejection, string> = {
+  conflict: "A listing was removed or a tag changed in another session. Review the latest list before saving.",
+  source_identity: "A manager listing is missing its source identity. Review the listing before saving.",
+  duplicate_product: "The same manager listing occurs more than once. Review the list before saving.",
+};
 const MANAGER_MARKETING_BATCH_SIZE = 50;
 
 function managerChunkRequestId(requestId: string, chunkIndex: number) {
@@ -102,8 +110,8 @@ export const removeSavedDraft = mutation({
 });
 
 export const prepareSave = internalMutation({
-  args: { requestId: v.string(), changes: v.array(changeValidator) },
-  handler: async (ctx, { requestId, changes }) => {
+  args: { requestId: v.string(), changes: v.array(changeValidator), conflictRecovery: v.optional(v.boolean()) },
+  handler: async (ctx, { requestId, changes, conflictRecovery }) => {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) throw Error("Invalid save identifier.");
     if (!changes.length || changes.length > 500 || new Set(changes.map(change => change.listingId)).size !== changes.length) throw Error("Choose between 1 and 500 distinct listings.");
     const requestBody = JSON.stringify(changes);
@@ -112,16 +120,32 @@ export const prepareSave = internalMutation({
       if (existing.requestBody !== requestBody) throw Error("This save identifier was already used for different choices.");
       return existing;
     }
-    const entries = await Promise.all(changes.map(async change => {
-      const listing = await ctx.db.get(change.listingId);
-      if (!listing) throw Error("A listing was removed. Review the latest list before saving.");
-      if ((listing.marketingOnlyUpdatedAt ?? 0) !== (change.expectedUpdatedAt ?? 0)) throw Error("A tag changed in another session. Review the latest list before saving.");
+    const reject = async (rejection: PreflightRejection, conflicts?: SaveConflict[]) => {
+      if (!conflictRecovery) throw Error(rejectionMessage[rejection]);
+      // Bind the terminal result to the request ID before allowing a new choice.
+      const id = await ctx.db.insert("marketing_save_operations", { requestId, requestBody, changes, state: "rejected", rejection, ...(conflicts ? { conflicts } : {}), createdAt: Date.now() });
+      return await ctx.db.get(id);
+    };
+    const listings = await Promise.all(changes.map(change => ctx.db.get(change.listingId)));
+    const conflicts: SaveConflict[] = [];
+    for (const [index, change] of changes.entries()) {
+      const listing = listings[index];
+      if (!listing) conflicts.push({ listingId: change.listingId, reason: "removed", latestUpdatedAt: null, marketingOnly: null });
+      else if ((listing.marketingOnlyUpdatedAt ?? 0) !== (change.expectedUpdatedAt ?? 0)) conflicts.push({ listingId: change.listingId, reason: "changed", latestUpdatedAt: listing.marketingOnlyUpdatedAt ?? 0, marketingOnly: isMarketingOnly(listing) });
+    }
+    if (conflicts.length) {
+      // The rejection is a durable result for this request ID. A later replay must
+      // never become an external write, even if the listing changes again.
+      return await reject("conflict", conflicts);
+    }
+    if (listings.some(listing => listing?.marketingOnlySource === "rental_manager" && (!Number.isSafeInteger(listing.hyggloProductId) || (listing.hyggloProductId ?? 0) <= 0))) return await reject("source_identity");
+    const entries = changes.map((change, index) => {
+      const listing = listings[index]!;
       if (listing.marketingOnlySource !== "rental_manager") return change;
-      if (!Number.isSafeInteger(listing.hyggloProductId) || (listing.hyggloProductId ?? 0) <= 0) throw Error("A manager listing is missing its source identity.");
-      return { ...change, productId: listing.hyggloProductId };
-    }));
+      return { ...change, productId: listing.hyggloProductId! };
+    });
     const productIds = entries.flatMap(entry => "productId" in entry && entry.productId ? [entry.productId] : []);
-    if (new Set(productIds).size !== productIds.length) throw Error("The same manager listing occurs more than once. Review the list before saving.");
+    if (new Set(productIds).size !== productIds.length) return await reject("duplicate_product");
     const now = Date.now();
     const id = await ctx.db.insert("marketing_save_operations", { requestId, requestBody, changes: entries, state: "pending", createdAt: now, ...(productIds.length ? { recoveryDueAt: now + 300_000, recoveryAttempts: 0, recoveryGeneration: 0 } : {}) });
     return await ctx.db.get(id);
@@ -134,6 +158,7 @@ export const finishSave = fencedInternalMutation({
     const operation = await ctx.db.query("marketing_save_operations").withIndex("by_request", q => q.eq("requestId", requestId)).unique();
     if (!operation) throw Error("The saved request was not found.");
     if (operation.state === "complete") return { saved: operation.saved ?? 0 };
+    if (operation.state === "rejected") throw Error("This save was rejected due to a conflict.");
     const manager = operation.changes.filter(change => change.productId !== undefined);
     if (results.length !== manager.length || new Set(results.map(result => result.productId)).size !== results.length) throw Error("The manager receipt is incomplete.");
     const resultById = new Map(results.map(result => [result.productId, result]));
@@ -167,6 +192,7 @@ export const checkpointManagerReceipt = internalMutation({
     const operation = await ctx.db.query("marketing_save_operations").withIndex("by_request", q => q.eq("requestId", requestId)).unique();
     if (!operation) throw Error("The saved request was not found.");
     if (operation.state === "complete") return;
+    if (operation.state === "rejected") throw Error("This save was rejected due to a conflict.");
     const changes = operation.changes.filter(change => change.productId !== undefined);
     const byProduct = new Map(results.map(result => [result.productId, result]));
     if (!changes.length || results.length !== changes.length || byProduct.size !== results.length || changes.some(change => {
@@ -190,7 +216,7 @@ export const claimReceiptRecovery = internalMutation({
   args: { requestId: v.string() },
   handler: async (ctx, { requestId }) => {
     const operation = await ctx.db.query("marketing_save_operations").withIndex("by_request", q => q.eq("requestId", requestId)).unique(), now = Date.now();
-    if (!operation || operation.state === "complete" || !operation.recoveryDueAt || operation.recoveryDueAt > now || (operation.recoveryLeaseUntil ?? 0) > now) return null;
+    if (!operation || operation.state !== "pending" || !operation.recoveryDueAt || operation.recoveryDueAt > now || (operation.recoveryLeaseUntil ?? 0) > now) return null;
     const changes = operation.changes.filter(change => change.productId !== undefined).map(change => ({ productId: change.productId!, marketingOnly: change.marketingOnly, ...(change.expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt: change.expectedUpdatedAt }) }));
     if (!changes.length) return null;
     const generation = (operation.recoveryGeneration ?? 0) + 1;
@@ -203,7 +229,7 @@ export const finishReceiptRecovery = internalMutation({
   args: { requestId: v.string(), generation: v.number(), failed: v.boolean() },
   handler: async (ctx, { requestId, generation, failed }) => {
     const operation = await ctx.db.query("marketing_save_operations").withIndex("by_request", q => q.eq("requestId", requestId)).unique();
-    if (!operation || operation.recoveryGeneration !== generation) return;
+    if (!operation || operation.state === "rejected" || operation.recoveryGeneration !== generation) return;
     if (!failed || operation.state === "complete") {
       await ctx.db.patch(operation._id, { recoveryDueAt: undefined, recoveryLeaseUntil: undefined, recoveryError: undefined });
       return;
@@ -238,11 +264,20 @@ export const recoverManagerReceipts = internalAction({
 });
 
 export const saveThroughManager = action({
-  args: { token: v.string(), requestId: v.string(), changes: v.array(changeValidator) },
-  handler: async (ctx, { token, requestId, changes }): Promise<{ saved: number }> => {
+  args: { token: v.string(), requestId: v.string(), changes: v.array(changeValidator), conflictRecovery: v.optional(v.boolean()) },
+  handler: async (ctx, { token, requestId, changes, conflictRecovery }): Promise<{ saved: number } | { status: "conflict"; conflicts: SaveConflict[] } | { status: "rejected"; message: string }> => {
     await ctx.runMutation(internal.adminAuth.assertAdminInternal, { token, fn: "marketingAdmin.saveThroughManager" });
-    const operation = await ctx.runMutation(internal.marketingAdmin.prepareSave, { requestId, changes });
+    const operation = await ctx.runMutation(internal.marketingAdmin.prepareSave, { requestId, changes, ...(conflictRecovery ? { conflictRecovery: true } : {}) });
     if (!operation) throw Error("The save could not be prepared.");
+    if (operation.state === "rejected") {
+      const reason = operation.rejection ?? "conflict";
+      if (!conflictRecovery) throw Error(rejectionMessage[reason]);
+      if (reason === "conflict") {
+        if (!operation.conflicts?.length) throw Error("The save rejection could not be verified. Retry the pending save.");
+        return { status: "conflict", conflicts: operation.conflicts };
+      }
+      return { status: "rejected", message: rejectionMessage[reason] };
+    }
     if (operation.state === "complete") return { saved: operation.saved ?? 0 };
     const managerChanges = operation.changes.filter(change => change.productId !== undefined).map(change => ({ productId: change.productId!, marketingOnly: change.marketingOnly, ...(change.expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt: change.expectedUpdatedAt }) }));
     const results = operation.managerReceipt ?? (managerChanges.length ? await fetchManagerReceipts(requestId, managerChanges) : []);
