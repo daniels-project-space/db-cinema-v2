@@ -16,7 +16,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { ConvexError, v } from "convex/values";
 import { renterHandoverDetailsReady, renterRentalActionReadyWithSource, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
@@ -71,6 +71,16 @@ async function ownerAccount(ctx: any, bookingId?: any, accountId?: any) {
     return accountForRental(ctx, b);
   }
   return accountId ? ctx.db.get(accountId) : null;
+}
+type VerifiedEmailCache = Map<string, Promise<string | null>>;
+async function verifiedRenterEmail(ctx: QueryCtx, account: Doc<"accounts"> | null | undefined, cache?: VerifiedEmailCache): Promise<string | null> {
+  if (!account) return null;
+  const key = String(account._id);
+  const existing = cache?.get(key);
+  if (existing) return existing;
+  const result = hasUniqueVerifiedRentalEmail(ctx, account).then(ok => ok ? account.email.trim().toLowerCase() : null);
+  cache?.set(key, result);
+  return result;
 }
 async function ownerCustomerReadAuthorized(ctx: QueryCtx, token: string): Promise<boolean> {
   if (process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled" || process.env.ADMIN_SESSION_CUSTOMER_WRITE_V2 === "enabled") {
@@ -131,7 +141,7 @@ async function bookingView(
   ctx: any,
   b: any,
   account: any,
-  options: { admin?: boolean; includeAvailability?: boolean; thread?: any; availabilityCache?: AvailabilityReadCache } = {},
+  options: { admin?: boolean; includeAvailability?: boolean; thread?: any; availabilityCache?: AvailabilityReadCache; verifiedEmailCache?: VerifiedEmailCache } = {},
 ) {
   // Use this booking's verification decision. The account-level 90-day
   // reuse badge only controls later bookings, not this rental.
@@ -246,10 +256,7 @@ async function bookingView(
     returnChecking: !!b.returnDecision && b.status !== "returned",
     guestEmail: b.guestEmail,
     name: account?.name ?? null,
-    verifiedRenterEmail:
-      account?.emailVerifiedAt && typeof account.email === "string"
-        ? account.email.trim().toLowerCase()
-        : null,
+    verifiedRenterEmail: await verifiedRenterEmail(ctx, account, options.verifiedEmailCache),
     renterPhoto: account
       ? ((account.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId
           ? await ctx.storage.getUrl(account.avatarStorageId)
@@ -284,7 +291,8 @@ export const mine = query({
     const a = await accountForToken(ctx, token);
     if (!a) return null;
     const bookings = await rentalsForAccount(ctx, a, 200);
-    return Promise.all(bookings.map((b) => bookingView(ctx, b, a)));
+    const verifiedEmailCache: VerifiedEmailCache = new Map();
+    return Promise.all(bookings.map((b) => bookingView(ctx, b, a, { verifiedEmailCache })));
   },
 });
 export const adminInbox = query({
@@ -293,13 +301,14 @@ export const adminInbox = query({
     if (!await ownerCustomerReadAuthorized(ctx, token)) return { authorized: false, items: [] };
     const threads = await ctx.db.query("chat_threads").withIndex("by_updated", q=>q).order("desc").take(200);
     const availabilityCache = createAvailabilityReadCache();
+    const verifiedEmailCache: VerifiedEmailCache = new Map();
     const items = (await Promise.all(threads.filter(t=>!!t.lastMessage?.trim()).slice(0,100).map(async thread => {
       if(!thread.bookingId) return {...await generalConversationView(ctx,thread),_id:`support:${thread.accountId}`};
       const booking = await ctx.db.get(thread.bookingId);
       if(!booking) return null;
       const account = await accountForRental(ctx,booking);
       if(!account || account._id !== thread.accountId) return null;
-      return bookingView(ctx,booking,account,{admin:true,includeAvailability:true,thread,availabilityCache});
+      return bookingView(ctx,booking,account,{admin:true,includeAvailability:true,thread,availabilityCache,verifiedEmailCache});
     }))).filter(Boolean);
     return { authorized: true, items };
   },
@@ -310,16 +319,13 @@ export const adminInbox = query({
 export const adminRenterIdentity = query({
   args: { token: v.string(), bookingId: v.id("bookings") },
   handler: async (ctx, { token, bookingId }) => {
-    if (!checkAdminToken(token)) return { authorized: false, email: null };
+    if (!await ownerCustomerReadAuthorized(ctx, token)) return { authorized: false, email: null };
     const booking = await ctx.db.get(bookingId);
     if (!booking) return { authorized: true, email: null };
     const account = await accountForRental(ctx, booking);
     return {
       authorized: true,
-      email:
-        account?.emailVerifiedAt && typeof account.email === "string"
-          ? account.email.trim().toLowerCase()
-          : null,
+      email: await verifiedRenterEmail(ctx, account),
     };
   },
 });
@@ -772,11 +778,12 @@ export const minePage = query({
       numItems: Math.min(50, paginationOpts.numItems),
       maximumRowsRead: 100,
     });
+    const verifiedEmailCache: VerifiedEmailCache = new Map();
     return {
       ...page,
       continueCursor: prefix + page.continueCursor,
       splitCursor: page.splitCursor ? prefix + page.splitCursor : undefined,
-      page: await Promise.all(page.page.filter((booking) => belongsToRentalAccount(booking, a)).map((booking) => bookingView(ctx, booking, a))),
+      page: await Promise.all(page.page.filter((booking) => belongsToRentalAccount(booking, a)).map((booking) => bookingView(ctx, booking, a, { verifiedEmailCache }))),
     };
   },
 });
@@ -818,11 +825,12 @@ export const adminPage = query({
       ...paginationOpts,
       numItems: Math.min(50, paginationOpts.numItems),
     });
+    const verifiedEmailCache: VerifiedEmailCache = new Map();
     return {
       ...page,
       page: await Promise.all(
         page.page.map(async (booking) =>
-          bookingView(ctx, booking, await accountForRental(ctx, booking), { admin: true }),
+          bookingView(ctx, booking, await accountForRental(ctx, booking), { admin: true, verifiedEmailCache }),
         ),
       ),
     };
