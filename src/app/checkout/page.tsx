@@ -1681,7 +1681,8 @@ export default function CheckoutPage() {
                     <DetailsIcon kind="phone" />
                     <label className={label} htmlFor="co-phone">Phone *</label>
                     <input id="co-phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="e.g. +44 7700 900123" type="tel" autoComplete="tel" required aria-invalid={phone.trim().length > 0 && !phoneValid} aria-describedby={phone.trim().length > 0 && !phoneValid ? "co-phone-error" : undefined} className="input w-full" />
-                    {phone.trim().length > 0 && !phoneValid && <p id="co-phone-error" className="mt-1 text-xs text-amber-200">Enter a phone number with 7–15 digits.</p>}
+                    {phone.trim().length > 0 && !phoneValid && <p id="co-phone-error" className="mt-1 text-xs text-amber-200">Enter a valid phone number with 7–15 digits.</p>}
+                    {existingPaymentPath && !phoneValid && <Link href={existingPaymentPath} data-testid="checkout-existing-payment-details" className="mt-2 inline-flex min-h-11 items-center text-xs font-medium text-amber-100 underline underline-offset-4">Check existing payment</Link>}
                   </div>
                 </div>
                 <div>
