@@ -345,6 +345,7 @@ export const createPending = fencedInternalMutation({
   handler: async (ctx, a) => {
     const basketCutover = process.env.GUEST_BASKET_CHECKOUT_ENABLED === "true";
     if (basketCutover !== !!a.basketLease) throw new Error("Basket checkout is unavailable. Refresh and try again.");
+    if (typeof a.phone !== "string") throw new Error("Enter a valid phone number for your rental.");
     if (!Boolean(isCheckoutPhone(a.phone))) {
       // Only a previously admitted exact attempt may retain a legacy phone.
       // Resolve and validate its lease before quote authorization or any write.
