@@ -129,10 +129,10 @@ function tierKeyFromSub(sub: Stripe.Subscription): string | undefined {
   return amt >= 9900 ? "studio" : amt >= 4900 ? "pro" : amt >= 1900 ? "plus" : undefined;
 }
 
-function stripe() {
+function stripe(options?: { timeout: number; maxNetworkRetries: number }) {
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) throw new Error("STRIPE_SECRET_KEY not set on the Convex deployment");
-  return new Stripe(key);
+  return new Stripe(key, options);
 }
 
 /** The seven-day free trial is a standalone membership offer, never a rental-basket discount.
@@ -2366,7 +2366,7 @@ export const previewReturned = action({
     if (issued && b.returnDecision) {
       const before = returnRefundObservationSnapshot(b);
       try {
-        refundObservation = await observeReturnRefunds(stripe(), String(args.bookingId), b);
+        refundObservation = await observeReturnRefunds(stripe({ timeout: 1500, maxNetworkRetries: 0 }), String(args.bookingId), b);
         const latest: any = await ctx.runQuery(internal.bookings.getForRefund, { bookingId: args.bookingId, includeControlsSnapshot: true });
         if (!latest || returnRefundObservationSnapshot(latest) !== before) refundObservation = { cash: { state: "unavailable", expectedPence: 0, confirmedPence: 0 }, capturedHold: { state: "unavailable", expectedPence: 0, confirmedPence: 0 }, checkedAt: Date.now(), stale: true };
       } catch {
