@@ -37,6 +37,8 @@ async function main() {
   assert.equal(await client.query(ref("count"), {}), 1);
   await client.mutation(ref("paid"), { id: successful[0].value });
   await assert.rejects(client.mutation(ref("reserve"), { email, terms }), error => error?.data?.code === "CHECKOUT_PROMO_UNAVAILABLE");
+  await client.mutation(ref("cancelPaid"), { id: successful[0].value });
+  await assert.rejects(client.mutation(ref("reserve"), { email, terms }), error => error?.data?.code === "CHECKOUT_PROMO_UNAVAILABLE");
   await client.mutation(promo, { token, projectId, code: "fixture20", active: false });
   await client.mutation(promo, { token, projectId, code: "fixture20", active: true });
   await assert.rejects(client.mutation(ref("reserve"), { email: "another@example.invalid", terms }), error => error?.data?.code === "CHECKOUT_PROMO_UNAVAILABLE");

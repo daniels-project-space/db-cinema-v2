@@ -134,6 +134,27 @@ const isPromoUnavailable = (error) => error?.data?.code === "CHECKOUT_PROMO_UNAV
   assert.equal(await bookings.expireUnpaidPending.handler(ctx, { bookingId: expiring.bookingId, sessionId: "cs_campaign_expiry_fixture", sessionStatus: "expired", paymentStatus: "unpaid" }), true);
   const afterExpiry = await createPending(pendingArgs(expiryPrice, "campaign-expiry-attempt-0002", expiryEmail));
   assert.notEqual(afterExpiry.bookingId, expiring.bookingId, "A verified unpaid expiry releases the campaign reservation");
+  const cancelledEmail = "campaign-paid-cancelled@example.invalid";
+  const cancelledPrice = await calculateRentalPrice(pricing, { ...input, customer: { email: cancelledEmail }, promoCode: "campaign20" });
+  put("bookings", { guestEmail: cancelledEmail, status: "cancelled", promoCode: "campaign20", checkoutPaidAt: now });
+  try { await assert.rejects(createPending(pendingArgs(cancelledPrice, "campaign-paid-cancelled-attempt-1", cancelledEmail)), isPromoUnavailable); }
+  catch { failures.push("A paid cancelled booking with no redemption releases the once-only offer"); }
+  const closedEmail = "campaign-paid-closed@example.invalid";
+  const closedPrice = await calculateRentalPrice(pricing, { ...input, customer: { email: closedEmail }, promoCode: "campaign20" });
+  put("bookings", { guestEmail: closedEmail, status: "no_handover_closed", promoCode: "campaign20", checkoutPaidAt: now });
+  try { await assert.rejects(createPending(pendingArgs(closedPrice, "campaign-paid-closed-attempt-1", closedEmail)), isPromoUnavailable); }
+  catch { failures.push("A paid closed booking with no redemption releases the once-only offer"); }
+  const legacyPaidEmail = "campaign-confirmed-then-cancelled@example.invalid";
+  const legacyPaidPrice = await calculateRentalPrice(pricing, { ...input, customer: { email: legacyPaidEmail }, promoCode: "campaign20" });
+  put("bookings", { guestEmail: legacyPaidEmail, status: "cancelled", promoCode: "campaign20", paidConfirmedAt: now });
+  try { await assert.rejects(createPending(pendingArgs(legacyPaidPrice, "campaign-legacy-paid-attempt-1", legacyPaidEmail)), isPromoUnavailable); }
+  catch { failures.push("A previously confirmed cancelled booking loses its one-use reservation"); }
+  const caseEmail = "campaign-case@example.invalid";
+  const casePrice = await calculateRentalPrice(pricing, { ...input, customer: { email: caseEmail }, promoCode: "campaign20" });
+  const mixedCase = await createPending({ ...pendingArgs(casePrice, "campaign-case-attempt-0001", caseEmail), promoCode: " CAMPAIGN20 " });
+  assert.equal((await db.get(mixedCase.bookingId)).promoCode, "campaign20");
+  try { await assert.rejects(createPending(pendingArgs(casePrice, "campaign-case-attempt-0002", caseEmail)), isPromoUnavailable); }
+  catch { failures.push("A mixed-case booking bypassed the campaign reservation"); }
   assert.deepEqual(failures, [], failures.join("; "));
   console.log("PASS campaign reservation and stale-quote checks");
 })().catch(error => { console.error(error); process.exitCode = 1; });

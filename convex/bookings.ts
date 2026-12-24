@@ -666,7 +666,7 @@ export const createPending = fencedInternalMutation({
       sameDayFee: a.sameDayFee ?? 0,
       subtotal: a.subtotal,
       discount: a.discount ?? 0,
-      promoCode: a.promoCode,
+      promoCode: a.marketingPromoTerms ? a.promoCode?.trim().toLowerCase() : a.promoCode,
       depositAmount: a.depositAmount,
       depositHoldAmount: a.depositHoldAmount,
       securityPolicyVersion: a.securityPolicyVersion,

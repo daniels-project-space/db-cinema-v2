@@ -825,6 +825,8 @@ export default defineSchema({
     .index("by_stripePaymentIntentId", ["stripePaymentIntentId"])
     .index("by_guestEmail", ["guestEmail"])
     .index("by_guestEmail_status", ["guestEmail", "status"])
+    .index("by_guest_campaign_status_paid", ["guestEmail", "promoCode", "status", "checkoutPaidAt"])
+    .index("by_guest_campaign_status_confirmed", ["guestEmail", "promoCode", "status", "paidConfirmedAt"])
     .index("by_guestEmail_account_status", ["guestEmail", "accountId", "status"])
     .index("by_account_status",["accountId","status"])
     .index("by_account_guest_didit_status",["accountId","accountAccessRequired","verificationProvider","status"])

@@ -35,7 +35,19 @@ export async function assertMarketingPromoReservation(ctx: any, email: string, c
   const redeemed = await ctx.db.query("promo_redemptions").withIndex("by_email_code", (q: any) => q.eq("email", normalizedEmail).eq("code", normalized)).first();
   if (redeemed) unavailable();
   for (const status of ["pending_payment", "pending_verification"] as const) {
-    const pending = await ctx.db.query("bookings").withIndex("by_guestEmail_status", (q: any) => q.eq("guestEmail", normalizedEmail).eq("status", status)).collect();
-    if (pending.some((booking: any) => booking.promoCode?.trim().toLowerCase() === normalized)) unavailable();
+    const pending = await ctx.db.query("bookings").withIndex("by_guest_campaign_status_paid", (q: any) => q.eq("guestEmail", normalizedEmail).eq("promoCode", normalized).eq("status", status)).first();
+    if (pending) unavailable();
+  }
+  // A paid checkout may close before confirmation creates its redemption row.
+  // Never treat that gap as proof the one-use offer was unused. Conversely,
+  // a cancelled unpaid checkout still releases its reservation.
+  for (const status of ["confirmed", "active", "returned"] as const) {
+    const completed = await ctx.db.query("bookings").withIndex("by_guest_campaign_status_paid", (q: any) => q.eq("guestEmail", normalizedEmail).eq("promoCode", normalized).eq("status", status)).first();
+    if (completed) unavailable();
+  }
+  for (const status of ["cancelled", "no_handover_closed"] as const) {
+    const paid = await ctx.db.query("bookings").withIndex("by_guest_campaign_status_paid", (q: any) => q.eq("guestEmail", normalizedEmail).eq("promoCode", normalized).eq("status", status).gt("checkoutPaidAt", 0)).first();
+    const confirmed = await ctx.db.query("bookings").withIndex("by_guest_campaign_status_confirmed", (q: any) => q.eq("guestEmail", normalizedEmail).eq("promoCode", normalized).eq("status", status).gt("paidConfirmedAt", 0)).first();
+    if (paid || confirmed) unavailable();
   }
 }

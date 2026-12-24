@@ -20,4 +20,7 @@ export const reserve = mutation({
 export const paid = mutation({ args: { id: v.id("bookings") }, handler: async (ctx, { id }) =>
   ctx.db.patch(id, { status: "pending_verification", checkoutPaidAt: Date.now() }),
 });
+export const cancelPaid = mutation({ args: { id: v.id("bookings") }, handler: async (ctx, { id }) =>
+  ctx.db.patch(id, { status: "cancelled" }),
+});
 export const count = query({ args: {}, handler: async (ctx) => (await ctx.db.query("bookings").take(10)).length });
