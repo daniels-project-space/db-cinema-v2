@@ -331,7 +331,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
                   <Fragment key={n.href}>
                     <Link
                       href={n.href}
-                      className={`nav-link px-1 py-2 text-[15px] font-medium transition-colors ${
+                      className={`nav-link px-1 py-2 text-[15px] font-medium transition-colors ${n.href === "/#reviews" ? "hidden lg:inline-flex" : ""} ${
                         active ? "active text-white" : "text-white/55 hover:text-white"
                       }`}
                     >

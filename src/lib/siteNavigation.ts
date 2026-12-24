@@ -12,6 +12,7 @@ export const RENTER_PROFILE_DESTINATIONS = [
 /** Public destinations shared by the website header and authenticated renter navigation. */
 export const SITE_NAVIGATION: readonly SiteNavigationItem[] = [
   { href: "/gear", label: "Gear" },
+  { href: "/#reviews", label: "Reviews" },
   { href: "/membership", label: "Subscriptions" },
   { href: "/how-it-works", label: "How it works" },
   { href: "/guides", label: "Guides" },

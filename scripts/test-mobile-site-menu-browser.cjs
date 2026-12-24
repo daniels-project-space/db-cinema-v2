@@ -155,6 +155,16 @@ const plugin = {
     await until(`document.activeElement?.getAttribute('aria-label')==='Open menu'`, "close control restores trigger focus");
     assert.equal(await browser.evaluate(`document.activeElement?.getAttribute('aria-label')`), "Open menu", "Close control returns focus to the menu trigger");
 
+    await browser.evaluate(`(()=>{const target=document.createElement('section');target.id='reviews';target.style.cssText='margin-top:1400px;height:900px';document.body.appendChild(target);document.documentElement.style.scrollBehavior='auto';window.scrollTo(0,0)})()`);
+    await browser.evaluate(`document.querySelector('[aria-label="Open menu"]').click()`);
+    await until(`document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='false'`, "menu opens before reviews navigation");
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="mobile-site-menu"] a[href="/#reviews"] span')?.textContent.trim()`), "Reviews", "Reviews is present in the shared menu");
+    await browser.evaluate(`document.querySelector('[data-testid="mobile-site-menu"] a[href="/#reviews"]').click()`);
+    await until(`location.hash==='#reviews'&&document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='true'`, "reviews navigation closes the menu");
+    await wait(300);
+    assert(await browser.evaluate(`window.scrollY>500`), "Reviews navigation stays at the target after menu focus restoration");
+    await browser.evaluate(`document.querySelector('#reviews').remove();history.replaceState(null,'','/');window.scrollTo(0,0)`);
+
     await browser.evaluate(`document.documentElement.style.scrollBehavior='auto';window.scrollTo(0,document.documentElement.scrollHeight)`);
     await wait(300);
     const footer = await browser.evaluate(`(()=>{const link=[...document.querySelectorAll('footer a')].find(a=>a.textContent.trim()==='Owner login'),box=link.getBoundingClientRect();return{href:link.getAttribute('href'),top:box.top,bottom:box.bottom,width:box.width,height:box.height,color:getComputedStyle(link).color,pageWidth:document.documentElement.scrollWidth}})()`);
@@ -217,6 +227,10 @@ const plugin = {
     ];
     for (const [width, height, columns] of responsiveCases) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 });
+      if (width >= 768) {
+        const header = await browser.evaluate(`(()=>{const h=document.querySelector('header'),row=h.firstElementChild,brand=row.firstElementChild.getBoundingClientRect(),nav=h.querySelector('nav').getBoundingClientRect(),review=h.querySelector('nav a[href="/#reviews"]')?.getBoundingClientRect();return {brandRight:brand.right,navLeft:nav.left,navRight:nav.right,review:review&&{left:review.left,right:review.right,width:review.width},pageWidth:document.documentElement.scrollWidth}})()`);
+        assert((width < 1024 ? header.review?.width === 0 : header.review?.width > 0) && header.brandRight <= header.navLeft + 1 && header.navRight <= width + 1 && header.pageWidth <= width, `Desktop header links remain visible without overlap at ${width}: ${JSON.stringify(header)}`);
+      }
       await browser.evaluate(`window.scrollTo(0,0);document.querySelector('[aria-label="Open menu"]').click()`);
       await until(`document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='false'`, `menu opens at ${width}×${height}`);
       const metrics = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),nav=menu.querySelector('nav'),mr=menu.getBoundingClientRect(),nr=nav.getBoundingClientRect(),links=[...nav.querySelectorAll('a')].map(link=>{const r=link.getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,bottom:r.bottom}}),gaffer=[...menu.querySelectorAll('button')].find(button=>button.textContent.includes('Chat with Gaffer')),formSeven=menu.querySelector('[data-testid="form-seven-mobile"]'),footer=menu.querySelector('.hud-label'),measure=node=>{const r=node?.getBoundingClientRect();return r&&{top:r.top,bottom:r.bottom,visible:r.top<innerHeight&&r.bottom>0}},bottomControls={gaffer:measure(gaffer),formSeven:measure(formSeven),footer:measure(footer)},overflowing=[...menu.querySelectorAll('a,button,nav,footer,span')].map(node=>{const r=node.getBoundingClientRect();return{tag:node.tagName,text:node.textContent.trim().replace(/\\s+/g,' ').slice(0,60),left:r.left,right:r.right,width:r.width,scroll:node.scrollWidth,client:node.clientWidth}}).filter(node=>node.right>mr.right+1||node.left<mr.left-1||node.scroll>node.client+1);return{viewport:{width:innerWidth,height:innerHeight},menu:{left:mr.left,right:mr.right,top:mr.top,bottom:mr.bottom,clientWidth:menu.clientWidth,scrollWidth:menu.scrollWidth,clientHeight:menu.clientHeight,scrollHeight:menu.scrollHeight},nav:{left:nr.left,right:nr.right,width:nr.width,columns:getComputedStyle(nav).gridTemplateColumns.split(' ').length},links,bottomControls,overflowing,pageWidth:document.documentElement.scrollWidth}})()`);
