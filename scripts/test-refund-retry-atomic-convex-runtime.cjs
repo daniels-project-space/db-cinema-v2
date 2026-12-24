@@ -57,9 +57,10 @@ async function main(){
   const saved=await client.query(ref('inspect'),{id});
   if(kind==='deposit'){
    assert.equal(saved.depositReturnReceiptHistory.length,1);
-   assert.equal(saved.depositRefundRetryAudit.length,1);
-   assert.equal(saved.depositRefundRetryAudit[0].reason,'Synthetic funds returned by bank');
-   assert.equal(saved.depositRefundRetryAudit[0].requestId,winner.requestId);
+   const audit=await client.query(ref('audit'),{bookingId:id});
+   assert.equal(audit.length,1);
+   assert.equal(audit[0].reason,'Synthetic funds returned by bank');
+   assert.equal(audit[0].requestId,winner.requestId);
    await assert.rejects(client.action(ref(kind),{input:{...winner,reason:'Different reviewed retry reason'}}),/reason|match/i,'A replay cannot change the approved reason');
   } else assert.equal(saved.retryHistory.length,1);
  }
@@ -68,7 +69,7 @@ async function main(){
   const input={...base,requestId:`${kind}-same-fixture-00001`};
   await Promise.all([client.action(ref(kind),{input}),client.action(ref(kind),{input})]);
   const saved=await client.query(ref('inspect'),{id});
-  if(kind==='deposit'){assert.equal(saved.depositReturnReceiptHistory.length,1);assert.equal(saved.depositRefundRetryAudit.length,1);}
+  if(kind==='deposit'){assert.equal(saved.depositReturnReceiptHistory.length,1);assert.equal((await client.query(ref('audit'),{bookingId:id})).length,1);}
   else assert.equal(saved.retryHistory.length,1);
  }
  const security={token,id:fixture.securityCharge,reason:'Synthetic assessment refund',amountPence:1000,expectedBookingId:fixture.securityBooking,expectedAccountId:fixture.account,expectedIntentId:'pi_security',expectedAttemptedAt:fixture.securityAttemptedAt,expectedReceiptAmount:1000,expectedReceiptPayment:'pi_security',expectedRefundId:'re_security',expectedReceiptStatus:'failed',expectedNonce:0};

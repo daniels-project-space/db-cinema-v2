@@ -913,8 +913,9 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(failedCapturedHoldRefund.depositHoldRefundState,"succeeded");
   assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].stripeRefundId,firstCapturedRefund.id);
   assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].failureBalanceTransactionId,"txn_capturedfixture");
-  assert.equal(failedCapturedHoldRefund.depositRefundRetryAudit[0].reason,"Captured hold returned by bank");
-  assert.equal(failedCapturedHoldRefund.depositRefundRetryAudit[0].capturedHold,true);
+  const capturedAudit=(await db.query("deposit_refund_retry_audit").withIndex("by_booking",q=>q.eq("bookingId",failedCapturedHoldRefund._id)).take(201))[0];
+  assert.equal(capturedAudit.reason,"Captured hold returned by bank");
+  assert.equal(capturedAudit.capturedHold,true);
   await assert.rejects(checkout.retryDepositRefund.handler(ctx,{...capturedRetry,reason:"Different captured refund reason"}),/reason|match/i,"Captured-hold retry reason is immutable on replay");
   assert.equal(refundCalls.length,beforeCapturedRetry+1);
   assert.equal(refundCalls.at(-1).args.payment_intent,firstCapturedRefund.payment_intent);

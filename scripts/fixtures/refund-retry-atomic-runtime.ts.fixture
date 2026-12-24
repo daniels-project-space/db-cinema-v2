@@ -25,3 +25,5 @@ export const rental = action({ args:{input:v.any()}, handler:async(ctx,{input}) 
 export const swap = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.rentalSwapState.beginRefundRetry,input) });
 export const security = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.securityChargeState.beginRefund,input) });
 export const inspect = query({ args:{id:v.string()}, handler:async(ctx,{id}) => ctx.db.get(id as any) });
+
+export const audit = query({ args:{bookingId:v.id("bookings")}, handler:async(ctx,{bookingId}) => ctx.db.query("deposit_refund_retry_audit").withIndex("by_booking",q=>q.eq("bookingId",bookingId)).take(201) });

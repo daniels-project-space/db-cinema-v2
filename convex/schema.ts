@@ -739,7 +739,6 @@ export default defineSchema({
     actualReturnedAt: v.optional(v.number()),
     depositReturnReceipts: v.optional(v.array(depositReturnReceipt)),
     depositReturnReceiptHistory:v.optional(v.array(depositReturnReceipt)),
-    depositRefundRetryAudit:v.optional(v.array(v.object({requestId:v.string(),refundId:v.string(),capturedHold:v.boolean(),reason:v.optional(v.string()),createdAt:v.number()}))),
     returnDecision: v.optional(v.object({
       actualReturnedAt: v.number(), damageKept: v.number(), depositKept: v.optional(v.number()), claimBasis: v.optional(v.union(v.literal("loss"), v.literal("severe_cosmetic_damage"))), expectedSnapshot: v.optional(v.string()),
       damageNote: v.optional(v.string()), claimItemKey:v.optional(v.string()), claimEvidenceIds:v.optional(v.array(v.id("chat_attachment_attempts"))), claimCaseId:v.optional(v.id("rental_damage_cases")), chargeLate: v.boolean(),
@@ -2137,6 +2136,10 @@ export default defineSchema({
     .index("by_excess_invoice_evidence",["excessInvoiceStatus","excessInvoiceEvidenceCheckedAt"])
     .index("by_state_updated",["state","updatedAt"]).index("by_reconcile",["reconcileNextAt"]).index("by_refund_reconcile",["refundReconcileAt"])
     .index("by_receipt_retry",["receiptRetryAt"]),
+
+  deposit_refund_retry_audit: defineTable({
+    bookingId:v.id("bookings"),requestId:v.string(),refundId:v.string(),capturedHold:v.boolean(),reason:v.optional(v.string()),createdAt:v.number(),
+  }).index("by_booking",["bookingId"]),
 
   revenue_provider_scans: defineTable({
     requestId:v.string(),accountId:v.string(),livemode:v.boolean(),from:v.number(),through:v.number(),cursor:v.optional(v.string()),
