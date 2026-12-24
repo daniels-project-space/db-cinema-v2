@@ -628,6 +628,9 @@ jobs:
       - name: Verify concurrent refund retry reservations
         timeout-minutes: 5
         run: node scripts/test-refund-retry-atomic-convex-runtime.cjs
+      - name: Verify read-only issued refund observation
+        timeout-minutes: 5
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" unshare -n sh -c 'ip link set lo up && node scripts/test-issued-return-observation-convex-runtime.cjs'
       - name: Verify recovery-code reservations and paid verification
         timeout-minutes: 5
         run: |

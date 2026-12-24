@@ -7,6 +7,8 @@ const root=path.resolve(__dirname,'..'),workspace=fs.mkdtempSync(path.join(os.tm
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));let child;
 async function unusedPort(){return new Promise((resolve,reject)=>{const server=net.createServer();server.on('error',reject);server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});}
 async function main(){
+ const links=execFileSync('ip',['-o','link','show'],{encoding:'utf8'}).trim().split('\n').map(line=>line.match(/^\d+:\s+([^:@]+)(?:@[^:]+)?:/)?.[1]);
+ assert.deepEqual(links,['lo'],'This fixture must run in a network namespace with loopback only');
  for(const name of ['convex','shared','src/lib'])fs.cpSync(path.join(root,name),path.join(workspace,name),{recursive:true});
  fs.mkdirSync(path.join(workspace,'src/components/admin'),{recursive:true});
  fs.copyFileSync(path.join(root,'src/components/admin/accountControlSearch.ts'),path.join(workspace,'src/components/admin/accountControlSearch.ts'));
