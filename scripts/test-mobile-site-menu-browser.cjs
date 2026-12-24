@@ -48,7 +48,7 @@ const plugin = {
 
 (async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-mobile-site-menu-"));
-  const entry = `import React from "react";import{createRoot}from"react-dom/client";import{SiteHeader}from"./src/components/SiteHeader";import{Footer}from"./src/components/Footer";import{CookieConsent}from"./src/components/CookieConsent";function Fixture({withHeader,footer}){return <><div id="main-content" style={{position:"relative",zIndex:10}}>{withHeader&&<SiteHeader/>}{footer}</div><CookieConsent/></>}Footer().then(footer=>{const root=createRoot(document.getElementById("root")),render=withHeader=>root.render(<Fixture withHeader={withHeader} footer={footer}/>);render(true);window.__unmountSiteHeader=()=>render(false)});`;
+  const entry = `import React from "react";import{createRoot}from"react-dom/client";import{SiteHeader}from"./src/components/SiteHeader";import{Footer}from"./src/components/Footer";import{CookieConsent}from"./src/components/CookieConsent";import{ReviewsAnchor}from"./src/components/ReviewsAnchor";function DelayedReview(){const[ready,setReady]=React.useState(false);React.useEffect(()=>{if(location.pathname==='/'&&location.hash==='#reviews'&&sessionStorage.getItem('delayed-review')==='1'){const timer=setTimeout(()=>setReady(true),600);return()=>clearTimeout(timer)}},[]);return ready?<section id="reviews" style={{marginTop:1400,height:900}}>Reviews fixture</section>:null}function Fixture({withHeader,footer}){return <><div id="main-content" style={{position:"relative",zIndex:10}}>{withHeader&&<SiteHeader/>}<ReviewsAnchor/><DelayedReview/>{footer}</div><CookieConsent/></>}Footer().then(footer=>{const root=createRoot(document.getElementById("root")),render=withHeader=>root.render(<Fixture withHeader={withHeader} footer={footer}/>);render(true);window.__unmountSiteHeader=()=>render(false)});`;
   const result = await esbuild.build({
     stdin: { contents: entry, resolveDir: root, sourcefile: "mobile-site-menu-fixture.tsx", loader: "tsx" },
     bundle: true,
@@ -305,6 +305,27 @@ const plugin = {
     await browser.evaluate(`document.querySelector('[aria-labelledby="cookie-consent-title"] button').focus()`);
     assert.equal(await browser.evaluate(`document.activeElement?.textContent.trim()`), "Reject", "The restored consent choice stays keyboard accessible after the route header unmounts");
 
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/gear` });
+    await until(`location.pathname==='/gear'&&!!document.querySelector('[aria-label="Open menu"]')`, "cross-page reviews source loads");
+    await browser.evaluate(`sessionStorage.setItem('delayed-review','1');document.querySelector('[aria-label="Open menu"]').click()`);
+    await until(`document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='false'`, "cross-page menu opens");
+    await browser.evaluate(`document.querySelector('[data-testid="mobile-site-menu"] a[href="/#reviews"]').click()`);
+    await until(`location.pathname==='/'&&location.hash==='#reviews'&&!!document.querySelector('#reviews')`, "delayed reviews destination renders");
+    await wait(300);
+    assert(await browser.evaluate(`window.scrollY>500&&document.querySelector('#reviews').getBoundingClientRect().top<250`), "Cross-page navigation reaches the delayed reviews section");
+    await browser.evaluate(`history.replaceState(null,'','/');document.documentElement.style.scrollBehavior='auto';window.scrollTo({top:0,behavior:'instant'})`);
+    await wait(1000);
+    await browser.evaluate(`window.scrollTo({top:0,behavior:'instant'});document.body.style.overflow='hidden';history.replaceState(null,'','/#reviews');window.dispatchEvent(new Event('hashchange'))`);
+    await wait(100);
+    await browser.evaluate(`window.dispatchEvent(new WheelEvent('wheel'));document.body.style.overflow=''`);
+    await wait(200);
+    assert.equal(await browser.evaluate(`window.scrollY`), 0, "A visitor's scroll input cancels a pending anchor retry");
+    await browser.evaluate(`document.body.style.overflow='hidden';window.dispatchEvent(new Event('hashchange'))`);
+    await wait(100);
+    assert.equal(await browser.evaluate(`window.scrollY`), 0, "The anchor retry waits while the menu locks scrolling");
+    await browser.evaluate(`document.body.style.overflow=''`);
+    await until(`window.scrollY>500`, "the anchor retry runs after the menu unlocks scrolling");
     console.log("PASS site menu at 320×640, 390×844, breakpoint edges 639/640, 767/768, 1023/1024, 1535/1536, and fullscreen 1920×1080/2560×1440; bounds, internal scrolling, no clipping/overlap or horizontal page overflow, focus trap, and trigger restoration.");
     console.log("Screenshots: /tmp/dbcinema-mobile-nav-320x640-bottom.png, /tmp/dbcinema-mobile-nav-390x844-bottom.png, /tmp/dbcinema-desktop-menu-1440.png, /tmp/dbcinema-menu-639x800-entry.png, /tmp/dbcinema-menu-639x800-settled.png, /tmp/dbcinema-menu-640x800-settled.png, /tmp/dbcinema-menu-1920x1080-settled.png");
   } finally {

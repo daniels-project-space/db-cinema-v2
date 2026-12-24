@@ -5,6 +5,7 @@ import Image from "next/image";
 import { api } from "@cvx/_generated/api";
 import { SiteHeader } from "@/components/SiteHeader";
 import { ReviewCarousel } from "@/components/ReviewCarousel";
+import { ReviewsAnchor } from "@/components/ReviewsAnchor";
 import { HyggloReviewRows, HyggloTrustTile, type VerifiedHyggloHighlight } from "@/components/HyggloReviewShowcase";
 import { HomeStats } from "@/components/HomeStats";
 import { HeroCinematic } from "@/components/HeroCinematic";
@@ -215,6 +216,7 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
       {/* ───────────────── categories ───────────────── */}
       {categories.length > 0 && <HomeCategoryGrid categories={categories} />}
 
+      <ReviewsAnchor />
       <section id="reviews" className="section-glass scroll-mt-24 px-4 py-12 sm:px-6 sm:py-20">
         <Reveal className="mx-auto max-w-6xl">
           <div className="text-center">
