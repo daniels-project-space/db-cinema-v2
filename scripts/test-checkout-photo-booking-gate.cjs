@@ -67,6 +67,13 @@ const args = (email, attempt) => ({ customerEmail: email, customerName: "Fixture
   const ownerArgs = { ...args(renter.email, "photo-gate-owner-attempt-01"), accountId: renter._id, accountAccessRequired: false };
   const ownerBooking = await bookings.createPending.handler(ctx, ownerArgs);
   assert.ok(ownerBooking.bookingId, "An authenticated verified account can reuse its intact owned photo");
+  const savedOwnerBooking=structuredClone(await db.get(ownerBooking.bookingId));
+  const legacyOwnerArgs={...ownerArgs,phone:'0000000000'};
+  const legacyFingerprint=load('shared/rentalAgreement.ts').agreementRequestFingerprint({...legacyOwnerArgs,expectedExistingBookingId:undefined,basketLease:undefined});
+  await db.patch(ownerBooking.bookingId,{guestPhone:legacyOwnerArgs.phone,agreementRequestFingerprint:legacyFingerprint,stripeCheckoutSessionId:'cs_legacy_fixture'});
+  const legacyOwnerRetry=await bookings.createPending.handler(ctx,legacyOwnerArgs);
+  assert.equal(legacyOwnerRetry.reused,true,'An exact previously admitted booking retry retains its existing allocation');
+  await db.patch(ownerBooking.bookingId,{guestPhone:savedOwnerBooking.guestPhone,agreementRequestFingerprint:savedOwnerBooking.agreementRequestFingerprint,stripeCheckoutSessionId:savedOwnerBooking.stripeCheckoutSessionId});
   const freshOwner = put("accounts", { email:"fresh-owner@example.invalid", emailVerifiedAt:now-1000, avatarUploadRevision:7 });
   const privatePortraitOnly = put("accounts", { email:"private-portrait@example.invalid", emailVerifiedAt:now-1000, privateVerificationPortraitConsentVersion:"privacy-v1", privateVerificationPortraitConsentedAt:now-1000 });
   await assert.rejects(bookings.createPending.handler(ctx, { ...args(privatePortraitOnly.email, "photo-gate-private-portrait-01"), accountId:privatePortraitOnly._id, accountAccessRequired:false }), /upload a profile photo/i, "A private verification portrait or its consent never substitutes for an owned profile photo");
