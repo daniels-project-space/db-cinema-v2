@@ -18,7 +18,9 @@ let cancelFailures = 0;
 let loseRefundResponse = false;
 let requireRefundApproval = false;
 let failRefundCreation = false;
+const returnedBalances = new Map();
 class StripeFixture {
+  balanceTransactions = { retrieve: async id => returnedBalances.get(id) };
   rawRequest = async (_method, path) => {
     assert.match(path, /^\/v2\/core\/approval_requests\/apreq_fixtureReturn$/);
     return { id: "apreq_fixtureReturn", object: "v2.core.approval_request", action: "refund.create", status: "pending" };
@@ -901,16 +903,22 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(capturedStatus.capturedHold.state,"failed");
   const capturedRetry={token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id,refundId:firstCapturedRefund.id,requestId:"captured-hold-retry-fixture",expectedSnapshot:capturedStatus.snapshot,confirmed:true,capturedHold:true};
   const beforeCapturedRetry=refundCalls.length;
+  await assert.rejects(checkout.retryDepositRefund.handler(ctx,capturedRetry),/returned.*balance|returned.*funds/i,"Captured-hold retries also require proof that funds returned");
+  assert.equal(refundCalls.length,beforeCapturedRetry);
+  firstCapturedRefund.failure_balance_transaction="txn_capturedfixture";
+  returnedBalances.set("txn_capturedfixture",{id:"txn_capturedfixture",source:firstCapturedRefund.id,type:"refund_failure",currency:"gbp",amount:5000,status:"available"});
   await assert.rejects(checkout.retryDepositRefund.handler(ctx,{...capturedRetry,expectedSnapshot:"stale"}),/refund changed after review/i);
   assert.equal(refundCalls.length,beforeCapturedRetry);
   await checkout.retryDepositRefund.handler(ctx,capturedRetry);
   assert.equal(failedCapturedHoldRefund.depositHoldRefundState,"succeeded");
   assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].stripeRefundId,firstCapturedRefund.id);
+  assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].failureBalanceTransactionId,"txn_capturedfixture");
   assert.equal(refundCalls.length,beforeCapturedRetry+1);
   assert.equal(refundCalls.at(-1).args.payment_intent,firstCapturedRefund.payment_intent);
   assert.equal(refundCalls.at(-1).args.amount,5000);
+  returnedBalances.clear();
   await checkout.retryDepositRefund.handler(ctx,capturedRetry);
-  assert.equal(refundCalls.length,beforeCapturedRetry+1,"The same reviewed captured refund retry cannot issue a second refund");
+  assert.equal(refundCalls.length,beforeCapturedRetry+1,"The same reviewed captured refund retry cannot issue a second refund or require a new balance read");
 
   const approvalRequiredCapturedHold = rental(0);
   approvalRequiredCapturedHold.securityPolicyVersion = policy.CARD_HOLD_SECURITY_POLICY_VERSION;

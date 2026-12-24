@@ -5,6 +5,7 @@ export type RefundReceipt = {
   paymentIntentId: string; amountPence: number; attemptedAt: number;
   attemptKey?: string;
   stripeRefundId?: string; approvalRequestId?: string; approvalUrl?: string;
+  failureBalanceTransactionId?: string; failureBalanceVerifiedAt?: number;
   status: "unknown" | "awaiting_approval" | "pending" | "succeeded" | "failed";
 };
 export class RefundReviewRequired extends Error {}

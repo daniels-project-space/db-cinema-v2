@@ -60,6 +60,7 @@ import { rentalRevenueSnapshot, queueChangedRentalRevenue, flushRevenueEvidenceS
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { rentalFinanceSessionMigrationEnabled } from "./lib/adminRentalFinanceAccess";
+import { validReturnedRefundBalance } from "./lib/failedRefundBalance";
 import { assertRenterExposure } from "./lib/rentalExposure";
 import { assertRentalInventory, RentalCapacityConflictError } from "./lib/rentalInventory";
 import { accountForToken, ownedBooking, postRentalMessage } from "./lib/rentalChat";
@@ -2451,7 +2452,7 @@ export const refundAttemptStatus = query({
 
 export const beginRentalRefundRetry = internalMutation({
   args: { token: v.string(), id: v.id("rental_refunds"), requestId: v.string(), confirmed: v.boolean(),
-    failedParts: v.array(v.object({ paymentIntentId: v.string(), stripeRefundId: v.string() })), expectedBookingId: v.optional(v.id("bookings")), expectedAccountId: v.optional(v.id("accounts")), expectedUpdatedAt: v.optional(v.number()) },
+    failedParts: v.array(v.object({ paymentIntentId: v.string(), stripeRefundId: v.string(), failureBalanceTransactionId: v.optional(v.string()), failureBalanceVerifiedAt: v.optional(v.number()) })), providerBookingId:v.optional(v.id("bookings")),providerAccountId:v.optional(v.id("accounts")), expectedBookingId: v.optional(v.id("bookings")), expectedAccountId: v.optional(v.id("accounts")), expectedUpdatedAt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     await authorizeRefundWrite(ctx, args.token, "rentalOperations.beginRentalRefundRetry");
     const r = await ctx.db.get(args.id);
@@ -2470,10 +2471,11 @@ export const beginRentalRefundRetry = internalMutation({
     const expected = [...args.failedParts].sort((a,b) => a.paymentIntentId.localeCompare(b.paymentIntentId));
     const prior = r.retryHistory?.find(row => row.requestId === args.requestId);
     if (prior) {
-      if (JSON.stringify(prior.failedParts.map(row => ({paymentIntentId:row.paymentIntentId,stripeRefundId:row.failedRefundId}))) !== JSON.stringify(expected))
+      if (JSON.stringify(prior.failedParts.map(row => ({paymentIntentId:row.paymentIntentId,stripeRefundId:row.failedRefundId}))) !== JSON.stringify(expected.map(row=>({paymentIntentId:row.paymentIntentId,stripeRefundId:row.stripeRefundId}))))
         throw Error("The original refund retry cannot be changed.");
       return { replayed: true };
     }
+    if(args.providerBookingId!==r.bookingId||args.providerAccountId!==r.expectedAccountId)throw Error("The refund booking or account changed. Refresh and review it again.");
     if (r.status !== "failed" || !expected.length || (r.retryHistory?.length ?? 0) >= 100)
       throw Error("Only a confirmed failed refund can be retried.");
     const allocations = r.allocations ?? [], parts = r.parts ?? [], receipts = [...(r.refundReceipts ?? [])];
@@ -2491,13 +2493,13 @@ export const beginRentalRefundRetry = internalMutation({
     const failedParts = failed.map((part,index)=>{
       const request=expected[index], latest=receipts.filter(row=>row.paymentIntentId===part.paymentIntentId)
         .sort((a,b)=>b.attemptedAt-a.attemptedAt)[0];
-      if (!request || request.paymentIntentId!==part.paymentIntentId || request.stripeRefundId!==part.stripeRefundId ||
+      if (!request || !validReturnedRefundBalance(request.failureBalanceTransactionId,request.failureBalanceVerifiedAt,now) || request.paymentIntentId!==part.paymentIntentId || request.stripeRefundId!==part.stripeRefundId ||
           !latest || latest.status!=="failed" || latest.stripeRefundId!==part.stripeRefundId ||
           latest.attemptKey!==part.attemptKey || latest.amountPence!==part.amountPence)
         throw Error("The failed Stripe refund changed. Refresh and review it again.");
       const attemptKey = `${args.requestId}-${index+1}`;
       receipts.push({paymentIntentId:part.paymentIntentId,amountPence:part.amountPence,attemptedAt:now,attemptKey,status:"unknown"});
-      return {paymentIntentId:part.paymentIntentId,failedRefundId:part.stripeRefundId,attemptKey};
+      return {paymentIntentId:part.paymentIntentId,failedRefundId:part.stripeRefundId,attemptKey,failureBalanceTransactionId:request.failureBalanceTransactionId,failureBalanceVerifiedAt:request.failureBalanceVerifiedAt};
     });
     const before=await rentalRevenueSnapshot(ctx,r._id);
     await ctx.db.patch(r._id,{status:"prepared",refundReceipts:receipts,parts:parts.filter(part=>part.status==="succeeded"),

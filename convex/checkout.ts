@@ -1,4 +1,5 @@
 "use node";
+import { returnedRefundBalance } from "./lib/failedRefundBalance";
 import { reviewFollowUpClaimed } from "./lib/reviewEligibility";
 import {depositRefundState,depositRefundStatementFields} from "../shared/depositRefundStatus";
 import { normalizeRentalLineTimes } from "../shared/rentalLineTimes";
@@ -3985,18 +3986,20 @@ export const retryDepositRefund=action({args:{token:v.string(),bookingId:v.id("b
  if(!eligible)throw Error("A saved refundable-security decision is required.");
  const receipts:RefundReceipt[]=a.capturedHold?b.depositHoldReturnReceipts:b.depositReturnReceipts;
  const replay=receipts.find(r=>r.attemptKey===a.requestId);
+ let returnedBalance:{id:string;verifiedAt:number}|undefined;
  if(!replay){
   const receipt=receipts.find(r=>r.stripeRefundId===a.refundId);
   if(!receipt||receipt.status!=="failed")throw Error("Only a failed original-card refund can be retried.");
-  const original=await stripe().refunds.retrieve(a.refundId);
+  const client=stripe();const original=await client.refunds.retrieve(a.refundId);
   const pi=typeof original.payment_intent==="string"?original.payment_intent:original.payment_intent?.id;
-  if(!["failed","canceled"].includes(original.status??"")||pi!==receipt.paymentIntentId||original.currency!=="gbp"||original.amount!==receipt.amountPence||
+  if(original.id!==a.refundId||!["failed","canceled"].includes(original.status??"")||pi!==receipt.paymentIntentId||original.currency!=="gbp"||original.amount!==receipt.amountPence||
      a.capturedHold&&(original.metadata?.dbc_deposit_return_type!=="captured_hold"||original.metadata?.dbc_deposit_return_booking!==String(a.bookingId)||
       original.metadata?.dbc_deposit_return_source!==receipt.paymentIntentId||original.metadata?.dbc_deposit_return_pence!==String(receipt.amountPence)||original.metadata?.dbc_deposit_return_attempt!==receipt.attemptKey))
    throw Error("The original refund is not confirmed failed. No new refund was issued.");
+  returnedBalance=await returnedRefundBalance(client,original);
  }
  await ctx.runMutation(internal.rentalOperations.authorizeRefundRecovery,{token:a.token,operation:"checkout.retryDepositRefund"});
- await ctx.runMutation(internal.bookings.beginDepositRefundRetry,{bookingId:a.bookingId,refundId:a.refundId,requestId:a.requestId,expectedSnapshot:a.expectedSnapshot,...(a.capturedHold?{capturedHold:true as const}:{})});
+ await ctx.runMutation(internal.bookings.beginDepositRefundRetry,{token:a.token,bookingId:a.bookingId,refundId:a.refundId,requestId:a.requestId,expectedSnapshot:a.expectedSnapshot,...(returnedBalance?{failureBalanceTransactionId:returnedBalance.id,failureBalanceVerifiedAt:returnedBalance.verifiedAt}:{}),...(a.capturedHold?{capturedHold:true as const}:{})});
  const fresh:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});
  if(!a.capturedHold)return resumeDepositDecision(ctx,a.bookingId,fresh);
  const saved=fresh?.returnDecision;
@@ -4024,6 +4027,7 @@ export const retryRentalRefund=action({args:{token:v.string(),refundId:v.id("ren
   const failed=(job.parts??[]).filter((part:any)=>part.status==="failed").sort((x:any,y:any)=>x.paymentIntentId.localeCompare(y.paymentIntentId));
   if(!failed.length||(job.parts??[]).some((part:any)=>part.status!=="failed"&&part.status!=="succeeded"))throw Error("All refund parts must be reconciled first.");
   const client=stripe();
+  const returnedBalances=new Map<string,{id:string;verifiedAt:number}>();
   for(const part of job.parts??[]){
    const allocation=job.allocations?.find((row:any)=>row.paymentIntentId===part.paymentIntentId);
    if(!allocation||allocation.amountPence!==part.amountPence||!part.stripeRefundId)throw Error("The failed refund allocation needs review.");
@@ -4034,9 +4038,10 @@ export const retryRentalRefund=action({args:{token:v.string(),refundId:v.id("ren
       provider.metadata?.bookingId!==String(job.bookingId)||(provider.metadata?.rentalRefundAttempt||undefined)!==part.attemptKey||
       !(part.status==="failed"?["failed","canceled"].includes(provider.status??""):provider.status==="succeeded"))
      throw Error("Stripe no longer confirms this exact refund result. Check its current status first.");
+   if(part.status==="failed")returnedBalances.set(part.paymentIntentId,await returnedRefundBalance(client,provider));
   }
-  await ctx.runMutation(internal.rentalOperations.beginRentalRefundRetry,{token:a.token,id:job._id,requestId:a.requestId,confirmed:true,
-    failedParts:failed.map((part:any)=>({paymentIntentId:part.paymentIntentId,stripeRefundId:part.stripeRefundId})),...(a.expectedBookingId ? { expectedBookingId:a.expectedBookingId, expectedAccountId:a.expectedAccountId, expectedUpdatedAt:a.expectedUpdatedAt } : {})});
+  await ctx.runMutation(internal.rentalOperations.beginRentalRefundRetry,{token:a.token,id:job._id,requestId:a.requestId,confirmed:true,providerBookingId:job.bookingId,...(job.expectedAccountId?{providerAccountId:job.expectedAccountId}:{}),
+    failedParts:failed.map((part:any)=>({paymentIntentId:part.paymentIntentId,stripeRefundId:part.stripeRefundId,failureBalanceTransactionId:returnedBalances.get(part.paymentIntentId)?.id,failureBalanceVerifiedAt:returnedBalances.get(part.paymentIntentId)?.verifiedAt})),...(a.expectedBookingId ? { expectedBookingId:a.expectedBookingId, expectedAccountId:a.expectedAccountId, expectedUpdatedAt:a.expectedUpdatedAt } : {})});
  }
  return ctx.runAction(api.checkout.refundRental,{token:a.token,bookingId:job.bookingId,requestId:job.requestId,amountPence:job.amountPence,
    ...(job.lineAllocation?{lineIndex:job.lineAllocation.lineIndex}:{}),reason:job.reason});

@@ -1,4 +1,5 @@
 "use node";
+import { returnedRefundBalance } from "./lib/failedRefundBalance";
 import Stripe from "stripe";
 import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -205,6 +206,7 @@ export const retryFailedRefund = action({
       throw Error("All unresolved refund parts must be checked before retrying.");
 
     const client = stripe();
+    const returnedBalances = new Map<string,{id:string;verifiedAt:number}>();
     for (const part of failedParts) {
       const allocation = job.allocations?.find((row: any) => row.paymentIntentId === part.paymentIntentId);
       if (!allocation || allocation.amountPence !== part.amountPence || !part.stripeRefundId)
@@ -220,13 +222,18 @@ export const retryFailedRefund = action({
         (part.attemptKey ? refund.metadata?.rentalRefundAttempt !== part.attemptKey : !!refund.metadata?.rentalRefundAttempt) ||
         !["failed", "canceled"].includes(refund.status ?? "")
       ) throw Error("Stripe no longer confirms this exact refund as failed. Sync its current status before retrying.");
+      returnedBalances.set(part.paymentIntentId, await returnedRefundBalance(client, refund));
     }
 
     const started: any = await ctx.runMutation(internal.rentalSwapState.beginRefundRetry, {
       id: swap._id,
+      token: args.token,
+      providerBookingId: swap.bookingId,
+      providerAccountId: swap.accountId,
+      providerRefundJobId: job._id,
       requestId: args.requestId,
       reason,
-      failedParts: failedParts.map((part: any) => ({ paymentIntentId: part.paymentIntentId, stripeRefundId: part.stripeRefundId })),
+      failedParts: failedParts.map((part: any) => ({ paymentIntentId: part.paymentIntentId, stripeRefundId: part.stripeRefundId, failureBalanceTransactionId: returnedBalances.get(part.paymentIntentId)?.id, failureBalanceVerifiedAt: returnedBalances.get(part.paymentIntentId)?.verifiedAt })),
     });
     return finishRefund(ctx, started.swap);
   },

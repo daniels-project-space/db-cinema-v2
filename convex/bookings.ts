@@ -14,7 +14,8 @@ import { checkoutProfilePhotoRequired } from "./lib/checkoutPhotoPolicy";
 import { alertObservedRefundsForCredit } from "./cancellationRefundAlerts";
 import { replacementValueForLine } from "../shared/replacementValueSnapshot";
 import { legacyInvoiceCanUseCurrentBooking, originalRentalInvoiceAvailable } from "./lib/legacyInvoiceEvidence";
-import { hasRentalFinanceReadAccess } from "./lib/adminRentalFinanceAccess";
+import { assertRentalFinanceWriteAccess, hasRentalFinanceReadAccess } from "./lib/adminRentalFinanceAccess";
+import { validReturnedRefundBalance } from "./lib/failedRefundBalance";
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import { isCheckoutPhone, isPhoneLike } from "../shared/checkoutPhone";
@@ -6004,7 +6005,8 @@ export const alertDepositRecovery=internalMutation({args:{bookingId:v.id("bookin
  await queueOwnerNotification(ctx,{eventKey:`deposit-return-recovery:${bookingId}:${b.returnDecision.startedAt}`,kind:cashPolicy||capturedHoldReturn?"deposit_refund_failure":"checkout_failure",bookingId,...(b.accountId?{accountId:b.accountId}:{}),title:cashPolicy?"Deposit return needs attention":capturedHoldReturn?"Captured card refund needs attention":hasHoldIntent?"Card hold release needs attention":"Return needs attention",body:cashPolicy?"The saved return has not fully settled. Open the rental and check the Stripe refund before taking action.":capturedHoldReturn?"A refund of captured security funds remains unresolved after automatic retries. Check Stripe before taking any further action.":hasHoldIntent?"A saved return could not finish releasing its card authorisation. Open the rental to check the hold status before retrying.":"The saved return could not finish. Open the rental to review its status before retrying."});
 }});
 
-export const beginDepositRefundRetry=internalMutation({args:{bookingId:v.id("bookings"),refundId:v.string(),requestId:v.string(),expectedSnapshot:v.string(),capturedHold:v.optional(v.literal(true))},handler:async(ctx,a)=>{
+export const beginDepositRefundRetry=internalMutation({args:{token:v.string(),bookingId:v.id("bookings"),refundId:v.string(),requestId:v.string(),expectedSnapshot:v.string(),failureBalanceTransactionId:v.optional(v.string()),failureBalanceVerifiedAt:v.optional(v.number()),capturedHold:v.optional(v.literal(true))},handler:async(ctx,a)=>{
+ await assertRentalFinanceWriteAccess(ctx,a.token,"bookings.beginDepositRefundRetry");
  const b=await ctx.db.get(a.bookingId);
  const eligible=b?.returnDecision && (a.capturedHold ? b.returnDecision.capturedHoldRefunds?.length : hasCashDepositPolicy(b.securityPolicyVersion)||b.returnDecision.legacyRefundTracked);
  if(!b||!eligible||!/^[a-zA-Z0-9-]{16,80}$/.test(a.requestId))throw Error("Invalid deposit refund retry.");
@@ -6012,11 +6014,12 @@ export const beginDepositRefundRetry=internalMutation({args:{bookingId:v.id("boo
  const replay=rows.find(r=>r.attemptKey===a.requestId);if(replay&&history.some(r=>r.stripeRefundId===a.refundId&&r.paymentIntentId===replay.paymentIntentId))return replay;
  const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(101);if(refunds.length>100||rentalControlsSnapshot(b,refunds)!==a.expectedSnapshot)throw Error("The refund changed after review. Refresh and review again.");
  const old=rows.find(r=>r.stripeRefundId===a.refundId);if(!old||old.status!=="failed"||history.length>=100)throw Error("Only a provider-confirmed failed refund can be retried.");
+ if(!validReturnedRefundBalance(a.failureBalanceTransactionId,a.failureBalanceVerifiedAt,Date.now()))throw Error("Returned funds are not confirmed in the Stripe balance. Reconcile this refund before retrying.");
  const receipt={paymentIntentId:old.paymentIntentId,amountPence:old.amountPence,attemptedAt:Date.now(),attemptKey:a.requestId,status:"unknown" as const};
  const next=rows.map(r=>r===old?receipt:r);
  await ctx.db.patch(b._id,a.capturedHold
-  ?{depositHoldReturnReceiptHistory:[...history,old],depositHoldReturnReceipts:next,depositHoldRefundState:"processing",depositHoldStatus:"refund_pending",...(b.returnStatement?{returnStatement:{...b.returnStatement,holdRefundState:"processing",holdStatus:"refund_pending"}}:{})}
-  :{depositRefunded:false,depositReturnReceiptHistory:[...history,old],depositReturnReceipts:next});
+  ?{depositHoldReturnReceiptHistory:[...history,{...old,failureBalanceTransactionId:a.failureBalanceTransactionId,failureBalanceVerifiedAt:a.failureBalanceVerifiedAt}],depositHoldReturnReceipts:next,depositHoldRefundState:"processing",depositHoldStatus:"refund_pending",...(b.returnStatement?{returnStatement:{...b.returnStatement,holdRefundState:"processing",holdStatus:"refund_pending"}}:{})}
+  :{depositRefunded:false,depositReturnReceiptHistory:[...history,{...old,failureBalanceTransactionId:a.failureBalanceTransactionId,failureBalanceVerifiedAt:a.failureBalanceVerifiedAt}],depositReturnReceipts:next});
  await queueRmv2Sync(ctx,b._id);return receipt;
 }});
 export const depositSettlementStatus=query({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,a)=>{if(!await hasRentalFinanceReadAccess(ctx,a.token))throw Error("unauthorized");const b=await ctx.db.get(a.bookingId);if(!b)return null;const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(101);if(refunds.length>100)throw Error("Refund history requires review.");return {...depositRefundProjection(b),capturedHold:capturedHoldRefundProjection(b),decided:!!b.returnDecision,snapshot:rentalControlsSnapshot(b,refunds)};}});

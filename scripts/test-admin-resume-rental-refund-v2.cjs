@@ -69,6 +69,8 @@ const retryDepositArgs = { ...resumeDepositArgs, refundId: "re_fixture_original"
     },
   };
   process.env.ADMIN_SESSION_CUSTOMER_READ_V2 = "enabled";
+  const atomicBookings=harness.load("convex/bookings.ts");
+  await assert.rejects(atomicBookings.beginDepositRefundRetry.handler(principal,{token:writeToken,bookingId:depositBooking._id,refundId:'re_fixture',requestId:'retry-fixture-123456',expectedSnapshot:'fixture'}),/migration is not ready/i,'The internal reservation preserves the incomplete finance-session gate');
   for (const [action, input] of [[checkout.resumeDepositRefund, resumeDepositArgs], [checkout.retryDepositRefund, retryDepositArgs]]) {
     await assert.rejects(action.handler(depositCtx, { ...input, token: "legacy-fixture" }), /migration is not ready/);
     ready = true;

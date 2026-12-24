@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const {load,db,put,setMock,tables}=require('./lib/rentalTestHarness.cjs');
-const receipts=new Map();let creates=0;
+const receipts=new Map(),balances=new Map();let creates=0;
 class Bank {
+ balanceTransactions={retrieve:async id=>balances.get(id)};
  paymentIntents={retrieve:async id=>({id,status:'succeeded',currency:'gbp',amount_received:15000})};
  refunds={list:pi=>({async *[Symbol.asyncIterator](){for(const r of receipts.values())if(r.payment_intent===pi.payment_intent)yield r}}),
   retrieve:async id=>receipts.get(id),create:async (a,o)=>{creates++;const r={id:'re_'+creates,payment_intent:a.payment_intent,amount:a.amount,currency:'gbp',status:'succeeded',metadata:a.metadata};receipts.set(r.id,r);return r;}};
@@ -16,9 +17,29 @@ const ctx={db,scheduler:{runAfter:async()=>{}},runQuery:async(ref,a)=>ops[ref.sp
  const args={token:process.env.ADMIN_TOKEN,refundId:job._id,requestId:'retry-attempt-000001',confirmed:true};
  for(const change of [{status:'pending'},{amount:2999},{currency:'usd'},{metadata:{}}]){receipts.set(old.id,{...old,...change});await assert.rejects(checkout.retryRentalRefund.handler(ctx,args),/Stripe no longer/);assert.equal(creates,0);}
  receipts.set(old.id,old);
+ await assert.rejects(checkout.retryRentalRefund.handler(ctx,args),/returned.*balance|returned.*funds/i,'A failed rental refund needs proof that its funds returned');
+ assert.equal(creates,0);
+ await assert.rejects(ops.beginRentalRefundRetry.handler(ctx,{token:args.token,id:job._id,requestId:args.requestId,confirmed:true,providerBookingId:booking._id,failedParts:[{paymentIntentId:'pi_original',stripeRefundId:'re_failed'}]}),/failed Stripe refund changed/i,'The internal transition requires the balance proof');
+ for(const verifiedAt of [Date.now()-121000,Date.now()+60000])
+  await assert.rejects(ops.beginRentalRefundRetry.handler(ctx,{token:args.token,id:job._id,requestId:args.requestId,confirmed:true,providerBookingId:booking._id,failedParts:[{paymentIntentId:'pi_original',stripeRefundId:'re_failed',failureBalanceTransactionId:'txn_rental',failureBalanceVerifiedAt:verifiedAt}]}),/failed Stripe refund changed/i,'Stale or future proof cannot reserve a rental retry');
+ old.failure_balance_transaction='txn_rental';balances.set('txn_rental',{id:'txn_rental',source:old.id,type:'refund_failure',currency:'gbp',amount:3000,status:'available'});
+ const validToken=process.env.ADMIN_TOKEN,mutationBeforeRevocation=ctx.runMutation;
+ ctx.runMutation=async(ref,input)=>{if(ref==='rentalOperations.beginRentalRefundRetry')process.env.ADMIN_TOKEN='revoked-fixture';return mutationBeforeRevocation(ref,input)};
+ try{await assert.rejects(checkout.retryRentalRefund.handler(ctx,args),/unauthorized/i,'Authority is rechecked in the atomic rental-refund reservation');}finally{ctx.runMutation=mutationBeforeRevocation;process.env.ADMIN_TOKEN=validToken;}
+ assert.equal(creates,0);
+ const otherBooking=put('bookings',{status:'active'}),originalMutation=ctx.runMutation;
+ ctx.runMutation=async(ref,input)=>{if(ref==='rentalOperations.beginRentalRefundRetry')job.bookingId=otherBooking._id;return originalMutation(ref,input)};
+ try{await assert.rejects(checkout.retryRentalRefund.handler(ctx,args),/refund booking or account changed/i,'A changed booking cannot use another booking’s provider proof');}finally{ctx.runMutation=originalMutation;job.bookingId=booking._id;}
+ assert.equal(creates,0);
+ const otherAccount=put('accounts',{email:'other@example.invalid'});
+ ctx.runMutation=async(ref,input)=>{if(ref==='rentalOperations.beginRentalRefundRetry')job.expectedAccountId=otherAccount._id;return originalMutation(ref,input)};
+ try{await assert.rejects(checkout.retryRentalRefund.handler(ctx,args),/refund booking or account changed/i,'A changed account cannot use the earlier provider proof');}finally{ctx.runMutation=originalMutation;delete job.expectedAccountId;}
+ assert.equal(creates,0);
  const result=await checkout.retryRentalRefund.handler(ctx,args);assert.equal(result.status,'succeeded');assert.equal(creates,1);
  assert.equal(job.retryHistory[0].failedParts[0].attemptKey,'retry-attempt-000001-1');assert.equal(job.parts[0].attemptKey,'retry-attempt-000001-1');
- assert.equal((await checkout.retryRentalRefund.handler(ctx,args)).status,'succeeded');assert.equal(creates,1,'replaying a retry never creates another refund');
+ assert.equal(job.retryHistory[0].failedParts[0].failureBalanceTransactionId,'txn_rental');
+ delete job.retryHistory[0].failedParts[0].failureBalanceTransactionId;delete job.retryHistory[0].failedParts[0].failureBalanceVerifiedAt;
+ balances.clear();assert.equal((await checkout.retryRentalRefund.handler(ctx,args)).status,'succeeded');assert.equal(creates,1,'A pre-existing retry without new proof never creates another refund or needs a new balance read');
  await ops.recordRefundReceipt.handler(ctx,{id:job._id,receipt:{...job.refundReceipts[0],status:'succeeded'}});
  assert(job.refundAmbiguity,'late success of the original attempt fences the refund');
  await assert.rejects(checkout.retryRentalRefund.handler(ctx,{...args,requestId:'retry-attempt-000002'}),/needs review/);
@@ -36,6 +57,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}},runQuery:async(ref,a)=>ops[ref.sp
    refundReceipts:[{paymentIntentId:'pi_a',amountPence:1000,stripeRefundId:'re_a',attemptedAt:time,status:'succeeded'},{paymentIntentId:'pi_b',amountPence:2000,stripeRefundId:'re_b',attemptedAt:time,status:'failed'}]});
  for(const [id,pi,amount,status] of [['re_a','pi_a',1000,'succeeded'],['re_b','pi_b',2000,'failed']])
   receipts.set(id,{id,payment_intent:pi,amount,currency:'gbp',status,metadata:{rentalRefundId:split._id,rentalPaymentIntent:pi,bookingId:booking2._id}});
+ receipts.get('re_b').failure_balance_transaction='txn_split';balances.set('txn_split',{id:'txn_split',source:'re_b',type:'refund_failure',currency:'gbp',amount:2000,status:'available'});
  receipts.get('re_a').status='pending';
  await assert.rejects(checkout.retryRentalRefund.handler(ctx,{...args,refundId:split._id,requestId:'retry-split-000001'}),/Stripe no longer/);
  assert.equal(creates,1,'an unconfirmed previously successful part blocks the whole retry');

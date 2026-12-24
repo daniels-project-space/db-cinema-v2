@@ -2,6 +2,7 @@
 const fs=require('node:fs'),assert=require('node:assert/strict');
 const source=fs.readFileSync(__dirname+'/test-refundable-deposit-return.cjs','utf8');
 const h=new Function('require',('let approvalRequired=false;'+source.slice(0,source.indexOf('(async()=>')).replace('create:async(args,options)=>{calls.push','create:async(args,options)=>{if(approvalRequired){const e=Error("Approve at https://dashboard.stripe.com/settings/approvals/requests/apreq_fixture");e.raw={approval_request:"apreq_fixture",message:e.message};throw e;}calls.push'))+'return {setApproval:value=>approvalRequired=value,Bank,ctx,checkout,bookings,inspections,rental,selection,provider,calls,scheduled,setStatus:value=>status=value};')(name=>name==='./lib/rentalTestHarness.cjs'?require('./lib/rentalTestHarness.cjs'):require(name));
+let returnedBalance;h.Bank.prototype.balanceTransactions={retrieve:async()=>returnedBalance};
 const webhook=new (require('stripe'))('sk_test_fixture').webhooks;h.Bank.prototype.webhooks=webhook;h.Bank.prototype.rawRequest=async(method,path)=>{assert.equal(method,'GET');assert.equal(path,'/v2/core/approval_requests/apreq_fixture');return {id:'apreq_fixture',object:'v2.core.approval_request',action:'refund.create',status:'pending',dashboard_url:'https://dashboard.stripe.com/settings/approvals/requests/apreq_fixture'}};h.Bank.prototype.paymentIntents={retrieve:async()=>{throw Error('Deposit-return refunds must not enter membership reconciliation.')}};process.env.STRIPE_WEBHOOK_SECRET='whsec_local_fixture';
 h.ctx.runAction=async(ref,a)=>{if(ref.startsWith('checkout.'))return h.checkout[ref.split('.')[1]].handler(h.ctx,a);if(ref==='securityCharges.refundWebhook'||ref==='filmFundPayments.reconcileRefund')return null;throw Error('Unexpected fixture action '+ref)};
 const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConfirmed}=require('./lib/rentalTestHarness.cjs').load('shared/depositRefundStatus.ts');
@@ -27,8 +28,29 @@ const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConf
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,token:'wrong-admin-token'}));assert.equal(h.calls.length,before,'Unauthorised retry never reaches the provider');
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,confirmed:false}),/Review and confirm/);assert.equal(h.calls.length,before);
  old.status='pending';await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/not confirmed failed/);assert.equal(h.calls.length,before);old.status='failed';
+ await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/returned.*balance|returned.*funds/i,'A failed status alone cannot authorize a replacement refund');
+ assert.equal(h.calls.length,before,'Missing returned-funds proof never issues a replacement refund');
+ await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot}),/returned.*balance|returned.*funds/i,'The internal transition also requires proof');
+ for(const verifiedAt of [Date.now()-121000,Date.now()+60000])
+  await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot,failureBalanceTransactionId:'txn_fixture',failureBalanceVerifiedAt:verifiedAt}),/returned.*balance|returned.*funds/i,'Stale or future proof cannot reserve a retry');
+ old.failure_balance_transaction='txn_fixture';
+ const validBalance={id:'txn_fixture',source:old.id,type:'refund_failure',currency:'gbp',amount:5000,status:'available'};
+ for(const change of [{status:'pending'},{source:'re_other'},{amount:4999},{currency:'usd'},{type:'charge'},{id:'txn_other'}]){
+  returnedBalance={...validBalance,...change};await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/returned.*balance|returned.*funds/i);assert.equal(h.calls.length,before);
+ }
+ returnedBalance=validBalance;
+ const originalMutation=h.ctx.runMutation,validToken=process.env.ADMIN_TOKEN;
+ h.ctx.runMutation=async(ref,args)=>{if(ref==='bookings.beginDepositRefundRetry')process.env.ADMIN_TOKEN='revoked-fixture';return originalMutation(ref,args)};
+ try{await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/unauthorized/i,'Authority is rechecked in the atomic reservation');}finally{h.ctx.runMutation=originalMutation;process.env.ADMIN_TOKEN=validToken;}
+ assert.equal(h.calls.length,before);
+ const otherAccount=fixtures.put('accounts',{email:'other-renter@example.invalid'});
+ h.ctx.runMutation=async(ref,args)=>{if(ref==='bookings.beginDepositRefundRetry')await fixtures.db.patch(b._id,{accountId:otherAccount._id});return originalMutation(ref,args)};
+ try{await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/refund changed after review/i,'A changed renter invalidates the provider proof');}finally{h.ctx.runMutation=originalMutation;await fixtures.db.patch(b._id,{accountId:account._id});}
+ assert.equal(h.calls.length,before);
  h.setStatus('succeeded');await h.checkout.retryDepositRefund.handler(h.ctx,retry);assert.equal(h.calls.length,before+1);assert(b.depositRefunded);assert.equal(b.depositReturnReceiptHistory.length,1);assert.equal(b.depositReturnReceiptHistory[0].stripeRefundId,old.id);assert.notEqual(b.depositReturnReceipts[0].stripeRefundId,old.id);assert.equal(b.depositReturnReceipts[0].attemptKey,retry.requestId);assert.equal(b.returnStatement.depositRefundState,'succeeded');assert.equal(b.returnStatement.securityRefundedConfirmed,50);
- await h.checkout.retryDepositRefund.handler(h.ctx,retry);assert.equal(h.calls.length,before+1,'same reviewed retry never creates a second refund');
+ assert.equal(b.depositReturnReceiptHistory[0].failureBalanceTransactionId,'txn_fixture');
+ delete b.depositReturnReceiptHistory[0].failureBalanceTransactionId;delete b.depositReturnReceiptHistory[0].failureBalanceVerifiedAt;
+ returnedBalance=undefined;await h.checkout.retryDepositRefund.handler(h.ctx,retry);assert.equal(h.calls.length,before+1,'A pre-existing reviewed retry without new proof never creates a second refund or requires a fresh balance read');
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,requestId:'fixture-different-retry-5678'}));assert.equal(h.calls.length,before+1,'A different request cannot retry the superseded refund, even with stale review state');
  assert((await h.checkout.reconcileDepositRefund.handler(h.ctx,{refundId:old.id})).ignored,'obsolete old attempt cannot replace the new receipt');assert.equal((await h.bookings.depositSettlementStatus.handler(h.ctx,{token:process.env.ADMIN_TOKEN,bookingId:b._id})).state,'succeeded');
  const updates=()=>h.scheduled.filter(([,ref,args])=>ref==='invoice.depositRefundSettledEmail'&&args.bookingId===b._id);
