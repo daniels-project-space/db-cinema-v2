@@ -27,6 +27,14 @@ function provider(rows, options={}) {
  b=booking();b.depositReturnReceipts[0].approvalRequestId='apreq_fixture';delete b.depositReturnReceipts[0].stripeRefundId;
  result=await observeReturnRefunds(provider(base(),{approval:{id:'apreq_fixture',object:'v2.core.approval_request',action:'refund.create',status:'pending'}}),bookingId,b);assert.equal(result.cash.state,'pending');
  result=await observeReturnRefunds(provider(base(),{approval:{id:'apreq_fixture',object:'v2.core.approval_request',action:'refund.create',status:'unexpected'}}),bookingId,b);assert.equal(result.cash.state,'unavailable','Unknown approval statuses are not pending confirmation');
+ for(const [field,refundId] of [['depositReturnReceipts','re_cash'],['depositHoldReturnReceipts','re_hold']]){
+  b=booking();const group=field==='depositReturnReceipts'?'cash':'capturedHold';b[field][0].approvalRequestId='apreq_fixture';delete b[field][0].stripeRefundId;
+  const approval={id:'apreq_fixture',object:'v2.core.approval_request',action:'refund.create',status:'succeeded',status_details:{succeeded:{result:{object:'refund',id:refundId}}}};
+  client=provider(base(),{approval});result=await observeReturnRefunds(client,bookingId,b);assert.equal(result[group].state,'succeeded',`${group} approved refund is confirmed only after reading its exact receipt`);assert(client.calls.some(call=>call[0]==='retrieve'&&call[1]===refundId));
+  result=await observeReturnRefunds(provider(base(),{approval:{...approval,status_details:{succeeded:{result:{object:'refund',id:'re_wrong'}}}}}),bookingId,b);assert.equal(result[group].state,'unavailable',`${group} approval pointing at an unknown receipt is not confirmed`);
+  result=await observeReturnRefunds(provider(base(),{approval:{...approval,action:'other'}}),bookingId,b);assert.equal(result[group].state,'unavailable',`${group} wrong approval action is not accepted`);
+  result=await observeReturnRefunds(provider(base(),{approval:{...approval,status:'rejected'}}),bookingId,b);assert.equal(result[group].state,'failed',`${group} rejected approval is shown as failed`);
+ }
  b=booking();delete b.returnDecision.legacyRefundTracked;delete b.depositAmount;delete b.depositKept;result=await observeReturnRefunds(provider(base()),bookingId,b);assert.equal(result.cash.state,'unavailable','Incomplete historical amounts do not become a zero refund');
  b=booking();delete b.returnDecision.legacyRefundTracked;b.depositAmount=10;b.depositKept=0;delete b.returnDecision.depositKept;result=await observeReturnRefunds(provider(base()),bookingId,b);assert.equal(result.cash.state,'unavailable','A projected default is not a frozen retained amount');
  b.returnDecision.depositKept=11;result=await observeReturnRefunds(provider(base()),bookingId,b);assert.equal(result.cash.state,'unavailable','A retained amount exceeding the deposit is invalid');
