@@ -1,0 +1,5 @@
+# Issued return refund observation — work in progress
+
+Do not deploy. The saved issued return statement may reflect an earlier provider receipt; the historical review read current provider receipts without making financial changes. The new synthetic regression makes the provider report a failed receipt after the saved fixture succeeded and currently fails because the review performs no refund receipt read.
+
+A complete implementation must inspect all frozen cash and captured-hold allocations, validate original payment/refund identity, amount, currency, booking and attempt metadata, handle missing IDs, approval/ambiguous states and prior attempts, bound provider reads, and fail closed on mismatches, errors or concurrent state changes. It must keep the issued PDF immutable, clearly distinguish saved and current observations, and never create a refund, reconcile state or send a customer message merely by previewing. Do not copy the historical ledger. Tests must cover each path, provider errors, stale snapshots, duplicates and no-write behavior. The fixture uses synthetic data and fake provider responses only.
