@@ -72,12 +72,20 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await browser.evaluate(`window.cart.replace([{key:'fixture-paid',listingId:'camera',slug:'camera',title:'Camera',heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:30,total:90,deposit:0}])`);
     for(let i=0;i<60&&await browser.evaluate("window.cart.items.length")!==1;i++)await wait(30);
     await browser.evaluate("window.cart.setPromoAsync('PROBE')");
+    const cleanupCase = process.env.DBC_PAID_CLEANUP_CASE || 'basket';
+    assert(['basket','membership'].includes(cleanupCase), 'Known paid cleanup storage fixture');
+    if (cleanupCase === 'membership') {
+      await browser.evaluate("window.cart.setMembership({tier:'studio',intro:'none',termsAccepted:true})");
+      for(let i=0;i<60&&!await browser.evaluate("localStorage.getItem('dbc_membership_selection_v1')");i++)await wait(30);
+      assert(await browser.evaluate("!!localStorage.getItem('dbc_membership_selection_v1')"),'Fixture membership was persisted');
+    }
     const failedBasketClear = await browser.evaluate(`(async()=>{
-      const original=Storage.prototype.setItem;
-      Storage.prototype.setItem=function(key,value){if(key==='dbc_cart_v1')throw Error('fixture basket storage unavailable');return original.call(this,key,value)};
-      try{return await window.cart.clearIfCheckoutFingerprintAsync(window.paymentFingerprint(),()=>true,'cs_fixture').then(cleared=>({cleared}),error=>({error:error.message}))}finally{Storage.prototype.setItem=original}
+      const fixtureCase=${JSON.stringify(cleanupCase)}, method=fixtureCase==='basket'?'setItem':'removeItem', key=fixtureCase==='basket'?'dbc_cart_v1':'dbc_membership_selection_v1';
+      const original=Storage.prototype[method];
+      Storage.prototype[method]=function(k,value){if(k===key)throw Error('fixture storage unavailable');return original.call(this,k,value)};
+      try{const result=await window.cart.clearIfCheckoutFingerprintAsync(window.paymentFingerprint(),()=>true,'cs_fixture').then(cleared=>({cleared}),error=>({error:error.message}));await new Promise(r=>setTimeout(r,150));return result}finally{Storage.prototype[method]=original}
     })()`);
-    assert.notEqual(failedBasketClear.cleared,true,'Paid basket cleanup must not claim success when basket storage fails');
+    assert.notEqual(failedBasketClear.cleared,true,`Paid basket cleanup must not claim success when ${cleanupCase} storage fails`);
     const setup = `const item=(key,id)=>({key,listingId:id,slug:id,title:id,heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0});`;
     await browser.evaluate(`(()=>{${setup}const source={...item('source','unavailable'),end:'2030-11-06',days:1,pickupTime:'09:00',returnTime:'10:00'};const later={...item('later','replacement'),end:'2030-11-06',days:1,pickupTime:'14:00',returnTime:'16:00'};window.cart.replace([source,later]);window.cart.switchItem(source.key,{...source,listingId:'replacement',title:'replacement',slug:'replacement'});})()`);
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart.items.length===2&&window.cart.items.every(item=>item.listingId==='replacement')"); attempt++) await wait(30);
