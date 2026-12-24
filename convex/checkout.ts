@@ -1,3 +1,4 @@
+import { normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 "use node";
 import { returnedRefundBalance } from "./lib/failedRefundBalance";
 import { reviewFollowUpClaimed } from "./lib/reviewEligibility";
@@ -3979,8 +3980,9 @@ export const refreshDepositRefund=action({
  }
 });
 export const resumeDepositRefund=action({args:{token:v.string(),bookingId:v.id("bookings"),confirmed:v.boolean()},handler:async(ctx,a):Promise<any>=>{await ctx.runMutation(internal.rentalOperations.authorizeRefundRecovery,{token:a.token,operation:"checkout.resumeDepositRefund"});if(!a.confirmed)throw Error("Confirm resuming the saved deposit decision first.");const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});if(!b||(!hasCashDepositPolicy(b.securityPolicyVersion)&&!b.returnDecision?.legacyRefundTracked))throw Error("Refundable-deposit rental required.");return resumeDepositDecision(ctx,a.bookingId,b);}});
-export const retryDepositRefund=action({args:{token:v.string(),bookingId:v.id("bookings"),refundId:v.string(),requestId:v.string(),expectedSnapshot:v.string(),confirmed:v.boolean(),capturedHold:v.optional(v.literal(true))},handler:async(ctx,a):Promise<any>=>{
+export const retryDepositRefund=action({args:{token:v.string(),bookingId:v.id("bookings"),refundId:v.string(),requestId:v.string(),expectedSnapshot:v.string(),reason:v.optional(v.string()),confirmed:v.boolean(),capturedHold:v.optional(v.literal(true))},handler:async(ctx,a):Promise<any>=>{
  await ctx.runMutation(internal.rentalOperations.authorizeRefundRecovery,{token:a.token,operation:"checkout.retryDepositRefund"});if(!a.confirmed)throw Error("Review and confirm the failed deposit refund first.");
+ const reason=normalizeDepositRefundRetryReason(a.reason);
  const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});
  const eligible=b?.returnDecision && (a.capturedHold ? b.returnDecision.capturedHoldRefunds?.length : hasCashDepositPolicy(b.securityPolicyVersion)||b.returnDecision.legacyRefundTracked);
  if(!eligible)throw Error("A saved refundable-security decision is required.");
@@ -3999,7 +4001,7 @@ export const retryDepositRefund=action({args:{token:v.string(),bookingId:v.id("b
   returnedBalance=await returnedRefundBalance(client,original);
  }
  await ctx.runMutation(internal.rentalOperations.authorizeRefundRecovery,{token:a.token,operation:"checkout.retryDepositRefund"});
- await ctx.runMutation(internal.bookings.beginDepositRefundRetry,{token:a.token,bookingId:a.bookingId,refundId:a.refundId,requestId:a.requestId,expectedSnapshot:a.expectedSnapshot,...(returnedBalance?{failureBalanceTransactionId:returnedBalance.id,failureBalanceVerifiedAt:returnedBalance.verifiedAt}:{}),...(a.capturedHold?{capturedHold:true as const}:{})});
+ await ctx.runMutation(internal.bookings.beginDepositRefundRetry,{token:a.token,bookingId:a.bookingId,refundId:a.refundId,requestId:a.requestId,expectedSnapshot:a.expectedSnapshot,...(reason!==undefined?{reason}:{}),...(returnedBalance?{failureBalanceTransactionId:returnedBalance.id,failureBalanceVerifiedAt:returnedBalance.verifiedAt}:{}),...(a.capturedHold?{capturedHold:true as const}:{})});
  const fresh:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});
  if(!a.capturedHold)return resumeDepositDecision(ctx,a.bookingId,fresh);
  const saved=fresh?.returnDecision;

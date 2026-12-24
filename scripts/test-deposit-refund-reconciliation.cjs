@@ -24,9 +24,11 @@ const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConf
  const account=fixtures.put('accounts',{email:'deposit-confirmation@example.invalid',emailVerifiedAt:Date.now()});
  await fixtures.db.patch(b._id,{accountId:account._id});
  const info=await h.bookings.depositSettlementStatus.handler(h.ctx,{token:process.env.ADMIN_TOKEN,bookingId:b._id});assert.equal(info.state,'failed');const before=h.calls.length;
- const retry={token:process.env.ADMIN_TOKEN,bookingId:b._id,refundId:old.id,requestId:'fixture-refund-retry-01234',expectedSnapshot:info.snapshot,confirmed:true};
+ const retry={token:process.env.ADMIN_TOKEN,bookingId:b._id,refundId:old.id,requestId:'fixture-refund-retry-01234',expectedSnapshot:info.snapshot,confirmed:true,reason:'  Original transfer returned by bank  '};
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,token:'wrong-admin-token'}));assert.equal(h.calls.length,before,'Unauthorised retry never reaches the provider');
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,confirmed:false}),/Review and confirm/);assert.equal(h.calls.length,before);
+ await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,reason:'short'}),/reason/i,'Invalid reasons fail before provider access');assert.equal(h.calls.length,before);
+ await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot,reason:'short'}),/reason/i,'The internal transition independently validates the reason');
  old.status='pending';await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/not confirmed failed/);assert.equal(h.calls.length,before);old.status='failed';
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/returned.*balance|returned.*funds/i,'A failed status alone cannot authorize a replacement refund');
  assert.equal(h.calls.length,before,'Missing returned-funds proof never issues a replacement refund');
@@ -52,6 +54,8 @@ const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConf
  assert.equal(h.calls.length,before);
  h.setStatus('succeeded');await h.checkout.retryDepositRefund.handler(h.ctx,retry);assert.equal(h.calls.length,before+1);assert(b.depositRefunded);assert.equal(b.depositReturnReceiptHistory.length,1);assert.equal(b.depositReturnReceiptHistory[0].stripeRefundId,old.id);assert.notEqual(b.depositReturnReceipts[0].stripeRefundId,old.id);assert.equal(b.depositReturnReceipts[0].attemptKey,retry.requestId);assert.equal(b.returnStatement.depositRefundState,'succeeded');assert.equal(b.returnStatement.securityRefundedConfirmed,50);
  assert.equal(b.depositReturnReceiptHistory[0].failureBalanceTransactionId,'txn_fixture');
+ assert.deepEqual(b.depositRefundRetryAudit?.map(({requestId,refundId,reason,capturedHold})=>({requestId,refundId,reason,capturedHold})),[{requestId:retry.requestId,refundId:old.id,reason:'Original transfer returned by bank',capturedHold:false}],'Reviewed retry reason is stored with its original receipt and request');
+ await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,reason:'A different recovery explanation'}),/reason|reused|match/i,'A replay cannot change the approved reason');
  delete b.depositReturnReceiptHistory[0].failureBalanceTransactionId;delete b.depositReturnReceiptHistory[0].failureBalanceVerifiedAt;
  returnedBalance=undefined;await h.checkout.retryDepositRefund.handler(h.ctx,retry);assert.equal(h.calls.length,before+1,'A pre-existing reviewed retry without new proof never creates a second refund or requires a fresh balance read');
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,requestId:'fixture-different-retry-5678'}));assert.equal(h.calls.length,before+1,'A different request cannot retry the superseded refund, even with stale review state');

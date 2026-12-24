@@ -1,0 +1,5 @@
+# Deposit refund retry reason — work in progress
+
+Do not deploy yet. The historical branch required an operator reason bound to the reviewed retry. This prototype records an optional validated reason and original refund identity atomically with the retry reservation, rejects changing it on replay, and adds a required reason field to the current admin review. Missing reasons are accepted by the shared backend for existing already-open clients, so the historical mandatory invariant is not yet enforced across all entry paths. Design and qualify the migration and old-client behavior before release; never silently interpret the UI requirement as backend enforcement.
+
+The local controlled-provider tests cover cash and captured-hold retry, returned-funds proof, replays and old-client compatibility, and a synthetic browser fixture covers review and uncertain retry. A real Convex schema/transaction concurrency test, the exact final typecheck, complete CI and real deployment verification remain outstanding. No actual provider transaction was performed.

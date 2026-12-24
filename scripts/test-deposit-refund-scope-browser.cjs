@@ -18,7 +18,7 @@ const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),
  await client.evaluate(`window.failStatusRead=false;document.querySelector('[data-testid="deposit-refund-status"] button').click()`);await wait(60);
  assert.match(await client.evaluate(`document.querySelector('[data-testid="deposit-refund-status"]').textContent`),/Deposit refund failed/);
  assert.equal(await client.evaluate("window.calls.length"),0,'Retrying the status does not invoke a refund action');
- await client.evaluate('document.querySelector("button").click()');await wait(50);assert.match(await client.evaluate('document.querySelector("[role=region]").textContent'),/£50\.00/);assert.match(await client.evaluate('document.querySelector("[role=region]").textContent'),/saved return settlement also resumes/i);await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Back to refund status').click()`);await wait(50);assert.equal(await client.evaluate('window.calls.length'),0,'Closing the retry review does not cancel or submit the refund');await client.evaluate('document.querySelector("button").click()');await wait(50);await client.evaluate(`window.fail=true;[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry refund to card').click()`);await wait(50);assert.match(await client.evaluate('document.querySelector("[role=alert]").textContent'),/couldn’t confirm the refund action.*check the current refund status and Stripe/i);assert.equal(await client.evaluate('window.calls.length'),1);
+ await client.evaluate('document.querySelector("button").click()');await wait(50);assert.match(await client.evaluate('document.querySelector("[role=region]").textContent'),/£50\.00/);assert.match(await client.evaluate('document.querySelector("[role=region]").textContent'),/saved return settlement also resumes/i);await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Back to refund status').click()`);await wait(50);assert.equal(await client.evaluate('window.calls.length'),0,'Closing the retry review does not cancel or submit the refund');await client.evaluate('document.querySelector("button").click()');await wait(50);assert.equal(await client.evaluate(`document.querySelector("[role=region] button").disabled`),true,"A reason is required before review can be submitted");await client.evaluate(`document.querySelector('textarea').focus()`);await client.cmd("Input.insertText",{text:"Original payment returned by bank"});await wait(50);await client.evaluate(`window.fail=true;[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry refund to card').click()`);await wait(50);assert.match(await client.evaluate('document.querySelector("[role=alert]").textContent'),/couldn’t confirm the refund action.*check the current refund status and Stripe/i);assert.equal(await client.evaluate('window.calls.length'),1);
  await client.evaluate("window.fixtureSnapshot='changed-after-submit';window.renderRental('booking-a')");await wait(50);
  await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Check the same refund retry').click()`);await wait(50);
  assert.deepEqual(await client.evaluate('window.calls[1]'),await client.evaluate('window.calls[0]'),'An uncertain submitted retry still uses its original request and snapshot');
@@ -47,6 +47,7 @@ const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),
  assert.equal(await client.evaluate('window.calls.length'),0,'Recovering the captured refund query performs no mutation');
  await client.evaluate(`window.stallAction=true;delete window.fixtureSnapshot;window.renderRental('booking-timeout')`);await wait(50);
  await client.evaluate(`document.querySelector('button').click()`);await wait(30);
+ await client.evaluate(`document.querySelector('textarea').focus()`);await client.cmd("Input.insertText",{text:"Original payment returned by bank"});await wait(30);
  await client.evaluate(`document.querySelector('[role=region] button').click()`);
  for(let attempt=0;attempt<30&&!await client.evaluate(`!!document.querySelector('[role=alert]')`);attempt++)await wait(30);
  assert.match(await client.evaluate(`document.querySelector('[role=alert]').textContent`),/Couldn’t confirm the refund action/);
@@ -67,9 +68,11 @@ const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),
   await client.evaluate(`window.result={ok:true,refundState:"pending"};document.querySelector('[data-testid=captured-refund-status] button').click()`);await wait(50);
   assert.match(await client.evaluate('document.querySelector("[role=region]").textContent'),/£25\.00/);
   assert.equal(await client.evaluate('window.calls.length'),0,"Review alone makes no payment attempt");
+  await client.evaluate(`document.querySelector('textarea').focus()`);await client.cmd("Input.insertText",{text:"Captured funds returned by bank"});await wait(30);
   await client.evaluate(`document.querySelector('[role=region] button').click()`);await wait(50);
   const [attempt]=await client.evaluate('window.calls');
   assert.equal(attempt.capturedHold,true);
+  assert.equal(attempt.reason,"Captured funds returned by bank");
   assert.equal(attempt.refundId,"re_Fixture");
   assert.equal(attempt.bookingId,"booking-e");
   await client.evaluate("window.renderRental('booking-a')");await wait(50);

@@ -901,7 +901,7 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   await checkout.reconcileDepositRefund.handler(ctx,{refundId:firstCapturedRefund.id});
   const capturedStatus=await bookings.depositSettlementStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id});
   assert.equal(capturedStatus.capturedHold.state,"failed");
-  const capturedRetry={token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id,refundId:firstCapturedRefund.id,requestId:"captured-hold-retry-fixture",expectedSnapshot:capturedStatus.snapshot,confirmed:true,capturedHold:true};
+  const capturedRetry={token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id,refundId:firstCapturedRefund.id,requestId:"captured-hold-retry-fixture",expectedSnapshot:capturedStatus.snapshot,confirmed:true,capturedHold:true,reason:"Captured hold returned by bank"};
   const beforeCapturedRetry=refundCalls.length;
   await assert.rejects(checkout.retryDepositRefund.handler(ctx,capturedRetry),/returned.*balance|returned.*funds/i,"Captured-hold retries also require proof that funds returned");
   assert.equal(refundCalls.length,beforeCapturedRetry);
@@ -913,6 +913,9 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(failedCapturedHoldRefund.depositHoldRefundState,"succeeded");
   assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].stripeRefundId,firstCapturedRefund.id);
   assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].failureBalanceTransactionId,"txn_capturedfixture");
+  assert.equal(failedCapturedHoldRefund.depositRefundRetryAudit[0].reason,"Captured hold returned by bank");
+  assert.equal(failedCapturedHoldRefund.depositRefundRetryAudit[0].capturedHold,true);
+  await assert.rejects(checkout.retryDepositRefund.handler(ctx,{...capturedRetry,reason:"Different captured refund reason"}),/reason|match/i,"Captured-hold retry reason is immutable on replay");
   assert.equal(refundCalls.length,beforeCapturedRetry+1);
   assert.equal(refundCalls.at(-1).args.payment_intent,firstCapturedRefund.payment_intent);
   assert.equal(refundCalls.at(-1).args.amount,5000);
