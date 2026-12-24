@@ -3,6 +3,7 @@ const {load,db,put}=require('./lib/rentalTestHarness.cjs');
 const accounts=load('convex/accountBasketSnapshot.ts'),ingress=load('convex/guestBasketIngress.ts'),snapshots=load('convex/guestBasketSnapshot.ts');
 const ctx={db,scheduler:{runAfter:async()=>{}}},gatewaySecret='g'.repeat(48),clientKey='c'.repeat(64);
 (async()=>{
+ process.env.GUEST_BASKET_CHECKOUT_ENABLED='true';
  process.env.ACCOUNT_BASKET_SNAPSHOT_ENABLED='true';process.env.ACCOUNT_BASKET_SNAPSHOT_SECRET='a'.repeat(48);process.env.GUEST_BASKET_INGRESS_ENABLED='true';process.env.GUEST_BASKET_TRANSFER_ENABLED='true';process.env.GUEST_BASKET_SIGNING_SECRET='s'.repeat(48);process.env.GUEST_BASKET_GATEWAY_SECRET=gatewaySecret;
  const account=put('accounts',{email:'owner@example.invalid'});put('sessions',{accountId:account._id,token:'owner-token',expiresAt:Date.now()+60000});
  const target=await accounts.read.handler(ctx,{token:'owner-token'});const guest=await ingress.issue.handler(ctx,{gatewaySecret,clientKey,nonce:'d'.repeat(64)});

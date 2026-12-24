@@ -6,6 +6,7 @@ const call=(revision,requestId,command,secret=capability)=>snapshots.execute.han
 const checkoutFor=snapshot=>({items:snapshot.items.map(item=>({listingId:item.listingId,start:Date.parse(item.start+'T00:00:00Z'),end:Date.parse(item.end+'T00:00:00Z'),qty:1,pickupTime:item.pickupTime,returnTime:item.returnTime})),promoCode:snapshot.promo??undefined,selectedMembership:snapshot.membership??undefined,expectedTotalDue:10});
 const reserve=(args,snapshot,overrides={})=>snapshots.reserveValidatedCheckout.handler(ctx,{...args,checkout:{...checkoutFor(snapshot),...overrides},authoritativeTotalPence:1000});
 (async()=>{
+  process.env.GUEST_BASKET_CHECKOUT_ENABLED='true';
   assert.equal(await snapshots.read.handler(ctx,{capability}),null);
   await assert.rejects(()=>call(0,'first-request-0001',{type:'add',line}),/capability unavailable/,'a capability must be initialized first');
   assert.equal((await snapshots.initialize.handler(ctx,{capability})).revision,0);

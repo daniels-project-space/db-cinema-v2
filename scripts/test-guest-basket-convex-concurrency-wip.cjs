@@ -86,7 +86,7 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   for (let attempt = 0; attempt < 180 && !output.includes("Convex functions ready!") && child.exitCode === null && child.signalCode === null; attempt++) await delay(1000);
   if (!output.includes("[Local]") || !output.includes("Convex functions ready!")) throw Error("Disposable local backend did not become ready");
   const gatewaySecret = "fixture_gateway_secret_0123456789abcdef", clientKey = "2".repeat(64);
-  for (const [name, value] of [["GUEST_BASKET_INGRESS_ENABLED", "true"], ["GUEST_BASKET_GATEWAY_SECRET", gatewaySecret], ["GUEST_BASKET_SIGNING_SECRET", "fixture_signing_secret_0123456789abcdef"], ["ACCOUNT_BASKET_SNAPSHOT_ENABLED", "true"], ["ACCOUNT_BASKET_SNAPSHOT_SECRET", "fixture_account_secret_0123456789abcdef"]]) {
+  for (const [name, value] of [["GUEST_BASKET_CHECKOUT_ENABLED", "true"], ["GUEST_BASKET_INGRESS_ENABLED", "true"], ["GUEST_BASKET_GATEWAY_SECRET", gatewaySecret], ["GUEST_BASKET_SIGNING_SECRET", "fixture_signing_secret_0123456789abcdef"], ["ACCOUNT_BASKET_SNAPSHOT_ENABLED", "true"], ["ACCOUNT_BASKET_SNAPSHOT_SECRET", "fixture_account_secret_0123456789abcdef"]]) {
     execFileSync(cli, ["env", "set", name, value], { cwd: workspace, env, stdio: "ignore", timeout: 30000 });
   }
   const client = new ConvexHttpClient(`http://127.0.0.1:${cloudPort}`);
@@ -134,7 +134,16 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   const paidLine = { key: "fixture-paid", listingId, start: "2030-01-01", end: "2030-01-02", pickupTime: "10:00", returnTime: "10:00" };
   const accountCleared=await client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountCommitted.revision,requestId:"fixture-account-clear-0001",command:{type:"clear"}});
   const accountPay=await client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountCleared.revision,requestId:"fixture-account-add-0001",command:{type:"add",line:{...paidLine,key:"account-paid"}}});
-  const accountReservation=await client.action(fixture("reserveAccount"),{token:alpha,revision:accountPay.revision,fingerprint:accountPay.fingerprint,listingId});
+  const setCutover = value => execFileSync(cli, ["env", "set", "GUEST_BASKET_CHECKOUT_ENABLED", value], { cwd: workspace, env, stdio: "ignore", timeout: 30000 });
+  const accountReserveArgs={token:alpha,revision:accountPay.revision,fingerprint:accountPay.fingerprint,listingId};
+  setCutover("false");
+  await assert.rejects(()=>client.action(fixture("reserveAccount"),accountReserveArgs),/basket checkout is unavailable/i,"a disabled cutover blocks new account leases in the actual transaction");
+  assert.deepEqual(await client.mutation(accountRef("read"),{token:alpha}),accountPay,"a rejected reservation leaves the account basket unchanged");
+  setCutover("true");
+  const accountReservation=await client.action(fixture("reserveAccount"),accountReserveArgs);
+  setCutover("false");
+  assert.deepEqual(await client.action(fixture("reserveAccount"),accountReserveArgs),accountReservation,"an existing account lease remains replayable after disable");
+  setCutover("true");
   await assert.rejects(()=>client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountPay.revision,requestId:"fixture-account-late-0001",command:{type:"promo",promo:"LATE"}}),/progress/i,"Account lease fences edits");
   const accountBooking=await client.mutation(fixture("bindAccountPaid"),{token:alpha,capability:accountReservation.capability,generation:accountReservation.generation,listingId});
   await client.mutation(fixture("rotateSession"),{token:alpha});
@@ -151,7 +160,12 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   assert.deepEqual(await client.mutation(accountRef("read"),{token:rotated}),accountNew,"Delayed account paid retry preserves newer basket");
   assert.deepEqual(await client.mutation(accountRef("read"),{token:beta}),betaInitial,"Account paid reconciliation preserves the other account");
   const beforePay = await client.mutation(ref("execute"), { ...common, expectedRevision: 2, requestId: "fixture-paid-add-0001", command: { type: "add", line: paidLine } });
-  const bookingId = await client.mutation(fixture("reservePaid"), { nonce: "1".repeat(64), revision: beforePay.revision, fingerprint: beforePay.fingerprint, listingId });
+  const guestReserveArgs={ nonce: "1".repeat(64), revision: beforePay.revision, fingerprint: beforePay.fingerprint, listingId };
+  setCutover("false");
+  await assert.rejects(()=>client.mutation(fixture("reservePaid"),guestReserveArgs),/basket checkout is unavailable/i,"a disabled cutover blocks the shared guest transaction before booking insert");
+  assert.deepEqual(await client.mutation(ref("read"),{gatewaySecret,clientKey,capability:issued.capability}),beforePay);
+  setCutover("true");
+  const bookingId = await client.mutation(fixture("reservePaid"), guestReserveArgs);
   const competingAfterLease = { ...common, expectedRevision: beforePay.revision, requestId: "fixture-late-edit-0001", command: { type: "promo", promo: "LATER" } };
   await assert.rejects(() => client.mutation(ref("execute"), competingAfterLease), /progress/i, "An active checkout lease fences another edit");
   const resolutions = await Promise.all([client.action(fixture("reconcile"), { bookingId }), client.action(fixture("reconcile"), { bookingId })]);

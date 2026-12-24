@@ -12,6 +12,7 @@ const line = { key:'camera', listingId:'camera', start:'2030-01-01', end:'2030-0
 const command = { type:'add', line };
 const input = { token:'first-token', expectedRevision:0, requestId:'account-request-001', command };
 (async () => {
+  process.env.GUEST_BASKET_CHECKOUT_ENABLED = 'true';
   await assert.rejects(() => baskets.read.handler(ctx, { token:'first-token' }), /unavailable/);
   process.env.ACCOUNT_BASKET_SNAPSHOT_ENABLED = 'true';
   process.env.ACCOUNT_BASKET_SNAPSHOT_SECRET = 'x'.repeat(32);

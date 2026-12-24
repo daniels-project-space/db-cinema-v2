@@ -91,6 +91,10 @@ export async function reserveCheckoutSnapshot(ctx:any,args:{capability:string;ex
     if(row.checkoutLease.id===args.leaseId&&row.checkoutLease.revision===args.expectedRevision&&row.checkoutLease.fingerprint===args.fingerprint)return {revision:row.revision,fingerprint:row.fingerprint,snapshot:row.snapshot,generation:row.checkoutLease.generation};
     throw Error("Checkout is in progress for this basket.");
   }
+  // The cutover may have changed after an action began. Preserve exact
+  // existing reservations for recovery, but fence new leases in this shared
+  // guest/account transaction before any write or scheduled cleanup.
+  if(process.env.GUEST_BASKET_CHECKOUT_ENABLED!=="true")throw Error("Basket checkout is unavailable. Refresh and try again.");
   if(row.revision!==args.expectedRevision||row.fingerprint!==args.fingerprint)throw Error("Your basket changed in another session. Refresh and try again.");
   const generation=(row.checkoutLeaseGeneration??0)+1;
   if(!Number.isSafeInteger(generation))throw Error("Basket checkout reservation unavailable.");

@@ -76,6 +76,7 @@ jobs:
           node scripts/test-guest-basket-ingress.cjs
           node scripts/test-guest-basket-gateway.cjs
           node scripts/test-guest-basket-snapshot.cjs
+          node scripts/test-basket-cutover-reservation.cjs
           node scripts/test-guest-basket-legacy-fence.cjs
           node scripts/test-later-handover-authority.cjs
           node scripts/test-later-handover-reservation.cjs
