@@ -5,6 +5,12 @@ import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp } from "../../sh
 import { diditApprovalWithinVerificationWindow, hasValidVerificationLateOverride, verificationDeadlinePassed } from "../../shared/verificationProgress";
 import { capturedHoldRefundProjection, depositRefundProjection } from "../../shared/depositRefundStatus";
 
+/** A blocked renter must not receive a newly dispatched automated statement. */
+export function returnStatementRecipient(booking: any, account: any): string | null {
+  if (account?.blockedAt != null) return null;
+  return account?.email ?? (booking.accountId ? null : booking.guestEmail ?? null);
+}
+
 export async function returnStatementDeliverySnapshot(ctx: Pick<QueryCtx, "db">, booking: Doc<"bookings">) {
   const savedStatement = booking.returnStatement;
   if (!savedStatement) return null;

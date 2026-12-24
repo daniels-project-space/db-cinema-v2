@@ -5,7 +5,7 @@ import { ConvexError, v } from "convex/values";
 import { emailBookedKitQuestionText, existingRentalEquipmentTarget, gafferBookedKitQuestion, gafferBookingLineItemHasOrderedDates, gafferBookingLineItemsHaveOrderedDates, selectGafferCancellationBooking } from "../shared/gafferBookingContext";
 import { gafferMembershipSnapshot } from "./lib/gafferMembershipSnapshot";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
-import { returnStatementDeliverySnapshot, suppressUncollectedReturnStatement } from "./lib/returnStatementDelivery";
+import { returnStatementDeliverySnapshot, returnStatementRecipient, suppressUncollectedReturnStatement } from "./lib/returnStatementDelivery";
 import { currentReturnStatementGmail } from "./lib/returnStatementGmail";
 import { rentalDateMessageIsCurrent } from "./lib/rentalDateMessage";
 import { contentsFor } from "../shared/rentalContents";
@@ -657,7 +657,7 @@ export const prepareReturnStatementEmail = internalMutation({
       return { ok: false as const, statementChanged: true as const };
     }
     const account = await accountForRental(ctx, booking);
-    const currentRecipient = account?.email ?? (booking.accountId ? null : booking.guestEmail);
+    const currentRecipient = returnStatementRecipient(booking, account);
     const recipient = args.recipientEmail.trim().toLowerCase();
     const statementRecipient = booking.returnStatement.customerEmail?.trim().toLowerCase();
     if (!currentRecipient || !EMAIL_ADDRESS_RE.test(recipient) ||
@@ -757,7 +757,7 @@ export const returnStatementDispatchCurrent = internalQuery({
     const [thread, account, snapshot] = await Promise.all([
       ctx.db.get(outbound.threadId), accountForRental(ctx, booking), returnStatementDeliverySnapshot(ctx, booking),
     ]);
-    const currentRecipient = account?.email ?? (booking.accountId ? null : booking.guestEmail);
+    const currentRecipient = returnStatementRecipient(booking, account);
     return !!thread && !thread.quarantineReason && thread.bookingId === booking._id &&
       thread.email === recipient && !!thread.replyKey && gafferReplyAddress(thread.replyKey) === args.replyTo &&
       currentRecipient?.trim().toLowerCase() === recipient && snapshot?.snapshot === args.statementSnapshot;
