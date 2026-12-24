@@ -5,6 +5,7 @@ import { queueCaseIdentityBooking } from "./caseIdentity";
 import { replacementValueForLine } from "../../shared/replacementValueSnapshot";
 import { agreementRequestFingerprint } from "../../shared/rentalAgreement";
 import { bookingStockLines, dateLabel, londonRentalInstant, type RentalWindowInput } from "../../shared/rentalWindow";
+import { assertExistingBookingLease } from "../guestBasketSnapshot";
 const statuses = ["pending_payment", "pending_verification", "confirmed", "active"];
 const BOUND = 200;
 const DAY = 86400000;
@@ -15,8 +16,9 @@ export async function authorizeCheckoutRetryExposure(ctx: any, bookingId:any, ch
   const booking = await ctx.db.query("bookings").withIndex("by_agreement_request", (query:any) => query.eq("agreementRequestId", checkout.agreementRequestId)).unique();
   const email = checkout.customerEmail.trim().toLowerCase();
   if (!booking || booking._id !== bookingId || booking.status !== "pending_payment" ||
-      booking.agreementRequestFingerprint !== agreementRequestFingerprint({...checkout,expectedExistingBookingId:undefined}) || booking.guestEmail?.trim().toLowerCase() !== email ||
+      booking.agreementRequestFingerprint !== agreementRequestFingerprint({...checkout,expectedExistingBookingId:undefined,basketLease:undefined}) || booking.guestEmail?.trim().toLowerCase() !== email ||
       (booking.accountId ?? null) !== (checkout.accountId ?? null)) throw Error("The checkout retry needs review.");
+  await assertExistingBookingLease(ctx, booking, checkout.basketLease);
   const capability = Object.freeze({});
   retryExclusions.set(capability, {ctx, bookingId:booking._id, accountId:checkout.accountId ?? null, email, linesFingerprint:agreementRequestFingerprint(checkout.lineItems)});
   return capability;

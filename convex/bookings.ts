@@ -17,7 +17,7 @@ import { legacyInvoiceCanUseCurrentBooking, originalRentalInvoiceAvailable } fro
 import { hasRentalFinanceReadAccess } from "./lib/adminRentalFinanceAccess";
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
-import { isCheckoutPhone } from "../shared/checkoutPhone";
+import { isCheckoutPhone, isPhoneLike } from "../shared/checkoutPhone";
 import { assertExistingBookingLease, bindCheckoutForBookingInTransaction, bindPendingBookingInTransaction } from "./guestBasketSnapshot";
 import { assertNewRentalPickups } from "../shared/newRentalDates";
 import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
@@ -345,8 +345,25 @@ export const createPending = fencedInternalMutation({
   handler: async (ctx, a) => {
     const basketCutover = process.env.GUEST_BASKET_CHECKOUT_ENABLED === "true";
     if (basketCutover !== !!a.basketLease) throw new Error("Basket checkout is unavailable. Refresh and try again.");
-    if (!isCheckoutPhone(a.phone)) throw new Error("Enter a valid phone number for your rental.");
-    a.phone = a.phone.trim();
+    if (!isCheckoutPhone(a.phone)) {
+      // Only a previously admitted exact attempt may retain a legacy phone.
+      // Resolve and validate its lease before quote authorization or any write.
+      if (!isPhoneLike(a.phone) || !a.agreementRequestId || !/^[a-zA-Z0-9-]{16,80}$/.test(a.agreementRequestId))
+        throw new Error("Enter a valid phone number for your rental.");
+      a.phone = a.phone.trim();
+      const previous = await ctx.db.query("bookings").withIndex("by_agreement_request", q => q.eq("agreementRequestId", a.agreementRequestId)).unique();
+      const exact = fingerprintAgreement({...a,expectedExistingBookingId:undefined,basketLease:undefined});
+      if (!previous || previous.status !== "pending_payment" || !previous.stripeCheckoutSessionId || previous.agreementRequestFingerprint !== exact ||
+          (a.expectedExistingBookingId && String(previous._id) !== String(a.expectedExistingBookingId)) ||
+          (a.accountId ? String(previous.accountId) !== String(a.accountId) : previous.guestEmail?.trim().toLowerCase() !== a.customerEmail.trim().toLowerCase()))
+        throw new Error("Enter a valid phone number for your rental.");
+      await assertExistingBookingLease(ctx, previous, a.basketLease);
+      if (a.accountId) {
+        const owner = await ctx.db.get(a.accountId);
+        if (!owner || owner.blockedAt != null || owner.email !== a.customerEmail.trim().toLowerCase())
+          throw new Error("Rental account does not match the checkout customer.");
+      }
+    } else a.phone = a.phone.trim();
     assertNewRentalPickups(a.lineItems.map(line => ({ start: line.start, pickupTime: line.pickupTime ?? a.pickupTime })));
     let transactionAllocation: object | undefined;
     let agreementReplacementOffer: {quoteId:string;acceptedAt:number;offer:Record<string, unknown>} | undefined;

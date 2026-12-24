@@ -19,6 +19,9 @@ const ctx={db};
   await assert.rejects(authorizeCheckoutRetryExposure(ctx,'bookings-other',checkout),/checkout retry needs review/i);
   for (const changed of [{agreementRequestId:'other-request'}, {customerEmail:'other@example.invalid'}, {accountId:'accounts-other'}, {lineItems:[{...lines[0],qty:2}]}])
     await assert.rejects(authorizeCheckoutRetryExposure(ctx,booking._id,{...checkout,...changed}),/checkout retry needs review/i);
+  await db.patch(booking._id,{basketLeaseId:'lease-owned'});
+  await assert.rejects(authorizeCheckoutRetryExposure(ctx,booking._id,checkout),/another basket session/i,'Direct exposure callers cannot omit an existing basket lease');
+  await db.patch(booking._id,{basketLeaseId:undefined});
   const capability=await authorizeCheckoutRetryExposure(ctx,booking._id,checkout);
   assert.equal((await assertRenterExposure(ctx,renter,lines,undefined,undefined,capability)).peakPence,700000);
   await assert.rejects(assertRenterExposure({db},renter,lines,undefined,undefined,capability),/invalid checkout retry exposure/i,'Capabilities belong to their transaction context');
