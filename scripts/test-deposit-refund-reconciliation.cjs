@@ -2,7 +2,7 @@
 const fs=require('node:fs'),assert=require('node:assert/strict');
 const source=fs.readFileSync(__dirname+'/test-refundable-deposit-return.cjs','utf8');
 const h=new Function('require',('let approvalRequired=false;'+source.slice(0,source.indexOf('(async()=>')).replace('create:async(args,options)=>{calls.push','create:async(args,options)=>{if(approvalRequired){const e=Error("Approve at https://dashboard.stripe.com/settings/approvals/requests/apreq_fixture");e.raw={approval_request:"apreq_fixture",message:e.message};throw e;}calls.push'))+'return {setApproval:value=>approvalRequired=value,Bank,ctx,checkout,bookings,inspections,rental,selection,provider,calls,scheduled,setStatus:value=>status=value};')(name=>name==='./lib/rentalTestHarness.cjs'?require('./lib/rentalTestHarness.cjs'):require(name));
-let returnedBalance;h.Bank.prototype.balanceTransactions={retrieve:async()=>returnedBalance};
+let returnedBalance,balanceReadFails=false;h.Bank.prototype.balanceTransactions={retrieve:async()=>{if(balanceReadFails)throw Error('Synthetic Stripe balance read failed');return returnedBalance}};
 const webhook=new (require('stripe'))('sk_test_fixture').webhooks;h.Bank.prototype.webhooks=webhook;h.Bank.prototype.rawRequest=async(method,path)=>{assert.equal(method,'GET');assert.equal(path,'/v2/core/approval_requests/apreq_fixture');return {id:'apreq_fixture',object:'v2.core.approval_request',action:'refund.create',status:'pending',dashboard_url:'https://dashboard.stripe.com/settings/approvals/requests/apreq_fixture'}};h.Bank.prototype.paymentIntents={retrieve:async()=>{throw Error('Deposit-return refunds must not enter membership reconciliation.')}};process.env.STRIPE_WEBHOOK_SECRET='whsec_local_fixture';
 h.ctx.runAction=async(ref,a)=>{if(ref.startsWith('checkout.'))return h.checkout[ref.split('.')[1]].handler(h.ctx,a);if(ref==='securityCharges.refundWebhook'||ref==='filmFundPayments.reconcileRefund')return null;throw Error('Unexpected fixture action '+ref)};
 const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConfirmed}=require('./lib/rentalTestHarness.cjs').load('shared/depositRefundStatus.ts');
@@ -34,6 +34,8 @@ const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConf
  for(const verifiedAt of [Date.now()-121000,Date.now()+60000])
   await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot,failureBalanceTransactionId:'txn_fixture',failureBalanceVerifiedAt:verifiedAt}),/returned.*balance|returned.*funds/i,'Stale or future proof cannot reserve a retry');
  old.failure_balance_transaction='txn_fixture';
+ balanceReadFails=true;await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/Synthetic Stripe balance read failed/);balanceReadFails=false;
+ assert.equal(h.calls.length,before,'A balance read failure cannot create a replacement refund');assert.equal(b.depositReturnReceiptHistory?.length??0,0);
  const validBalance={id:'txn_fixture',source:old.id,type:'refund_failure',currency:'gbp',amount:5000,status:'available'};
  for(const change of [{status:'pending'},{source:'re_other'},{amount:4999},{currency:'usd'},{type:'charge'},{id:'txn_other'}]){
   returnedBalance={...validBalance,...change};await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/returned.*balance|returned.*funds/i);assert.equal(h.calls.length,before);
