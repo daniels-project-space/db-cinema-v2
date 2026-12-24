@@ -38,9 +38,12 @@ h.put('sessions',{token:'foreign-renter-token',accountId:foreign._id,expiresAt:n
   for(const [token,scopes] of [[readToken,['payments:read']],[writeToken,['payments:write']],[financeReadToken,['customers:read','rentals:read','payments:read']]])
     await sessions.createSession.handler(ctx,{tokenDigest:hash(token),principalId:`admin:${hash(identity)}`,scopes,expiresAt:now+60000});
 
+  h.put("deposit_refund_retry_audit",{bookingId:booking._id,requestId:"fixture-audit-request",refundId:"re_fixture_audit",capturedHold:false,reason:"Fixture internal retry explanation",createdAt:now});
   const depositStatus = token => bookings.depositSettlementStatus.handler(ctx,{token,bookingId:booking._id});
   const settlement=await depositStatus(financeReadToken);
   assert.equal(settlement.amount,50,'A scoped admin can load the exact deposit settlement for this rental');
+  assert.equal(settlement.retryAudit[0].reason,'Fixture internal retry explanation','Finance-scoped reads include the saved retry reason');
+  assert.equal(booking.depositRefundRetryAudit,undefined,'The internal reason is not embedded in renter booking records');
   for(const token of [readToken,writeToken,legacyToken,'owner-renter-token','foreign-renter-token']){
     await assert.rejects(depositStatus(token),/unauthorized/i,'Deposit settlement requires the same finance read scopes as rental settlement');
   }
@@ -51,6 +54,7 @@ h.put('sessions',{token:'foreign-renter-token',accountId:foreign._id,expiresAt:n
 
   const invoice=await bookings.invoiceData.handler(ctx,{bookingId:booking._id,token:readToken});
   assert.equal(invoice?.customerName,'Billing Owner','A valid payments:read session opens the selected rental invoice');
+  assert.doesNotMatch(JSON.stringify(invoice),/Fixture internal retry explanation/,'Invoice details do not contain internal retry notes');
   const unpaidConfirmed=(await ctx.db.query('bookings').collect()).find(row=>row.status==='confirmed');
   const unpaidCancelled=(await ctx.db.query('bookings').collect()).find(row=>row.status==='cancelled');
   for(const candidate of [unpaidConfirmed,unpaidCancelled]){
@@ -140,6 +144,7 @@ h.put('sessions',{token:'foreign-renter-token',accountId:foreign._id,expiresAt:n
     assert.equal((await GET(request('owner-renter-token'),params)).status,403,'The old original invoice cannot be reconstructed');
     assert.equal((await GET(request('owner-renter-token',{phase:'return'}),params)).status,200,'The issued return statement stays downloadable');
     const returnView = await bookings.returnStatementData.handler(ctx,{bookingId:booking._id,token:'owner-renter-token'});
+    assert.doesNotMatch(JSON.stringify(returnView),/Fixture internal retry explanation/,'The renter return statement does not expose the internal retry note');
     assert.equal(returnView.returnStatement.billingAddress,undefined);
     assert.equal(returnView.returnStatement.pickupDetailsVisible,false);
     await h.db.patch(booking._id,{accountId:foreign._id});

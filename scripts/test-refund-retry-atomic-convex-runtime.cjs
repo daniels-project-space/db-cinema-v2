@@ -35,6 +35,14 @@ async function main(){
  if(!match||!output.includes('[Local]')||!output.includes('Convex functions ready!'))throw Error(`Isolated backend did not start or did not attest local mode: ${output.match(/Could not resolve "[^"\n]+"/)?.[0]??'no safe diagnostic'}`);
  const token='refund-atomic-fixture-token';execFileSync(cli,['env','set','ADMIN_TOKEN',token],{cwd:workspace,env,stdio:'pipe'});
  const client=new ConvexHttpClient(match[0]),ref=name=>makeFunctionReference(`refund_retry_atomic_qualify:${name}`),fixture=await client.mutation(ref('seed'),{});
+ const legacyFixture=await client.mutation(ref('seed'),{});
+ const rolloutLegacy={token,bookingId:legacyFixture.depositBooking,refundId:'re_deposit',requestId:'deposit-legacy-rollout-0001',expectedSnapshot:legacyFixture.depositSnapshot,failureBalanceTransactionId:'txn_fixture',failureBalanceVerifiedAt:Date.now()};
+ await client.action(ref('deposit'),{input:rolloutLegacy});
+ const beforeEnforcement=await client.query(ref('audit'),{bookingId:legacyFixture.depositBooking});
+ assert.equal(beforeEnforcement.length,1);assert.equal(beforeEnforcement[0].reason,undefined,'The backend-first rollout accepts an old client without fabricating a reason');
+ execFileSync(cli,['env','set','DEPOSIT_REFUND_RETRY_REASON_ENFORCED','enabled'],{cwd:workspace,env,stdio:'ignore'});
+ await client.action(ref('deposit'),{input:rolloutLegacy});
+ assert.equal((await client.query(ref('audit'),{bookingId:legacyFixture.depositBooking})).length,1,'An old in-flight retry survives enforcement without a duplicate');
  const casesFor=fixture=>{const proof={failureBalanceTransactionId:'txn_fixture',failureBalanceVerifiedAt:Date.now()};return [
   ['deposit',fixture.depositBooking,{token,bookingId:fixture.depositBooking,refundId:'re_deposit',expectedSnapshot:fixture.depositSnapshot,reason:'Synthetic funds returned by bank',...proof}],
   ['rental',fixture.rentalJob,{token,id:fixture.rentalJob,confirmed:true,providerBookingId:fixture.rentalBooking,providerAccountId:fixture.account,failedParts:[{paymentIntentId:'pi_rental',stripeRefundId:'re_rental',...proof}]}],

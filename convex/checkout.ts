@@ -1,5 +1,5 @@
 "use node";
-import { normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
+import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { returnedRefundBalance } from "./lib/failedRefundBalance";
 import { reviewFollowUpClaimed } from "./lib/reviewEligibility";
 import {depositRefundState,depositRefundStatementFields} from "../shared/depositRefundStatus";
@@ -3988,7 +3988,7 @@ export const retryDepositRefund=action({args:{token:v.string(),bookingId:v.id("b
  if(!eligible)throw Error("A saved refundable-security decision is required.");
  const receipts:RefundReceipt[]=a.capturedHold?b.depositHoldReturnReceipts:b.depositReturnReceipts;
  const replay=receipts.find(r=>r.attemptKey===a.requestId);
- if(!replay&&reason===undefined)throw Error("Refresh this page and enter a reason before retrying the refund.");
+ if(!replay)assertDepositRefundRetryReasonForNewRequest(reason,process.env.DEPOSIT_REFUND_RETRY_REASON_ENFORCED);
  let returnedBalance:{id:string;verifiedAt:number}|undefined;
  if(!replay){
   const receipt=receipts.find(r=>r.stripeRefundId===a.refundId);
