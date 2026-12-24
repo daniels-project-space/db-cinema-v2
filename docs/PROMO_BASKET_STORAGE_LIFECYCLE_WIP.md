@@ -4,4 +4,4 @@ Do not merge or deploy this branch. It prototypes a shared promo persistence che
 
 A separate synthetic browser probe shows that paid cleanup can report success when writing the basket key fails. The basket, promo and membership are stored separately; a correct repair must retain or recover the pre-cleanup state across partial writes, retries, reloads and competing tabs without overwriting newer basket edits. A promo-only rollback or simply throwing after state has changed is insufficient. Verify the complete paid-return flow and both legacy and authoritative basket paths before release.
 
-The probe is preserved outside this branch in the reconciliation workspace. No real payment was used.
+The focused CartProvider browser suite intentionally fails at the paid-basket write regression until this recovery is implemented. Additional probes are preserved outside this branch in the reconciliation workspace. No real payment was used.
