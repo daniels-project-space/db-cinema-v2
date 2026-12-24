@@ -47,6 +47,16 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await browser.cmd("Page.enable"); await browser.cmd("Runtime.enable"); await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart?.hydrated"); attempt++) await wait(50);
     assert.equal(await browser.evaluate("window.cart?.hydrated"),true,"The basket restores before the first timed replacement");
+    const promoStorageFailure = await browser.evaluate(`(async()=>{
+      const original=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value){if(key==='dbc_promo_v1')throw new Error('fixture storage unavailable');return original.call(this,key,value)};
+      try{return await window.cart.setPromoAsync('FIXTURE').then(()=>null,error=>error.message)}finally{Storage.prototype.setItem=original}
+    })()`);
+    assert.match(promoStorageFailure,/promo code.*saved/i,'An async promo save must reject when local storage rejects the write');
+    assert.notEqual(await browser.evaluate("window.cart.promo"),'FIXTURE','A failed promo save must not install a transient code');
+    await browser.evaluate("window.cart.setPromoAsync('FIXTURE')");
+    for(let attempt=0;attempt<30&&await browser.evaluate("window.cart.promo")!=='FIXTURE';attempt++)await wait(30);
+    assert.equal(await browser.evaluate("localStorage.getItem('dbc_promo_v1')"),'FIXTURE','A successful promo save persists before it resolves');
     const setup = `const item=(key,id)=>({key,listingId:id,slug:id,title:id,heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0});`;
     await browser.evaluate(`(()=>{${setup}const source={...item('source','unavailable'),end:'2030-11-06',days:1,pickupTime:'09:00',returnTime:'10:00'};const later={...item('later','replacement'),end:'2030-11-06',days:1,pickupTime:'14:00',returnTime:'16:00'};window.cart.replace([source,later]);window.cart.switchItem(source.key,{...source,listingId:'replacement',title:'replacement',slug:'replacement'});})()`);
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart.items.length===2&&window.cart.items.every(item=>item.listingId==='replacement')"); attempt++) await wait(30);
