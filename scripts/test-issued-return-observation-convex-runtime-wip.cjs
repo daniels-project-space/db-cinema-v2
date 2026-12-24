@@ -44,6 +44,10 @@ async function main(){
  const result=await client.action(observe,{token,bookingId:fixture.issued});
  assert.equal(result.cash.state,'not_due');assert.equal(result.capturedHold.state,'not_due');assert.equal(result.stale,false);
  assert.deepEqual(await client.query(ref('inspect'),{id:fixture.issued}),before,'Observing cannot mutate the booking or issued statement');
+ const beforePaid=await client.query(ref('inspect'),{id:fixture.paid});
+ const unconfirmed=await client.action(observe,{token,bookingId:fixture.paid});
+ assert.equal(unconfirmed.cash.state,'unavailable','An unreachable provider never confirms a refund');assert.equal(unconfirmed.cash.expectedPence,1000);
+ assert.deepEqual(await client.query(ref('inspect'),{id:fixture.paid}),beforePaid,'A failed provider read cannot change the saved return');
  console.log('PASS isolated Convex issued return observation: real scope boundary, issued-state check and unchanged booking');
 }
 main().catch(error=>{console.error(error);process.exitCode=1}).finally(async()=>{if(child?.pid){try{process.kill(-child.pid,'SIGTERM')}catch(error){if(error.code!=='ESRCH')throw error}for(let attempt=0;attempt<50&&child.exitCode===null&&child.signalCode===null;attempt++)await sleep(100);if(child.exitCode===null&&child.signalCode===null)try{process.kill(-child.pid,'SIGKILL')}catch(error){if(error.code!=='ESRCH')throw error}}fs.rmSync(workspace,{recursive:true,force:true})});
