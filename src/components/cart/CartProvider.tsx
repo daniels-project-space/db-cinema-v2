@@ -145,6 +145,7 @@ const Ctx = createContext<CartCtx | null>(null);
 const KEY = "dbc_cart_v1";
 const RECOVERY_KEY = "dbc_cart_recovery_v1";
 const PKEY = "dbc_promo_v1";
+class PromoStorageError extends Error {}
 const MKEY = "dbc_membership_selection_v1";
 
 function recoveryBasketKey(lines: Array<{ listingId: string; start: number; end: number; qty: number }>) {
@@ -676,18 +677,43 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const replace = useCallback((next: CartItem[]) => {
+  const setPromoStrict = useCallback((code: string | null) => {
+    if (!AUTHORITATIVE_CART_MUTATION_CUTOVER) {
+      try {
+        if (code) localStorage.setItem(PKEY, code);
+        else localStorage.removeItem(PKEY);
+        if (localStorage.getItem(PKEY) !== (code || null)) throw Error("Promo storage verification failed");
+      } catch {
+        const message = "Your promo code could not be saved on this device.";
+        setRecoveryError(message);
+        setToast(message);
+        throw new PromoStorageError(message);
+      }
+    }
+    latestPromo.current = code;
+    setPromoState(code);
+  }, []);
+  const setPromo = useCallback((code: string | null) => {
+    try { setPromoStrict(code); }
+    catch (error) {
+      if (!(error instanceof PromoStorageError)) throw error;
+      // Preserve the synchronous in-memory fallback used when storage is disabled.
+      latestPromo.current = code;
+      setPromoState(code);
+    }
+  }, [setPromoStrict]);
+
+  const replaceStrict = useCallback((next: CartItem[]) => {
     if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
+    setPromoStrict(null);
     latestItems.current = next;
     setItems(next);
-    latestPromo.current = null;
-    setPromoState(null);
-    if (!AUTHORITATIVE_CART_MUTATION_CUTOVER) {
-      try { localStorage.removeItem(PKEY); }
-      catch { setRecoveryError("Your promo code could not be saved on this device."); setToast("Your promo code could not be saved on this device."); return; }
-    }
     setToast("Your whole kit is ready to review");
-  }, [refreshStoredBasket]);
+  }, [refreshStoredBasket, setPromoStrict]);
+  const replace = useCallback((next: CartItem[]) => {
+    try { replaceStrict(next); }
+    catch (error) { if (!(error instanceof PromoStorageError)) throw error; }
+  }, [replaceStrict]);
 
   useEffect(() => {
     try {
@@ -778,19 +804,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setMembership(null);
   }, [account.token]);
-  const setPromo = useCallback((code: string | null) => {
-    latestPromo.current = code;
-    setPromoState(code);
-    if (!AUTHORITATIVE_CART_MUTATION_CUTOVER) {
-      try {
-        if (code) localStorage.setItem(PKEY, code);
-        else localStorage.removeItem(PKEY);
-      } catch {
-        setRecoveryError("Your promo code could not be saved on this device.");
-        setToast("Your promo code could not be saved on this device.");
-      }
-    }
-  }, []);
   const authoritativeMutation = <Result,>(operation: (items: CartItem[], snapshot: VersionedBasket["snapshot"]) => { items: CartItem[]; result: Result; unchanged?: boolean; clearBasket?: boolean; clearMembership?: boolean; promo?: string | null }, isCurrent?: () => boolean) => createAuthoritativeCartMutations<VersionedLine, CartItem, VersionedBasket["snapshot"]["membership"]>({
     prepare: () => prepareVersionedBasket({ restoreMembership: false }),
     execute: executeVersionedBasket,
@@ -803,19 +816,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
     ? authoritativeMutation(items => ({ items, promo: code, result: undefined }), isCurrent)
     : mutationQueue.current!(() => {
         assertCartMutationCurrent(isCurrent);
-        try {
-          if (code) localStorage.setItem(PKEY, code);
-          else localStorage.removeItem(PKEY);
-          if (localStorage.getItem(PKEY) !== (code || null)) throw Error("Promo storage verification failed");
-        } catch {
-          const message = "Your promo code could not be saved on this device.";
-          setRecoveryError(message);
-          setToast(message);
-          throw Error(message);
-        }
-        latestPromo.current = code;
-        setPromoState(code);
-      }), [prepareVersionedBasket, executeVersionedBasket]);
+        setPromoStrict(code);
+      }), [setPromoStrict, prepareVersionedBasket, executeVersionedBasket]);
   const replaceAsync = useCallback((items: CartItem[], options?: { clearMembership?: boolean; expectedBasket?: string; isCurrent?: () => boolean }) => {
     const checkBasket = (current: CartItem[]) => {
       if (options?.expectedBasket !== undefined) assertReplacementSnapshot(current, options.expectedBasket, "Your basket changed. Review it before replacing.");
@@ -829,10 +831,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
           assertCartMutationCurrent(options?.isCurrent);
           if (options?.expectedBasket !== undefined && !refreshStoredBasket()) throw Error("Couldn’t read your current basket.");
           checkBasket(latestItems.current);
-          replace(items);
+          replaceStrict(items);
           if (options?.clearMembership) setMembership(null);
         });
-  }, [replace, refreshStoredBasket, prepareVersionedBasket, executeVersionedBasket]);
+  }, [replaceStrict, refreshStoredBasket, prepareVersionedBasket, executeVersionedBasket]);
 
   const addMany = useCallback(
     (incoming: Omit<CartItem, "key">[]) => {
@@ -1036,18 +1038,22 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return {items:items.map(line=>line.key===key?{...line,key:duplicate?`${baseKey}|${crypto.randomUUID()}`:baseKey,start,end,pickupTime,returnTime,days,total,perDay:Math.round(total/days*100)/100}:line),result:undefined,clearMembership:start!==item.start||end!==item.end};
   }) : mutationQueue.current!(() => shiftItemDates(key,expectedBasket,expected,start,end,total,pickupTime,returnTime,notice)), [shiftItemDates,prepareVersionedBasket,executeVersionedBasket]);
 
-  const clear = useCallback(() => {
+  const clearStrict = useCallback(() => {
+    setPromoStrict(null);
     latestItems.current = [];
     setItems([]);
     setMembership(null);
-    setPromo(null);
-  }, [setPromo]);
-  const clearAsync = useCallback(() => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(() => ({ items: [], result: undefined, clearBasket: true })) : mutationQueue.current!(() => clear()), [clear, prepareVersionedBasket, executeVersionedBasket]);
+  }, [setPromoStrict]);
+  const clear = useCallback(() => {
+    try { clearStrict(); }
+    catch (error) { if (!(error instanceof PromoStorageError)) throw error; }
+  }, [clearStrict]);
+  const clearAsync = useCallback(() => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(() => ({ items: [], result: undefined, clearBasket: true })) : mutationQueue.current!(() => clearStrict()), [clearStrict, prepareVersionedBasket, executeVersionedBasket]);
   const clearIfCheckoutFingerprint = useCallback((expectedBasket: string) => {
     if (!refreshStoredBasket() || !checkoutScope || checkoutPaymentFingerprint(latestItems.current, latestMembership.current, latestPromo.current, checkoutScope) !== expectedBasket) return false;
-    clear();
+    clearStrict();
     return true;
-  }, [clear, checkoutScope, refreshStoredBasket]);
+  }, [clearStrict, checkoutScope, refreshStoredBasket]);
   const clearIfCheckoutFingerprintAsync = useCallback((expectedBasket: string, isCurrent: () => boolean, sessionId: string) => {
     const generation = accountGeneration.current;
     return mutationQueue.current!(async () => {

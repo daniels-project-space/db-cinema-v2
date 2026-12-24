@@ -57,6 +57,18 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await browser.evaluate("window.cart.setPromoAsync('FIXTURE')");
     for(let attempt=0;attempt<30&&await browser.evaluate("window.cart.promo")!=='FIXTURE';attempt++)await wait(30);
     assert.equal(await browser.evaluate("localStorage.getItem('dbc_promo_v1')"),'FIXTURE','A successful promo save persists before it resolves');
+    const failedPromoRemoval = await browser.evaluate(`(async()=>{
+      const original=Storage.prototype.removeItem;
+      Storage.prototype.removeItem=function(key){if(key==='dbc_promo_v1')throw new Error('fixture storage unavailable');return original.call(this,key)};
+      try{
+        const replace=await window.cart.replaceAsync([]).then(()=>null,error=>error.message);
+        const paidClear=await window.cart.clearIfCheckoutFingerprintAsync(window.paymentFingerprint(),()=>true,'cs_fixture').then(()=>null,error=>error.message);
+        return {replace,paidClear,stored:localStorage.getItem('dbc_promo_v1')};
+      }finally{Storage.prototype.removeItem=original}
+    })()`);
+    for (const path of ['replace','paidClear']) assert.match(failedPromoRemoval[path],/promo code.*saved/i,`${path} must report failed promo removal`);
+    assert.equal(failedPromoRemoval.stored,'FIXTURE','Failed removal preserves the stored promo for retry');
+    assert.equal(await browser.evaluate("window.cart.promo"),'FIXTURE','Failed removal leaves the active promo intact');
     const setup = `const item=(key,id)=>({key,listingId:id,slug:id,title:id,heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0});`;
     await browser.evaluate(`(()=>{${setup}const source={...item('source','unavailable'),end:'2030-11-06',days:1,pickupTime:'09:00',returnTime:'10:00'};const later={...item('later','replacement'),end:'2030-11-06',days:1,pickupTime:'14:00',returnTime:'16:00'};window.cart.replace([source,later]);window.cart.switchItem(source.key,{...source,listingId:'replacement',title:'replacement',slug:'replacement'});})()`);
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart.items.length===2&&window.cart.items.every(item=>item.listingId==='replacement')"); attempt++) await wait(30);
