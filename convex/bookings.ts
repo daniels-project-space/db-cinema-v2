@@ -1977,6 +1977,15 @@ export const managerCancelHandover = fencedInternalMutation({
   },
 });
 
+/** Use the same finance-read boundary as the recorded refund status. */
+export const assertReturnRefundObservationAccess = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    if (!await hasRentalFinanceReadAccess(ctx, token)) throw Error("unauthorized");
+    return true;
+  },
+});
+
 export const getForRefund = internalQuery({
   args: { bookingId: v.id("bookings"), includeControlsSnapshot: v.optional(v.boolean()) },
   handler: async (ctx, { bookingId, includeControlsSnapshot }) => {

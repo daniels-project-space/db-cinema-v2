@@ -2364,6 +2364,7 @@ export const previewReturned = action({
     if (pdf.length > 1_000_000 || pdf.subarray(0, 5).toString() !== "%PDF-") throw Error("The return statement preview did not produce a valid PDF");
     let refundObservation: Awaited<ReturnType<typeof observeReturnRefunds>> = null;
     if (issued && b.returnDecision) {
+      await ctx.runQuery(internal.bookings.assertReturnRefundObservationAccess, { token: args.token });
       const before = returnRefundObservationSnapshot(b);
       try {
         refundObservation = await observeReturnRefunds(stripe({ timeout: 1500, maxNetworkRetries: 0 }), String(args.bookingId), b);

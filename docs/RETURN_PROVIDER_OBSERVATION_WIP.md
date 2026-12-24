@@ -10,4 +10,6 @@ An isolated stalled loopback HTTP server verified the installed Stripe SDK abort
 
 An isolated browser fixture renders the actual review component at 320, 390 and 1280 pixels, checking the saved/current distinction, stale warning and horizontal overflow. It does not establish that the real authenticated admin flow or the deployed build has been verified.
 
+Issued previews now require the same finance-read access as the recorded refund status before contacting the provider. The existing preview action still starts with legacy `assertAdminInternal`, which does not accept scoped V2 sessions; the additional check intentionally does not broaden that older action's authorization. When finance session migration is enabled, this legacy-only entry point needs a properly scoped end-to-end migration before it can serve V2 sessions; do not treat the helper's scoped-session test as proof that the full action supports them.
+
 Remaining blockers: qualify overall deadline under other failure conditions, qualify historic records that lack modern metadata without inventing identities, test the complete actual review flow, and run exact-snapshot typecheck and release checks. The branch is based on the pre-squash PR head and needs careful reconciliation with current main before any release.
