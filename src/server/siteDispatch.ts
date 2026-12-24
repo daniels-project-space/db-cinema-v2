@@ -18,6 +18,7 @@ import { POST as checkoutRecoveryPost } from "../app/api/checkout-recovery/guest
 import { POST as compatPost } from "../app/api/compat/route";
 import { POST as creditStatementPost } from "../app/api/credits/statement/route";
 import { POST as emailInboundPost } from "../app/api/email/inbound/route";
+import { GET as marketingPromoGet, POST as marketingPromoPost, PATCH as marketingPromoPatch } from "../app/api/marketing/promos/route";
 
 export const SITE_ROUTES = [
   { method: "POST", path: "/api/internal/gaffer-rental-planner" },
@@ -43,6 +44,9 @@ export const SITE_ROUTES = [
   { method: "POST", path: "/api/compat" },
   { method: "POST", path: "/api/credits/statement" },
   { method: "POST", path: "/api/email/inbound" },
+  { method: "GET", path: "/api/marketing/promos" },
+  { method: "POST", path: "/api/marketing/promos" },
+  { method: "PATCH", path: "/api/marketing/promos" },
 ] as const;
 
 function withNextUrl(request: Request) {
@@ -85,5 +89,8 @@ export async function dispatchSiteRequest(request: Request): Promise<Response> {
   if (method === "POST" && path === "/api/compat") return compatPost(next as never);
   if (method === "POST" && path === "/api/credits/statement") return creditStatementPost(next as never);
   if (method === "POST" && path === "/api/email/inbound") return emailInboundPost(next as never);
+  if (path === "/api/marketing/promos" && method === "GET") return marketingPromoGet(next as never);
+  if (path === "/api/marketing/promos" && method === "POST") return marketingPromoPost(next as never);
+  if (path === "/api/marketing/promos" && method === "PATCH") return marketingPromoPatch(next as never);
   return new Response("Not found", { status: 404 });
 }

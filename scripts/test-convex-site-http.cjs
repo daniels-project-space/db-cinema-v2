@@ -40,6 +40,10 @@ await esbuild.build({
   plugins: [stubPlugin()],
 });
 await esbuild.build({
+  entryPoints: [path.join(root, "cloudflare-production-worker.ts")],
+  outfile: path.join(out, "worker.cjs"), bundle: true, platform: "node", format: "cjs",
+});
+await esbuild.build({
   entryPoints: [path.join(root, "convex/siteHttpNode.ts")],
   outfile: path.join(out, "siteHttpNode.cjs"),
   bundle: true,
@@ -145,6 +149,29 @@ assert.match(fs.readFileSync(path.join(root, "convex/siteHttpNode.ts"), "utf8"),
   }, new Request("https://example.convex.site/api/empty"));
   assert.equal(empty.status, 204);
   assert.equal(await empty.text(), "");
+  let promotionForwarded = 0;
+  const promoContext = { runAction: async () => { promotionForwarded++; return { status: 204, headers: [], bodyBase64: "" }; } };
+  const overLimit = await siteHttp.siteRequest(promoContext, new Request("https://example.convex.site/api/marketing/promos/", {
+    method: "POST", body: "x".repeat(8193),
+  }));
+  assert.equal(overLimit.status, 413, "Campaign requests must be bounded before the site gateway forwards their body");
+  assert.equal(promotionForwarded, 0);
+  const atLimit = await siteHttp.siteRequest(promoContext, new Request("https://example.convex.site/api/marketing/promos", {
+    method: "PATCH", body: "x".repeat(8192),
+  }));
+  assert.equal(atLimit.status, 204);
+  assert.equal(promotionForwarded, 1);
+  const worker = require(path.join(out, "worker.cjs")).default;
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => siteHttp.siteRequest(promoContext, new Request(url, init));
+  try {
+    const stream = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(4096)); controller.enqueue(new Uint8Array(4097)); controller.close(); } });
+    const throughWorker = await worker.fetch(new Request("https://dbcinemarentals.com/api/marketing/promos", {
+      method: "POST", body: stream, duplex: "half",
+    }), { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS: { fetch: async () => new Response("missing", { status: 404 }) } });
+    assert.equal(throughWorker.status, 413, "Chunked requests are bounded through the Worker and Convex entry path");
+    assert.equal(promotionForwarded, 1);
+  } finally { global.fetch = originalFetch; }
   console.log("PASS convex site http round trip");
 })().catch((error) => {
   console.error(error);

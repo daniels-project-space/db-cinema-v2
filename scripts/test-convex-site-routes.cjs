@@ -48,6 +48,14 @@ for (const route of dispatch.SITE_ROUTES) {
 
   const voice = await dispatch.dispatchSiteRequest(new Request("https://example.convex.site/api/voice", { method: "POST", body: "{}" }));
   assert.equal(voice.status, 503);
+  for (const method of ["GET", "POST", "PATCH"]) {
+    const request = new Request("https://example.convex.site/api/marketing/promos?projectId=fixture", {
+      method, ...(method === "GET" ? {} : { body: "{}" }),
+    });
+    const response = await dispatch.dispatchSiteRequest(request);
+    assert.equal(response.status, 401, `${method} must reach the promotion auth boundary`);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  }
   console.log(`PASS convex site routes (${dispatch.SITE_ROUTES.length})`);
   fs.rmSync(out, { recursive: true, force: true });
 })().catch((error) => {
