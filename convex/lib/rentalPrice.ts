@@ -96,6 +96,7 @@ export function assertCheckoutRentalTimeWindow(
 
 type PricedItem = RentalPriceInput["items"][number] & { dailyRate: number; resolvedComponentAllocation?: EffectiveComponentAllocation; resolvedComponentNames?: {original:string;replacement:string}; resolvedDeliverySpec?: {sizeScore:number;weightKg:number;itemType:string} | null; resolvedPhysicalDemands?: { inventoryUnitId: Id<"inventory_units">; start: number; end: number; pickupTime?: string; returnTime?: string; qty: number }[]; accessoryOffer?: { percent: number; originalTotal: number; saving: number } };
 export type RentalPrice = {
+  marketingPromoTerms?: { id: Id<"promo_codes">; type: "percent" | "fixed"; value: number; minSubtotal: number | null; expiry: number | null; onceOnly: boolean; revision: number };
   componentReplacementPricingEvidence?: { version: 1; fingerprint: string };
   componentReplacementCatalogFingerprint?: string;
   componentReplacementCreditBalances?: { refundPence: number; earnedPence: number };
@@ -341,6 +342,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   const freedCount = 0;
   const discountable = discountableSubtotal;
   let promoDiscount = 0, promoCode: string | undefined;
+  let marketingPromoTerms: RentalPrice["marketingPromoTerms"];
   let referral: any = null;
   const requestedCode = a.promoCode?.trim().toLowerCase();
   const referralRequested = requestedCode?.startsWith("dbc-") ?? false;
@@ -353,7 +355,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
       code:a.promoCode,eligibleSubtotal:discountable,rentalSubtotal:discountableSubtotal,
       tier:membershipTierFor(acct),membershipActive:membershipActiveNow(acct),email:customerEmail,token:a.token,
     });
-    if (res?.valid) {promoDiscount=res.discount;promoCode=res.code;}
+    if (res?.valid) {promoDiscount=res.discount;promoCode=res.code;marketingPromoTerms=res.marketingPromoTerms;}
     else if (requestedCode === FIRST_ORDER_VOUCHER_CODE)
       throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
   }
@@ -488,7 +490,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     referralCode:benefitKind==="referral_friend"?referral.friend.code:undefined,
     referralRewardId:benefitKind==="referral_reward"?referral.reward.id:undefined,
     items,customerEmail,acct,month,freedCount,subtotal,replacementSum,concurrentReplacementSum,protection,savedCardLimit,
-    securityPolicyVersion,depositHoldAmount,depositAmount,appliedCode,totalReduction,accessoryOfferDiscount,reductionLabel:chosen.kind==="none"?undefined:chosen.label,
+    securityPolicyVersion,depositHoldAmount,depositAmount,appliedCode,marketingPromoTerms: appliedCode ? marketingPromoTerms : undefined,totalReduction,accessoryOfferDiscount,reductionLabel:chosen.kind==="none"?undefined:chosen.label,
     quotedDeliveryFee,deliveryFee,sameDayFee,deliveryGroups,deliveryBenefitMonth,deliveryReduction,securityWaiverReason,weekendSaving,
     rentalSaving:totalReduction,loyaltySaving,membershipSignupOfferSaving,repeatSourceBookingId,repeatSourceFingerprint,
     membershipFee,membershipCreditApplied,combinedTotalDue:Math.round((totalDue+membershipFee)*100)/100,totalBeforeCredit,creditApplied,totalDue,

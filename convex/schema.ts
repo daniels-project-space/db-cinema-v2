@@ -945,6 +945,7 @@ export default defineSchema({
     marketingCampaignName: v.optional(v.string()),
     marketingTags: v.optional(v.array(v.string())),
     marketingOfferSlug: v.optional(v.string()),
+    marketingRevision: v.optional(v.number()),
   }).index("by_code", ["code"])
     .index("by_marketing_project", ["marketingProjectId"])
     .index("by_marketing_slug", ["marketingOfferSlug"]),

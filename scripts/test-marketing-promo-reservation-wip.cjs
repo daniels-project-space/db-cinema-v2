@@ -54,6 +54,7 @@ const pendingArgs = (price, agreementRequestId, customerEmail = email) => ({
   agreementRequestId,
   agreementDocs: agreementsForSecurityPolicy(currentRentalSecurityPolicy(process.env), process.env.CANCELLATION_PROTECTION_POLICY_ENABLED === "true"),
   promoCode: price.appliedCode,
+  marketingPromoTerms: price.marketingPromoTerms,
   fulfilment: "pickup",
   deliveryFee: 0,
   quotedDeliveryFee: 0,
@@ -90,14 +91,38 @@ const isPromoUnavailable = (error) => error?.data?.code === "CHECKOUT_PROMO_UNAV
   const secondEmail = "campaign-compete@example.invalid";
   const nextPrice = await calculateRentalPrice(pricing, { ...input, customer: { email: secondEmail }, promoCode: "campaign20" });
   assert.equal(nextPrice.appliedCode, "campaign20");
-  await createPending(pendingArgs(nextPrice, "campaign-race-attempt-0001", secondEmail));
+  const reserved = await createPending(pendingArgs(nextPrice, "campaign-race-attempt-0001", secondEmail));
   try { await assert.rejects(createPending(pendingArgs(nextPrice, "campaign-race-attempt-0002", secondEmail)), isPromoUnavailable); }
   catch { failures.push("Two pending bookings can reserve a once-only campaign for the same email"); }
+  await db.patch(reserved.bookingId, { status: "pending_verification", checkoutPaidAt: now });
+  try { await assert.rejects(createPending(pendingArgs(nextPrice, "campaign-race-attempt-0003", secondEmail)), isPromoUnavailable); }
+  catch { failures.push("A paid pending-verification booking lost its campaign reservation"); }
+  const missingTermsEmail = "campaign-missing-terms@example.invalid";
+  const missingTermsPrice = await calculateRentalPrice(pricing, { ...input, customer: { email: missingTermsEmail }, promoCode: "campaign20" });
+  try { await assert.rejects(createPending({ ...pendingArgs(missingTermsPrice, "campaign-no-terms-attempt-01", missingTermsEmail), marketingPromoTerms: undefined }), isPromoUnavailable); }
+  catch { failures.push("A campaign booking bypassed the quoted-terms snapshot"); }
   const thirdEmail = "campaign-stale-price@example.invalid";
   const oldTerms = await calculateRentalPrice(pricing, { ...input, customer: { email: thirdEmail }, promoCode: "campaign20" });
   await db.patch(campaign._id, { value: 5 });
   try { await assert.rejects(createPending(pendingArgs(oldTerms, "campaign-terms-attempt-0001", thirdEmail)), isPromoUnavailable); }
   catch { failures.push("Changed campaign terms can accept an earlier discount"); }
+  await db.patch(campaign._id, { value: 20 });
+  const fourthEmail = "campaign-reactivated@example.invalid";
+  const beforeReactivation = await calculateRentalPrice(pricing, { ...input, customer: { email: fourthEmail }, promoCode: "campaign20" });
+  const fixtureToken = "fixture_marketing_token_0123456789abcdef";
+  process.env.MEDIA_ENGINE_PROMO_TOKEN = fixtureToken;
+  process.env.MEDIA_ENGINE_PROMO_PROJECT_ID = "fixture-project";
+  await promo.marketingSetActive.handler(ctx, { token: fixtureToken, projectId: "fixture-project", code: "campaign20", active: false });
+  await promo.marketingSetActive.handler(ctx, { token: fixtureToken, projectId: "fixture-project", code: "campaign20", active: true });
+  try { await assert.rejects(createPending(pendingArgs(beforeReactivation, "campaign-reactivated-attempt-0001", fourthEmail)), isPromoUnavailable); }
+  catch { failures.push("A deactivated then reactivated offer can accept an earlier quote"); }
+  const fifthEmail = "campaign-admin-toggle@example.invalid";
+  const beforeAdminToggle = await calculateRentalPrice(pricing, { ...input, customer: { email: fifthEmail }, promoCode: "campaign20" });
+  process.env.ADMIN_TOKEN = "synthetic_admin_token_0123456789abcdef";
+  await promo.adminToggle.handler(ctx, { token: process.env.ADMIN_TOKEN, id: campaign._id });
+  await promo.adminToggle.handler(ctx, { token: process.env.ADMIN_TOKEN, id: campaign._id });
+  try { await assert.rejects(createPending(pendingArgs(beforeAdminToggle, "campaign-admin-toggle-attempt-1", fifthEmail)), isPromoUnavailable); }
+  catch { failures.push("Admin deactivation and reactivation did not invalidate an earlier quote"); }
   assert.deepEqual(failures, [], failures.join("; "));
   console.log("PASS campaign reservation and stale-quote checks");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -44,6 +44,7 @@ import {assertValidActualReturnTime,hasUnclaimedReturnHold,isZeroSecurityCleanRe
 import { depositReturnReceipt } from "./lib/depositReturnReceipt";
 import { assertFirstOrderReservation, FIRST_ORDER_VOUCHER_CODE } from "./lib/firstOrderVoucher";
 import { assertRecoveryCodeReservation } from "./lib/recoveryCode";
+import { assertMarketingPromoReservation, marketingPromoTermsValidator } from "./lib/marketingPromoReservation";
 import { CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE } from "../shared/checkoutQuoteError";
 import { securityReturnPlan } from "./lib/rentalPaymentPlan";
 import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
@@ -306,6 +307,7 @@ export const createPending = fencedInternalMutation({
     cancellationProtectionEnabled:v.optional(v.boolean()),
     savedCardLimit: v.optional(v.number()),
     promoCode: v.optional(v.string()),
+    marketingPromoTerms: v.optional(marketingPromoTermsValidator),
     discount: v.optional(v.number()),
     total: v.number(),
     expectedTotalDue: v.number(),
@@ -613,6 +615,7 @@ export const createPending = fencedInternalMutation({
       return {bookingId:previousAttempt._id,creditApplied:previousAttempt.creditApplied??0,reused:true,sessionId:previousAttempt.stripeCheckoutSessionId};
     }
     await assertRecoveryCodeReservation(ctx, customerEmail, a.promoCode);
+    await assertMarketingPromoReservation(ctx, customerEmail, a.promoCode, a.marketingPromoTerms);
     if(checkoutProfilePhotoRequired() && !authenticatedExistingAccount && !a.checkoutPhotoCapabilityHash) throw Error("Upload a profile photo before continuing to payment. If you cannot see the upload, refresh checkout.");
     if (waiverPolicy && a.securityWaiverReason !== expectedWaiverReason) {
       if (verificationDetail(a.customerName) !== verificationDetail(a.agreementName))

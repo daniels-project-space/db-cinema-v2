@@ -1,0 +1,23 @@
+import { mutation, query } from "./_generated/server";
+import { v } from "convex/values";
+import { assertMarketingPromoReservation, marketingPromoTermsFor, marketingPromoTermsValidator } from "./lib/marketingPromoReservation";
+
+export const seed = mutation({ args: {}, handler: async (ctx) => ctx.db.insert("promo_codes", {
+  code: "fixture20", type: "percent", value: 20, active: true, onceOnly: true, usedCount: 0,
+  marketingProjectId: "fixture-project", marketingOfferSlug: "fixture-offer", marketingRevision: 1,
+}) });
+export const terms = query({ args: { id: v.id("promo_codes") }, handler: async (ctx, { id }) => marketingPromoTermsFor(await ctx.db.get(id)) });
+export const reserve = mutation({
+  args: { email: v.string(), terms: marketingPromoTermsValidator },
+  handler: async (ctx, { email, terms }) => {
+    await assertMarketingPromoReservation(ctx, email, "fixture20", terms);
+    return ctx.db.insert("bookings", {
+      guestEmail: email, status: "pending_payment", lineItems: [], promoCode: "fixture20",
+      fulfilment: "pickup", deliveryFee: 0, subtotal: 100, discount: 20, depositAmount: 0, total: 80, currency: "GBP",
+    });
+  },
+});
+export const paid = mutation({ args: { id: v.id("bookings") }, handler: async (ctx, { id }) =>
+  ctx.db.patch(id, { status: "pending_verification", checkoutPaidAt: Date.now() }),
+});
+export const count = query({ args: {}, handler: async (ctx) => (await ctx.db.query("bookings").take(10)).length });

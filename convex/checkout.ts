@@ -832,6 +832,7 @@ export const start = action({
       cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true"&&price.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION,
       savedCardLimit: price.savedCardLimit,
       promoCode: appliedCode,
+      marketingPromoTerms: price.marketingPromoTerms,
       discount: totalReduction,
       total,
       expectedTotalDue: price.totalDue,

@@ -8,6 +8,7 @@ import { GAFFER_PRICE_CODE, gafferDiscount } from "./lib/gafferDiscount";
 import { FIRST_ORDER_VOUCHER_CODE, firstOrderVoucherReason } from "./lib/firstOrderVoucher";
 import { CHECKOUT_RECOVERY_CODE } from "../shared/checkoutRecovery";
 import { recoveryCodeAvailable } from "./lib/recoveryCode";
+import { marketingPromoTermsFor } from "./lib/marketingPromoReservation";
 
 import {
   marketingPromoCredentialsMatch,
@@ -112,6 +113,7 @@ export const marketingCreate = mutation({
       marketingCampaignName: offer.campaignName,
       marketingTags: offer.tags,
       marketingOfferSlug: offer.offerSlug,
+      marketingRevision: 1,
     };
     const id = await ctx.db.insert("promo_codes", stored);
     return { created: true as const, idempotent: false as const, id, offer: toMarketingPromoOffer(stored) };
@@ -130,7 +132,7 @@ export const marketingSetActive = mutation({
       return { updated: false as const, reason: "not_found" as const };
     if (active && promo.expiry != null && promo.expiry <= Date.now())
       return { updated: false as const, reason: "expired" as const };
-    if (promo.active !== active) await ctx.db.patch(promo._id, { active });
+    if (promo.active !== active) await ctx.db.patch(promo._id, { active, marketingRevision: (promo.marketingRevision ?? 0) + 1 });
     return { updated: true as const, offer: toMarketingPromoOffer({ ...promo, active }) };
   },
 });
@@ -243,6 +245,7 @@ export const validate = query({
       type: promo.type,
       value: promo.value,
       discount,
+      ...(marketingPromoTermsFor(promo) ? { marketingPromoTerms: marketingPromoTermsFor(promo) } : {}),
     };
   },
 });
@@ -335,7 +338,7 @@ export const adminToggle = mutation({
   handler: async (ctx, { token, id }) => {
     await assertAdmin(ctx, token, "promo.adminToggle");
     const p = await ctx.db.get(id);
-    if (p) await ctx.db.patch(id, { active: !p.active });
+    if (p) await ctx.db.patch(id, { active: !p.active, ...(p.marketingProjectId && p.marketingOfferSlug ? { marketingRevision: (p.marketingRevision ?? 0) + 1 } : {}) });
   },
 });
 
