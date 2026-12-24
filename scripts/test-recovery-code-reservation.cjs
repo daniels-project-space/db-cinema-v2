@@ -80,6 +80,8 @@ const isPromoUnavailable = (error) => error?.data?.code === "CHECKOUT_PROMO_UNAV
 
 (async () => {
   put("recovery_code_issues", { email, issuedAt: now });
+  put("bookings", { guestEmail: email, status: "pending_verification", promoCode: "unrelated-offer" });
+  put("bookings", { guestEmail: "another@example.invalid", status: "pending_verification", promoCode: "dbc10off" });
   const price = await calculateRentalPrice(pricing, { ...input, promoCode: "DBC10OFF" });
   assert.equal(price.appliedCode, "dbc10off");
   const firstArgs = pendingArgs(price, "recovery-race-attempt-0001");
@@ -103,6 +105,16 @@ const isPromoUnavailable = (error) => error?.data?.code === "CHECKOUT_PROMO_UNAV
   assert.equal(replay.reused, true, "The same agreement attempt reuses its pending checkout idempotently");
   assert.equal(replay.bookingId, booking._id);
 
+  // A verified payment can move the original booking to pending verification
+  // before confirmation writes the redemption. It still owns the offer.
+  await db.patch(booking._id, { status: "pending_verification", checkoutPaidAt: now });
+  await assert.rejects(
+    createPending(pendingArgs(price, "recovery-race-attempt-0004")),
+    isPromoUnavailable,
+    "A paid checkout awaiting verification must retain its one-use offer",
+  );
+  await db.patch(booking._id, { status: "pending_payment", checkoutPaidAt: undefined });
+
   // Stripe-attested terminal unpaid expiry atomically moves the booking out of
   // pending_payment, releasing the offer for a fresh checkout attempt.
   assert.equal(await bookings.expireUnpaidPending.handler(ctx, {
@@ -124,7 +136,7 @@ const isPromoUnavailable = (error) => error?.data?.code === "CHECKOUT_PROMO_UNAV
     "A paid redemption cannot be reserved again",
   );
 
-  console.log("PASS DBC10OFF checkout reservation: competing two-tab attempts serialize to one pending booking, same-attempt replay is idempotent, Stripe-attested unpaid expiry releases for retry, and paid redemption stays unavailable.");
+  console.log("PASS DBC10OFF reservation: pending payment and verification are fenced, same-attempt replay is idempotent, verified unpaid expiry releases, and redeemed offers stay unavailable.");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

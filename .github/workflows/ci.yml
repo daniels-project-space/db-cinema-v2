@@ -628,6 +628,11 @@ jobs:
       - name: Verify concurrent refund retry reservations
         timeout-minutes: 5
         run: node scripts/test-refund-retry-atomic-convex-runtime.cjs
+      - name: Verify recovery-code reservations and paid verification
+        timeout-minutes: 5
+        run: |
+          node scripts/test-recovery-code-reservation.cjs
+          node scripts/test-recovery-code-convex-runtime.cjs
       - name: Run isolated full membership browser regression
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" node scripts/test-membership-browser-local.cjs
       - name: Exercise checkout and address selection on isolated Convex

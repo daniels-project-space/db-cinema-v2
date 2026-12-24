@@ -1,0 +1,32 @@
+import { mutation, query } from "./_generated/server";
+import { v } from "convex/values";
+import { assertRecoveryCodeReservation } from "./lib/recoveryCode";
+
+const email = "recovery-runtime@example.invalid";
+const code = "dbc10off";
+
+export const seed = mutation({ args: {}, handler: async (ctx) => {
+  await ctx.db.insert("recovery_code_issues", { email, issuedAt: Date.now() });
+} });
+
+export const reserve = mutation({ args: {}, handler: async (ctx) => {
+  await assertRecoveryCodeReservation(ctx, email, code);
+  return ctx.db.insert("bookings", {
+    guestEmail: email, status: "pending_payment", lineItems: [], promoCode: code,
+    fulfilment: "pickup", deliveryFee: 0, subtotal: 100, discount: 10,
+    depositAmount: 0, total: 90, currency: "GBP",
+  });
+} });
+
+export const setState = mutation({
+  args: { bookingId: v.id("bookings"), state: v.union(v.literal("pending_verification"), v.literal("cancelled")) },
+  handler: async (ctx, { bookingId, state }) => {
+    await ctx.db.patch(bookingId, state === "pending_verification"
+      ? { status: state, checkoutPaidAt: Date.now() }
+      : { status: state });
+  },
+});
+
+export const count = query({ args: {}, handler: async (ctx) =>
+  (await ctx.db.query("bookings").withIndex("by_guestEmail", q => q.eq("guestEmail", email)).collect()).length,
+});
