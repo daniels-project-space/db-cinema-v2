@@ -10,6 +10,7 @@ const {AGREEMENTS, IMMEDIATE_CLAIM_LEGAL_VERSION} = load('src/lib/legal.ts');
 const scheduled = [];
 const owner = 'saved-card-admin-fixture';
 process.env.ADMIN_TOKEN = owner;
+const refundReservation = r => ({token:process.env.ADMIN_TOKEN,expectedBookingId:r.bookingId,expectedAccountId:r.accountId,expectedIntentId:r.intentId,expectedAttemptedAt:r.refundReceipt?.attemptedAt,expectedNonce:r.refundNonce??0});
 const ctx = {db, scheduler:{runAfter:async (...args)=>scheduled.push(args)}};
 const account = put('accounts', {email:'card-owner@example.invalid'});
 put('sessions', {token:'saved-card-renter', accountId:account._id, expiresAt:Date.now()+86400000});
@@ -194,7 +195,7 @@ const actionCtx={runQuery:async(ref,args)=>{
  assert.equal((await actions.collect.handler(actionCtx,{token:owner,id:damage})).status,'paid');assert.equal(createCalls,1);assert.equal(b.savedCardChargePaidPence,20000);assert.equal(b.savedCardChargeReservedPence,5000);
  await state.record.handler(ctx,{id:damage,intentId:d.intentId,state:'paid',paidPence:20000});assert.equal(b.savedCardChargePaidPence,20000,'Replayed receipts cannot double-count');
  assert.equal((await actions.collect.handler(actionCtx,{token:owner,id:late})).status,'paid');assert.equal(createCalls,2);assert.equal(b.savedCardChargePaidPence,25000);assert.equal(b.lateFeePaidFromCard,50);
- const frozen=await state.beginRefund.handler(ctx,{id:late,amountPence:5000,reason:'Owner corrected return time'});
+ const frozen=await state.beginRefund.handler(ctx,{id:late,...refundReservation(await db.get(late)),amountPence:5000,reason:'Owner corrected return time'});
  await state.recordRefund.handler(ctx,{id:late,receipt:{...frozen.receipt,stripeRefundId:'re_fixture',status:'succeeded'},refundedPence:5000});
  const refundNotice=tables.get('rental_security_refund_notices').find(row=>row.chargeId===late);
  assert(refundNotice,'A bank-confirmed assessment refund creates a durable renter email job');assert.equal(refundNotice.amountPence,5000);assert.equal(refundNotice.cumulativePence,5000);assert.equal(refundNotice.reason,'Owner corrected return time');
@@ -269,7 +270,7 @@ const actionCtx={runQuery:async(ref,args)=>{
  const paidAfterReconcile=ambiguous.savedCardChargePaidPence;
  await actions.reconcileReference.handler(actionCtx,{token:owner,id:pending._id,paymentIntentId:'pi_ambiguous_existing'});
  assert.equal(ambiguous.savedCardChargePaidPence,paidAfterReconcile,'reconciliation replay never counts a settled charge twice');
- await state.record.handler(ctx,{id:orphanId,intentId:'pi_removedaccount',state:'paid',paidPence:1000});const archivedRefund=await state.beginRefund.handler(ctx,{id:orphanId,amountPence:1000,reason:'Refund after account removal'});await state.recordRefund.handler(ctx,{id:orphanId,receipt:{...archivedRefund.receipt,stripeRefundId:'re_removedaccount',status:'succeeded'},refundedPence:1000});assert.equal((await db.get(orphanId)).refundedPence,1000,'Account removal cannot prevent recording an original-method refund');
+ await state.record.handler(ctx,{id:orphanId,intentId:'pi_removedaccount',state:'paid',paidPence:1000});const archivedRefund=await state.beginRefund.handler(ctx,{id:orphanId,...refundReservation(await db.get(orphanId)),amountPence:1000,reason:'Refund after account removal'});await state.recordRefund.handler(ctx,{id:orphanId,receipt:{...archivedRefund.receipt,stripeRefundId:'re_removedaccount',status:'succeeded'},refundedPence:1000});assert.equal((await db.get(orphanId)).refundedPence,1000,'Account removal cannot prevent recording an original-method refund');
  const legal=load('shared/legalDocuments.ts');assert.equal(legal.RENTAL_DRAFT_RELEASE_READY,true);const terms=JSON.stringify(legal.LEGAL_DOCS.terms);
  assert.match(terms,/£100 per rental/);assert.match(terms,/actually incurred and evidenced/);assert.match(terms,/age, condition and depreciation/);assert.match(terms,/separate payment approval/);
  const checkout=fs.readFileSync('src/app/checkout/page.tsx','utf8');

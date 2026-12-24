@@ -7,6 +7,7 @@ import { v } from "convex/values";
 import { assertSwapStockReconciled } from "./lib/swapStockFence";
 import { internal } from "./_generated/api";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
+import { validReturnedRefundBalance } from "./lib/failedRefundBalance";
 import { accountForToken, ownedBooking, postRentalMessage } from "./lib/rentalChat";
 import { accountForRental, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
@@ -917,7 +918,8 @@ export const markRefundAmbiguityReview=internalMutation({args:{id:v.id("rental_i
   await queueOwnerNotification(ctx,{eventKey:`swap-refund-ambiguity:${refund._id}:${refund.refundAmbiguity.paymentIntentId}:${refund.refundAmbiguity.successfulRefundId}`,kind:"checkout_failure",accountId:swap.accountId,bookingId:swap.bookingId,title:"Equipment refund attempts need review",body:"Stripe confirmed an earlier refund after a retry began. The equipment change is locked. Compare both Stripe receipts before resolving it; no further refund or equipment update will be started automatically."});
   return {status:"review"};
 }});
-export const beginRefundRetry=internalMutation({args:{id:v.id("rental_item_swaps"),requestId:v.string(),reason:v.string(),failedParts:v.array(v.object({paymentIntentId:v.string(),stripeRefundId:v.string()}))},handler:async(ctx,args)=>{
+export const beginRefundRetry=internalMutation({args:{token:v.string(),id:v.id("rental_item_swaps"),requestId:v.string(),reason:v.string(),providerBookingId:v.optional(v.id("bookings")),providerAccountId:v.optional(v.id("accounts")),providerRefundJobId:v.optional(v.id("rental_refunds")),failedParts:v.array(v.object({paymentIntentId:v.string(),stripeRefundId:v.string(),failureBalanceTransactionId:v.optional(v.string()),failureBalanceVerifiedAt:v.optional(v.number())}))},handler:async(ctx,args)=>{
+  await assertAdmin(ctx,args.token,"rentalSwapState.beginRefundRetry");
   const swap=await ctx.db.get(args.id),reason=args.reason.trim();
   if(!swap||swap.quote.deltaPence>=0||!swap.refundJobId||!/^[a-zA-Z0-9-]{16,80}$/.test(args.requestId)||reason.length<5||reason.length>400||!args.failedParts.length)throw Error("A confirmed failed equipment refund is required.");
   const refund=await ctx.db.get(swap.refundJobId);
@@ -927,24 +929,26 @@ export const beginRefundRetry=internalMutation({args:{id:v.id("rental_item_swaps
   const expected=[...args.failedParts].sort((a,b)=>a.paymentIntentId.localeCompare(b.paymentIntentId));
   const prior=refund.retryHistory?.find((row:any)=>row.requestId===args.requestId);
   if(prior){
-    if(prior.reason!==reason||JSON.stringify(prior.failedParts.map((row:any)=>({paymentIntentId:row.paymentIntentId,stripeRefundId:row.failedRefundId})).sort((a:any,b:any)=>a.paymentIntentId.localeCompare(b.paymentIntentId)))!==JSON.stringify(expected))throw Error("The original refund retry request cannot be changed.");
+    if(prior.reason!==reason||JSON.stringify(prior.failedParts.map((row:any)=>({paymentIntentId:row.paymentIntentId,stripeRefundId:row.failedRefundId})).sort((a:any,b:any)=>a.paymentIntentId.localeCompare(b.paymentIntentId)))!==JSON.stringify(expected.map(row=>({paymentIntentId:row.paymentIntentId,stripeRefundId:row.stripeRefundId}))))throw Error("The original refund retry request cannot be changed.");
     return {swap,refund,replayed:true};
   }
+  if(args.providerBookingId!==swap.bookingId||args.providerAccountId!==swap.accountId||args.providerRefundJobId!==refund._id)throw Error("The refund booking or account changed. Refresh and review it again.");
   if(swap.status!=="review"||refund.status!=="failed"||(refund.retryHistory?.length??0)>=100)throw Error("The equipment refund is no longer ready for a failed-refund retry.");
   const allocations=refund.allocations??[],parts=refund.parts??[],allocationIds=new Set(allocations.map((row:any)=>row.paymentIntentId)),partIds=new Set(parts.map((row:any)=>row.paymentIntentId));
   if(!allocations.length||allocations.length!==partIds.size||parts.length!==allocations.length||allocations.some((row:any)=>!Number.isSafeInteger(row.amountPence)||row.amountPence<=0)||allocations.reduce((sum:number,row:any)=>sum+row.amountPence,0)!==refund.amountPence||parts.some((part:any)=>!allocationIds.has(part.paymentIntentId)||!(["succeeded","failed"].includes(part.status))))throw Error("The refund allocations need complete reconciliation before retrying.");
   const failed=parts.filter((part:any)=>part.status==="failed").sort((a:any,b:any)=>a.paymentIntentId.localeCompare(b.paymentIntentId));
   if(failed.length!==expected.length)throw Error("All failed refund parts must be reviewed together.");
+  if(new Set(expected.map(row=>row.failureBalanceTransactionId)).size!==expected.length)throw Error("Each failed refund needs its own returned-funds proof.");
   const receipts=[...(refund.refundReceipts??[])],now=Math.max(Date.now(),...receipts.map((row:any)=>row.attemptedAt+1));
   const retryRows=[];
   for(let index=0;index<failed.length;index++){
     const part=failed[index],request=expected[index],allocation=refund.allocations?.find((row:any)=>row.paymentIntentId===part.paymentIntentId);
     const latest=receipts.filter((row:any)=>row.paymentIntentId===part.paymentIntentId).sort((a:any,b:any)=>b.attemptedAt-a.attemptedAt)[0];
-    if(!request||request.paymentIntentId!==part.paymentIntentId||request.stripeRefundId!==part.stripeRefundId||!allocation||allocation.amountPence!==part.amountPence||!latest||latest.status!=="failed"||latest.stripeRefundId!==part.stripeRefundId||latest.attemptKey!==part.attemptKey)throw Error("The failed Stripe refund changed. Refresh and review it again.");
+    if(!request||!validReturnedRefundBalance(request.failureBalanceTransactionId,request.failureBalanceVerifiedAt,now)||request.paymentIntentId!==part.paymentIntentId||request.stripeRefundId!==part.stripeRefundId||!allocation||allocation.amountPence!==part.amountPence||!latest||latest.status!=="failed"||latest.stripeRefundId!==part.stripeRefundId||latest.attemptKey!==part.attemptKey)throw Error("The failed Stripe refund or returned funds changed. Refresh and review it again.");
     const attemptKey=`${args.requestId}-${index+1}`;
     const receipt={paymentIntentId:part.paymentIntentId,amountPence:allocation.amountPence,attemptedAt:now,attemptKey,status:"unknown" as const};
     receipts.push(receipt);
-    retryRows.push({paymentIntentId:part.paymentIntentId,failedRefundId:part.stripeRefundId,attemptKey});
+    retryRows.push({paymentIntentId:part.paymentIntentId,failedRefundId:part.stripeRefundId,attemptKey,failureBalanceTransactionId:request.failureBalanceTransactionId,failureBalanceVerifiedAt:request.failureBalanceVerifiedAt});
   }
   const retryHistory=[...(refund.retryHistory??[]),{requestId:args.requestId,reason,startedAt:now,failedParts:retryRows}];
   const revenueBefore=await rentalRevenueSnapshot(ctx,refund._id);

@@ -2082,6 +2082,8 @@ export convex/lib/equipmentEnquiry.ts:equipmentEnquiryRequestId
 export convex/lib/extensionSettlementReceipt.ts:confirmedExtensionInvoice
 export convex/lib/extensionSettlementReceipt.ts:confirmedPaidExtensionReceipt
 export convex/lib/extensionSettlementReceipt.ts:currentExtensionConfirmation
+export convex/lib/failedRefundBalance.ts:returnedRefundBalance
+export convex/lib/failedRefundBalance.ts:validReturnedRefundBalance
 export convex/lib/fetchInvoicePdf.ts:fetchInvoicePdf
 export convex/lib/firstOrderVoucher.ts:FIRST_ORDER_VOUCHER_CODE
 export convex/lib/firstOrderVoucher.ts:assertFirstOrderReservation

@@ -1,10 +1,12 @@
 const assert = require('node:assert/strict');
+process.env.ADMIN_TOKEN='revenue-sync-fixture';
 const { load, db, put } = require('./lib/rentalTestHarness.cjs');
 const ops = load('convex/rentalOperations.ts');
 const price = load('convex/rentalPriceState.ts');
 const security = load('convex/securityChargeState.ts');
 const swaps = load('convex/rentalSwapState.ts');
 const { bookingRentalRevenueBreakdown } = load('convex/lib/rentalRevenue.ts');
+const refundReservation = r => ({token:process.env.ADMIN_TOKEN,expectedBookingId:r.bookingId,expectedAccountId:r.accountId,expectedIntentId:r.intentId,expectedAttemptedAt:r.refundReceipt?.attemptedAt,expectedNonce:r.refundNonce??0});
 const calls = [];
 const ctx = { db, scheduler: { runAfter: async (...args) => calls.push(args) } };
 const booking = put('bookings', { status: 'active', total: 100, depositAmount: 0, guestEmail: 'sync@example.invalid',
@@ -51,7 +53,9 @@ const breakdown = () => bookingRentalRevenueBreakdown(ctx, booking);
   const charge = put('rental_security_charges', { bookingId: booking._id, accountId: 'missing-account', state: 'paid', kind: 'damage',
     amountPence: 1000, paidPence: 1000, refundedPence: 0, intentId: 'pi_damage' });
   assert.equal((await breakdown()).cashPence, 9000);
-  const begun = await security.beginRefund.handler(ctx, { id: charge._id, reason: 'Refund assessment', amountPence: 400 });
+  booking.accountId = charge.accountId;
+  const begun = await security.beginRefund.handler(ctx, { id: charge._id, ...refundReservation(charge), reason: 'Refund assessment', amountPence: 400 });
+  delete booking.accountId;
   assert.equal(rev(), 6, 'An unsettled claim refund invalidates the exported total');
   const receipt = { ...begun.receipt, status: 'succeeded', stripeRefundId: 're_damage' };
   await security.recordRefund.handler(ctx, { id: charge._id, receipt, refundedPence: 400 });
@@ -73,7 +77,7 @@ const breakdown = () => bookingRentalRevenueBreakdown(ctx, booking);
     parts: [{ paymentIntentId: 'pi_swap_sync', amountPence: 1000, status: 'failed', stripeRefundId: 're_failed' }],
     refundReceipts: [{ paymentIntentId: 'pi_swap_sync', amountPence: 1000, attemptedAt: 300, status: 'failed', stripeRefundId: 're_failed' }] });
   swap.refundJobId = failed._id;
-  const retry = { id: swap._id, requestId: 'retry-sync-123456789', reason: 'Retry failed refund', failedParts: [{ paymentIntentId: 'pi_swap_sync', stripeRefundId: 're_failed' }] };
+  const retry = { token:process.env.ADMIN_TOKEN, id: swap._id, requestId: 'retry-sync-123456789', reason: 'Retry failed refund',providerBookingId:other._id,providerAccountId:swap.accountId,providerRefundJobId:failed._id, failedParts: [{ paymentIntentId: 'pi_swap_sync', stripeRefundId: 're_failed',failureBalanceTransactionId:'txn_fixture',failureBalanceVerifiedAt:Date.now() }] };
   await swaps.beginRefundRetry.handler(ctx, retry);
   assert.equal(other.rmv2Revision, 1, 'A new swap refund attempt invalidates a formerly settled total');
   await swaps.beginRefundRetry.handler(ctx, retry);

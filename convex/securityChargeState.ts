@@ -16,6 +16,7 @@ import { CHAT_ATTACHMENT_LIMIT } from '../shared/chatAttachmentPolicy';
 import { hasAmbiguousBookingLateRate } from './lib/lateFee';
 import {stripeApprovalLink} from '../shared/stripeApprovalLink';
 import {cashDepositSettlementConfirmed} from '../shared/depositRefundStatus';
+import {validReturnedRefundBalance} from './lib/failedRefundBalance';
 
 export const capturePaymentEvidence=internalMutation({args:{id:v.id('rental_security_charges'),bookingId:v.id('bookings'),intentId:v.string(),eventId:v.string(),succeededAt:v.number(),amountPence:v.number(),livemode:v.boolean()},handler:async(ctx,a)=>{
  const r=await ctx.db.get(a.id);
@@ -492,19 +493,29 @@ export const evidence=query({args:{token:v.string(),...idArgs},handler:async(ctx
   dispute:r.disputedAt?{at:r.disputedAt,reason:r.disputeReason,resolution:r.disputeResolution,customerAcceptedAt:r.disputeResolvedAt}:null,
   note:'Evidence supports review; it does not waive statutory rights or guarantee a bank dispute outcome.'};
 }});
-export const beginRefund=internalMutation({args:{...idArgs,reason:v.string(),amountPence:v.number()},handler:async(ctx,a)=>{
+export const beginRefund=internalMutation({args:{...idArgs,token:v.string(),reason:v.string(),amountPence:v.number(),expectedBookingId:v.id('bookings'),expectedAccountId:v.id('accounts'),expectedIntentId:v.string(),expectedAttemptedAt:v.optional(v.number()),expectedReceiptAmount:v.optional(v.number()),expectedReceiptPayment:v.optional(v.string()),expectedRefundId:v.optional(v.string()),expectedApprovalId:v.optional(v.string()),expectedReceiptStatus:v.optional(v.string()),expectedNonce:v.number(),failedProof:v.optional(v.object({refundId:v.optional(v.string()),approvalId:v.optional(v.string()),transactionId:v.optional(v.string()),verifiedAt:v.number()}))},handler:async(ctx,a)=>{
+ await authorizePaymentWrite(ctx,a.token,'securityChargeState.beginRefund');
  const r=await ctx.db.get(a.id);if(!r||r.state!=='paid'||!r.intentId||!r.paidPence)throw Error('Only a bank-confirmed paid assessment can be refunded.');
+ const booking=await ctx.db.get(r.bookingId);
+ if(!booking||booking.accountId!==r.accountId||r.bookingId!==a.expectedBookingId||r.accountId!==a.expectedAccountId||r.intentId!==a.expectedIntentId||r.refundReceipt?.attemptedAt!==a.expectedAttemptedAt||r.refundReceipt?.amountPence!==a.expectedReceiptAmount||r.refundReceipt?.paymentIntentId!==a.expectedReceiptPayment||r.refundReceipt?.stripeRefundId!==a.expectedRefundId||r.refundReceipt?.approvalRequestId!==a.expectedApprovalId||r.refundReceipt?.status!==a.expectedReceiptStatus||(r.refundNonce??0)!==a.expectedNonce)throw Error('The assessment refund changed. Reconcile it before retrying.');
  if(a.reason.trim().length<5||a.reason.length>4000)throw Error('Record the refund reason.');
  if((r.refundLeaseUntil??0)>Date.now())throw Error('This refund is already being reconciled.');
  if(r.refundReceipt&&r.refundReceipt.status!=='failed'){
   if(r.refundReason!==a.reason.trim())throw Error('Resume the saved refund reason and payment reference.');
   await ctx.db.patch(r._id,{refundLeaseUntil:Date.now()+120000});return {receipt:r.refundReceipt,nonce:r.refundNonce??1};
  }
+ if(r.refundReceipt?.status==='failed'){
+  const prior=r.refundReceipt,p=a.failedProof,now=Date.now();
+  if(prior.paymentIntentId!==r.intentId)throw Error('The failed assessment refund payment changed. Reconcile it before retrying.');
+  if(prior.stripeRefundId){
+   if(p?.refundId!==prior.stripeRefundId||!validReturnedRefundBalance(p?.transactionId,p?.verifiedAt,now))throw Error('Returned funds are not confirmed in the Stripe balance. Reconcile this refund before retrying.');
+  }else if(!prior.approvalRequestId||p?.approvalId!==prior.approvalRequestId||!Number.isSafeInteger(p?.verifiedAt)||p!.verifiedAt<now-120000||p!.verifiedAt>now+5000)throw Error('The failed assessment refund needs provider review before retrying.');
+ }
  if(!Number.isSafeInteger(a.amountPence)||a.amountPence<=0||a.amountPence>r.paidPence-(r.refundedPence??0))throw Error('Refund exceeds the remaining confirmed fee payment.');
  if((r.refundHistory?.length??0)>=10)throw Error('Refund attempts require manual review.');
  const nonce=(r.refundNonce??0)+1,receipt={paymentIntentId:r.intentId,amountPence:a.amountPence,attemptedAt:Date.now(),status:'unknown' as const};
  const revenueBefore=await rentalRevenueSnapshot(ctx,r._id);
- await ctx.db.patch(r._id,{refundNonce:nonce,refundReceipt:receipt,refundReason:a.reason.trim(),refundLeaseUntil:Date.now()+120000,refundHistory:r.refundReceipt?[...(r.refundHistory??[]),r.refundReceipt]:r.refundHistory});await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);return {receipt,nonce};
+ await ctx.db.patch(r._id,{refundNonce:nonce,refundReceipt:receipt,refundReason:a.reason.trim(),refundLeaseUntil:Date.now()+120000,refundHistory:r.refundReceipt?[...(r.refundHistory??[]),{...r.refundReceipt,...(a.failedProof?.transactionId?{failureBalanceTransactionId:a.failedProof.transactionId,failureBalanceVerifiedAt:a.failedProof.verifiedAt}:{})}]:r.refundHistory});await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);return {receipt,nonce};
 }});
 const refundReceipt=v.object({paymentIntentId:v.string(),amountPence:v.number(),attemptedAt:v.number(),stripeRefundId:v.optional(v.string()),approvalRequestId:v.optional(v.string()),approvalUrl:v.optional(v.string()),status:v.union(v.literal('unknown'),v.literal('awaiting_approval'),v.literal('pending'),v.literal('succeeded'),v.literal('failed'))});
 async function enqueueRefundNotice(ctx:any,charge:any,sequence:number,amountPence:number,cumulativePence:number,reason:string){

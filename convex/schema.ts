@@ -1467,7 +1467,7 @@ export default defineSchema({
     allocations:v.optional(v.array(v.object({paymentIntentId:v.string(),amountPence:v.number()}))),
     allocationPolicy:v.optional(v.literal("rental_only_v1")),
     parts:v.optional(v.array(v.object({paymentIntentId:v.string(),stripeRefundId:v.string(),status:v.string(),amountPence:v.number(),attemptKey:v.optional(v.string())}))),
-    retryHistory:v.optional(v.array(v.object({requestId:v.string(),reason:v.string(),startedAt:v.number(),failedParts:v.array(v.object({paymentIntentId:v.string(),failedRefundId:v.string(),attemptKey:v.string()}))}))),
+    retryHistory:v.optional(v.array(v.object({requestId:v.string(),reason:v.string(),startedAt:v.number(),failedParts:v.array(v.object({paymentIntentId:v.string(),failedRefundId:v.string(),attemptKey:v.string(),failureBalanceTransactionId:v.optional(v.string()),failureBalanceVerifiedAt:v.optional(v.number())}))}))),
     refundAmbiguity:v.optional(v.object({paymentIntentId:v.string(),successfulRefundId:v.string(),successfulAttemptKey:v.optional(v.string()),retryAttemptKey:v.string(),detectedAt:v.number()})),
     refundStatusConflict:v.optional(v.boolean()),
     refundAmbiguityResolution:v.optional(v.object({resolvedAt:v.number(),reason:v.string(),successfulRefundId:v.string(),successfulAttemptKey:v.optional(v.string())})),
@@ -2127,6 +2127,7 @@ export default defineSchema({
       status:v.union(v.literal("unknown"),v.literal("awaiting_approval"),v.literal("pending"),v.literal("succeeded"),v.literal("failed"))})),
     refundHistory:v.optional(v.array(v.object({paymentIntentId:v.string(),amountPence:v.number(),attemptedAt:v.number(),
       stripeRefundId:v.optional(v.string()),approvalRequestId:v.optional(v.string()),approvalUrl:v.optional(v.string()),
+      failureBalanceTransactionId:v.optional(v.string()),failureBalanceVerifiedAt:v.optional(v.number()),
       status:v.union(v.literal("unknown"),v.literal("awaiting_approval"),v.literal("pending"),v.literal("succeeded"),v.literal("failed"))}))),
   }).index("by_booking",["bookingId"]).index("by_request",["bookingId","requestId"]).index("by_intent",["intentId"])
     .index("by_payment_balance_transaction",["paymentBalanceEvidence.transactionId"])
