@@ -73,12 +73,27 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     for(let i=0;i<60&&await browser.evaluate("window.cart.items.length")!==1;i++)await wait(30);
     await browser.evaluate("window.cart.setPromoAsync('PROBE')");
     const cleanupCase = process.env.DBC_PAID_CLEANUP_CASE || 'basket';
-    assert(['basket','membership'].includes(cleanupCase), 'Known paid cleanup storage fixture');
+    assert(['basket','membership','concurrent'].includes(cleanupCase), 'Known paid cleanup storage fixture');
     if (cleanupCase === 'membership') {
       await browser.evaluate("window.cart.setMembership({tier:'studio',intro:'none',termsAccepted:true})");
       for(let i=0;i<60&&!await browser.evaluate("localStorage.getItem('dbc_membership_selection_v1')");i++)await wait(30);
       assert(await browser.evaluate("!!localStorage.getItem('dbc_membership_selection_v1')"),'Fixture membership was persisted');
     }
+    if (cleanupCase === 'concurrent') {
+      const competing = await browser.evaluate(`(async()=>{
+        const original=Storage.prototype.removeItem;
+        Storage.prototype.removeItem=function(key){
+          if(key==='dbc_promo_v1'){
+            const newer=JSON.parse(localStorage.getItem('dbc_cart_v1'));
+            newer[0].end='2030-11-09';
+            localStorage.setItem('dbc_cart_v1',JSON.stringify(newer));
+          }
+          return original.call(this,key);
+        };
+        try{await window.cart.clearIfCheckoutFingerprintAsync(window.paymentFingerprint(),()=>true,'cs_fixture');return JSON.parse(localStorage.getItem('dbc_cart_v1'))}finally{Storage.prototype.removeItem=original}
+      })()`);
+      assert.equal(competing[0]?.end,'2030-11-09','Paid cleanup must not overwrite a newer basket written after its initial check');
+    } else {
     const failedBasketClear = await browser.evaluate(`(async()=>{
       const fixtureCase=${JSON.stringify(cleanupCase)}, method=fixtureCase==='basket'?'setItem':'removeItem', key=fixtureCase==='basket'?'dbc_cart_v1':'dbc_membership_selection_v1';
       const original=Storage.prototype[method];
@@ -86,6 +101,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       try{const result=await window.cart.clearIfCheckoutFingerprintAsync(window.paymentFingerprint(),()=>true,'cs_fixture').then(cleared=>({cleared}),error=>({error:error.message}));await new Promise(r=>setTimeout(r,150));return result}finally{Storage.prototype[method]=original}
     })()`);
     assert.notEqual(failedBasketClear.cleared,true,`Paid basket cleanup must not claim success when ${cleanupCase} storage fails`);
+    }
     const setup = `const item=(key,id)=>({key,listingId:id,slug:id,title:id,heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0});`;
     await browser.evaluate(`(()=>{${setup}const source={...item('source','unavailable'),end:'2030-11-06',days:1,pickupTime:'09:00',returnTime:'10:00'};const later={...item('later','replacement'),end:'2030-11-06',days:1,pickupTime:'14:00',returnTime:'16:00'};window.cart.replace([source,later]);window.cart.switchItem(source.key,{...source,listingId:'replacement',title:'replacement',slug:'replacement'});})()`);
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart.items.length===2&&window.cart.items.every(item=>item.listingId==='replacement')"); attempt++) await wait(30);
@@ -305,8 +321,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     } finally { checkoutTab.close(); }
     console.log("PASS real CartProvider: same-tick same-size replacement rejects stale shared and individual time quotes, and remote date edits reach an open tab.");
   } finally {
-    if (secondBrowser) secondBrowser.close(); if (browser) browser.close(); await new Promise(resolve => server.close(resolve));
+    if (secondBrowser) secondBrowser.close(); if (browser) browser.close();
     if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once("exit", resolve)); chrome.kill(); await done; }
+    server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
     await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 })().catch(error => { console.error(error.stack); process.exitCode = 1; });
