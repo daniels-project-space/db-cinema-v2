@@ -3065,7 +3065,8 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
   const regularPayment = {sessionId:'cs_fixture_regular',basket:checkoutPaymentFingerprint(normalBasket,null,null,'guest'),savedAt:Date.now()};
   await browser.evaluate(`localStorage.setItem('dbc_checkout_payment_v1',${JSON.stringify(JSON.stringify(regularPayment))}); window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))`);
   await until(`document.querySelector('[data-testid="checkout-existing-payment"] a')?.getAttribute('href')==='/checkout/success?session_id=cs_fixture_regular'`,'Checking a saved payment is available in the summary even without a stale promo or a photo field');
-  assert.equal(await browser.evaluate(`document.querySelectorAll('a[href="/checkout/success?session_id=cs_fixture_regular"]').length`),1);
+  assert.equal(await browser.evaluate(`document.querySelectorAll('[data-testid="checkout-existing-payment"] a[href="/checkout/success?session_id=cs_fixture_regular"]').length`),1);
+  assert.equal(await browser.evaluate(`document.querySelectorAll('[data-testid="checkout-existing-payment-details"][href="/checkout/success?session_id=cs_fixture_regular"]').length`),1,'An invalid phone also exposes the same bound payment in Details');
   await browser.evaluate(`sessionStorage.setItem('dbc_checkout_payment_v1',${JSON.stringify(JSON.stringify(regularPayment))})`);
   await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?paused&three-step=1`});
   await until(`!!document.querySelector('[data-testid="checkout-summary"]')&&document.querySelector('[data-testid="checkout-due"]')?.textContent==='Checkout paused'`,'Paused checkout displays an honest non-calculating total state');
