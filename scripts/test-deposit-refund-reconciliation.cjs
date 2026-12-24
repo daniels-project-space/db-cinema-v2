@@ -46,6 +46,11 @@ const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConf
  }
  returnedBalance=validBalance;
  old.failure_balance_transaction={id:'txn_fixture'};
+ const rolloutMutation=h.ctx.runMutation;
+ process.env.DEPOSIT_REFUND_RETRY_REASON_ENFORCED='disabled';
+ h.ctx.runMutation=async(ref,args)=>{if(ref==='bookings.beginDepositRefundRetry')process.env.DEPOSIT_REFUND_RETRY_REASON_ENFORCED='enabled';return rolloutMutation(ref,args)};
+ try{await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,reason:undefined}),/refresh.*reason/i,'The authoritative reservation rechecks enforcement after the provider read');}finally{h.ctx.runMutation=rolloutMutation;process.env.DEPOSIT_REFUND_RETRY_REASON_ENFORCED='enabled';}
+ assert.equal(h.calls.length,before,'A flag change during preparation cannot issue a refund without the reason');
  const originalMutation=h.ctx.runMutation,validToken=process.env.ADMIN_TOKEN;
  h.ctx.runMutation=async(ref,args)=>{if(ref==='bookings.beginDepositRefundRetry')process.env.ADMIN_TOKEN='revoked-fixture';return originalMutation(ref,args)};
  try{await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/unauthorized/i,'Authority is rechecked in the atomic reservation');}finally{h.ctx.runMutation=originalMutation;process.env.ADMIN_TOKEN=validToken;}
