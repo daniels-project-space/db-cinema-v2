@@ -15,6 +15,9 @@ put('rental_security_charges',{bookingId:booking._id,accountId:owner._id,state:'
 const fn=load('convex/bookings.ts').invoiceData.handler;
 (async()=>{
 const owned=await fn({db},{bookingId:booking._id,token:'owner'});assert.ok(owned);assert.equal(owned.customerName,'Booking name');assert.equal(owned.depositHoldAmount,81);assert.equal(owned.depositRefundAmount,40.5);assert.deepEqual(owned.equipmentImages,[['/gear-camera.webp','https://source.example.invalid/camera.jpg']]);
+await db.patch(booking._id,{guestPhone:'0000000000'});
+assert.equal((await fn({db},{bookingId:booking._id,token:'isolated-invoice-admin'})).customerPhone,'0000000000','Authorized invoice view preserves the contact captured on the legacy booking');
+await db.patch(booking._id,{guestPhone:undefined});
 const recoveredContact=await fn({db},{bookingId:missingContact._id,token:'owner'});assert.equal(recoveredContact.email,owner.email,'A verified owner email fills missing legacy invoice contact');assert.equal(recoveredContact.customerPhone,null,'Closed rentals do not expose handover phone details in invoice data');assert.equal(recoveredContact.billingAddress,null,'Closed rentals do not expose handover address details in invoice data');
 assert(!JSON.stringify(owned).includes('private-allocation-id'));assert(!JSON.stringify(owned).includes('private-unit-id'));
 const accounts=load('convex/accounts.ts');

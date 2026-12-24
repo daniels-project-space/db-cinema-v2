@@ -1,9 +1,18 @@
-export function isCheckoutPhone(value: unknown): value is string {
+/** Broad shape check used when masking text: err on the side of redaction. */
+export function isPhoneLike(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const phone = value.trim();
   if (!phone || phone.length > 40 || !/^\+?[0-9(). -]+$/.test(phone)) return false;
   const digits = phone.replace(/\D/g, "");
   return digits.length >= 7 && digits.length <= 15;
+}
+
+export function isCheckoutPhone(value: unknown): value is string {
+  if (!isPhoneLike(value)) return false;
+  const compact = value.trim().replace(/[(). -]/g, "");
+  const international = compact.startsWith("+") || compact.startsWith("00");
+  const digits = compact.replace(/^\+/, "").replace(/^00/, "");
+  return digits.length >= 7 && !/^0+$/.test(digits) && (!international || digits[0] !== "0");
 }
 
 export function firstDialablePhone(...values: unknown[]): string | null {

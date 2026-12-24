@@ -104,6 +104,26 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await client.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`Object.defineProperty(navigator,'webdriver',{get:()=>false,configurable:true})`});
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
+    if (process.env.DBC_TEST_LEGACY_PHONE_PAYMENT_LINK === '1') {
+      await fill('co-phone','0000000000');
+      assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="checkout-existing-payment-details"]')`), false, 'An invalid phone alone must not create a payment link');
+      await client.evaluate(`(() => {
+        const basket = JSON.stringify([['fixture','fixture','2030-11-06','2030-11-07','10:00','18:00','']]);
+        sessionStorage.setItem('dbc_checkout_payment_v1', JSON.stringify({sessionId:'cs_test_fixture',basket:JSON.stringify({basket,membership:null,promo:null,scope:'guest'}),scope:'guest',savedAt:Date.now()}));
+        window.dispatchEvent(new Event('dbc:checkout-payment-binding'));
+      })()`);
+      for (const width of [1280, 390]) {
+        await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+        await until(`(()=>{const e=document.querySelector('[data-testid="checkout-existing-payment-details"]');return !!e && e.getClientRects().length>0})()`);
+        const href=await client.evaluate(`document.querySelector('[data-testid="checkout-existing-payment-details"]').getAttribute('href')`);
+        assert.equal(href,'/checkout/success?session_id=cs_test_fixture');
+        assert.equal(await client.evaluate(`(()=>{const e=document.querySelector('[data-testid="checkout-existing-payment-details"]'),r=document.createRange();r.selectNodeContents(e);return r.getClientRects().length})()`),1,'Recovery link text fits on one line');
+      }
+      await client.evaluate(`sessionStorage.removeItem('dbc_checkout_payment_v1');window.dispatchEvent(new Event('dbc:checkout-payment-binding'))`);
+      await until(`!document.querySelector('[data-testid="checkout-existing-payment-details"]')`);
+      console.log('PASS invalid legacy phone exposes only its bound existing payment on desktop and mobile; fixture providers only.');
+      return;
+    }
     await fill('co-email','fixture@example.invalid');await fill('co-name','Fixture Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London');await fill('co-billing-postcode','SW1A 1AA');
     await client.evaluate(`(() => {
       window.originalPhotoTimeout=window.setTimeout.bind(window);
