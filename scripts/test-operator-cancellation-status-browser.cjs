@@ -39,7 +39,7 @@ const connect=new Function('require',source.slice(0,source.indexOf('const { Conv
   assert.match(await client.evaluate('document.body.innerText'),/Checking refund or credit email status/i,'Queued or unreconciled email is not presented as delivered');
   assert.doesNotMatch(await client.evaluate('document.body.innerText'),/email is being delivered/i);
   await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?read-failure`});
-  for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Operator cancellation settlement"], [data-testid="unrelated-control"]') || document.body.innerText.includes('Rental controls unavailable')`);attempt++)await wait(50);
+  for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.body && (document.body.innerText.includes('Couldn’t load the cancellation status') || document.body.innerText.includes('Rental controls unavailable'))`);attempt++)await wait(50);
   assert.match(await client.evaluate('document.body.innerText'),/Couldn’t load the cancellation status/i,'An optional cancellation read error needs a local recovery.');
   await client.evaluate(`document.querySelector('[data-testid="unrelated-control"]').click()`);
   assert.equal(await client.evaluate('window.unrelatedUsed'),true,'An independent rental action remains usable.');
