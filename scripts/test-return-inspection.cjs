@@ -161,6 +161,17 @@ const ctx={db,scheduler:{runAfter:async()=>{}},storage:{delete:async()=>{}}};
  await bookings.markReturnedStatus.handler(ctx,{bookingId:returnedDespiteSource._id});
  assert.equal(returnedDespiteSource.status,'returned','A changed verification source must not prevent recording physical return');
  assert.equal(returnedStock.status,'returned','Returned equipment is released even when its verification source is adverse');
+ const reviewBoundary=put('bookings',{status:'active',lineItems:[],pickedUpAt:Date.now()-86400000,
+  idVerifyStatus:'verified',paidConfirmedAt:Date.now()-86400000,stripePaymentIntentId:'pi_fixture',
+  total:100,currency:'GBP',depositAmount:100,returnDecision:{damageKept:10}});
+ await bookings.markReturnedStatus.handler(ctx,{bookingId:reviewBoundary._id});
+ const {customerReviewGate}=load('convex/lib/reviewEligibility.ts');
+ assert.equal(reviewBoundary.status,'returned');
+ assert.equal(reviewBoundary.actualReturnedAt,undefined,'Marking returned does not invent a settled return');
+ assert.equal(customerReviewGate(reviewBoundary),'deposit_retained','Physical return does not make retained deposit eligible for review');
+ const pendingSettlement={...reviewBoundary,returnDecision:{},depositKept:0};
+ assert.equal(customerReviewGate(pendingSettlement),'return_settlement_pending','Review waits for the return settlement evidence');
+ assert.equal(customerReviewGate({...pendingSettlement,actualReturnedAt:reviewBoundary.returnedAt}),'refund_not_settled','Review waits for the deposit refund after return settlement');
  const fenced=put('bookings',{status:'confirmed',lineItems:[]}),fencedSwap=put('rental_item_swaps',{bookingId:fenced._id,status:'applied'}),fencedReservation=put('reservations',{bookingId:fenced._id,status:'confirmed'});fenced.activeItemSwapId=fencedSwap._id;
  await assert.rejects(bookings.markReturnedStatus.handler(ctx,{bookingId:fenced._id}),/stock reconciliation/);assert.equal(fenced.status,'confirmed');assert.equal(fencedReservation.status,'confirmed','An in-flight equipment settlement cannot free booked stock');
  for(const field of ['activeAdditionId','activeDeliveryQuoteId','activePriceAdjustmentId','cancellationDecision']){
