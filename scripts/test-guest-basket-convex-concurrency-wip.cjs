@@ -47,6 +47,11 @@ export const reserveAccount = action({args:{token:v.string(),revision:v.number()
   const item={listingId:a.listingId,start,end,qty:1,pickupTime:"10:00",returnTime:"10:00"};
   return ctx.runMutation((internal as any).accountBasketSnapshot.reserveCheckout,{token:a.token,expectedRevision:a.revision,fingerprint:a.fingerprint,leaseId:"fixture-account-paid-lease",checkout:{items:[item],expectedTotalDue:10},authoritativeTotalPence:1000});
 }});
+export const reserveMembership = action({args:{token:v.string(),revision:v.number(),fingerprint:v.string(),listingId:v.id("listings"),requestId:v.optional(v.string()),quoteProof:v.optional(v.string()),leaseId:v.string()},handler:async(ctx,a)=>{
+  const start=Date.parse("2030-01-01T00:00:00Z"),end=Date.parse("2030-01-02T00:00:00Z");
+  const item={listingId:a.listingId,start,end,qty:1,pickupTime:"10:00",returnTime:"10:00"};
+  return ctx.runMutation((internal as any).accountBasketSnapshot.reserveCheckout,{token:a.token,expectedRevision:a.revision,fingerprint:a.fingerprint,leaseId:a.leaseId,checkout:{items:[item],selectedMembership:{tier:"pro",intro:"trial"},expectedTotalDue:10},authoritativeTotalPence:1000,...(a.requestId?{membershipRequestId:a.requestId}:{}),...(a.quoteProof?{quoteProof:a.quoteProof}:{})});
+}});
 export const bindAccountPaid = mutation({args:{token:v.string(),capability:v.string(),generation:v.number(),listingId:v.id("listings")},handler:async(ctx,a)=>{
   const session=await ctx.db.query("sessions").withIndex("by_token",q=>q.eq("token",a.token)).unique();
   if(!session)throw Error("Fixture account session unavailable");
@@ -159,6 +164,21 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   const newer = await client.mutation(ref("execute"), { ...common, expectedRevision: afterPay.revision, requestId: "fixture-new-cart-0001", command: { type: "add", line: { ...paidLine, key: "newer" } } });
   assert.deepEqual(await client.action(fixture("reconcile"), { bookingId }), { outcome: "already_resolved" }, "A delayed paid retry does not repeat cleanup");
   assert.deepEqual(await client.mutation(ref("read"), { gatewaySecret, clientKey, capability: issued.capability }), newer, "A delayed paid retry preserves the newer basket");
+  const betaAdded=await client.mutation(accountRef("execute"),{token:beta,expectedRevision:betaInitial.revision,requestId:"fixture-beta-add-0001",command:{type:"add",line:{...paidLine,key:"beta-member"}}});
+  const betaMember=await client.mutation(accountRef("execute"),{token:beta,expectedRevision:betaAdded.revision,requestId:"fixture-beta-member-0001",command:{type:"membership",membership:{tier:"pro",intro:"trial"}}});
+  const consentId="fixture-membership-acceptance-00000001", memberLease="fixture-membership-lease-00001", proof=`${Date.now()+600000}.${"a".repeat(64)}`;
+  const memberArgs={token:beta,revision:betaMember.revision,fingerprint:betaMember.fingerprint,listingId,leaseId:memberLease};
+  await assert.rejects(()=>client.action(fixture("reserveMembership"),memberArgs),/accept.*membership/i,"Account membership reservation requires consent");
+  const consent={token:beta,revision:betaMember.revision,fingerprint:betaMember.fingerprint,quoteProof:proof,termsVersion:"2026-12-membership-v12",requestId:consentId,leaseId:memberLease,tier:"pro",intro:"trial"};
+  assert.deepEqual(await client.mutation(accountRef("acceptMembership"),consent),{accepted:true});
+  assert.deepEqual(await client.mutation(accountRef("acceptMembership"),consent),{accepted:true},"Membership acceptance retry is idempotent");
+  await assert.rejects(()=>client.mutation(accountRef("acceptMembership"),{...consent,quoteProof:`${Date.now()+600000}.${"b".repeat(64)}`}),/cannot be reused/i,"Membership request cannot be reused with another quote");
+  await assert.rejects(()=>client.action(fixture("reserveMembership"),{...memberArgs,requestId:consentId,quoteProof:`${Date.now()+600000}.${"b".repeat(64)}`}),/accept.*membership/i,"Reservation rejects consent for a different quote");
+  await assert.rejects(()=>client.action(fixture("reserveMembership"),{...memberArgs,leaseId:"fixture-membership-other-lease",requestId:consentId,quoteProof:proof}),/accept.*membership/i,"Reservation rejects consent for another lease");
+  const memberReservation=await client.action(fixture("reserveMembership"),{...memberArgs,requestId:consentId,quoteProof:proof});
+  assert.equal(memberReservation.revision,betaMember.revision);
+  assert.deepEqual(await client.action(fixture("reserveMembership"),{...memberArgs,requestId:consentId,quoteProof:proof}),memberReservation,"Same lease and consent retry is idempotent");
+  await assert.rejects(()=>client.mutation(accountRef("execute"),{token:beta,expectedRevision:betaMember.revision,requestId:"fixture-beta-after-lease",command:{type:"clear"}}),/progress/i);
   console.log("PASS disposable Convex guest and account baskets: isolation, competing revisions, retry, lease and synthetic paid reconciliation; no production cutover");
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; }).finally(async () => {
