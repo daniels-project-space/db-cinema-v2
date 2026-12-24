@@ -13,6 +13,7 @@ import { canFinishCleanReturnStatement, ReturnRentalForm } from "./ReturnRentalF
 import { DepositRefundStatus } from "./DepositRefundStatus";
 import { ReturnInspectionHistory } from "./ReturnInspectionHistory";
 import { ReturnStatementDelivery } from "./ReturnStatementDelivery";
+import { ReturnRefundObservation } from "./ReturnRefundObservation";
 import { RentalManagerDelivery } from "./RentalManagerDelivery";
 import { SmartImage } from "@/components/SmartImage";
 import { rentalTitle } from "@/lib/rentalPresentation";
@@ -1293,6 +1294,7 @@ function RentalOrderToolsForScope({
         bookingId={bookingId} token={token} expectedAccountId={b.documentAccountId ?? undefined}
         statementReady={!!b.returnStatement} statementStored={b.returnStatementStored} status={b.returnStatementEmailStatus} ambiguous={b.returnStatementEmailAmbiguous}
       />}
+      {showReturn && !returnOpen && b.status === "returned" && !!b.returnDecision && (b.returnStatementStored || !!b.returnStatement) && <ReturnRefundObservation token={token} bookingId={bookingId} />}
       {showReturn && !returnOpen && b.status === "returned" && !!b.returnDecision && (hasCashDepositPolicy(b.securityPolicyVersion) || b.returnDecision.legacyRefundTracked) && <DepositRefundStatus token={token} bookingId={bookingId} />}
       {showReturn && !returnOpen && b.status === "returned" && !!b.returnDecision?.capturedHoldRefunds?.length && <DepositRefundStatus token={token} bookingId={bookingId} capturedHold />}
       <ReturnInspectionHistory token={token} bookingId={bookingId} />

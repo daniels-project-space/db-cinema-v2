@@ -4,17 +4,7 @@ import { formatGbp } from "@/lib/pricing";
 import { ASSESSMENT_SECURITY_POLICY_VERSION } from "../../../shared/rentalSecurity";
 import styles from "./ReturnRentalForm.module.css";
 import { returnEmailDeliveryStatus } from "./returnOutcomeSummary";
-
-function currentRefundStatus(state: unknown): string {
-  switch (state) {
-    case "succeeded": return "Confirmed by Stripe";
-    case "pending": return "Processing or awaiting approval";
-    case "failed": return "Failed; requires review";
-    case "unobserved": return "No matching receipt was found; requires review";
-    case "not_due": return "No refund due";
-    default: return "Could not confirm; requires review";
-  }
-}
+import { currentRefundStatus, refundObservationTime } from "./returnRefundObservationDisplay";
 
 export function ReturnSettlementReview({ data, busy, enabled, onReview, paymentSummary }: { data: any; busy: boolean; enabled: boolean; onReview: () => void; paymentSummary?: ReactNode }) {
   const [pdf, setPdf] = useState<{ source: string; url: string } | null>(null);
@@ -65,7 +55,7 @@ export function ReturnSettlementReview({ data, busy, enabled, onReview, paymentS
         {data.financial.lateWaived > 0 && <div><dt>Late rental waived</dt><dd>{formatGbp(data.financial.lateWaived)}</dd></div>}
       </dl></>}
       {data.financial.holdRetainedForLate > 0 && <p>{formatGbp(data.financial.holdRetainedForLate)} remains authorised for the separate late-rental notice and dispute process. It is not charged now.</p>}
-      {!data.draft && data.refundObservation && <section aria-label="Current provider refund status" data-testid="return-current-refund-status"><h5>Current provider refund status</h5><p>The issued statement above is unchanged. This check reads provider records and does not issue a refund.</p>{data.refundObservation.stale ? <p role="status">The rental changed during the check. Refresh the review before relying on this status.</p> : <dl><div><dt>Cash deposit</dt><dd>{currentRefundStatus(data.refundObservation.cash?.state)}</dd></div><div><dt>Captured card hold</dt><dd>{currentRefundStatus(data.refundObservation.capturedHold?.state)}</dd></div></dl>}</section>}
+      {!data.draft && data.refundObservation && <section aria-label="Current provider refund status" data-testid="return-current-refund-status"><h5>Current provider refund status</h5><p>The issued statement above is unchanged. This check reads provider records and does not issue a refund.</p>{data.refundObservation.stale ? <p role="status">The rental changed during the check. Refresh the review before relying on this status.</p> : <><p>{refundObservationTime(data.refundObservation.checkedAt)}</p><dl><div><dt>Cash deposit</dt><dd>{currentRefundStatus(data.refundObservation.cash?.state)}</dd></div><div><dt>Captured card hold</dt><dd>{currentRefundStatus(data.refundObservation.capturedHold?.state)}</dd></div></dl></>}</section>}
       <p>{data.draft ? assessmentPolicy ? "Draft only. Previewing sends no email and moves no money." : "Draft only. Current card balances are checked again at confirmation; previewing sends no email and moves no money." : "This is the issued return statement. Check the refund and claim status for settlement updates."}</p>
     </> : <p>Complete the inspection to prepare the review. Editing any return decision requires a fresh review.</p>}</section></div>
     {data && <div className={styles.previewCards}><section><h4>Return statement</h4><p>{data.draft ? "Draft settlement statement" : "Issued settlement statement"}</p>{pdfUrl && <a href={pdfUrl} target="_blank" rel="noopener noreferrer">View {data.draft ? "draft " : ""}return statement PDF ↗</a>}</section><section><h4>Renter email</h4><p className={styles.emailRecipient}>To: {data.email.to || "email address unavailable"}</p><p>Subject: {data.email.subject}</p>{deliveryStatus && <p role="status" aria-live="polite" className={styles.emailDelivery} data-state={deliveryStatus.state}>{deliveryStatus.label}</p>}<details><summary>View renter email preview</summary><iframe title="Return statement email preview" sandbox="" srcDoc={`<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:16px;background:#18191c;color:#f1efec;font:14px/1.6 Arial,sans-serif">${data.email.html}</body></html>`}/></details></section>{reviewInvitationText && <section><h4>Review invitation</h4><p>{reviewInvitationText}</p></section>}</div>}

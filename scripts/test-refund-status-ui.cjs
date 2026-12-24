@@ -9,7 +9,7 @@ async function load(entry) {
     jsx: "automatic", external: ["react", "react/jsx-runtime"],
     plugins: [{ name: "ui-fixtures", setup(build) {
       build.onResolve({ filter: /.*/ }, args =>
-          args.kind === "entry-point" || ["react", "react/jsx-runtime", "@/lib/renterFacingError", "@/lib/unpaidCancellationReceipt", "@/lib/withActionDeadline"].includes(args.path)
+          args.kind === "entry-point" || ["react", "react/jsx-runtime", "@/lib/renterFacingError", "@/lib/unpaidCancellationReceipt", "@/lib/withActionDeadline", "./returnRefundObservationDisplay"].includes(args.path)
           ? null : ({ path: args.path, namespace: "fixture" }));
       build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ loader: "jsx", contents: `
         import React from 'react';
