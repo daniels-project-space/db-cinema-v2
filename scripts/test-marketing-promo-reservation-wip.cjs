@@ -92,6 +92,10 @@ const isPromoUnavailable = (error) => error?.data?.code === "CHECKOUT_PROMO_UNAV
   const nextPrice = await calculateRentalPrice(pricing, { ...input, customer: { email: secondEmail }, promoCode: "campaign20" });
   assert.equal(nextPrice.appliedCode, "campaign20");
   const reserved = await createPending(pendingArgs(nextPrice, "campaign-race-attempt-0001", secondEmail));
+  await db.patch(reserved.bookingId, { stripeCheckoutSessionId: "cs_campaign_fixture" });
+  const replay = await createPending(pendingArgs(nextPrice, "campaign-race-attempt-0001", secondEmail));
+  assert.equal(replay.reused, true, "The same campaign checkout attempt must reuse its existing session");
+  assert.equal(replay.bookingId, reserved.bookingId);
   try { await assert.rejects(createPending(pendingArgs(nextPrice, "campaign-race-attempt-0002", secondEmail)), isPromoUnavailable); }
   catch { failures.push("Two pending bookings can reserve a once-only campaign for the same email"); }
   await db.patch(reserved.bookingId, { status: "pending_verification", checkoutPaidAt: now });
@@ -123,6 +127,13 @@ const isPromoUnavailable = (error) => error?.data?.code === "CHECKOUT_PROMO_UNAV
   await promo.adminToggle.handler(ctx, { token: process.env.ADMIN_TOKEN, id: campaign._id });
   try { await assert.rejects(createPending(pendingArgs(beforeAdminToggle, "campaign-admin-toggle-attempt-1", fifthEmail)), isPromoUnavailable); }
   catch { failures.push("Admin deactivation and reactivation did not invalidate an earlier quote"); }
+  const expiryEmail = "campaign-expiry@example.invalid";
+  const expiryPrice = await calculateRentalPrice(pricing, { ...input, customer: { email: expiryEmail }, promoCode: "campaign20" });
+  const expiring = await createPending(pendingArgs(expiryPrice, "campaign-expiry-attempt-0001", expiryEmail));
+  await db.patch(expiring.bookingId, { stripeCheckoutSessionId: "cs_campaign_expiry_fixture" });
+  assert.equal(await bookings.expireUnpaidPending.handler(ctx, { bookingId: expiring.bookingId, sessionId: "cs_campaign_expiry_fixture", sessionStatus: "expired", paymentStatus: "unpaid" }), true);
+  const afterExpiry = await createPending(pendingArgs(expiryPrice, "campaign-expiry-attempt-0002", expiryEmail));
+  assert.notEqual(afterExpiry.bookingId, expiring.bookingId, "A verified unpaid expiry releases the campaign reservation");
   assert.deepEqual(failures, [], failures.join("; "));
   console.log("PASS campaign reservation and stale-quote checks");
 })().catch(error => { console.error(error); process.exitCode = 1; });
