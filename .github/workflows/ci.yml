@@ -532,6 +532,7 @@ jobs:
               DBC_ASSEMBLY_STOCK_RETRY_ONLY=1 node scripts/test-live-recommendations-browser.cjs
               DBC_ASSEMBLY_BUILD_TIMEOUT_ONLY=1 node scripts/test-live-recommendations-browser.cjs
               DBC_ASSEMBLY_BASKET_TIMEOUT_ONLY=1 node scripts/test-live-recommendations-browser.cjs
+              DBC_ASSEMBLY_EDIT_BRIEF_ONLY=1 node scripts/test-live-recommendations-browser.cjs
               DBC_GAFFER_CARD_BASKET_RACE_ONLY=1 node scripts/test-live-recommendations-browser.cjs
               DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-next-availability-quote-browser.cjs
               DBC_CHROME_PATH="$(command -v google-chrome)" node scripts/test-cart-replacement-component-browser.cjs

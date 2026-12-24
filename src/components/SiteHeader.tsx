@@ -162,8 +162,12 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
   }, [mobile]);
 
   const closeMobileMenu = useCallback(() => {
+    const focusedAtClose = document.activeElement;
     setMobile(false);
-    window.requestAnimationFrame(() => mobileMenuTriggerRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      if (document.activeElement === focusedAtClose || document.activeElement === document.body)
+        mobileMenuTriggerRef.current?.focus();
+    });
   }, []);
 
   useEffect(() => {

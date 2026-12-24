@@ -68,6 +68,8 @@ export default function AssemblePage() {
   const [gearCats, setGearCats] = useState<string[]>([]);
   const [intake, setIntake] = useState(0); // conversational onboarding step
   const endRef = useRef<HTMLDivElement>(null);
+  const firstShootRef = useRef<HTMLButtonElement>(null);
+  const editFocusPending = useRef(false);
 
   const [loading, setLoading] = useState(false);
   const buildRequest = useRef<AbortController | null>(null);
@@ -83,8 +85,15 @@ export default function AssemblePage() {
   }, []);
   const [data, setData] = useState<any>(null);
   const [stageIdx, setStageIdx] = useState(0);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [sel, setSel] = useState<Record<string, any>>({});
   const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (!data && editFocusPending.current) {
+      editFocusPending.current = false;
+      firstShootRef.current?.focus();
+    }
+  }, [data]);
 
   const rawSelection = Object.values(sel) as any[];
   const liveFresh:any = useLiveRecommendations(data ? {
@@ -209,6 +218,7 @@ export default function AssemblePage() {
       if (buildRequest.current !== controller) return;
       setData(d);
       setStageIdx(0);
+      setReviewOpen(false);
     } catch (error) {
       if (buildRequest.current === controller) setErr(error instanceof Error ? error.message : "Something went wrong — try again.");
     } finally {
@@ -218,6 +228,20 @@ export default function AssemblePage() {
         setLoading(false);
       }
     }
+  }
+
+  function editBrief() {
+    if (addingKitRef.current || buildRequest.current) return;
+    // Invalidate a captured add synchronously, before React renders the intake.
+    currentKitAdd.current = "";
+    editFocusPending.current = true;
+    setErr(null);
+    setKitAddError(null);
+    setLastLive(null);
+    setData(null);
+    setStageIdx(0);
+    setReviewOpen(false);
+    setIntake(0);
   }
 
   function toggle(card: any, stage: any) {
@@ -281,7 +305,7 @@ export default function AssemblePage() {
     return s.key !== "camera" && s.key !== "lens" && s.key !== "battery" && !!t && includedTypes.has(t);
   };
   const flowStages = stages.filter((s: any) => !stageSkipped(s));
-  const onReview = data && stageIdx >= flowStages.length;
+  const onReview = data && (reviewOpen || stageIdx >= flowStages.length);
   const stage = !onReview ? flowStages[stageIdx] : null;
 
   // We no longer HIDE incompatible gear — we SHOW it greyed with a reason (the engine already
@@ -319,6 +343,17 @@ export default function AssemblePage() {
     const current=liveFresh.groups?.[item.stageKey]?.selection?.find((option:any)=>option.listingId===item.listingId);
     return !!stage && current?.bookable === true && (current.available === true || hasPendingCheckoutTime && current.needsTimes === true && current.available === null) && !incompatOf(current,stage);
   });
+  const selectionIssue = (item: any): string | null => {
+    const selectedStage = data?.stages?.find((candidate: any) => candidate.key === item.stageKey);
+    if (!selectedStage) return "Not requested in your updated categories. Remove it before adding this kit.";
+    if (liveStockFailed) return "Availability needs to be checked again.";
+    if (!liveFresh) return "Checking availability for your updated brief…";
+    const current = liveFresh.groups?.[item.stageKey]?.selection?.find((option: any) => option.listingId === item.listingId);
+    if (!current) return "Not verified for this kit. Remove it before adding.";
+    if (current.marketingOnly === true || current.bookable !== true) return "No longer available to rent.";
+    if (current.available !== true && !(hasPendingCheckoutTime && current.needsTimes === true && current.available === null)) return "Unavailable for the updated dates and times.";
+    return incompatOf(current, selectedStage);
+  };
   const addableKit = selList.map(c => ({
     listingId: c.listingId, slug: c.slug, title: c.title, heroImage: c.image ?? null,
     start: c.start, end: c.end, pickupTime: c.pickupTime ?? undefined, returnTime: c.returnTime ?? undefined,
@@ -356,7 +391,7 @@ export default function AssemblePage() {
             {intake === 0 ? (
               <Controls>
                 {SHOOTS.map((s) => (
-                  <button key={s} onClick={() => { setShootType(s); setIntake(1); }} className={chip(false)}>{s}</button>
+                  <button key={s} ref={s === SHOOTS[0] ? firstShootRef : undefined} onClick={() => { setShootType(s); setIntake(1); }} className={chip(false)}>{s}</button>
                 ))}
               </Controls>
             ) : (
@@ -444,11 +479,16 @@ export default function AssemblePage() {
         {/* ── BOT-DRIVEN BUILD THREAD ── */}
         {data && (
           <section className="mt-6 space-y-4">
+            <div className="flex justify-end pl-12">
+              <button type="button" onClick={editBrief} disabled={loading || addingKit || checkingKitAdd} className="btn-ghost px-4 py-2 text-xs disabled:opacity-40">
+                Edit brief
+              </button>
+            </div>
             <div className="flex flex-wrap items-center gap-1.5 pl-12">
               {flowStages.map((s: any, i: number) => (
                 <button
                   key={i}
-                  onClick={() => i <= stageIdx && setStageIdx(i)}
+                  onClick={() => { if (onReview || i <= stageIdx) { setReviewOpen(false); setStageIdx(i); } }}
                   aria-label={`Step ${i + 1}: ${s.label}`}
                   className={`h-1.5 rounded-full transition-all duration-500 ${
                     i === stageIdx && !onReview
@@ -503,7 +543,7 @@ export default function AssemblePage() {
                         <span className="font-display font-semibold text-white/90">{s.label}</span>
                         {s.upsell && <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] text-amber-300"><IconBolt className="h-3 w-3" />upgrade</span>}
                       </div>
-                      {stageNote && <p className="mt-1 text-sm leading-relaxed text-white/60"><Stream text={stageNote} /></p>}
+                      {stageNote && <div className="mt-1 text-sm leading-relaxed text-white/60"><Stream text={stageNote} /></div>}
                       {s.key === "lens" && camIncludesLens && !isSkip && <p className="mt-1 text-xs text-amber-300">Your camera already includes a lens — these are optional additional lenses.</p>}
                       {STAGE_TYPE[s.key] && STAGE_TYPE[s.key] !== "lens" && includedTypes.has(STAGE_TYPE[s.key]) && !isSkip && (
                         <p className="mt-1 text-xs text-amber-300">This kit already includes a {s.label.toLowerCase()}. Add another only if you need a spare.</p>
@@ -567,7 +607,7 @@ export default function AssemblePage() {
                 <button onClick={() => setStageIdx((i) => Math.max(0, i - 1))} disabled={stageIdx === 0} className="btn-ghost px-5 py-2 text-sm">
                   <IconChevronLeft className="h-4 w-4" /> Back
                 </button>
-                <button onClick={() => setStageIdx((i) => i + 1)} className="btn-primary px-6 py-2 text-sm">
+                <button onClick={() => { if (stageIdx >= flowStages.length - 1) setReviewOpen(true); else setStageIdx((i) => i + 1); }} className="btn-primary px-6 py-2 text-sm">
                   {stageIdx >= flowStages.length - 1 ? "Review kit" : "Next"} <IconArrowRight className="h-4 w-4" />
                 </button>
               </div>
@@ -579,8 +619,8 @@ export default function AssemblePage() {
                   {selList.map((c) => (
                     <div key={c.listingId} className="flex items-center gap-3 rounded-xl glass p-2">
                       <SmartImage fit="contain" src={c.image} fallbackSources={c.imageSources} alt={c.title} className="h-12 w-12 shrink-0 rounded" />
-                      <div className="min-w-0 flex-1"><div className="truncate text-sm text-white/85">{c.title}</div><div className="text-[11px] text-white/40">£{c.total} · {c.stageKey}</div></div>
-                      <button onClick={() => setSel((p) => { const n = { ...p }; delete n[c.listingId]; return n; })} className="rounded-full px-3 py-1 text-xs text-white/35 hover:text-red-300">remove</button>
+                      <div className="min-w-0 flex-1"><div className="truncate text-sm text-white/85">{c.title}</div><div className="text-[11px] text-white/40">£{c.total} · {c.stageKey}</div>{selectionIssue(c) && <div role="status" className="mt-1 text-xs text-amber-200">{selectionIssue(c)}</div>}</div>
+                      <button aria-label={`Remove ${c.title} from selected kit`} onClick={() => setSel((p) => { const n = { ...p }; delete n[c.listingId]; return n; })} className="rounded-full px-3 py-1 text-xs text-white/35 hover:text-red-300">remove</button>
                     </div>
                   ))}
                 </div>
@@ -597,7 +637,7 @@ export default function AssemblePage() {
                     </ul>
                   </div>
                 )}
-                <div className="pl-12"><button onClick={() => setStageIdx(flowStages.length - 1)} className="btn-ghost px-5 py-2 text-sm"><IconChevronLeft className="h-4 w-4" /> Back to gear</button></div>
+                <div className="pl-12"><button onClick={() => { setReviewOpen(false); setStageIdx(Math.max(0, flowStages.length - 1)); }} className="btn-ghost px-5 py-2 text-sm"><IconChevronLeft className="h-4 w-4" /> Back to gear</button></div>
               </div>
             )}
             <div ref={endRef} />

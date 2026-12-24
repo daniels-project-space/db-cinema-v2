@@ -32,6 +32,40 @@ module.exports=async function(){
   const exact=text=>`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)})`;
   const card=text=>`[...document.querySelectorAll('section button')].find(b=>b.textContent.includes(${JSON.stringify(text)}))`;
   await until(has('Canon EF 50mm prime'),'Native EF lens recommendation');assert(!await c.evaluate(has('Sony FE 90mm')));
+  if(process.env.DBC_ASSEMBLY_EDIT_BRIEF_ONLY==='1'){
+   await c.evaluate(`fixture.reset();fixture.clearBasket();fixture.setMode('assembly');window.assemblyRequests=[];const original=window.fetch;window.fetch=async(url,options)=>{if(String(url)!=='/api/assemble')return original(url,options);window.assemblyRequests.push(JSON.parse(options.body));const response=await original(url,options);if(window.assemblyRequests.length!==2)return response;const plan=await response.json();plan.stages=plan.stages.filter(stage=>stage.key!=='light');return new Response(JSON.stringify(plan),{status:200})};`);
+   await c.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+   await click(exact('Interview'));await click(exact('Small crew'));await click(`document.querySelector('button[aria-label="Next month"]')`);await click(exact('20'));await click(exact('21'));
+   await click(`[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith('Continue'))`);await click(exact('Build my kit'));
+   await until(`!!(${card('Blackmagic Pocket 6K')})`,'The initial assembly appears');await click(card('Blackmagic Pocket 6K'));await click(exact('Next'));await click(exact('Next'));await click(card('Nanlite key light'));
+   assert(await c.evaluate(`!document.querySelector('p > div')`),'Formatted stage notes must not nest a block inside a paragraph');
+   const add=exact('Add 2 to basket'),edit=exact('Edit brief');
+   await until(`!!(${add})&&!(${add}).disabled&&!!(${edit})`,'A selected kit can be edited');
+   await c.evaluate(`fixture.pauseCartAdd();(${add}).click();(${edit}).click()`);
+   await until('fixture.cartAddPaused()','The basket update is in flight');
+   assert(await c.evaluate(`!!(${edit})&&(${edit}).disabled`),'Editing stays fenced even when clicked in the same event turn as an add');
+   await c.evaluate('fixture.resumeCartAdd()');await until(`fixture.getBasket().length===2`,'The original add completes');
+   await until(`!!(${edit})&&!(${edit}).disabled`,'Editing resumes after the basket update');await c.evaluate('fixture.clearBasket()');
+   await click(edit);await until(`document.activeElement===(${exact('Interview')})`,'Focus returns to the brief');await click(exact('Interview'));await click(exact('Small crew'));await click(exact('22'));await click(exact('23'));
+   await click(`[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith('Continue'))`);await click(exact('Audio'));await click(exact('Build my kit'));
+   await until(`window.assemblyRequests.length===2&&!!(${card('Blackmagic Pocket 6K')})`,'The edited brief is rebuilt');
+   const request=await c.evaluate('window.assemblyRequests[1]');assert.equal(request.start.slice(-2),'22');assert.equal(request.end.slice(-2),'23');assert(request.categories.includes('Audio'));
+   await until(`!!(${add})&&(${add}).disabled`,'A retained item from a removed category blocks the rebuilt kit');
+   await c.evaluate(`fixture.patch('ef-body',{marketingOnly:true})`);await until(`!!(${add})&&(${add}).disabled`,'A retained item that is no longer rentable blocks the kit');
+   for(let i=0;i<8;i++){if(await c.evaluate(`!!(${exact('Review kit')})`)){await click(exact('Review kit'));break;}await click(exact('Next'));}
+   await until(has('No longer available to rent.'),'The retained item explains why it cannot be added');
+   assert(await c.evaluate(has('Not requested in your updated categories.')),'A removed category explains its retained item');
+   await click(`document.querySelector('button[aria-label^="Remove Nanlite key light"]')`);
+   assert.equal(await c.evaluate('fixture.getBasket().length'),0,'An invalid retained selection never enters the basket');
+   await c.evaluate(`fixture.patch('ef-body',{marketingOnly:false})`);
+   const addOne=exact('Add 1 to basket');await until(`!!(${addOne})&&!(${addOne}).disabled`,'The corrected kit can be added');await click(addOne);
+   await until('fixture.getBasket().length===1','The corrected kit reaches the basket');
+   const [line]=await c.evaluate('fixture.getBasket()');assert.equal(line.start.slice(-2),'22');assert.equal(line.end.slice(-2),'23');
+   await c.evaluate('fixture.clearBasket()');await click(`document.querySelector('button[aria-label^="Remove Blackmagic Pocket 6K"]')`);
+   await until(has('Nothing selected yet'),'Removing the camera keeps the review open when the gear steps change');
+   assert(await c.evaluate('document.documentElement.scrollWidth<=innerWidth'),'The edit flow fits the phone viewport');
+   console.log('PASS edited brief preserves and rechecks gear and fences in-flight basket updates.');return;
+  }
   if(process.env.DBC_GAFFER_CARD_BASKET_RACE_ONLY==='1'){
    await c.evaluate(`fixture.reset();fixture.setMode('chat')`);
    await c.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
