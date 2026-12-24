@@ -360,7 +360,7 @@ export const start = action({
       if(a.replacementQuote)throw Error("This replacement requires a fresh basket checkout.");
     }
     const legacyPhone = !isCheckoutPhone(a.customer.phone);
-    if (legacyPhone && (!isPhoneLike(a.customer.phone) || !a.agreement?.requestId || !/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId)))
+    if (!isPhoneLike(a.customer.phone) || (legacyPhone && (!a.agreement?.requestId || !/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId))))
       throw new Error("Enter a valid phone number for your rental.");
     a.customer.phone = a.customer.phone.trim();
     const checkoutIdentity = () => {
