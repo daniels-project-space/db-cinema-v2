@@ -177,8 +177,13 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
   const legacyOffer={...first.offer,customerPhone:'0000000000'};
   const savedFingerprint=(await db.get(first.quoteId)).acceptedOfferFingerprint;
   await db.patch(first.quoteId,{offer:legacyOffer,acceptedOfferFingerprint:load('shared/rentalAgreement.ts').agreementRequestFingerprint(legacyOffer)});
-  assert.equal((await action.acceptOffer.handler(ctx,{...consent,presentedOffer:legacyOffer})).reused,true,'An unchanged previously accepted legacy offer remains replayable');
-  await state.authorizeAcceptedReplacementForBooking({db},proof,{...pending,phone:legacyOffer.customerPhone});
+  const legacyChecks=[];
+  for (const check of [()=>action.acceptOffer.handler(ctx,{...consent,presentedOffer:legacyOffer}),
+    ()=>state.authorizeAcceptedReplacementForBooking({db},proof,{...pending,phone:legacyOffer.customerPhone})]) {
+    try { legacyChecks.push({status:'fulfilled',value:await check()}); } catch (reason) { legacyChecks.push({status:'rejected',reason}); }
+  }
+  assert.deepEqual(legacyChecks.map(check=>check.status),['fulfilled','fulfilled'],'Both accepted-offer replay and booking authorization must preserve the identical legacy offer');
+  assert.equal(legacyChecks[0].value.reused,true,'An unchanged previously accepted legacy offer remains replayable');
   await db.patch(first.quoteId,{offer:first.offer,acceptedOfferFingerprint:savedFingerprint});
   await assert.rejects(createPending.handler({db},{...pending,billingPostcode:'SW1A 2AA'}),/differs from the accepted replacement offer/i);
   const deliveryOffer={...first.offer,fulfilment:'delivery',deliveryAddress:'The Grand Building, London WC2N 5EJ',deliveryPostcode:'WC2N 5EJ',documents:[...first.offer.documents,{kind:'delivery-disclaimer',version:load('shared/rentalAgreement.ts').DELIVERY_TERMS_VERSION,title:'Delivery arrangements'}]};
