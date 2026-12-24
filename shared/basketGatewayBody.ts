@@ -27,7 +27,3 @@ export async function readBoundedRequestBody(request: Request, limit: number): P
   for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
   return body;
 }
-
-export function readBasketGatewayBody(request: Request): Promise<Uint8Array | null> {
-  return readBoundedRequestBody(request, BASKET_GATEWAY_BODY_LIMIT);
-}
