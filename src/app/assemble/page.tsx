@@ -543,7 +543,7 @@ export default function AssemblePage() {
                         <span className="font-display font-semibold text-white/90">{s.label}</span>
                         {s.upsell && <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] text-amber-300"><IconBolt className="h-3 w-3" />upgrade</span>}
                       </div>
-                      {stageNote && <p className="mt-1 text-sm leading-relaxed text-white/60"><Stream text={stageNote} /></p>}
+                      {stageNote && <div className="mt-1 text-sm leading-relaxed text-white/60"><Stream text={stageNote} /></div>}
                       {s.key === "lens" && camIncludesLens && !isSkip && <p className="mt-1 text-xs text-amber-300">Your camera already includes a lens — these are optional additional lenses.</p>}
                       {STAGE_TYPE[s.key] && STAGE_TYPE[s.key] !== "lens" && includedTypes.has(STAGE_TYPE[s.key]) && !isSkip && (
                         <p className="mt-1 text-xs text-amber-300">This kit already includes a {s.label.toLowerCase()}. Add another only if you need a spare.</p>

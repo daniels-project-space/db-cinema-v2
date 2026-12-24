@@ -38,6 +38,7 @@ module.exports=async function(){
    await click(exact('Interview'));await click(exact('Small crew'));await click(`document.querySelector('button[aria-label="Next month"]')`);await click(exact('20'));await click(exact('21'));
    await click(`[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith('Continue'))`);await click(exact('Build my kit'));
    await until(`!!(${card('Blackmagic Pocket 6K')})`,'The initial assembly appears');await click(card('Blackmagic Pocket 6K'));await click(exact('Next'));await click(exact('Next'));await click(card('Nanlite key light'));
+   assert(await c.evaluate(`!document.querySelector('p > div')`),'Formatted stage notes must not nest a block inside a paragraph');
    const add=exact('Add 2 to basket'),edit=exact('Edit brief');
    await until(`!!(${add})&&!(${add}).disabled&&!!(${edit})`,'A selected kit can be edited');
    await c.evaluate(`fixture.pauseCartAdd();(${add}).click();(${edit}).click()`);
