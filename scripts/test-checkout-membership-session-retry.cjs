@@ -135,7 +135,7 @@ async function runCase() {
     agreement: { name: "Fixture Renter", requestId: "combined-rental-membership-retry-0001", securityHoldConsent: true, laterChargeConsent: true, documents: agreementsForSecurityPolicy(securityPolicyVersion, cancellationProtectionEnabled).map(({kind,version})=>({kind,version})) },
     selectedMembership: { requestId, intro: "none", tier: "pro", termsVersion: MEMBERSHIP_TERMS_VERSION },
   };
-  if (scenario === "prior-attempt-legacy-phone-paid") args.customer.phone = "0000000000";
+  if (scenario === "prior-attempt-legacy-phone-paid" || scenario === "prior-attempt-legacy-phone-open") args.customer.phone = "0000000000";
   if(scenario.includes("pickup-")){args.items[0].start=Date.UTC(2020,0,1);args.items[0].end=Date.UTC(2020,0,2);}
   if (scenario.includes("pickup-invalid-order")) {
     args.items[0].start = args.items[0].end = Date.UTC(2035,0,1);
@@ -463,7 +463,7 @@ async function runSuite() {
     "params-pickup-passed",
     "session-pickup-race-paid",
     "session-pickup-already-paid",
-    "prior-attempt-pickup-old-already-paid", "prior-attempt-legacy-phone-paid",
+    "prior-attempt-pickup-old-already-paid", "prior-attempt-legacy-phone-paid", "prior-attempt-legacy-phone-open",
     "prior-attempt-replacement-paid-review",
     "partial-bind",
     "session-paid",

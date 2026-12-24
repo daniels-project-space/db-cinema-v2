@@ -6,7 +6,7 @@ import { scheduledReturnEstimateAt } from "../shared/rentalWindow";
 import { bookingVerificationProvenance } from "../shared/renterRentalActionGate";
 import { isStripeCheckoutReference } from "../shared/stripeCheckoutReference";
 import { validAccountEmail } from "../shared/accountAuth";
-import { isCheckoutPhone } from "../shared/checkoutPhone";
+import { isCheckoutPhone, isPhoneLike } from "../shared/checkoutPhone";
 import { billingAddressContainsPostcode, billingAddressHasStreetOrLocality, isCheckoutBillingPostcode } from "../shared/checkoutBillingPostcode";
 import { checkoutDeliveryQuoteAddressGate, deliveryAddressHasConflictingPostcode, normalizeDeliveryPostcode } from "../shared/deliveryPostcode";
 import { assertNewRentalPickups, PickupTimePassedError } from "../shared/newRentalDates";
@@ -359,11 +359,21 @@ export const start = action({
       }
       if(a.replacementQuote)throw Error("This replacement requires a fresh basket checkout.");
     }
-    if (!isCheckoutPhone(a.customer.phone)) throw new Error("Enter a valid phone number for your rental.");
+    const legacyPhone = !isCheckoutPhone(a.customer.phone);
+    if (legacyPhone && (!isPhoneLike(a.customer.phone) || !a.agreement?.requestId || !/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId)))
+      throw new Error("Enter a valid phone number for your rental.");
     a.customer.phone = a.customer.phone.trim();
+    const checkoutIdentity = () => {
+      const { billingPostcode: _billingPostcode, ...fingerprintCustomer } = a.customer;
+      if (a.checkoutPhotoCapability && !/^[A-Za-z0-9_-]{43}$/.test(a.checkoutPhotoCapability)) throw Error("Your profile photo needs to be uploaded again.");
+      const checkoutPhotoCapabilityHash = a.checkoutPhotoCapability ? createHash("sha256").update(a.checkoutPhotoCapability).digest("hex") : undefined;
+      const checkoutInputFingerprint=createHash("sha256").update(agreementRequestFingerprint({...a,basketLease:undefined,customer:fingerprintCustomer,token:undefined,checkoutPhotoCapability:undefined,checkoutPhotoCapabilityHash})).digest("hex");
+      return {checkoutInputFingerprint,checkoutPhotoCapabilityHash};
+    };
     if (a.replacementQuote && (process.env.COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT !== "true" ||
         process.env.COMPONENT_REPLACEMENT_BOOKING_EXPERIMENT !== "true" ||
         !/^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? ""))) {
+      if (legacyPhone) throw new Error("Enter a valid phone number for your rental.");
       await ctx.runAction((internal as any).componentReplacementQuote.checkoutPricing, {
         quoteId: a.replacementQuote.quoteId,
         ...(a.token ? { token: a.token } : {}),
@@ -431,11 +441,10 @@ export const start = action({
       if(a.selectedMembership && a.selectedMembership.termsVersion !== MEMBERSHIP_TERMS_VERSION) currentAgreementAccepted=false;
     } catch { currentAgreementAccepted=false; }
 
-    const { billingPostcode: _billingPostcode, ...fingerprintCustomer } = a.customer;
-    if (a.checkoutPhotoCapability && !/^[A-Za-z0-9_-]{43}$/.test(a.checkoutPhotoCapability)) throw Error("Your profile photo needs to be uploaded again.");
-    const checkoutPhotoCapabilityHash = a.checkoutPhotoCapability ? createHash("sha256").update(a.checkoutPhotoCapability).digest("hex") : undefined;
-    const checkoutInputFingerprint=createHash("sha256").update(agreementRequestFingerprint({...a,basketLease:undefined,customer:fingerprintCustomer,token:undefined,checkoutPhotoCapability:undefined,checkoutPhotoCapabilityHash})).digest("hex");
+    const {checkoutInputFingerprint,checkoutPhotoCapabilityHash}=checkoutIdentity();
     const priorAttempt=await ctx.runQuery(internal.bookings.checkoutAttempt,{requestId:a.agreement.requestId,checkoutInputFingerprint,...(leasedBasket?{basketLease:leasedBasket}:{})});
+    if (legacyPhone && (!priorAttempt || (!priorAttempt.sessionId && (!priorAttempt.membershipCheckoutId || !priorAttempt.fingerprintMatches))))
+      throw new Error("Enter a valid phone number for your rental.");
     const retireMembershipCheckout = async (sb:Stripe,bookingId:any,session:Stripe.Checkout.Session,requiresFreshAcceptance:boolean,timingMessage?:string) => {
       const expired=await expireUnpaidCheckout(ctx,sb,bookingId,session);
       if(expired.paidSession){
@@ -486,6 +495,8 @@ export const start = action({
         await recoverPaidCheckoutRetry(ctx,priorAttempt.bookingId,session);
         return {bookingId:String(priorAttempt.bookingId),alreadyPaid:true,sessionId:session.id};
       }
+      if(legacyPhone && !priorAttempt.fingerprintMatches)
+        throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This request does not match the saved checkout. Reopen the original checkout before paying.",freshAcceptanceRequired:false});
       if(session.status==="complete"&&session.payment_status==="unpaid")
         throw new ConvexError({code:"CHECKOUT_PAYMENT_PENDING",message:"Stripe is still resolving this payment. Keep this booking open and do not pay again.",freshAcceptanceRequired:false});
       if(checkoutSessionState(session)==="expired_unpaid"){
