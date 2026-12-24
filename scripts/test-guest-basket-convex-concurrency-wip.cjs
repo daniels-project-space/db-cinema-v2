@@ -42,6 +42,28 @@ export const reservePaid = mutation({args:{nonce:v.string(),revision:v.number(),
   await bindCheckoutForBookingInTransaction(ctx,await ctx.db.get(bookingId),sessionId);
   return bookingId;
 }});
+export const reserveAccount = action({args:{token:v.string(),revision:v.number(),fingerprint:v.string(),listingId:v.id("listings")},handler:async(ctx,a)=>{
+  const start=Date.parse("2030-01-01T00:00:00Z"),end=Date.parse("2030-01-02T00:00:00Z");
+  const item={listingId:a.listingId,start,end,qty:1,pickupTime:"10:00",returnTime:"10:00"};
+  return ctx.runMutation((internal as any).accountBasketSnapshot.reserveCheckout,{token:a.token,expectedRevision:a.revision,fingerprint:a.fingerprint,leaseId:"fixture-account-paid-lease",checkout:{items:[item],expectedTotalDue:10},authoritativeTotalPence:1000});
+}});
+export const bindAccountPaid = mutation({args:{token:v.string(),capability:v.string(),generation:v.number(),listingId:v.id("listings")},handler:async(ctx,a)=>{
+  const session=await ctx.db.query("sessions").withIndex("by_token",q=>q.eq("token",a.token)).unique();
+  if(!session)throw Error("Fixture account session unavailable");
+  const start=Date.parse("2030-01-01T00:00:00Z"),end=Date.parse("2030-01-02T00:00:00Z");
+  const item={listingId:a.listingId,start,end,qty:1,pickupTime:"10:00",returnTime:"10:00"};
+  const bookingId=await ctx.db.insert("bookings",{accountId:session.accountId,status:"pending_payment",lineItems:[{...item,title:"Fixture camera",lineTotal:10}],fulfilment:"pickup",deliveryFee:0,subtotal:10,discount:0,depositAmount:0,total:10,currency:"GBP",checkoutExpectedAmountPence:1000});
+  await bindPendingBookingInTransaction(ctx,{capability:a.capability,leaseId:"fixture-account-paid-lease",generation:a.generation,bookingId});
+  await ctx.db.patch(bookingId,{stripeCheckoutSessionId:"cs_test_fixture_account_paid",checkoutPaidAt:Date.now(),checkoutPaymentStatus:"paid",status:"pending_verification"});
+  await bindCheckoutForBookingInTransaction(ctx,await ctx.db.get(bookingId),"cs_test_fixture_account_paid");
+  return bookingId;
+}});
+export const rotateSession = mutation({args:{token:v.string()},handler:async(ctx,a)=>{
+  const session=await ctx.db.query("sessions").withIndex("by_token",q=>q.eq("token",a.token)).unique();
+  if(!session)throw Error("Fixture account session unavailable");
+  await ctx.db.insert("sessions",{token:"fixture-account-alpha-new",accountId:session.accountId,expiresAt:Date.now()+3600000});
+  await ctx.db.delete(session._id);
+}});
 export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async(ctx,a)=>ctx.runMutation((internal as any).guestBasketSnapshot.reconcileBooking,a)});
 `);
   const cache = path.join(os.homedir(), ".cache", "convex", "binaries");
@@ -105,6 +127,24 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   assert.deepEqual(await client.mutation(ref("read"),{gatewaySecret,clientKey,capability:issued.capability}),cleared,"Account changes do not modify guest basket");
   const listingId = await client.mutation(fixture("seed"), {});
   const paidLine = { key: "fixture-paid", listingId, start: "2030-01-01", end: "2030-01-02", pickupTime: "10:00", returnTime: "10:00" };
+  const accountCleared=await client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountCommitted.revision,requestId:"fixture-account-clear-0001",command:{type:"clear"}});
+  const accountPay=await client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountCleared.revision,requestId:"fixture-account-add-0001",command:{type:"add",line:{...paidLine,key:"account-paid"}}});
+  const accountReservation=await client.action(fixture("reserveAccount"),{token:alpha,revision:accountPay.revision,fingerprint:accountPay.fingerprint,listingId});
+  await assert.rejects(()=>client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountPay.revision,requestId:"fixture-account-late-0001",command:{type:"promo",promo:"LATE"}}),/progress/i,"Account lease fences edits");
+  const accountBooking=await client.mutation(fixture("bindAccountPaid"),{token:alpha,capability:accountReservation.capability,generation:accountReservation.generation,listingId});
+  await client.mutation(fixture("rotateSession"),{token:alpha});
+  await assert.rejects(()=>client.mutation(accountRef("read"),{token:alpha}),/unavailable/i,"Revoked session cannot read paid account basket");
+  const accountResolutions=await Promise.all([client.action(fixture("reconcile"),{bookingId:accountBooking}),client.action(fixture("reconcile"),{bookingId:accountBooking})]);
+  assert.deepEqual(accountResolutions.map(result=>result.outcome).sort(),["already_resolved","paid"],"Account paid reconciliation resolves once after session rotation");
+  const rotated="fixture-account-alpha-new";
+  const accountAfterPaid=await client.mutation(accountRef("read"),{token:rotated});
+  assert.deepEqual(accountAfterPaid.snapshot,{items:[],promo:null,membership:null});
+  assert.equal(accountAfterPaid.revision,accountPay.revision+1);
+  assert.equal(accountAfterPaid.checkoutResolution?.sessionId,"cs_test_fixture_account_paid");
+  const accountNew=await client.mutation(accountRef("execute"),{token:rotated,expectedRevision:accountAfterPaid.revision,requestId:"fixture-account-new-0001",command:{type:"add",line:{...paidLine,key:"account-newer"}}});
+  assert.deepEqual(await client.action(fixture("reconcile"),{bookingId:accountBooking}),{outcome:"already_resolved"});
+  assert.deepEqual(await client.mutation(accountRef("read"),{token:rotated}),accountNew,"Delayed account paid retry preserves newer basket");
+  assert.deepEqual(await client.mutation(accountRef("read"),{token:beta}),betaInitial,"Account paid reconciliation preserves the other account");
   const beforePay = await client.mutation(ref("execute"), { ...common, expectedRevision: 2, requestId: "fixture-paid-add-0001", command: { type: "add", line: paidLine } });
   const bookingId = await client.mutation(fixture("reservePaid"), { nonce: "1".repeat(64), revision: beforePay.revision, fingerprint: beforePay.fingerprint, listingId });
   const competingAfterLease = { ...common, expectedRevision: beforePay.revision, requestId: "fixture-late-edit-0001", command: { type: "promo", promo: "LATER" } };
