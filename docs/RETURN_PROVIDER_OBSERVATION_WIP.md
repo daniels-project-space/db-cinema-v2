@@ -8,4 +8,6 @@ The prototype now uses a dedicated provider client with a 1.5-second request tim
 
 An isolated stalled loopback HTTP server verified the installed Stripe SDK aborts a refund read after approximately 1.5 seconds and does not retry (`/root/vps-reconciliation-20261223/dbc-stripe-timeout-probe.cjs`). This verifies that request case, not every possible DNS or network failure.
 
-Remaining blockers: qualify overall deadline under other failure conditions, qualify historic records that lack modern metadata without inventing identities, test the actual review UI, and run exact-snapshot typecheck and release checks. The branch is based on the pre-squash PR head and needs careful reconciliation with current main before any release.
+An isolated browser fixture renders the actual review component at 320, 390 and 1280 pixels, checking the saved/current distinction, stale warning and horizontal overflow. It does not establish that the real authenticated admin flow or the deployed build has been verified.
+
+Remaining blockers: qualify overall deadline under other failure conditions, qualify historic records that lack modern metadata without inventing identities, test the complete actual review flow, and run exact-snapshot typecheck and release checks. The branch is based on the pre-squash PR head and needs careful reconciliation with current main before any release.
