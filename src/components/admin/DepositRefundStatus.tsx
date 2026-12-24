@@ -26,7 +26,7 @@ function DepositRefundStatusForBooking({token,bookingId,capturedHold}:{token:str
  const statusTimedOut=useChatReadTimeout(!retryingStatus&&data===undefined&&!statusReadFailed?String(statusReadAttempt):null);
  const resume=useAction(api.checkout.resumeDepositRefund),retry=useAction(api.checkout.retryDepositRefund);
  const refresh=useAction(api.checkout.refreshDepositRefund);
- const [review,setReview]=useState<{refundId:string;amount:number;requestId:string;snapshot:string;submitted?:boolean}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const [review,setReview]=useState<{refundId:string;amount:number;requestId:string;snapshot:string;reason:string;submitted?:boolean}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const [outcome,setOutcome]=useState<{message:string;snapshot:string}|null>(null);
  const lock=useRef(false);
  const [refreshMessage,setRefreshMessage]=useState("");
@@ -82,14 +82,17 @@ function DepositRefundStatusForBooking({token,bookingId,capturedHold}:{token:str
   !activeRefund?.receipts.some((receipt: { refundId?: string | null; status: string; amount: number }) =>
    receipt.refundId === review.refundId && receipt.status === "failed" && receipt.amount === review.amount));
  function confirmRetry() {
-  if (!review || reviewStale || lock.current) return;
+  if (!review || reviewStale || lock.current || review.reason.trim().length < 10 || review.reason.trim().length > 1000) return;
   setReview({ ...review, submitted: true });
-  void run(() => retry({ token, bookingId, refundId: review.refundId, requestId: review.requestId, expectedSnapshot: review.snapshot, confirmed: true, ...(capturedHold ? { capturedHold: true as const } : {}) }));
+  void run(() => retry({ token, bookingId, refundId: review.refundId, requestId: review.requestId, expectedSnapshot: review.snapshot, reason: review.reason.trim(), confirmed: true, ...(capturedHold ? { capturedHold: true as const } : {}) }));
  }
+ const auditEntries = (data?.retryAudit ?? []).filter(entry => entry.capturedHold === capturedHold);
+ const auditHistory = auditEntries.length > 0 ? <details className="mt-3 text-xs text-white/75"><summary>Refund retry history</summary><ul className="mt-2 grid gap-2">{auditEntries.map(entry => <li key={entry.requestId}><span>{entry.refundId}</span><p>{entry.reason ?? "No reason recorded by the earlier client."}</p></li>)}</ul></details> : null;
  const refundRetryReview = <>{reviewStale && <p role="status" className="text-xs text-amber-200">The refund status changed. Review the current refund before retrying.</p>}
      {review && !reviewStale && <div role="region" aria-label="Review deposit refund retry" className="rounded-xl border border-amber-200/20 bg-amber-200/[.05] p-3">
        <p className="text-xs leading-5 text-white/75">Checks that the {formatGbp(review.amount)} refund failed before retrying it to the original card. The saved return settlement also resumes.</p>
-       <div className="mt-2.5 flex flex-wrap gap-2"><button type="button" disabled={busy} className={primaryAction} onClick={confirmRetry}>{review.submitted ? "Check the same refund retry" : "Retry refund to card"}</button><button type="button" disabled={busy} onClick={() => setReview(null)} className={secondaryAction}>Back to refund status</button></div>
+       <label className="mt-2 block text-xs text-white/75">Reason for retry<textarea aria-label="Reason for retry" maxLength={1000} disabled={busy || review.submitted} value={review.reason} onChange={event => setReview(current => current && !current.submitted ? {...current, reason:event.target.value} : current)} className="mt-1 block w-full rounded border border-white/25 bg-black/30 p-2 text-white" /></label>
+       <div className="mt-2.5 flex flex-wrap gap-2"><button type="button" disabled={busy || review.reason.trim().length < 10} className={primaryAction} onClick={confirmRetry}>{review.submitted ? "Check the same refund retry" : "Retry refund to card"}</button><button type="button" disabled={busy} onClick={() => setReview(null)} className={secondaryAction}>Back to refund status</button></div>
      </div>}
  </>;
  if (capturedHold) {
@@ -107,7 +110,7 @@ function DepositRefundStatusForBooking({token,bookingId,capturedHold}:{token:str
            {receipt.approvalUrl && <a className={primaryAction} href={receipt.approvalUrl} target="_blank" rel="noopener noreferrer">Review in Stripe ↗</a>}
            {receipt.status === "failed" && receipt.refundId && /^re_[A-Za-z0-9_]+$/.test(receipt.refundId) &&
              <div className="flex flex-wrap gap-2">
-               <button type="button" disabled={busy || !data?.decided} className={primaryAction} onClick={() => data && setReview({refundId:receipt.refundId!,amount:receipt.amount,requestId:crypto.randomUUID(),snapshot:data.snapshot})}>Review failed refund</button>
+               <button type="button" disabled={busy || !data?.decided} className={primaryAction} onClick={() => data && setReview({refundId:receipt.refundId!,amount:receipt.amount,requestId:crypto.randomUUID(),snapshot:data.snapshot,reason:""})}>Review failed refund</button>
                <a className={secondaryAction} href={`https://dashboard.stripe.com/refunds/${receipt.refundId}`} target="_blank" rel="noopener noreferrer">Open in Stripe ↗</a>
              </div>}
          </li>)}
@@ -115,6 +118,7 @@ function DepositRefundStatusForBooking({token,bookingId,capturedHold}:{token:str
      </> : <p className="mt-2 text-xs text-white/65">No captured card refund is recorded for this rental.</p>}
      {stripeStatusControl && <div className="mt-3">{stripeStatusControl}</div>}
      {refundRetryReview}
+     {auditHistory}
      {outcome && outcome.snapshot===data?.snapshot && <p role="status" className="mt-2 text-xs text-sky-200">{outcome.message}</p>}
      {error && <p role="alert" className="mt-2 text-xs text-rose-300">{error}</p>}
    </section>;
@@ -141,17 +145,18 @@ function DepositRefundStatusForBooking({token,bookingId,capturedHold}:{token:str
        return <div key={receipt.refundId ?? index} className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-1 text-xs">
          {!oneReceiptMatches && <span className="min-w-0 text-white/65">{formatGbp(receipt.amount)} · {receiptLabels[receipt.status] ?? "Refund status needs checking"}</span>}
          {approvalUrl && <a href={approvalUrl} target="_blank" rel="noopener noreferrer" className={primaryAction}>Review in Stripe <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="size-3"><path d="M5 11 12 4M6 4h6v6"/></svg></a>}
-         {canRetry && <button type="button" disabled={busy} className={secondaryAction} onClick={() => setReview({refundId:canRetry,amount:receipt.amount,requestId:crypto.randomUUID(),snapshot:data.snapshot})}>Review failed refund</button>}
+         {canRetry && <button type="button" disabled={busy} className={secondaryAction} onClick={() => setReview({refundId:canRetry,amount:receipt.amount,requestId:crypto.randomUUID(),snapshot:data.snapshot,reason:""})}>Review failed refund</button>}
        </div>;
      })}
    </div>}
-   {(showResume || review || outcome || error || stripeStatusControl || data.amount > 0 && ["pending","succeeded"].includes(data.state)) && <div className="grid gap-2 border-t border-white/[.08] p-3">
+   {(showResume || review || outcome || error || stripeStatusControl || auditHistory || data.amount > 0 && ["pending","succeeded"].includes(data.state)) && <div className="grid gap-2 border-t border-white/[.08] p-3">
      {stripeStatusControl}
      {showResume && <div className="grid justify-items-start gap-1.5">
        <button type="button" disabled={busy} className={secondaryAction} onClick={() => void run(() => resume({token,bookingId,confirmed:true}))}>{data.amount>0?"Check or submit deposit refund":"Complete return using saved decision"}</button>
        <p className="text-xs leading-4 text-white/55">{data.amount>0?"Checks Stripe and may submit the saved refund.":"No new deposit decision is made."}</p>
      </div>}
      {refundRetryReview}
+     {auditHistory}
      {data.amount>0&&["pending","succeeded"].includes(data.state)&&<p className="text-xs leading-4 text-white/55">Returns to the original payment method. The renter’s bank may take 5–10 business days.</p>}
      {outcome&&outcome.snapshot===data.snapshot&&<p role="status" className="text-xs text-sky-200">{outcome.message}</p>}
      {error&&<p role="alert" className="text-xs text-rose-300">{error}</p>}

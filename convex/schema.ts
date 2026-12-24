@@ -2137,6 +2137,10 @@ export default defineSchema({
     .index("by_state_updated",["state","updatedAt"]).index("by_reconcile",["reconcileNextAt"]).index("by_refund_reconcile",["refundReconcileAt"])
     .index("by_receipt_retry",["receiptRetryAt"]),
 
+  deposit_refund_retry_audit: defineTable({
+    bookingId:v.id("bookings"),requestId:v.string(),refundId:v.string(),capturedHold:v.boolean(),reason:v.optional(v.string()),createdAt:v.number(),
+  }).index("by_booking",["bookingId"]),
+
   revenue_provider_scans: defineTable({
     requestId:v.string(),accountId:v.string(),livemode:v.boolean(),from:v.number(),through:v.number(),cursor:v.optional(v.string()),
     state:v.union(v.literal("running"),v.literal("exhausted"),v.literal("limit_reached")),pages:v.number(),updatedAt:v.number(),
