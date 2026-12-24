@@ -1512,6 +1512,10 @@ export const confirm = fencedInternalMutation({
         code: booking.promoCode,
         at: Date.now(),
       });
+      const code = booking.promoCode.trim().toLowerCase();
+      const campaign = await ctx.db.query("promo_codes").withIndex("by_code", q => q.eq("code", code)).first();
+      if (campaign?.marketingProjectId && campaign.marketingOfferSlug)
+        await ctx.db.patch(campaign._id, { usedCount: (campaign.usedCount ?? 0) + 1 });
     }
     if(booking.promoCode === FIRST_ORDER_VOUCHER_CODE) {
       const voucher = await ctx.db.query("promo_codes").withIndex("by_code",q=>q.eq("code",FIRST_ORDER_VOUCHER_CODE)).first();

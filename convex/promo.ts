@@ -9,6 +9,153 @@ import { FIRST_ORDER_VOUCHER_CODE, firstOrderVoucherReason } from "./lib/firstOr
 import { CHECKOUT_RECOVERY_CODE } from "../shared/checkoutRecovery";
 import { recoveryCodeAvailable } from "./lib/recoveryCode";
 
+import {
+  marketingPromoCredentialsMatch,
+  normalizeMarketingPromoCreate,
+  toMarketingPromoOffer,
+} from "./lib/marketingPromos";
+
+function assertMarketingPromoCredentials(token: string, projectId: string) {
+  if (!marketingPromoCredentialsMatch({
+    token,
+    projectId,
+    expectedToken: process.env.MEDIA_ENGINE_PROMO_TOKEN,
+    expectedProjectId: process.env.MEDIA_ENGINE_PROMO_PROJECT_ID,
+  })) throw new Error("unauthorized");
+}
+
+function sameMarketingPromo(
+  promo: {
+    marketingProjectId?: string;
+    marketingCampaignId?: string;
+    marketingCampaignName?: string;
+    marketingOfferSlug?: string;
+    marketingTags?: string[];
+    code: string;
+    type: "percent" | "fixed";
+    value: number;
+    minSubtotal?: number;
+    expiry?: number;
+    onceOnly?: boolean;
+  },
+  offer: ReturnType<typeof normalizeMarketingPromoCreate>,
+) {
+  return promo.marketingProjectId === offer.projectId
+    && promo.marketingCampaignId === offer.campaignId
+    && promo.marketingCampaignName === offer.campaignName
+    && promo.marketingOfferSlug === offer.offerSlug
+    && promo.code === offer.code
+    && promo.type === offer.type
+    && promo.value === offer.value
+    && promo.minSubtotal === offer.minSubtotal
+    && promo.expiry === offer.expiry
+    && promo.onceOnly === offer.onceOnly
+    && JSON.stringify(promo.marketingTags ?? []) === JSON.stringify(offer.tags);
+}
+
+export const marketingList = query({
+  args: { token: v.string(), projectId: v.string() },
+  handler: async (ctx, { token, projectId }) => {
+    assertMarketingPromoCredentials(token, projectId);
+    const promos = await ctx.db.query("promo_codes")
+      .withIndex("by_marketing_project", (q) => q.eq("marketingProjectId", projectId))
+      .take(500);
+    return promos.map((promo) => toMarketingPromoOffer(promo));
+  },
+});
+
+export const marketingCreate = mutation({
+  args: {
+    token: v.string(),
+    projectId: v.string(),
+    campaignId: v.string(),
+    campaignName: v.string(),
+    code: v.string(),
+    type: v.union(v.literal("percent"), v.literal("fixed")),
+    value: v.number(),
+    minSubtotal: v.optional(v.number()),
+    expiry: v.optional(v.number()),
+    onceOnly: v.optional(v.boolean()),
+    tags: v.array(v.string()),
+    offerSlug: v.string(),
+  },
+  handler: async (ctx, { token, ...input }) => {
+    assertMarketingPromoCredentials(token, input.projectId);
+    const offer = normalizeMarketingPromoCreate(input);
+    if ([GAFFER_PRICE_CODE, FIRST_ORDER_VOUCHER_CODE, CHECKOUT_RECOVERY_CODE].some((code) => code.toLowerCase() === offer.code)) throw new Error("reserved code");
+    const existing = await ctx.db.query("promo_codes")
+      .withIndex("by_code", (q) => q.eq("code", offer.code))
+      .first();
+    if (existing) {
+      if (sameMarketingPromo(existing, offer)) {
+        return { created: true as const, idempotent: true as const, id: existing._id, offer: toMarketingPromoOffer(existing) };
+      }
+      return { created: false as const, reason: "conflict" as const };
+    }
+
+    const slugMatches = await ctx.db.query("promo_codes")
+      .withIndex("by_marketing_slug", (q) => q.eq("marketingOfferSlug", offer.offerSlug))
+      .take(1);
+    if (slugMatches.length) return { created: false as const, reason: "conflict" as const };
+
+    const stored = {
+      code: offer.code,
+      type: offer.type,
+      value: offer.value,
+      minSubtotal: offer.minSubtotal,
+      expiry: offer.expiry,
+      onceOnly: offer.onceOnly,
+      usedCount: 0,
+      active: false,
+      marketingProjectId: offer.projectId,
+      marketingCampaignId: offer.campaignId,
+      marketingCampaignName: offer.campaignName,
+      marketingTags: offer.tags,
+      marketingOfferSlug: offer.offerSlug,
+    };
+    const id = await ctx.db.insert("promo_codes", stored);
+    return { created: true as const, idempotent: false as const, id, offer: toMarketingPromoOffer(stored) };
+  },
+});
+
+export const marketingSetActive = mutation({
+  args: { token: v.string(), projectId: v.string(), code: v.string(), active: v.boolean() },
+  handler: async (ctx, { token, projectId, code, active }) => {
+    assertMarketingPromoCredentials(token, projectId);
+    const normalizedCode = code.trim().toLowerCase();
+    const promo = await ctx.db.query("promo_codes")
+      .withIndex("by_code", (q) => q.eq("code", normalizedCode))
+      .first();
+    if (!promo || promo.marketingProjectId !== projectId || !promo.marketingOfferSlug)
+      return { updated: false as const, reason: "not_found" as const };
+    if (active && promo.expiry != null && promo.expiry <= Date.now())
+      return { updated: false as const, reason: "expired" as const };
+    if (promo.active !== active) await ctx.db.patch(promo._id, { active });
+    return { updated: true as const, offer: toMarketingPromoOffer({ ...promo, active }) };
+  },
+});
+
+export const marketingOfferBySlug = query({
+  args: { slug: v.string() },
+  handler: async (ctx, { slug }) => {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return null;
+    const matches = await ctx.db.query("promo_codes")
+      .withIndex("by_marketing_slug", (q) => q.eq("marketingOfferSlug", slug))
+      .take(2);
+    if (matches.length !== 1) return null;
+    const promo = matches[0];
+    if (!promo.active || !promo.marketingProjectId || promo.expiry != null && promo.expiry <= Date.now()) return null;
+    return {
+      campaignName: promo.marketingCampaignName ?? promo.code,
+      code: promo.code,
+      type: promo.type,
+      value: promo.value,
+      minSubtotal: promo.minSubtotal ?? null,
+      expiry: promo.expiry ?? null,
+    };
+  },
+});
+
 /**
  * Validate a promo code against the ELIGIBLE subtotal (non-offer rental lines
  * only — offer items like the tripod/gimbal deals are excluded so codes never

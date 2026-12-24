@@ -940,7 +940,14 @@ export default defineSchema({
     monthly: v.optional(v.boolean()),
     minSubtotal: v.optional(v.number()),
     active: v.boolean(),
-  }).index("by_code", ["code"]),
+    marketingProjectId: v.optional(v.string()),
+    marketingCampaignId: v.optional(v.string()),
+    marketingCampaignName: v.optional(v.string()),
+    marketingTags: v.optional(v.array(v.string())),
+    marketingOfferSlug: v.optional(v.string()),
+  }).index("by_code", ["code"])
+    .index("by_marketing_project", ["marketingProjectId"])
+    .index("by_marketing_slug", ["marketingOfferSlug"]),
 
   // ── Subscriptions (value-cap tiers) ───────────────────────────
   subscription_tiers: defineTable({
