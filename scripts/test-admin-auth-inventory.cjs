@@ -653,6 +653,20 @@ assert.match(extensionPaymentsSource, /export const reconcile\s*=\s*internalActi
   "The expiration mutation is invoked by the server-owned reconciliation action.");
 assert(!actual.some(entry => entry.includes("api.rentalExtensions.expirePendingCreditRequests")),
   "No public API path invokes the pending-credit expiration mutation.");
+const observationBookings = fs.readFileSync(path.join(root, "convex/bookings.ts"), "utf8");
+assert.match(observationBookings, /export const assertReturnRefundObservationAccess\s*=\s*internalQuery\([\s\S]*?hasRentalFinanceReadAccess\(ctx, token\)/,
+  "Provider observations use the same finance-read access as recorded refund status.");
+const observationCheckout = fs.readFileSync(path.join(root, "convex/checkout.ts"), "utf8");
+const observationStart = observationCheckout.indexOf("async function observeIssuedReturn(");
+const observationEnd = observationCheckout.indexOf("/** Owner review only:", observationStart);
+assert(observationStart >= 0 && observationEnd > observationStart, "Issued refund observation boundary must exist.");
+const observationBoundary = observationCheckout.slice(observationStart, observationEnd);
+assert.match(observationBoundary, /assertReturnRefundObservationAccess[\s\S]*?hasReturnStatement[\s\S]*?observeReturnRefunds/,
+  "The shared action boundary checks finance access and an issued statement before provider reads.");
+assert.match(observationBoundary, /export const observeIssuedReturnRefunds\s*=\s*action\([\s\S]*?observeIssuedReturn\(ctx, token, bookingId\)/,
+  "The public recorded-return action routes through the shared read-only boundary.");
+assert.doesNotMatch(observationBoundary, /runMutation|runAction|refunds\.create|sendMail|scheduler/,
+  "Checking issued refunds must not mutate settlement, create refunds, schedule work or send messages.");
 const file = "convex/adminAccountSessionV2.ts";
 const source = ts.createSourceFile(file, fs.readFileSync(path.join(root, file), "utf8"), ts.ScriptTarget.Latest, true);
 const gate = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "adminSessionMigrationReady");

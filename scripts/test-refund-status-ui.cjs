@@ -9,7 +9,7 @@ async function load(entry) {
     jsx: "automatic", external: ["react", "react/jsx-runtime"],
     plugins: [{ name: "ui-fixtures", setup(build) {
       build.onResolve({ filter: /.*/ }, args =>
-          args.kind === "entry-point" || ["react", "react/jsx-runtime", "@/lib/renterFacingError", "@/lib/unpaidCancellationReceipt", "@/lib/withActionDeadline"].includes(args.path)
+          args.kind === "entry-point" || ["react", "react/jsx-runtime", "@/lib/renterFacingError", "@/lib/unpaidCancellationReceipt", "@/lib/withActionDeadline", "./returnRefundObservationDisplay"].includes(args.path)
           ? null : ({ path: args.path, namespace: "fixture" }));
       build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ loader: "jsx", contents: `
         import React from 'react';
@@ -41,6 +41,15 @@ async function load(entry) {
   const validReturn = { draft: false, statement: { actualReturnedAt: Date.UTC(2026, 11, 12, 12), returnTimeEstimate: true }, financial: { depositRefund: 0, holdRelease: 0, damageFromHold: 0, damageFromDeposit: 0, lateAssessed: 0, lateWaived: 0 }, email: {} };
   const validReturnHtml = renderToStaticMarkup(React.createElement(ReturnSettlementReview, { data: validReturn, busy: false, enabled: true, onReview() {} }));
   assert.match(validReturnHtml, /Scheduled return time estimate:<\/strong> 12 Dec 2026, 12:00 London time/);
+  const observed = { ...validReturn, statement: { depositRefundState: "succeeded" }, financial: { ...validReturn.financial, depositRefund: 50 }, refundObservation: { cash: { state: "failed" }, capturedHold: { state: "unavailable" }, stale: false } };
+  const observedHtml = renderToStaticMarkup(React.createElement(ReturnSettlementReview, { data: observed, busy: false, enabled: true, onReview() {} }));
+  assert.match(observedHtml, /Cash refund on issued statement/);
+  assert.match(observedHtml, /Failed; requires review/);
+  assert.match(observedHtml, /Could not confirm; requires review/);
+  assert.doesNotMatch(observedHtml, /Cash refund confirmed by Stripe/);
+  const staleHtml = renderToStaticMarkup(React.createElement(ReturnSettlementReview, { data: { ...observed, refundObservation: { ...observed.refundObservation, stale: true } }, busy: false, enabled: true, onReview() {} }));
+  assert.match(staleHtml, /rental changed during the check/);
+  assert.doesNotMatch(staleHtml, /Failed; requires review/);
   const booking = { _id: "fixture", status: "returned", lineItems: [], total: 100, depositAmount: 50, depositRefunded: true, currency: "GBP", fulfilment: "pickup" };
   for (const [state, amount, label] of [["pending", 50, "Cash refund processing"], ["failed", 50, "Cash refund needs attention"], ["awaiting_approval", 50, "Cash refund awaiting approval"], ["succeeded", 50, "Cash refund confirmed by Stripe"], ["succeeded", 0, "No cash refund due"]]) {
     for (const savedCard of [false, true]) {

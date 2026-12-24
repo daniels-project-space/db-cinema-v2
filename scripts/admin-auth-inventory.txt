@@ -443,6 +443,7 @@ call src/components/admin/ReturnInspectionHistory.tsx:returnInspections.closeCas
 call src/components/admin/ReturnInspectionHistory.tsx:returnInspections.exportCaseSummary
 call src/components/admin/ReturnInspectionHistory.tsx:returnInspections.reopenCase
 call src/components/admin/ReturnInspectionHistory.tsx:returnInspections.schedule
+call src/components/admin/ReturnRefundObservation.tsx:checkout.observeIssuedReturnRefunds
 call src/components/admin/ReturnRentalForm.tsx:checkout.markReturned
 call src/components/admin/ReturnRentalForm.tsx:checkout.previewReturned
 call src/components/admin/ReturnRentalForm.tsx:returnInspections.schedule
@@ -1065,6 +1066,7 @@ export convex/bookings.ts:adminSuspendVerificationReuse
 export convex/bookings.ts:alertDepositRecovery
 export convex/bookings.ts:applyVerificationReuse
 export convex/bookings.ts:assertCheckoutReservation
+export convex/bookings.ts:assertReturnRefundObservationAccess
 export convex/bookings.ts:attachAddon
 export convex/bookings.ts:auditOrphanHolds
 export convex/bookings.ts:availableCheckoutCredit
@@ -1327,6 +1329,7 @@ export convex/checkout.ts:finalize
 export convex/checkout.ts:fulfillMembershipForBooking
 export convex/checkout.ts:grantStripeMembershipInvoice
 export convex/checkout.ts:markReturned
+export convex/checkout.ts:observeIssuedReturnRefunds
 export convex/checkout.ts:offerFullCredit
 export convex/checkout.ts:operatorCancellationBalance
 export convex/checkout.ts:preparePickupSecurity
@@ -2494,6 +2497,8 @@ export convex/lib/returnInspection.ts:assertKnownReturnListingsCovered
 export convex/lib/returnInspection.ts:returnInspectionSchedule
 export convex/lib/returnInspectionFields.ts:inspectionInput
 export convex/lib/returnInspectionFields.ts:inspectionRecord
+export convex/lib/returnRefundObservation.ts:observeReturnRefunds
+export convex/lib/returnRefundObservation.ts:returnRefundObservationSnapshot
 export convex/lib/returnStatementDelivery.ts:currentSecurityRefundMessage
 export convex/lib/returnStatementDelivery.ts:isCurrentReturnStatementMessage
 export convex/lib/returnStatementDelivery.ts:issuedRentalReturnStatement

@@ -20,6 +20,7 @@ import { scheduledReturnEstimateAt } from "../../../shared/rentalWindow";
 import { isZeroSecurityCleanReturn } from "../../../shared/returnSettlement";
 import { ReturnSettlementReview } from "./ReturnSettlementReview";
 import { ReturnStatementDelivery } from "./ReturnStatementDelivery";
+import { ReturnRefundObservation } from "./ReturnRefundObservation";
 import styles from "./ReturnRentalForm.module.css";
 import { SmartImage } from "../SmartImage";
 import { capturedHoldRefundStatus, returnClaimLabel, returnClaimStatusMessage, returnInspectionCountLabel, returnOutcomeSummary } from "./returnOutcomeSummary";
@@ -289,6 +290,7 @@ function ScopedReturnRentalForm({ booking, token, onClose, initialDraft }: { boo
       {completedResult.claims?.some(claim => claim.status === "needs_attention") && <p className="text-sm text-amber-200">Close this window and check the rental’s card claim status before taking another action.</p>}
       {completedResult.lateAmount > 0 && !completedResult.claims?.some(claim => claim.kind === "late") && <p className="text-sm text-white/70">{completedResult.claims?.some(claim => claim.kind === "damage") ? "Late claim included above" : "Late claim recorded"}: <strong>{formatGbp(completedResult.lateAmount)}</strong>.</p>}
       <ReturnStatementDelivery bookingId={booking._id} token={token} expectedAccountId={statementAccountId} statementReady={!!booking.returnStatement} statementStored={booking.returnStatementStored} status={booking.returnStatementEmailStatus} ambiguous={booking.returnStatementEmailAmbiguous} />
+      {!!saved && (booking.returnStatementStored || !!booking.returnStatement) && <ReturnRefundObservation token={token} bookingId={booking._id} />}
       <button type="button" onClick={closeInspection} className={styles.confirm}>Done</button>
     </section> : returnRecorded ? <section className={`${styles.body} space-y-3`} role="status">
       <div className="rounded-2xl border border-emerald-300/25 bg-emerald-300/[0.08] p-4">
@@ -297,6 +299,7 @@ function ScopedReturnRentalForm({ booking, token, onClose, initialDraft }: { boo
       {showCashRefundStatus && <DepositRefundStatus token={token} bookingId={booking._id} />}
       {!!saved?.capturedHoldRefunds?.length && <DepositRefundStatus token={token} bookingId={booking._id} capturedHold />}
       <ReturnStatementDelivery bookingId={booking._id} token={token} expectedAccountId={statementAccountId} statementReady={!!booking.returnStatement} statementStored={booking.returnStatementStored} status={booking.returnStatementEmailStatus} ambiguous={booking.returnStatementEmailAmbiguous} />
+      {!!saved && (booking.returnStatementStored || !!booking.returnStatement) && <ReturnRefundObservation token={token} bookingId={booking._id} />}
       <button type="button" onClick={closeInspection} className={styles.confirm}>Done</button>
     </section> : <div className={styles.body}>
     {saved && (savedMinute === null ? <p role="alert" className="mt-2 text-amber-200">The saved return time is invalid. Settlement is blocked; ask the team to reconcile the original return record before retrying.</p> : !finishStatement && <p className="mt-2 text-amber-200">A return was started but settlement did not finish. The saved time and amounts are loaded so you can retry safely.</p>)}

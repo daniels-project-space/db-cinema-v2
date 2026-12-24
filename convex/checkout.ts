@@ -1,6 +1,7 @@
 "use node";
 import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { returnedRefundBalance } from "./lib/failedRefundBalance";
+import { observeReturnRefunds, returnRefundObservationSnapshot } from "./lib/returnRefundObservation";
 import { reviewFollowUpClaimed } from "./lib/reviewEligibility";
 import {depositRefundState,depositRefundStatementFields} from "../shared/depositRefundStatus";
 import { normalizeRentalLineTimes } from "../shared/rentalLineTimes";
@@ -128,10 +129,10 @@ function tierKeyFromSub(sub: Stripe.Subscription): string | undefined {
   return amt >= 9900 ? "studio" : amt >= 4900 ? "pro" : amt >= 1900 ? "plus" : undefined;
 }
 
-function stripe() {
+function stripe(options?: { timeout: number; maxNetworkRetries: number }) {
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) throw new Error("STRIPE_SECRET_KEY not set on the Convex deployment");
-  return new Stripe(key);
+  return new Stripe(key, options);
 }
 
 /** The seven-day free trial is a standalone membership offer, never a rental-basket discount.
@@ -2289,6 +2290,29 @@ async function refundCapturedHoldRemainders(ctx:any,bookingId:any,b:any,allocati
  return {state,amount:expectedPence/100,reviewNeeded:reviewNeeded||["failed","processing"].includes(state)};
 }
 
+/** Shared read-only provider observation for both issued-statement entry paths. */
+async function observeIssuedReturn(ctx: any, token: string, bookingId: any, existing?: any) {
+  await ctx.runQuery(internal.bookings.assertReturnRefundObservationAccess, { token });
+  const booking: any = existing ?? await ctx.runQuery(internal.bookings.getForRefund, { bookingId, includeControlsSnapshot: true });
+  if (!booking?.hasReturnStatement || !booking.returnDecision) throw Error("An issued return statement and saved decision are required.");
+  const before = returnRefundObservationSnapshot(booking);
+  try {
+    const observed = await observeReturnRefunds(stripe({ timeout: 1500, maxNetworkRetries: 0 }), String(bookingId), booking);
+    const latest: any = await ctx.runQuery(internal.bookings.getForRefund, { bookingId, includeControlsSnapshot: true });
+    if (!latest || !latest.hasReturnStatement || returnRefundObservationSnapshot(latest) !== before)
+      return { cash: { state: "unavailable" as const, expectedPence: 0, confirmedPence: 0 }, capturedHold: { state: "unavailable" as const, expectedPence: 0, confirmedPence: 0 }, checkedAt: Date.now(), stale: true };
+    return observed;
+  } catch {
+    return { cash: { state: "unavailable" as const, expectedPence: 0, confirmedPence: 0 }, capturedHold: { state: "unavailable" as const, expectedPence: 0, confirmedPence: 0 }, checkedAt: Date.now(), stale: false };
+  }
+}
+
+/** Explicit read-only check for the recorded-return screen. */
+export const observeIssuedReturnRefunds = action({
+  args: { token: v.string(), bookingId: v.id("bookings") },
+  handler: async (ctx, { token, bookingId }): Promise<any> => observeIssuedReturn(ctx, token, bookingId),
+});
+
 /** Owner review only: provider reads and a draft PDF, never financial execution or email. */
 export const previewReturned = action({
   args: { token: v.string(), bookingId: v.id("bookings"), damageKept: v.optional(v.number()), depositKept: v.optional(v.number()), claimBasis: v.optional(v.union(v.literal("loss"), v.literal("severe_cosmetic_damage"))), expectedSnapshot: v.optional(v.string()), damageNote: v.optional(v.string()), claimItemKey:v.optional(v.string()),claimEvidenceIds:v.optional(v.array(v.id("chat_attachment_attempts"))), actualReturnedAt: v.optional(v.number()), returnTimeEstimate: v.optional(v.object({ source: v.literal("scheduled_return"), scheduledAt: v.number() })), chargeLate: v.boolean(), lateWaiverReason: v.optional(v.string()), lateClaimReason: v.optional(v.string()), inspection: v.optional(v.array(inspectionInput)), sendReviewRequest: v.optional(v.boolean()) },
@@ -2361,9 +2385,13 @@ export const previewReturned = action({
     if (!response.ok) throw Error("The return statement PDF preview is unavailable. No settlement has been executed.");
     const pdf = Buffer.from(await response.arrayBuffer());
     if (pdf.length > 1_000_000 || pdf.subarray(0, 5).toString() !== "%PDF-") throw Error("The return statement preview did not produce a valid PDF");
+    let refundObservation: Awaited<ReturnType<typeof observeReturnRefunds>> = null;
+    if (issued && b.returnDecision) {
+      refundObservation = await observeIssuedReturn(ctx, args.token, args.bookingId, b);
+    }
     const reviewInvitation = reviewFollowUpClaimed(b) ? "already_requested" :
       (b.returnDecision ? b.returnDecision.sendReviewRequest : args.sendReviewRequest) === false ? "disabled" : "subject_to_eligibility";
-    return { reviewInvitation, snapshot:b.returnDecision?.expectedSnapshot??b.controlsSnapshot, draft, observedAt: Date.now(), alreadySettled: !!invoice.returnStatement, securityAlreadySettled: !!b.depositRefunded, emailDelivery: draft ? null : { status: b.returnStatementEmailStatus ?? "pending", ambiguous: b.returnStatementEmailAmbiguous ?? false }, financial: { ...plan, ...(isSavedCardRental(b)?{...(b.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?{}:{savedCardLimit:b.savedCardLimit}),damageAssessed:damage,immediateClaim:isImmediateClaimSecurityPolicy(b.securityPolicyVersion)}:{}), holdRefund:capturedHoldRefundPence/100, holdRefundState:b.depositHoldRefundState??(capturedHoldRefundPence>0?"processing":"succeeded"), holdRelease: retainedForLate ? 0 : plan.holdRelease, holdRetainedForLate: retainedForLate, lateAssessed: statement.lateAssessed, lateWaived: statement.lateWaived }, statement, email: returnStatementEmail(statement, draft), pdf: { base64: pdf.toString("base64"), filename: `DbCinema-${draft ? "draft-" : ""}return-${String(args.bookingId).slice(-8)}.pdf` } };
+    return { reviewInvitation, refundObservation, snapshot:b.returnDecision?.expectedSnapshot??b.controlsSnapshot, draft, observedAt: Date.now(), alreadySettled: !!invoice.returnStatement, securityAlreadySettled: !!b.depositRefunded, emailDelivery: draft ? null : { status: b.returnStatementEmailStatus ?? "pending", ambiguous: b.returnStatementEmailAmbiguous ?? false }, financial: { ...plan, ...(isSavedCardRental(b)?{...(b.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?{}:{savedCardLimit:b.savedCardLimit}),damageAssessed:damage,immediateClaim:isImmediateClaimSecurityPolicy(b.securityPolicyVersion)}:{}), holdRefund:capturedHoldRefundPence/100, holdRefundState:b.depositHoldRefundState??(capturedHoldRefundPence>0?"processing":"succeeded"), holdRelease: retainedForLate ? 0 : plan.holdRelease, holdRetainedForLate: retainedForLate, lateAssessed: statement.lateAssessed, lateWaived: statement.lateWaived }, statement, email: returnStatementEmail(statement, draft), pdf: { base64: pdf.toString("base64"), filename: `DbCinema-${draft ? "draft-" : ""}return-${String(args.bookingId).slice(-8)}.pdf` } };
   },
 });
 
