@@ -42,6 +42,7 @@ async function main(){
  ];};
  for(const [kind,id,base] of casesFor(fixture)){
   const first={...base,requestId:`${kind}-retry-fixture-00001`},second={...base,requestId:`${kind}-retry-fixture-00002`};
+  if(kind==='deposit'){const oldClient={...first};delete oldClient.reason;await assert.rejects(client.action(ref(kind),{input:oldClient}),/refresh.*reason/i,'A new old-client retry needs a reviewed reason');}
   const missing=structuredClone(first);
   if(kind==='deposit'){delete missing.failureBalanceTransactionId;delete missing.failureBalanceVerifiedAt;}
   else{delete missing.failedParts[0].failureBalanceTransactionId;delete missing.failedParts[0].failureBalanceVerifiedAt;}
@@ -69,8 +70,14 @@ async function main(){
   const input={...base,requestId:`${kind}-same-fixture-00001`};
   await Promise.all([client.action(ref(kind),{input}),client.action(ref(kind),{input})]);
   const saved=await client.query(ref('inspect'),{id});
-  if(kind==='deposit'){assert.equal(saved.depositReturnReceiptHistory.length,1);assert.equal((await client.query(ref('audit'),{bookingId:id})).length,1);}
-  else assert.equal(saved.retryHistory.length,1);
+  if(kind==='deposit'){
+   assert.equal(saved.depositReturnReceiptHistory.length,1);assert.equal((await client.query(ref('audit'),{bookingId:id})).length,1);
+   await client.mutation(ref('removeFixtureAudit'),{bookingId:id});
+   const legacyReplay={...input};delete legacyReplay.reason;
+   await client.action(ref(kind),{input:legacyReplay});
+   await assert.rejects(client.action(ref(kind),{input}),/reason|earlier/i,'An old retry cannot receive a retroactive reason');
+   assert.equal((await client.query(ref('audit'),{bookingId:id})).length,0,'A legacy replay does not fabricate audit history');
+  } else assert.equal(saved.retryHistory.length,1);
  }
  const security={token,id:fixture.securityCharge,reason:'Synthetic assessment refund',amountPence:1000,expectedBookingId:fixture.securityBooking,expectedAccountId:fixture.account,expectedIntentId:'pi_security',expectedAttemptedAt:fixture.securityAttemptedAt,expectedReceiptAmount:1000,expectedReceiptPayment:'pi_security',expectedRefundId:'re_security',expectedReceiptStatus:'failed',expectedNonce:0};
  await assert.rejects(client.action(ref('security'),{input:security}),/returned.*balance|returned.*funds/i);

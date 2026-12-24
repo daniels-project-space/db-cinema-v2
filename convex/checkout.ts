@@ -3988,6 +3988,7 @@ export const retryDepositRefund=action({args:{token:v.string(),bookingId:v.id("b
  if(!eligible)throw Error("A saved refundable-security decision is required.");
  const receipts:RefundReceipt[]=a.capturedHold?b.depositHoldReturnReceipts:b.depositReturnReceipts;
  const replay=receipts.find(r=>r.attemptKey===a.requestId);
+ if(!replay&&reason===undefined)throw Error("Refresh this page and enter a reason before retrying the refund.");
  let returnedBalance:{id:string;verifiedAt:number}|undefined;
  if(!replay){
   const receipt=receipts.find(r=>r.stripeRefundId===a.refundId);

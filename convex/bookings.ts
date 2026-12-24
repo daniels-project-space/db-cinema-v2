@@ -6016,6 +6016,7 @@ export const beginDepositRefundRetry=internalMutation({args:{token:v.string(),bo
  if(prior.length>1||prior.length===1&&(prior[0].refundId!==a.refundId||prior[0].capturedHold!==!!a.capturedHold||prior[0].reason!==reason))throw Error("Refund retry reason or identity does not match the saved request.");
  const history=(a.capturedHold?b.depositHoldReturnReceiptHistory:b.depositReturnReceiptHistory)??[],rows=(a.capturedHold?b.depositHoldReturnReceipts:b.depositReturnReceipts)??[];
  const replay=rows.find(r=>r.attemptKey===a.requestId);if(replay&&history.some(r=>r.stripeRefundId===a.refundId&&r.paymentIntentId===replay.paymentIntentId)){if(!prior.length&&reason!==undefined)throw Error("Refund retry reason cannot be added to an earlier request.");return replay;}
+ if(reason===undefined)throw Error("Refresh this page and enter a reason before retrying the refund.");
  if(prior.length||audit.length>=200)throw Error("Refund retry audit needs review.");
  const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(101);if(refunds.length>100||rentalControlsSnapshot(b,refunds)!==a.expectedSnapshot)throw Error("The refund changed after review. Refresh and review again.");
  const old=rows.find(r=>r.stripeRefundId===a.refundId);if(!old||old.status!=="failed"||history.length>=100)throw Error("Only a provider-confirmed failed refund can be retried.");

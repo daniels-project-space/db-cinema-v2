@@ -27,14 +27,16 @@ const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConf
  const retry={token:process.env.ADMIN_TOKEN,bookingId:b._id,refundId:old.id,requestId:'fixture-refund-retry-01234',expectedSnapshot:info.snapshot,confirmed:true,reason:'  Original transfer returned by bank  '};
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,token:'wrong-admin-token'}));assert.equal(h.calls.length,before,'Unauthorised retry never reaches the provider');
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,confirmed:false}),/Review and confirm/);assert.equal(h.calls.length,before);
+ await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,reason:undefined}),/refresh.*reason/i,'A new legacy-client retry is fenced before provider access');assert.equal(h.calls.length,before);
+ await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot}),/refresh.*reason/i,'The internal transition also requires a reason on new retries');
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,{...retry,reason:'short'}),/reason/i,'Invalid reasons fail before provider access');assert.equal(h.calls.length,before);
  await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot,reason:'short'}),/reason/i,'The internal transition independently validates the reason');
  old.status='pending';await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/not confirmed failed/);assert.equal(h.calls.length,before);old.status='failed';
  await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/returned.*balance|returned.*funds/i,'A failed status alone cannot authorize a replacement refund');
  assert.equal(h.calls.length,before,'Missing returned-funds proof never issues a replacement refund');
- await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot}),/returned.*balance|returned.*funds/i,'The internal transition also requires proof');
+ await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot,reason:retry.reason}),/returned.*balance|returned.*funds/i,'The internal transition also requires proof');
  for(const verifiedAt of [Date.now()-121000,Date.now()+60000])
-  await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot,failureBalanceTransactionId:'txn_fixture',failureBalanceVerifiedAt:verifiedAt}),/returned.*balance|returned.*funds/i,'Stale or future proof cannot reserve a retry');
+  await assert.rejects(h.bookings.beginDepositRefundRetry.handler(h.ctx,{token:retry.token,bookingId:b._id,refundId:old.id,requestId:retry.requestId,expectedSnapshot:info.snapshot,reason:retry.reason,failureBalanceTransactionId:'txn_fixture',failureBalanceVerifiedAt:verifiedAt}),/returned.*balance|returned.*funds/i,'Stale or future proof cannot reserve a retry');
  old.failure_balance_transaction='txn_fixture';
  balanceReadFails=true;await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/Synthetic Stripe balance read failed/);balanceReadFails=false;
  assert.equal(h.calls.length,before,'A balance read failure cannot create a replacement refund');assert.equal(b.depositReturnReceiptHistory?.length??0,0);
@@ -54,6 +56,11 @@ const {depositRefundState,depositRefundStatementFields,cashDepositSettlementConf
  assert.equal(h.calls.length,before);
  h.setStatus('succeeded');await h.checkout.retryDepositRefund.handler(h.ctx,retry);assert.equal(h.calls.length,before+1);assert(b.depositRefunded);assert.equal(b.depositReturnReceiptHistory.length,1);assert.equal(b.depositReturnReceiptHistory[0].stripeRefundId,old.id);assert.notEqual(b.depositReturnReceipts[0].stripeRefundId,old.id);assert.equal(b.depositReturnReceipts[0].attemptKey,retry.requestId);assert.equal(b.returnStatement.depositRefundState,'succeeded');assert.equal(b.returnStatement.securityRefundedConfirmed,50);
  assert.equal(b.depositReturnReceiptHistory[0].failureBalanceTransactionId,'txn_fixture');
+ const auditEntry=fixtures.tables.get('deposit_refund_retry_audit').find(row=>row.bookingId===b._id);
+ await fixtures.db.delete(auditEntry._id);
+ await h.checkout.retryDepositRefund.handler(h.ctx,{...retry,reason:undefined});assert.equal(h.calls.length,before+1,'An already-reserved legacy retry can resume without creating another refund');
+ await assert.rejects(h.checkout.retryDepositRefund.handler(h.ctx,retry),/reason|earlier/i,'A reason cannot be retroactively attached to an old retry');
+ fixtures.put('deposit_refund_retry_audit',auditEntry);
  assert.equal(b.depositRefundRetryAudit,undefined,'Internal reasons are not embedded in renter booking records');
  const audited=await h.bookings.depositSettlementStatus.handler(h.ctx,{token:process.env.ADMIN_TOKEN,bookingId:b._id});assert.equal(audited.retryAudit[0].reason,'Original transfer returned by bank');
  await assert.rejects(h.bookings.depositSettlementStatus.handler(h.ctx,{token:'wrong-admin-token',bookingId:b._id}),/unauthorized/i,'Only finance-authorized readers can access retry notes');

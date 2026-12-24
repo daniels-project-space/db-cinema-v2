@@ -27,3 +27,9 @@ export const security = action({ args:{input:v.any()}, handler:async(ctx,{input}
 export const inspect = query({ args:{id:v.string()}, handler:async(ctx,{id}) => ctx.db.get(id as any) });
 
 export const audit = query({ args:{bookingId:v.id("bookings")}, handler:async(ctx,{bookingId}) => ctx.db.query("deposit_refund_retry_audit").withIndex("by_booking",q=>q.eq("bookingId",bookingId)).take(201) });
+
+// Fixture-only: model a retry reserved by a pre-migration backend.
+export const removeFixtureAudit = mutation({ args:{bookingId:v.id("bookings")}, handler:async(ctx,{bookingId}) => {
+  const rows=await ctx.db.query("deposit_refund_retry_audit").withIndex("by_booking",q=>q.eq("bookingId",bookingId)).take(201);
+  for(const row of rows) await ctx.db.delete(row._id);
+} });
