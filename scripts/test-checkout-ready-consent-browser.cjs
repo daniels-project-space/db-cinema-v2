@@ -117,6 +117,7 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
         await until(`(()=>{const e=document.querySelector('[data-testid="checkout-existing-payment-details"]');return !!e && e.getClientRects().length>0})()`);
         const href=await client.evaluate(`document.querySelector('[data-testid="checkout-existing-payment-details"]').getAttribute('href')`);
         assert.equal(href,'/checkout/success?session_id=cs_test_fixture');
+        assert.equal(await client.evaluate(`(()=>{const e=document.querySelector('[data-testid="checkout-existing-payment-details"]'),r=document.createRange();r.selectNodeContents(e);return r.getClientRects().length})()`),1,'Recovery link text fits on one line');
       }
       await client.evaluate(`sessionStorage.removeItem('dbc_checkout_payment_v1');window.dispatchEvent(new Event('dbc:checkout-payment-binding'))`);
       await until(`!document.querySelector('[data-testid="checkout-existing-payment-details"]')`);
