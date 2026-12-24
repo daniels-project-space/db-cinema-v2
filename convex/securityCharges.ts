@@ -7,6 +7,7 @@ import { v } from 'convex/values';
 import { sendRentalContextEmail } from './lib/rentalContextEmail';
 import { SECURITY_COLLECTION_DAYS, SECURITY_COLLECTION_NOTICE_HOURS, isSavedCardRental } from '../shared/savedCardSecurity';
 import { recoverApprovedRefund, RefundReviewRequired, type RefundReceipt } from './lib/approvedRefund';
+import { returnedRefundBalance } from './lib/failedRefundBalance';
 import { isImmediateClaimSecurityPolicy } from '../shared/rentalSecurity';
 import { assertOwnerReturnClaimToken } from './lib/ownerReturnClaim';
 const client=()=>{if(!process.env.STRIPE_SECRET_KEY)throw Error('Card payments are not configured.');return new Stripe(process.env.STRIPE_SECRET_KEY);};
@@ -503,7 +504,22 @@ export const refundPayment=action({args:{token:v.string(),...idArgs,reason:v.str
  const sb=client(),totals=await refundTotals(sb,r);await ctx.runMutation(internal.securityChargeState.externalRefund,{id:a.id,refundedPence:totals.successful});
  if(totals.successful===r.paidPence)return {status:'succeeded'};
  if(!r.refundReceipt&&totals.pending>0)throw new RefundReviewRequired('A bank refund is already pending. Reconcile it before requesting another.');
- const frozen:any=await ctx.runMutation(internal.securityChargeState.beginRefund,{id:a.id,reason:a.reason,amountPence:r.paidPence-totals.successful-totals.pending});
+ let failedProof: {refundId?:string;approvalId?:string;transactionId?:string;verifiedAt:number}|undefined;
+ if(r.refundReceipt?.status==='failed'){
+  const saved=r.refundReceipt;
+  if(saved.stripeRefundId){
+   const refund=await sb.refunds.retrieve(saved.stripeRefundId);
+   const payment=typeof refund.payment_intent==='string'?refund.payment_intent:refund.payment_intent?.id;
+   if(refund.id!==saved.stripeRefundId||payment!==r.intentId||refund.amount!==saved.amountPence||refund.currency!=='gbp'||!['failed','canceled'].includes(refund.status??''))throw new RefundReviewRequired('The failed assessment refund changed. Reconcile it before retrying.');
+   const balance=await returnedRefundBalance(sb,refund);
+   failedProof={refundId:refund.id,transactionId:balance.id,verifiedAt:balance.verifiedAt};
+  }else if(saved.approvalRequestId){
+   const observed=await recoverApprovedRefund(sb,saved,{currency:'gbp',now:Date.now(),idempotencyKey:'unused-read-only',readOnly:true,persist:async()=>{throw Error('Unexpected approval write');}});
+   if(observed.status!=='failed'||observed.stripeRefundId)throw new RefundReviewRequired('The assessment refund approval changed. Reconcile it before retrying.');
+   failedProof={approvalId:saved.approvalRequestId,verifiedAt:Date.now()};
+  }else throw new RefundReviewRequired('The failed assessment refund has no provider reference. Reconcile it before retrying.');
+ }
+ const frozen:any=await ctx.runMutation(internal.securityChargeState.beginRefund,{token:a.token,id:a.id,reason:a.reason,amountPence:r.paidPence-totals.successful-totals.pending,expectedBookingId:r.bookingId,expectedAccountId:r.accountId,expectedIntentId:r.intentId,expectedAttemptedAt:r.refundReceipt?.attemptedAt,expectedReceiptAmount:r.refundReceipt?.amountPence,expectedReceiptPayment:r.refundReceipt?.paymentIntentId,expectedRefundId:r.refundReceipt?.stripeRefundId,expectedApprovalId:r.refundReceipt?.approvalRequestId,expectedReceiptStatus:r.refundReceipt?.status,expectedNonce:r.refundNonce??0,failedProof});
  try{
   const receipt=await recoverApprovedRefund(sb,frozen.receipt,{currency:'gbp',now:Date.now(),maxRefunds:100,idempotencyKey:'dbc-security-refund-'+r._id+'-'+frozen.nonce,metadata:{securityChargeId:String(r._id),refundNonce:String(frozen.nonce)},persist:async(receipt)=>{await ctx.runMutation(internal.securityChargeState.recordRefund,{id:a.id,receipt,refundedPence:totals.successful});}});
   return settleRefund(ctx,a.id,receipt);

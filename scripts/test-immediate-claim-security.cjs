@@ -43,6 +43,7 @@ let assessmentReceiptOutcome="sent";
 setMock('./mailer',{sendBusinessMailTracked:async message=>{emailCalls.push(message);if(message.subject.includes('assessment payment receipt')&&assessmentReceiptOutcome!=="sent")return {sent:false,ambiguous:assessmentReceiptOutcome==="uncertain"};if(failClaimReceipt&&message.subject.includes('invoice payment received'))return {sent:false,ambiguous:false};return {sent:true,ambiguous:false,resendEmailId:`resend-${message.deliveryKey}`};}});
 setMock('./lib/mailer',{sendMail:async(...args)=>{emailCalls.push(args.at(-1));return true;}});
 const noticeQueue=[];
+const refundReservation = r => ({token:process.env.ADMIN_TOKEN,expectedBookingId:r.bookingId,expectedAccountId:r.accountId,expectedIntentId:r.intentId,expectedAttemptedAt:r.refundReceipt?.attemptedAt,expectedNonce:r.refundNonce??0});
 const ctx={db,storage:{getUrl:async storageId=>`https://fixture.invalid/evidence/${storageId}`},scheduler:{runAfter:async(...args)=>noticeQueue.push(args)}};
 const state=load('convex/securityChargeState.ts');
 const emailInbox=load('convex/emailInbox.ts');
@@ -446,7 +447,7 @@ function rental(policyVersion,agreementVersion){
  assert(notice.html.includes('attached itemised claim invoice'));assert.equal(notice.attachments.length,2,'claim email attaches the pre-charge PDF and selected evidence');assert.match(notice.attachments[0].filename,/claim-invoice/);assert.match(notice.attachments[1].filename,/damage-main001/);assert.equal(notice.deliveryKey,`rental-context:rental-security:charge-${String(first.id)}`,'notice email has a durable booking-thread idempotency key');
  const chatNotice=tables.get('messages').find(message=>message.bookingId===clean._id&&message.text.includes(reason));
  assert(chatNotice?.text.includes('£20.00'),'renter chat has the same amount and reason as the email');
- const assessmentRefund=await state.beginRefund.handler(ctx,{id:first.id,amountPence:1000,reason:'We corrected the repair estimate after review.'});
+ const assessmentRefund=await state.beginRefund.handler(ctx,{id:first.id,...refundReservation(await db.get(first.id)),amountPence:1000,reason:'We corrected the repair estimate after review.'});
  await state.recordRefund.handler(ctx,{id:first.id,receipt:{...assessmentRefund.receipt,stripeRefundId:'re_fixture_assessment',status:'succeeded'},refundedPence:1000});
  const refundNotice=tables.get('rental_security_refund_notices').find(row=>row.chargeId===first.id);assert(refundNotice,'Confirmed refund creates a durable email event');
  const originalFetch=global.fetch;

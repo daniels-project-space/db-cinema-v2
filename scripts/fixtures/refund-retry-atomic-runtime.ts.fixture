@@ -15,10 +15,13 @@ export const seed = mutation({ args: {}, handler: async ctx => {
   const swap = await ctx.db.insert("rental_item_swaps", { bookingId:swapBooking,accountId:account,requestId:"swap-fixture",baseSnapshot:"fixture",quoteSnapshot:"fixture",lineIndex:0,oldListingId:listing,newListingId:listing,oldLine:{},newLine:{},status:"review",quote:{deltaPence:-2000},createdAt:Date.now(),updatedAt:Date.now(),expiresAt:Date.now()+60000 } as any);
   const swapJob = await ctx.db.insert("rental_refunds", { bookingId:swapBooking,expectedAccountId:account,requestId:`swap-${swap}`,reason:"Fixture",amountPence:2000,status:"failed",createdAt:Date.now(),updatedAt:Date.now(),allocations:[{paymentIntentId:"pi_swap",amountPence:2000}],parts:[{paymentIntentId:"pi_swap",stripeRefundId:"re_swap",amountPence:2000,status:"failed"}],refundReceipts:[{paymentIntentId:"pi_swap",stripeRefundId:"re_swap",amountPence:2000,attemptedAt:Date.now()-1000,status:"failed"}] } as any);
   await ctx.db.patch(swap,{refundJobId:swapJob});
-  return {account,depositBooking,depositSnapshot:rentalControlsSnapshot(deposit!,[]),rentalBooking,rentalJob,swapBooking,swap,swapJob};
+  const securityBooking=await ctx.db.insert('bookings',{...bookingBase,status:'returned'} as any),securityAttemptedAt=Date.now()-1000;
+  const securityCharge=await ctx.db.insert('rental_security_charges',{bookingId:securityBooking,accountId:account,requestId:'security-fixture',kind:'damage',amountPence:1000,reason:'Synthetic',customerId:'cus_fixture',paymentMethodId:'pm_fixture',consentSnapshot:'synthetic',state:'paid',createdAt:Date.now(),updatedAt:Date.now(),intentId:'pi_security',paidPence:1000,refundReceipt:{paymentIntentId:'pi_security',amountPence:1000,attemptedAt:securityAttemptedAt,stripeRefundId:'re_security',status:'failed'}} as any);
+  return {account,depositBooking,depositSnapshot:rentalControlsSnapshot(deposit!,[]),rentalBooking,rentalJob,swapBooking,swap,swapJob,securityBooking,securityCharge,securityAttemptedAt};
 }});
 
 export const deposit = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.bookings.beginDepositRefundRetry,input) });
 export const rental = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.rentalOperations.beginRentalRefundRetry,input) });
 export const swap = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.rentalSwapState.beginRefundRetry,input) });
+export const security = action({ args:{input:v.any()}, handler:async(ctx,{input}) => ctx.runMutation(internal.securityChargeState.beginRefund,input) });
 export const inspect = query({ args:{id:v.string()}, handler:async(ctx,{id}) => ctx.db.get(id as any) });

@@ -60,6 +60,14 @@ async function main(){
   if(kind==='deposit')assert.equal(saved.depositReturnReceiptHistory.length,1);
   else assert.equal(saved.retryHistory.length,1);
  }
- console.log('PASS isolated Convex deposit, rental and swap retry races: distinct and identical requests reserve once and replay; background side effects stubbed.');
+ const security={token,id:fixture.securityCharge,reason:'Synthetic assessment refund',amountPence:1000,expectedBookingId:fixture.securityBooking,expectedAccountId:fixture.account,expectedIntentId:'pi_security',expectedAttemptedAt:fixture.securityAttemptedAt,expectedReceiptAmount:1000,expectedReceiptPayment:'pi_security',expectedRefundId:'re_security',expectedReceiptStatus:'failed',expectedNonce:0};
+ await assert.rejects(client.action(ref('security'),{input:security}),/returned.*balance|returned.*funds/i);
+ const proof={refundId:'re_security',transactionId:'txn_security',verifiedAt:Date.now()};
+ await assert.rejects(client.action(ref('security'),{input:{...security,failedProof:{...proof,verifiedAt:Date.now()-121000}}}),/returned.*balance|returned.*funds/i);
+ const outcomes=await Promise.allSettled([1,2].map(()=>client.action(ref('security'),{input:{...security,failedProof:proof}})));
+ assert.equal(outcomes.filter(result=>result.status==='fulfilled').length,1,'Security assessment reserves a single concurrent retry');
+ const savedSecurity=await client.query(ref('inspect'),{id:fixture.securityCharge});
+ assert.equal(savedSecurity.refundHistory.length,1);assert.equal(savedSecurity.refundHistory[0].failureBalanceTransactionId,'txn_security');
+ console.log('PASS isolated Convex deposit, rental, swap and security retry races; background side effects stubbed.');
 }
 main().catch(error=>{console.error(error);process.exitCode=1}).finally(async()=>{if(child?.pid){try{process.kill(-child.pid,'SIGTERM')}catch(error){if(error.code!=='ESRCH')throw error}for(let attempt=0;attempt<50&&child.exitCode===null&&child.signalCode===null;attempt++)await sleep(100);if(child.exitCode===null&&child.signalCode===null)try{process.kill(-child.pid,'SIGKILL')}catch(error){if(error.code!=='ESRCH')throw error}}fs.rmSync(workspace,{recursive:true,force:true})});
