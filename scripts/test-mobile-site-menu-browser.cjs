@@ -229,7 +229,7 @@ const plugin = {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 });
       if (width >= 768) {
         const header = await browser.evaluate(`(()=>{const h=document.querySelector('header'),row=h.firstElementChild,brand=row.firstElementChild.getBoundingClientRect(),nav=h.querySelector('nav').getBoundingClientRect(),review=h.querySelector('nav a[href="/#reviews"]')?.getBoundingClientRect();return {brandRight:brand.right,navLeft:nav.left,navRight:nav.right,review:review&&{left:review.left,right:review.right,width:review.width},pageWidth:document.documentElement.scrollWidth}})()`);
-        assert(header.review?.width > 0 && header.brandRight <= header.navLeft + 1 && header.navRight <= width + 1 && header.pageWidth <= width, `Desktop header links remain visible without overlap at ${width}: ${JSON.stringify(header)}`);
+        assert((width < 1024 ? header.review?.width === 0 : header.review?.width > 0) && header.brandRight <= header.navLeft + 1 && header.navRight <= width + 1 && header.pageWidth <= width, `Desktop header links remain visible without overlap at ${width}: ${JSON.stringify(header)}`);
       }
       await browser.evaluate(`window.scrollTo(0,0);document.querySelector('[aria-label="Open menu"]').click()`);
       await until(`document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='false'`, `menu opens at ${width}×${height}`);
