@@ -1,0 +1,3 @@
+# Bridge body limits — work in progress
+
+Do not deploy until the exact snapshot has passed the real Worker-to-Convex fixture, typecheck, complete CI and review of response behavior. The site bridge applies the existing per-handler byte limits to the voice lead, internal planner and guest checkout recovery routes before forwarding bodies to Node. Oversized requests can now receive 413 before the handler's authentication, ingress or configuration checks; normal-sized requests still reach the handlers. This does not claim that provider ingress itself is bounded. Basket cutover remains unchanged. Other bridge routes have different contracts and are not given a blanket cap.

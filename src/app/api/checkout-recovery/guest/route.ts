@@ -1,3 +1,4 @@
+import { CHECKOUT_RECOVERY_BODY_LIMIT } from "../../../../../shared/siteRequestBodyLimits";
 import { isIP } from "node:net";
 import { randomBytes } from "node:crypto";
 import { ConvexHttpClient } from "convex/browser";
@@ -9,7 +10,7 @@ import { cloudflareIngressMode, cloudflareRequestHost, verifiedCloudflareClientI
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_BODY_BYTES = 32 * 1024;
+const MAX_BODY_BYTES = CHECKOUT_RECOVERY_BODY_LIMIT;
 const responseHeaders = { "Cache-Control": "no-store, max-age=0", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
 function unavailable() { return Response.json({ accepted: false }, { status: 503, headers: responseHeaders }); }
 
