@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+require("node:child_process").execFileSync(process.execPath, [require("node:path").join(__dirname, "test-admin-renter-identity-session-v2.cjs")], { stdio: "inherit" });
 const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
 const scheduled = [];
 const ctx = {
@@ -256,6 +257,36 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   put("chat_threads", { accountId: a._id, bookingId: contactBooking._id, escalated: false, updatedAt: Date.now(), lastMessage: "Fixture message" });
   const adminInbox = await rental.adminInbox.handler(ctx, { token: "fixture-owner-only" });
   assert.equal(adminInbox.items.find(row => row._id === contactBooking._id).items[0].physicalAllocation.id, "admin-inbox-allocation", "The authenticated inbox keeps its admin projection");
+  assert.equal(adminInbox.items.find(row => row._id === contactBooking._id).verifiedRenterEmail, a.email);
+  for (const patch of [
+    { emailVerificationRequired: true, emailVerifiedAt: 1 },
+    { emailVerificationRequired: false, emailVerifiedAt: Date.now() + 60_000 },
+  ]) {
+    await db.patch(a._id, patch);
+    const inbox = await rental.adminInbox.handler(ctx, { token: "fixture-owner-only" });
+    assert.equal(inbox.items.find(row => row._id === contactBooking._id).verifiedRenterEmail, null, "The inbox cannot mark an unverified email as verified");
+    assert.equal((await conversationById(contactBooking._id)).verifiedRenterEmail, null, "Direct owner reads use the same verified-email rule");
+  }
+  await db.patch(a._id, { emailVerificationRequired: false, emailVerifiedAt: 1 });
+  const duplicateVerified = put("accounts", { email: a.email, normalizedEmail: a.email, emailVerifiedAt: 1 });
+  assert.equal((await rental.adminInbox.handler(ctx, { token: "fixture-owner-only" })).items.find(row => row._id === contactBooking._id).verifiedRenterEmail, null, "Duplicate source accounts cannot be cross-linked by email");
+  assert.equal((await conversationById(contactBooking._id)).verifiedRenterEmail, null, "Direct owner reads also reject duplicate email ownership");
+  await db.delete(duplicateVerified._id);
+  const migration = tables.get("normalized_account_email_migrations")[0];
+  await db.patch(migration._id, { complete: false });
+  assert.equal((await rental.adminInbox.handler(ctx, { token: "fixture-owner-only" })).items.find(row => row._id === contactBooking._id).verifiedRenterEmail, null, "The verified-email projection fails closed until the normalized-email index is complete");
+  await db.patch(migration._id, { complete: true });
+  const cachedRows = Array.from({ length: 5 }, (_, i) => {
+    const rentalCopy = put("bookings", { ...contactBooking, _id: `cache-fixture-${i}` });
+    const thread = put("chat_threads", { accountId: a._id, bookingId: rentalCopy._id, updatedAt: Date.now() + i, lastMessage: "Fixture" });
+    return { rentalCopy, thread };
+  });
+  let migrationReads = 0;
+  const countedCtx = { ...ctx, db: { ...db, query: table => { if (table === "normalized_account_email_migrations") migrationReads++; return db.query(table); } } };
+  const cachedInbox = await rental.adminInbox.handler(countedCtx, { token: "fixture-owner-only" });
+  assert(cachedRows.every(({ rentalCopy }) => cachedInbox.items.some(row => row._id === rentalCopy._id)));
+  assert.equal(migrationReads, 1, "A single inbox read verifies a repeated account once");
+  for (const { rentalCopy, thread } of cachedRows) { await db.delete(thread._id); await db.delete(rentalCopy._id); }
   contactBooking.lineItems[0].pickupTime = "25:00";
   const invalidTimeInbox = await rental.adminInbox.handler(ctx, { token: "fixture-owner-only" });
   assert.equal(invalidTimeInbox.items.find(row => row._id === contactBooking._id).items[0].stockAvailability, null, "A malformed historical clock leaves stock unknown without breaking the admin inbox");
