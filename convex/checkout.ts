@@ -1,6 +1,7 @@
 "use node";
 import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { returnedRefundBalance } from "./lib/failedRefundBalance";
+import { observeReturnRefunds, returnRefundObservationSnapshot } from "./lib/returnRefundObservation";
 import { reviewFollowUpClaimed } from "./lib/reviewEligibility";
 import {depositRefundState,depositRefundStatementFields} from "../shared/depositRefundStatus";
 import { normalizeRentalLineTimes } from "../shared/rentalLineTimes";
@@ -2361,9 +2362,20 @@ export const previewReturned = action({
     if (!response.ok) throw Error("The return statement PDF preview is unavailable. No settlement has been executed.");
     const pdf = Buffer.from(await response.arrayBuffer());
     if (pdf.length > 1_000_000 || pdf.subarray(0, 5).toString() !== "%PDF-") throw Error("The return statement preview did not produce a valid PDF");
+    let refundObservation: Awaited<ReturnType<typeof observeReturnRefunds>> = null;
+    if (issued && b.returnDecision) {
+      const before = returnRefundObservationSnapshot(b);
+      try {
+        refundObservation = await observeReturnRefunds(stripe(), String(args.bookingId), b);
+        const latest: any = await ctx.runQuery(internal.bookings.getForRefund, { bookingId: args.bookingId, includeControlsSnapshot: true });
+        if (!latest || returnRefundObservationSnapshot(latest) !== before) refundObservation = { cash: { state: "unavailable", expectedPence: 0, confirmedPence: 0 }, capturedHold: { state: "unavailable", expectedPence: 0, confirmedPence: 0 }, checkedAt: Date.now(), stale: true };
+      } catch {
+        refundObservation = { cash: { state: "unavailable", expectedPence: 0, confirmedPence: 0 }, capturedHold: { state: "unavailable", expectedPence: 0, confirmedPence: 0 }, checkedAt: Date.now(), stale: false };
+      }
+    }
     const reviewInvitation = reviewFollowUpClaimed(b) ? "already_requested" :
       (b.returnDecision ? b.returnDecision.sendReviewRequest : args.sendReviewRequest) === false ? "disabled" : "subject_to_eligibility";
-    return { reviewInvitation, snapshot:b.returnDecision?.expectedSnapshot??b.controlsSnapshot, draft, observedAt: Date.now(), alreadySettled: !!invoice.returnStatement, securityAlreadySettled: !!b.depositRefunded, emailDelivery: draft ? null : { status: b.returnStatementEmailStatus ?? "pending", ambiguous: b.returnStatementEmailAmbiguous ?? false }, financial: { ...plan, ...(isSavedCardRental(b)?{...(b.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?{}:{savedCardLimit:b.savedCardLimit}),damageAssessed:damage,immediateClaim:isImmediateClaimSecurityPolicy(b.securityPolicyVersion)}:{}), holdRefund:capturedHoldRefundPence/100, holdRefundState:b.depositHoldRefundState??(capturedHoldRefundPence>0?"processing":"succeeded"), holdRelease: retainedForLate ? 0 : plan.holdRelease, holdRetainedForLate: retainedForLate, lateAssessed: statement.lateAssessed, lateWaived: statement.lateWaived }, statement, email: returnStatementEmail(statement, draft), pdf: { base64: pdf.toString("base64"), filename: `DbCinema-${draft ? "draft-" : ""}return-${String(args.bookingId).slice(-8)}.pdf` } };
+    return { reviewInvitation, refundObservation, snapshot:b.returnDecision?.expectedSnapshot??b.controlsSnapshot, draft, observedAt: Date.now(), alreadySettled: !!invoice.returnStatement, securityAlreadySettled: !!b.depositRefunded, emailDelivery: draft ? null : { status: b.returnStatementEmailStatus ?? "pending", ambiguous: b.returnStatementEmailAmbiguous ?? false }, financial: { ...plan, ...(isSavedCardRental(b)?{...(b.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?{}:{savedCardLimit:b.savedCardLimit}),damageAssessed:damage,immediateClaim:isImmediateClaimSecurityPolicy(b.securityPolicyVersion)}:{}), holdRefund:capturedHoldRefundPence/100, holdRefundState:b.depositHoldRefundState??(capturedHoldRefundPence>0?"processing":"succeeded"), holdRelease: retainedForLate ? 0 : plan.holdRelease, holdRetainedForLate: retainedForLate, lateAssessed: statement.lateAssessed, lateWaived: statement.lateWaived }, statement, email: returnStatementEmail(statement, draft), pdf: { base64: pdf.toString("base64"), filename: `DbCinema-${draft ? "draft-" : ""}return-${String(args.bookingId).slice(-8)}.pdf` } };
   },
 });
 
