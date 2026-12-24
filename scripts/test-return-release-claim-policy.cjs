@@ -107,6 +107,7 @@ const ctx = {
   scheduler: { runAfter: async (...args) => scheduled.push(args) },
   runQuery: async (ref, args) => {
     if (ref === "bookings.getForRefund") return bookings.getForRefund.handler(ctx, args);
+    if (ref === "bookings.assertReturnRefundObservationAccess") return bookings.assertReturnRefundObservationAccess.handler(ctx, args);
     if (ref === "bookings.invoiceData") return bookings.invoiceData.handler(ctx, args);
     if (ref === "bookings.returnStatementContext") return bookings.returnStatementContext.handler(ctx, args);
     if (ref === "emailInbox.returnStatementDispatchCurrent") return emailInbox.returnStatementDispatchCurrent.handler(ctx, args);
