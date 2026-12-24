@@ -42,6 +42,13 @@ async function main() {
   assert.equal(overResponse.status, 413, "The real Convex HTTP entry rejects an oversized streamed body");
   const atResponse = await within(worker.fetch(new Request("https://dbcinemarentals.com/api/basket-v2", { method: "POST", body: "x".repeat(32768), duplex: "half" }), workerEnv), "In-limit fixture");
   assert.equal(atResponse.status, 503, "An in-limit body reaches the deliberately unconfigured basket gateway");
+  for (const [route, limit, allowedStatus] of [["/api/voice/lead", 16384, 503], ["/api/internal/gaffer-rental-planner", 500000, 401], ["/api/checkout-recovery/guest", 32768, 503]]) {
+    const oversized = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(limit)); c.enqueue(new Uint8Array(1)); c.close(); } });
+    const rejected = await within(worker.fetch(new Request(`https://dbcinemarentals.com${route}`, { method: "POST", body: oversized, duplex: "half" }), workerEnv), `${route} oversized fixture`);
+    assert.equal(rejected.status, 413, `${route} rejects oversized input before the Node bridge`);
+    const allowed = await within(worker.fetch(new Request(`https://dbcinemarentals.com${route}`, { method: "POST", body: "x".repeat(limit), duplex: "half" }), workerEnv), `${route} at-limit fixture`);
+    assert.equal(allowed.status, allowedStatus, `${route} reaches its deliberately unconfigured handler at the limit`);
+  }
   const ingressSecret = "fixture_ingress_secret_0123456789abcdef", gatewaySecret = "fixture_gateway_secret_0123456789abcdef";
   for (const [name, value] of [
     ["GUEST_BASKET_INGRESS_ENABLED", "true"], ["GUEST_BASKET_GATEWAY_SECRET", gatewaySecret],

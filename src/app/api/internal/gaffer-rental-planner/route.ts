@@ -1,3 +1,4 @@
+import { GAFFER_RENTAL_PLANNER_BODY_LIMIT } from "../../../../../shared/siteRequestBodyLimits";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { handleChat } from "@/lib/gaffer";
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
     return new Response(null, { status: 401 });
   }
   const contentLength = Number(request.headers.get("content-length") ?? "0");
-  if (!Number.isSafeInteger(contentLength) || contentLength < 0 || contentLength > 500_000) return new Response(null, { status: 413 });
+  if (!Number.isSafeInteger(contentLength) || contentLength < 0 || contentLength > GAFFER_RENTAL_PLANNER_BODY_LIMIT) return new Response(null, { status: 413 });
   if (!request.body) return new Response(null, { status: 400 });
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 500_000) {
+      if (size > GAFFER_RENTAL_PLANNER_BODY_LIMIT) {
         await reader.cancel();
         return new Response(null, { status: 413 });
       }

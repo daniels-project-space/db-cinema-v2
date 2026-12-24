@@ -1,3 +1,4 @@
+import { VOICE_LEAD_BODY_LIMIT } from "../../../../../shared/siteRequestBodyLimits";
 import { createHmac } from "node:crypto";
 import { ConvexHttpClient } from "convex/browser";
 import { NextResponse } from "next/server";
@@ -13,7 +14,7 @@ export async function POST(request: Request) {
   if (!secret || !url) return NextResponse.json({ error: "Voice enquiry is unavailable." }, { status: 503 });
   const address = process.env.DBC_CF_RUNTIME === "1" || process.env.DBC_CF_TRUSTED_INGRESS === cloudflareIngressMode ? verifiedCloudflareClientIp(request) : process.env.VERCEL === "1" ? request.headers.get("x-vercel-forwarded-for")?.trim() : undefined;
   if (!address || !isIP(address)) return NextResponse.json({ error: "Voice enquiry is unavailable." }, { status: 503 });
-  const maxBytes = 16_384;
+  const maxBytes = VOICE_LEAD_BODY_LIMIT;
   const declaredLength = request.headers.get("content-length");
   if (declaredLength !== null && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > maxBytes)) {
     return NextResponse.json({ error: "Enquiry is too large." }, { status: 413 });
