@@ -803,8 +803,19 @@ export function CartProvider({ children }: { children: ReactNode }) {
     ? authoritativeMutation(items => ({ items, promo: code, result: undefined }), isCurrent)
     : mutationQueue.current!(() => {
         assertCartMutationCurrent(isCurrent);
-        setPromo(code);
-      }), [setPromo, prepareVersionedBasket, executeVersionedBasket]);
+        try {
+          if (code) localStorage.setItem(PKEY, code);
+          else localStorage.removeItem(PKEY);
+          if (localStorage.getItem(PKEY) !== (code || null)) throw Error("Promo storage verification failed");
+        } catch {
+          const message = "Your promo code could not be saved on this device.";
+          setRecoveryError(message);
+          setToast(message);
+          throw Error(message);
+        }
+        latestPromo.current = code;
+        setPromoState(code);
+      }), [prepareVersionedBasket, executeVersionedBasket]);
   const replaceAsync = useCallback((items: CartItem[], options?: { clearMembership?: boolean; expectedBasket?: string; isCurrent?: () => boolean }) => {
     const checkBasket = (current: CartItem[]) => {
       if (options?.expectedBasket !== undefined) assertReplacementSnapshot(current, options.expectedBasket, "Your basket changed. Review it before replacing.");
