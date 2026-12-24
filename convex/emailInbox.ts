@@ -657,7 +657,8 @@ export const prepareReturnStatementEmail = internalMutation({
       return { ok: false as const, statementChanged: true as const };
     }
     const account = await accountForRental(ctx, booking);
-    const currentRecipient = returnStatementRecipient(booking, account);
+    const currentRecipient = account?.email ?? (booking.accountId ? null : booking.guestEmail);
+    const recipientCanReceive = returnStatementRecipient(booking, account) !== null;
     const recipient = args.recipientEmail.trim().toLowerCase();
     const statementRecipient = booking.returnStatement.customerEmail?.trim().toLowerCase();
     if (!currentRecipient || !EMAIL_ADDRESS_RE.test(recipient) ||
@@ -688,6 +689,7 @@ export const prepareReturnStatementEmail = internalMutation({
         await ctx.db.patch(existing._id, { state: "uncertain", leaseUntil: undefined, error: "Gmail delivery outcome needs review" });
         return { ok: true as const, state: "uncertain" as const, deliveryKey, replyTo };
       }
+      if (!recipientCanReceive) return { ok: false as const, recipientChanged: true as const };
       await ctx.db.patch(existing._id, {
         state: "processing",
         transport:existing.transport??"resend",
@@ -697,6 +699,7 @@ export const prepareReturnStatementEmail = internalMutation({
       return { ok: true as const, state: "claimed" as const, deliveryKey, replyTo,transport:existing.transport??"resend" };
     }
 
+    if (!recipientCanReceive) return { ok: false as const, recipientChanged: true as const };
     const linkedAccount = account && account.email.trim().toLowerCase() === recipient &&
       await rentalOwnedByAccount(ctx, booking, account) && hasVerifiedRentalEmail(account) ? account : null;
     const prior = linkedAccount ? await uniqueVerifiedRentalEmailThread(ctx, booking._id, linkedAccount._id, recipient) : null;

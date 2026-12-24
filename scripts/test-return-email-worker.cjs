@@ -64,6 +64,11 @@ const ctx = { db, scheduler:{runAfter:async()=>{}}, runMutation:async(ref,args)=
   await invoice.returnSettlementEmail.handler(ctx,{bookingId:blockedBooking._id});
   assert.equal(deliveries.length,beforeBlocked+1,'A later retry can send after the account is unblocked');
   assert.equal(blockedBooking.returnStatementEmailStatus,'sent');
+  await db.patch(blockedAccount._id,{blockedAt:Date.now()});
+  await db.patch(blockedBooking._id,{returnStatementEmailStatus:'failed',returnStatementEmailAmbiguous:false});
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:blockedBooking._id});
+  assert.equal(deliveries.length,beforeBlocked+1,'A saved sent receipt never sends again after blocking');
+  assert.equal(blockedBooking.returnStatementEmailStatus,'sent','A saved sent receipt can finalize after blocking');
   deliveries.length=beforeBlocked;deliver=false;
   const tasks=[];
   const localCtx={...ctx,scheduler:{runAfter:async(...args)=>tasks.push(args)}};
