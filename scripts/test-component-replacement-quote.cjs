@@ -175,8 +175,14 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
   const proof = { quoteId: first.quoteId, pricingDigest: saved.pricingDigest, guestOwnerDigest: saved.ownerKey.slice("guest:".length) };
   const pending = { agreementRequestId:'guest-agreement-attempt-01', phone:'+44 7700 900123', lineItems:first.offer.items.map(item=>({listingId:item.listingId,title:item.title,start:item.start,end:item.end,qty:item.quantity,lineTotal:item.totalPence/100,dailyRate:catalogRow.dailyRate,lateRateBasis:'unit-v1'})), replacementQuoteProof: proof,pricingVersion:'funding-v1',benefitKind:'none',customerEmail:first.offer.customerEmail,customerName:first.offer.customerName,billingAddress:first.offer.billingAddress,billingPostcode:first.offer.billingPostcode,fulfilment:'pickup',pickupTime:input.pickupTime,returnTime:input.returnTime,securityPolicyVersion:input.price.securityPolicyVersion,protection:'verify',subtotal:10,discount:0,deliveryFee:0,depositAmount:0,depositHoldAmount:0,savedCardLimit:input.price.savedCardLimit,expectedTotalDue:10,expectedCheckoutAmountPence:1000,agreementName:'Example Renter',securityHoldConsent:true,laterChargeConsent:true,agreementDocs:first.offer.documents.map(({kind,version})=>({kind,version})) };
   const legacyOffer={...first.offer,customerPhone:'0000000000'};
-  const savedFingerprint=(await db.get(first.quoteId)).acceptedOfferFingerprint;
+  const savedQuote=structuredClone(await db.get(first.quoteId)), savedFingerprint=savedQuote.acceptedOfferFingerprint;
   await db.patch(first.quoteId,{offer:legacyOffer,acceptedOfferFingerprint:load('shared/rentalAgreement.ts').agreementRequestFingerprint(legacyOffer)});
+  await assert.rejects(action.acceptOffer.handler(ctx,{...consent,presentedOffer:{...legacyOffer,customerPhone:'00012345678'}}),/offer changed/i,'Changed legacy contact cannot reuse acceptance');
+  await db.patch(first.quoteId,{acceptedOfferFingerprint:'invalid'});
+  await assert.rejects(action.acceptOffer.handler(ctx,{...consent,presentedOffer:legacyOffer}),/booking details|offer changed/i,'Unproven legacy acceptance is not grandfathered');
+  await db.patch(first.quoteId,{acceptedOfferFingerprint:load('shared/rentalAgreement.ts').agreementRequestFingerprint(legacyOffer),acceptedAt:undefined});
+  await assert.rejects(action.acceptOffer.handler(ctx,{...consent,presentedOffer:legacyOffer}),/booking details/i,'A new acceptance cannot grandfather an invalid phone');
+  await db.patch(first.quoteId,{acceptedAt:savedQuote.acceptedAt});
   const legacyChecks=[];
   for (const check of [()=>action.acceptOffer.handler(ctx,{...consent,presentedOffer:legacyOffer}),
     ()=>state.authorizeAcceptedReplacementForBooking({db},proof,{...pending,phone:legacyOffer.customerPhone})]) {

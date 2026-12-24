@@ -19,7 +19,7 @@ import { MEMBERSHIP_TERMS_VERSION } from "../shared/membership";
 import { isSameLondonRentalDay } from "../shared/sameDayRentalFee";
 import { tierByKey } from "../shared/membership";
 import { deliveryAddressMatchesPostcode } from "../shared/deliveryPostcode";
-import { isCheckoutPhone } from "../shared/checkoutPhone";
+import { isCheckoutPhone, isPhoneLike } from "../shared/checkoutPhone";
 
 const QUOTE_LIFETIME_MS = 15 * 60 * 1000;
 
@@ -43,8 +43,8 @@ function assertSameDayPricingCurrent(items: { start: number }[], pricedAt: numbe
     throw Error("The same-day rental price changed. Review the quote again.");
 }
 
-function assertCompleteReplacementOffer(offer: any) {
-  if (!offer?.customerName?.trim() || !isCheckoutPhone(offer.customerPhone) || offer.customerPhone !== offer.customerPhone.trim() || !offer.billingAddress?.trim() || !isCheckoutBillingPostcode(offer.billingPostcode) ||
+function assertCompleteReplacementOffer(offer: any, acceptedLegacyPhone = false) {
+  if (!offer?.customerName?.trim() || !(acceptedLegacyPhone ? isPhoneLike(offer.customerPhone) : isCheckoutPhone(offer.customerPhone)) || offer.customerPhone !== offer.customerPhone.trim() || !offer.billingAddress?.trim() || !isCheckoutBillingPostcode(offer.billingPostcode) ||
       !billingAddressContainsPostcode(offer.billingAddress, offer.billingPostcode) || !billingAddressHasStreetOrLocality(offer.billingAddress, offer.billingPostcode) || !offer.pickupTime || !offer.returnTime ||
       (offer.fulfilment === "delivery" && (!offer.deliveryAddress?.trim() || !offer.deliveryPostcode?.trim())))
     throw Error("Complete the booking details and review the replacement offer.");
@@ -243,7 +243,7 @@ export async function authorizeAcceptedReplacementForBooking(ctx: any, proof: { 
   const offer = quote.offer, physical = quote.resolved.allocation;
   if (!offer || !quote.acceptedAt || quote.acceptedOfferFingerprint !== agreementRequestFingerprint(offer) || !quote.acceptedAllocation) throw Error("Review and accept the replacement offer before booking.");
   assertReplacementAcceptanceTime(quote, Date.now());
-  assertCompleteReplacementOffer(offer);
+  assertCompleteReplacementOffer(offer, true);
   const fresh = acceptedPhysicalAllocation(proof.quoteId, physical, quote.resolved.physicalDemands, offer);
   if (agreementRequestFingerprint(fresh) !== agreementRequestFingerprint(quote.acceptedAllocation) || await physicalAllocationValuePence(ctx, quote.acceptedAllocation, 1) !== physical.replacementValuePence) throw Error("The replacement allocation changed. Review it again.");
   const money = (value: any) => {
@@ -368,7 +368,10 @@ export const acceptOffer = internalMutation({
     const quote = await ctx.db.get(quoteId);
     if (!quote || quote.ownerKey !== ownerKey) throw Error("Replacement quote is not available for this checkout.");
     if (!quote.offer || agreementRequestFingerprint(quote.offer) !== agreementRequestFingerprint(presentedOffer)) throw Error("The replacement offer changed. Review it again.");
-    assertCompleteReplacementOffer(quote.offer);
+    const acceptedLegacyPhone = !isCheckoutPhone(quote.offer.customerPhone) && quote.acceptedAt !== undefined && !!quote.acceptedAllocation &&
+      quote.acceptedOfferFingerprint === agreementRequestFingerprint(quote.offer);
+    if (acceptedLegacyPhone) assertReplacementAcceptanceTime(quote, Date.now());
+    assertCompleteReplacementOffer(quote.offer, acceptedLegacyPhone);
     const accountId = ownerKey.startsWith("account:") ? quote.creditAccountId : undefined;
     const guestOwnerDigest = ownerKey.startsWith("guest:") ? ownerKey.slice(6) : undefined;
     if (ownerKey.startsWith("account:") && (!accountId || ownerKey !== `account:${accountId}`)) throw Error("Invalid replacement quote ownership.");
