@@ -3,7 +3,7 @@ const { createHash, webcrypto } = require('node:crypto');
 const harness = require('./lib/rentalTestHarness.cjs');
 global.crypto ??= webcrypto;
 const hash = value => createHash('sha256').update(value).digest('hex');
-const identity='https://identity.example|observation-fixture', token='a'.repeat(64), limited='b'.repeat(64), legacy='legacy-admin-fixture';
+const identity='https://identity.example|observation-fixture', token='a'.repeat(64), legacy='legacy-admin-fixture';
 let ready=true;
 const access=harness.load('convex/adminAccountSessionV2.ts');
 harness.setMock('./adminAccountSessionV2',{...access,adminSessionMigrationReady:()=>ready});
@@ -16,13 +16,19 @@ const ctx={db:harness.db,auth:{getUserIdentity:async()=>({tokenIdentifier:identi
  const scopes=['customers:read','rentals:read','payments:read'];
  process.env.ADMIN_SESSION_SCOPES_V2=JSON.stringify({[identity]:scopes});
  await sessions.createSession.handler(ctx,{tokenDigest:hash(token),principalId:`admin:${hash(identity)}`,scopes,expiresAt:Date.now()+60000});
- await sessions.createSession.handler(ctx,{tokenDigest:hash(limited),principalId:`admin:${hash(identity)}`,scopes:['customers:read','rentals:read'],expiresAt:Date.now()+60000});
+ const restricted=[];
+ for(const [index,missing] of scopes.entries()){
+  const restrictedToken=String(index+1).repeat(64);
+  await sessions.createSession.handler(ctx,{tokenDigest:hash(restrictedToken),principalId:`admin:${hash(identity)}`,scopes:scopes.filter(scope=>scope!==missing),expiresAt:Date.now()+60000});
+  restricted.push({restrictedToken,missing});
+ }
  assert.equal(await assertReturnRefundObservationAccess.handler(ctx,{token:legacy}),true);
  await assert.rejects(assertReturnRefundObservationAccess.handler(ctx,{token:'wrong'}),/unauthorized/);
  process.env.ADMIN_SESSION_CUSTOMER_READ_V2='enabled';
  assert.equal(await assertReturnRefundObservationAccess.handler(ctx,{token}),true);
  await assert.rejects(assertReturnRefundObservationAccess.handler(ctx,{token:legacy}),/unauthorized/);
- await assert.rejects(assertReturnRefundObservationAccess.handler(ctx,{token:limited}),/unauthorized/);
+ for(const {restrictedToken,missing} of restricted)await assert.rejects(assertReturnRefundObservationAccess.handler(ctx,{token:restrictedToken}),/unauthorized/,`Missing ${missing} must be denied`);
+ await assert.rejects(assertReturnRefundObservationAccess.handler({...ctx,auth:{getUserIdentity:async()=>({tokenIdentifier:'other'})}},{token}),/unauthorized/);
  ready=false;await assert.rejects(assertReturnRefundObservationAccess.handler(ctx,{token}),/migration is not ready/);ready=true;
  await sessions.revoke.handler(ctx,{tokenDigest:hash(token)});await assert.rejects(assertReturnRefundObservationAccess.handler(ctx,{token}),/unauthorized/);
  console.log('PASS return observation finance scope: legacy, full scoped session, missing permission, readiness and revocation');
