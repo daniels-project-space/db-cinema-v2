@@ -681,10 +681,16 @@ function dateTransferVerificationValid(booking: any, targetLines: any[]) {
   return bookingVerificationProvenance(booking) !== "didit" || verificationCoversPickups({ ...booking, lineItems: targetLines });
 }
 
-function paidDiditDateTransferSource(booking: Doc<"bookings">) {
+function paidDiditDateTransferSource(booking: Doc<"bookings">, changeRequestId?: unknown) {
   return adminUnverifiedPaidDateSource(booking) ||
     booking.status === "pending_verification" && booking.verificationConfirmationIssue === "rental_window_expired" &&
     bookingVerificationProvenance(booking) === "didit" && !!booking.stripeCheckoutSessionId &&
+    hasStockCheckoutPaymentEvidence(booking, booking.stripePaymentIntentId) ||
+    // Admin apply of an approved renter date-change request on a paid booking
+    // that is still pending verification. Direct admin moves stay on the
+    // narrower sources above. Stock, payment and rollout checks still run.
+    !!changeRequestId && paidPendingVerificationDateRequestAllowed(booking) &&
+    !!booking.stripeCheckoutSessionId && !!booking.stripePaymentIntentId &&
     hasStockCheckoutPaymentEvidence(booking, booking.stripePaymentIntentId);
 }
 
@@ -794,7 +800,7 @@ export async function stageDateStockTransfer(ctx: MutationCtx, args: {
   if (activeReturn && (process.env.DBCINEMA_ACTIVE_RETURN_STOCK_TRANSFER_ENABLED !== "true" || args.allocationMode !== "precise"))
     throw Error("Rental Manager is not ready to change this active return window.");
   const current = await ctx.db.get(args.booking._id);
-  if (!current || (paidPending ? !paidDiditDateTransferSource(current) : current.status !== (activeReturn ? "active" : "confirmed")))
+  if (!current || (paidPending ? !paidDiditDateTransferSource(current, args.changeRequestId) : current.status !== (activeReturn ? "active" : "confirmed")))
     throw Error("The rental changed. Refresh and review it again.");
   if (paidPending && current.replacementManagerStockFingerprint)
     throw Error("The existing booking stock receipt needs review before moving the paid rental.");
@@ -973,7 +979,7 @@ async function dateTransferSourceFailure(ctx: any, operation: any): Promise<{ fa
   if (operation.activeReturn) return { failure: null, booking };
   try { assertFutureReschedulePickups(targetLines); } catch { return { failure: "stale_snapshot", booking }; }
   const unverifiedAdminCorrection = operation.paidDiditDateCorrection && adminUnverifiedPaidDateSource(booking);
-  if ((operation.paidDiditDateCorrection && (!paidDiditDateTransferSource(booking) ||
+  if ((operation.paidDiditDateCorrection && (!paidDiditDateTransferSource(booking, operation.changeRequestId) ||
       dateTransferPaidEvidence(booking) !== operation.sourcePaidEvidence)) ||
       !unverifiedAdminCorrection && (!await rentalVerificationSourceAllowed(ctx, booking) || !dateTransferVerificationValid(booking, targetLines)))
     return { failure: "verification_expired", booking };

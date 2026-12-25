@@ -1311,6 +1311,7 @@ export default function CheckoutPage() {
   async function chooseCheckoutPhoto(file: File | undefined, input: HTMLInputElement) {
     const selection = ++checkoutPhotoSelection.current;
     setCheckoutPhotoRevision(revision => revision + 1);
+    setAgreed(false);
     setSignature("");
     signatureLimit.current = null;
     signedContext.current = null;

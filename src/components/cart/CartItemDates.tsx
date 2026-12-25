@@ -30,7 +30,8 @@ function dateEditQuoteLines(items: CartItem[], key: string, start: string, end: 
     const editing = line.key === key;
     const { pickupExpired, pickupTime, returnTime } = validBasketClocks(line, now);
     if (!editing && (line.start < today || pickupExpired)) return [];
-    const keepTimes = !editing || (start === line.start && end === line.end);
+    const nextMorningReturn = editing && line.end === line.start && start === line.start && isCalendarDate(end) && end === addDaysIso(line.start, 1);
+    const keepTimes = !editing || (start === line.start && end === line.end) || nextMorningReturn;
     return [{
       key: line.key,
       listingId: line.listingId as Id<"listings">,
@@ -76,7 +77,9 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
   const minimumDays = item.minimumRentalDays ?? 1;
   const validMinimum = isRentalDayCount(minimumDays) && minimumDays <= MAX_RENTAL_DATE_SPAN_DAYS + 1;
   const earliestReturn = (validMinimum && isCalendarDate(start)) ? addDaysIso(start, minimumDays - 1) : today;
-  const rentalDays = valid ? rentalPricingDays(dayMs(start), dayMs(end)) : 0;
+  const previewClocks = validBasketClocks(item, Date.now());
+  const keepPreviewTimes = (start === item.start && end === item.end) || (item.end === item.start && start === item.start && isCalendarDate(end) && end === addDaysIso(item.start, 1));
+  const rentalDays = valid ? rentalPricingDays(dayMs(start), dayMs(end), keepPreviewTimes ? previewClocks.pickupTime : undefined, keepPreviewTimes ? previewClocks.returnTime : undefined) : 0;
   const meetsMinimum = validMinimum && rentalDays >= minimumDays;
   const quoteLines = useMemo(() => dateEditQuoteLines(cart.items, item.key, start, end, Date.now()),
     [cart.items, item.key, start, end, pickupClockHour]);
