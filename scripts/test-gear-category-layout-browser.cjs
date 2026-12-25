@@ -91,7 +91,9 @@ async function main() {
       assert.equal(metrics.scrollWidth <= width, true, `Catalogue page stays within ${width}px: ${JSON.stringify(metrics)}`);
       assert(metrics.buttons.length === categories.length + 1, `All ${categories.length + 1} category filters render at ${width}px`);
       assert.equal(metrics.resultGrid.columns, 1, `A single match gets one uncluttered result column at ${width}px: ${JSON.stringify(metrics.resultGrid)}`);
-      assert(metrics.resultGrid.cardWidth >= metrics.resultGrid.gridWidth * 0.95, `A single matching listing fills its available browsing width rather than leaving an empty grid column: ${JSON.stringify(metrics.resultGrid)}`);
+      // #10 asks for smaller gear tiles: a lone result is capped at 24rem (384px) and centred (.gear-listing-grid--single).
+      if (width >= 768) assert(Math.abs(metrics.resultGrid.cardWidth - Math.min(metrics.resultGrid.gridWidth, 384)) <= 1, `A single matching listing stays a compact centred tile (max 24rem) on tablet: ${JSON.stringify(metrics.resultGrid)}`);
+      else assert(metrics.resultGrid.cardWidth >= metrics.resultGrid.gridWidth * 0.95, `A single matching listing fills its available browsing width rather than leaving an empty grid column: ${JSON.stringify(metrics.resultGrid)}`);
       assert.equal(metrics.bestSellersVisible, false, `Best sellers do not push the tablet catalogue results away from the filters: ${width}px`);
       assert(metrics.buttons.every(button => button.height >= 43), `Category buttons remain comfortably tappable at ${width}px`);
       assert(metrics.resultGrid.imageLoaded, `The actual listing photo loads at ${width}px: ${JSON.stringify(metrics.resultGrid)}`);

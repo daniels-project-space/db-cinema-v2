@@ -21,6 +21,7 @@ import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGa
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 import { refreshMissingCartValue } from "@/lib/cartListingRefresh";
 import { rentalDayMs as dayMs, daysInclusive } from "@/lib/dates";
+import { rentalTitle } from "@/lib/rentalPresentation";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
 import {
   restoreMembershipSelection,
@@ -833,7 +834,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const next = [...current, ...additions];
       latestItems.current = next;
       setItems(next);
-      setToast(additions.length === 1 ? `${additions[0].title.slice(0, 40)} added to your kit` : `${additions.length} items added to your kit`);
+      setToast(additions.length === 1 ? `${rentalTitle(additions[0].title).slice(0, 40)} added to your kit` : `${additions.length} items added to your kit`);
       for (const item of additions) {
         trackAddToCart({ item_id: item.listingId, item_name: item.title, price: item.total, quantity: 1, rental_days: item.days });
         void trackFirstPartyEvent(track, {

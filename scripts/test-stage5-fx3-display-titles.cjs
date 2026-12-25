@@ -38,3 +38,12 @@ assert.equal(displayListingCopy(listing).title, "Sony FX3 4K Camera");
 assert.equal(listing.title, "Sony FX3 FX 3 4K Camera Full Frame A7S III Mirrorless Camera A7SIII Video FX III", "stored title used by search stays unchanged");
 
 console.log("PASS stage5 FX3 display titles hide the A7S alias and keep stored search titles");
+
+// Stage 6A: the gear detail heading and the add-to-kit toast show the readable name too.
+const fs = require("node:fs");
+const path = require("node:path");
+const detail = fs.readFileSync(path.join(__dirname, "../src/app/gear/[slug]/GearDetailClient.tsx"), "utf8");
+assert.match(detail, /<h1[^>]*>\s*\{rentalTitle\(listing\.title\)\}/, "gear detail h1 uses the readable listing title");
+const cart = fs.readFileSync(path.join(__dirname, "../src/components/cart/CartProvider.tsx"), "utf8");
+assert.match(cart, /rentalTitle\(additions\[0\]\.title\)\.slice\(0, 40\)} added to your kit/, "add-to-kit toast uses the readable listing title");
+console.log("PASS stage6a detail heading and kit toast use readable listing titles");
