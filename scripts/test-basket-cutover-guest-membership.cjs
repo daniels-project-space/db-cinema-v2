@@ -27,8 +27,10 @@ const bookings=load('convex/bookings.ts');
     await assert.rejects(()=>bookings.checkoutAttempt.handler({db},query),/basket checkout is unavailable/i,'an upgraded account must authenticate');
     delete account.hash;membership.accountId='accounts-other';
     await assert.rejects(()=>bookings.checkoutAttempt.handler({db},query),/basket checkout is unavailable/i,'membership must belong to the booking account');
-    membership.accountId=account._id;account.emailVerificationRequired=false;
-    await assert.rejects(()=>bookings.checkoutAttempt.handler({db},query),/basket checkout is unavailable/i,'a verified account must authenticate');
+    membership.accountId=account._id;account.stripeSubscriptionId='sub_fixture';membership.state='complete';
+    assert.equal((await bookings.checkoutAttempt.handler({db},query)).sessionId,booking.stripeCheckoutSessionId,'an already-activated guest subscription must not strand its exact checkout');
+    account.emailVerificationRequired=false;
+    assert.equal((await bookings.checkoutAttempt.handler({db},query)).sessionId,booking.stripeCheckoutSessionId,'verification alone must not strand a credentialless guest with its original capability');
     console.log('PASS cross-cutover guest membership: matching seeded capability, owner and booking required.');
   }finally{
     if(savedFlag===undefined)delete process.env.GUEST_BASKET_CHECKOUT_ENABLED;else process.env.GUEST_BASKET_CHECKOUT_ENABLED=savedFlag;

@@ -74,11 +74,11 @@ export const bindAccountCutover = mutation({args:{token:v.string(),capability:v.
   await bindCheckoutForBookingInTransaction(ctx,await ctx.db.get(bookingId),"cs_test_fixture_cutover");
   return bookingId;
 }});
-export const seedGuestCutover = mutation({args:{seedHash:v.string(),membershipRequestId:v.string(),listingId:v.id("listings")},handler:async(ctx,a)=>{
-  const now=Date.now(),accountId=await ctx.db.insert("accounts",{email:"guest-cutover@fixture.invalid",createdAt:now,emailVerificationRequired:true,checkoutSeedHash:a.seedHash});
-  const membershipId=await ctx.db.insert("membership_checkouts",{accountId,tier:"pro",intro:"none",requestId:a.membershipRequestId,createdAt:now,expiresAt:now+60000,state:"open",termsVersion:"fixture",consentAt:now});
+export const seedGuestCutover = mutation({args:{seedHash:v.string(),membershipRequestId:v.string(),listingId:v.id("listings"),requestId:v.string(),activated:v.boolean()},handler:async(ctx,a)=>{
+  const now=Date.now(),accountId=await ctx.db.insert("accounts",{email:a.activated?"guest-activated@fixture.invalid":"guest-cutover@fixture.invalid",createdAt:now,emailVerificationRequired:!a.activated,checkoutSeedHash:a.seedHash,...(a.activated?{stripeSubscriptionId:"sub_fixture_activated"}:{})});
+  const membershipId=await ctx.db.insert("membership_checkouts",{accountId,tier:"pro",intro:"none",requestId:a.membershipRequestId,createdAt:now,expiresAt:now+60000,state:a.activated?"complete":"open",termsVersion:"fixture",consentAt:now});
   const item={listingId:a.listingId,start:Date.parse("2030-01-01T00:00:00Z"),end:Date.parse("2030-01-02T00:00:00Z"),qty:1,pickupTime:"10:00",returnTime:"10:00"};
-  return ctx.db.insert("bookings",{accountId,membershipCheckoutId:membershipId,status:"pending_payment",lineItems:[{...item,title:"Fixture camera",lineTotal:10}],fulfilment:"pickup",deliveryFee:0,subtotal:10,discount:0,depositAmount:0,total:10,currency:"GBP",agreementRequestId:"fixture-guest-cutover-0001",checkoutInputFingerprint:"a".repeat(64),stripeCheckoutSessionId:"cs_test_guest_cutover"});
+  return ctx.db.insert("bookings",{accountId,membershipCheckoutId:membershipId,status:"pending_payment",lineItems:[{...item,title:"Fixture camera",lineTotal:10}],fulfilment:"pickup",deliveryFee:0,subtotal:10,discount:0,depositAmount:0,total:10,currency:"GBP",agreementRequestId:a.requestId,checkoutInputFingerprint:"a".repeat(64),stripeCheckoutSessionId:"cs_test_guest_cutover"});
 }});
 export const lookupCutover = action({args:{requestId:v.string(),fingerprint:v.string(),accountToken:v.optional(v.string()),membershipRequestId:v.optional(v.string()),capability:v.optional(v.string()),leaseId:v.optional(v.string()),recoveryAcrossCutover:v.optional(v.boolean())},handler:async(ctx,a)=>ctx.runQuery((internal as any).bookings.checkoutAttempt,{requestId:a.requestId,checkoutInputFingerprint:a.fingerprint,...(a.accountToken?{accountToken:a.accountToken}:{}),...(a.membershipRequestId?{membershipRequestId:a.membershipRequestId}:{}),...(a.capability&&a.leaseId?{basketLease:{capability:a.capability,leaseId:a.leaseId}}:{}),...(a.recoveryAcrossCutover?{recoveryAcrossCutover:true}:{})})});
 export const rotateSession = mutation({args:{token:v.string()},handler:async(ctx,a)=>{
@@ -166,11 +166,14 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   execFileSync(cli,["env","set","GUEST_BASKET_CHECKOUT_ENABLED","true"],{cwd:workspace,env,stdio:"ignore",timeout:30000});
   await assert.rejects(()=>client.action(fixture("lookupCutover"),{...lookup,accountToken:"fixture-account-beta",recoveryAcrossCutover:true}),/basket checkout is unavailable/i,"initial cross-cutover recovery remains owner-scoped if the flag changes before lookup");
   const guestRequest="fixture-guest-membership-request-00000001";
-  const guestBooking=await client.mutation(fixture("seedGuestCutover"),{membershipRequestId:guestRequest,seedHash:crypto.createHash("sha256").update(guestRequest).digest("hex"),listingId});
+  const guestBooking=await client.mutation(fixture("seedGuestCutover"),{membershipRequestId:guestRequest,seedHash:crypto.createHash("sha256").update(guestRequest).digest("hex"),listingId,requestId:"fixture-guest-cutover-0001",activated:false});
   const guestLookup={requestId:"fixture-guest-cutover-0001",fingerprint:"a".repeat(64),membershipRequestId:guestRequest};
   assert.equal((await client.action(fixture("lookupCutover"),guestLookup)).bookingId,guestBooking,"matching seeded guest capability recovers the saved session");
   await assert.rejects(()=>client.action(fixture("lookupCutover"),{...guestLookup,membershipRequestId:"wrong-membership-request-000000000001"}),/basket checkout is unavailable/i);
   await assert.rejects(()=>client.action(fixture("lookupCutover"),{...guestLookup,membershipRequestId:undefined}),/basket checkout is unavailable/i);
+  const activatedRequest="fixture-activated-membership-request-00000001";
+  const activatedBooking=await client.mutation(fixture("seedGuestCutover"),{membershipRequestId:activatedRequest,seedHash:crypto.createHash("sha256").update(activatedRequest).digest("hex"),listingId,requestId:"fixture-guest-activated-0001",activated:true});
+  assert.equal((await client.action(fixture("lookupCutover"),{requestId:"fixture-guest-activated-0001",fingerprint:"a".repeat(64),membershipRequestId:activatedRequest})).bookingId,activatedBooking,"a verified guest with a recorded subscription retains exact checkout recovery");
   const accountCleared=await client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountCommitted.revision,requestId:"fixture-account-clear-0001",command:{type:"clear"}});
   const accountPay=await client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountCleared.revision,requestId:"fixture-account-add-0001",command:{type:"add",line:{...paidLine,key:"account-paid"}}});
   const setCutover = value => execFileSync(cli, ["env", "set", "GUEST_BASKET_CHECKOUT_ENABLED", value], { cwd: workspace, env, stdio: "ignore", timeout: 30000 });

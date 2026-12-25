@@ -20,6 +20,11 @@ source=source.replace(scenario,`  if(scenario==='prior-attempt-guest-cutover'){
     const result=await checkout.start.handler(ctx,args);
     assert.deepEqual(result,{url:paymentSession.url,sessionId:paymentSession.id});
     assert.equal(createCount,0,'guest recovery cannot create another provider session');
+    guestAccount.stripeSubscriptionId='sub_fixture';guestAccount.emailVerificationRequired=false;
+    assert.deepEqual(await checkout.start.handler(ctx,args),{url:paymentSession.url,sessionId:paymentSession.id},'verification or an activated subscription does not strand a credentialless guest');
+    paymentSession.status='complete';paymentSession.payment_status='paid';paymentSession.payment_intent='pi-membership-retry';
+    assert.deepEqual(await checkout.start.handler(ctx,args),{bookingId,alreadyPaid:true,sessionId:paymentSession.id},'the saved paid guest session is reconciled without a new payment');
+    assert.equal(createCount,0);
     const beforeRetrieve=retrieveCount;
     await assert.rejects(()=>checkout.start.handler(ctx,{...args,selectedMembership:{...args.selectedMembership,requestId:'another-membership-request-00000001'}}),/basket checkout is unavailable/i);
     guestAccount.hash='newly-registered-account';

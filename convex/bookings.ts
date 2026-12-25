@@ -241,7 +241,7 @@ export const recoveryStock = query({args:{requestId:v.string(),token:v.optional(
 async function matchesGuestMembershipRecovery(ctx:any,booking:any,membershipRequestId?:string):Promise<boolean>{
   if(!booking.accountId||!booking.membershipCheckoutId||!membershipRequestId||!/^[A-Za-z0-9_-]{32,100}$/.test(membershipRequestId))return false;
   const [account,membership]=await Promise.all([ctx.db.get(booking.accountId),ctx.db.get(booking.membershipCheckoutId)]);
-  if(!account||account.blockedAt!=null||account.emailVerificationRequired!==true||account.hash||account.googleId||account.stripeSubscriptionId||!account.checkoutSeedHash||!membership||String(membership.accountId)!==String(account._id)||membership.requestId!==membershipRequestId)return false;
+  if(!account||account.blockedAt!=null||account.hash||account.googleId||!account.checkoutSeedHash||!membership||String(membership.accountId)!==String(account._id)||membership.requestId!==membershipRequestId)return false;
   const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(membershipRequestId));
   return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,"0")).join("")===account.checkoutSeedHash;
 }
