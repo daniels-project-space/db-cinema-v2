@@ -885,8 +885,11 @@ const mocks = {
           assert.deepEqual(target,{pressed:'true',fits:true,chat},'Opening profile controls preserves the current chat');
           if (control === "invoices") fs.writeFileSync(`/tmp/dbc-profile-search-focus-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
           if (width < 1440) {
+            // Exercise a frame callback arriving before the close state commits.
+            await client.evaluate(`window.__originalProfileFrame=window.requestAnimationFrame;window.requestAnimationFrame=callback=>{callback(performance.now());return 0}`);
             await client.cmd("Input.dispatchKeyEvent", { type:"keyDown", key:"Escape", code:"Escape", windowsVirtualKeyCode:27 });
             await client.cmd("Input.dispatchKeyEvent", { type:"keyUp", key:"Escape", code:"Escape", windowsVirtualKeyCode:27 });
+            await client.evaluate(`window.requestAnimationFrame=window.__originalProfileFrame`);
             await waitForBrowserState(() => client.evaluate(`document.activeElement===${search}`), Boolean, "Escape returns keyboard focus to the initiating search");
           }
         }
