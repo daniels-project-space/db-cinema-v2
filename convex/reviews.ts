@@ -212,7 +212,6 @@ export const insertChunk = mutation({
         product: it.product,
         listingSlug: it.listingSlug,
         date: it.date,
-        published: true,
         sourceRatingVerified: true,
         sourceRatingVerifiedAt: verifiedAt,
         sourcePhotoVerified: true,
@@ -225,7 +224,7 @@ export const insertChunk = mutation({
         )
         .unique();
       if (existing) await ctx.db.patch(existing._id, review);
-      else await ctx.db.insert("reviews", review);
+      else await ctx.db.insert("reviews", { ...review, published: true });
       upserted++;
     }
     return { upserted };

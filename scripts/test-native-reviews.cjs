@@ -202,10 +202,17 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  const importItem={hyggloReviewId:123,author:'Film Crew',authorImage:sourceReview.author.profileImage.fullSizeUrl,rating:5,sourceRating:5,sourcePhotoVerified:true,text:'Accurate source review.',product:'Cinema Camera',listingSlug:'camera-kit',date:Date.parse(sourceReview.createdAt)};
  assert.equal((await reviews.insertChunk.handler(ctx,{token:'review-admin-test',items:[importItem]})).upserted,1);
  let stored= tables.get('reviews').filter(r=>r.source==='hygglo'&&r.hyggloReviewId===123);
- assert.equal(stored.length,1);assert.equal(stored[0].sourceRatingVerified,true);assert.equal(stored[0].sourcePhotoVerified,true);assert.equal(stored[0].sourceRating,5);
+ assert.equal(stored.length,1);assert.equal(stored[0].published,true,'A new verified source review is published');assert.equal(stored[0].sourceRatingVerified,true);assert.equal(stored[0].sourcePhotoVerified,true);assert.equal(stored[0].sourceRating,5);
  assert.equal((await reviews.insertChunk.handler(ctx,{token:'review-admin-test',items:[{...importItem,text:'Updated authorized source review.'}]})).upserted,1);
  stored=tables.get('reviews').filter(r=>r.source==='hygglo'&&r.hyggloReviewId===123);
  assert.equal(stored.length,1,'repeat import updates the existing source review');assert.equal(stored[0].text,'Updated authorized source review.');
+ await db.patch(stored[0]._id,{published:false});
+ await reviews.insertChunk.handler(ctx,{token:'review-admin-test',items:[{...importItem,text:'Updated again from the authorized source.'}]});
+ assert.equal(stored[0].published,false,'Reimport must preserve an existing unpublished review');
+ assert.equal(stored[0].text,'Updated again from the authorized source.','A hidden review still receives the current verified source details');
+ assert(!(await reviews.listPublished.handler(ctx,{limit:50})).some(row=>row._id===stored[0]._id),'A reimport cannot make the hidden review public');
+ assert(!(await reviews.listVerifiedHyggloHighlights.handler(ctx,{limit:100})).some(row=>row._id===stored[0]._id),'The homepage highlights also respect the hidden state');
+ await db.patch(stored[0]._id,{published:true});
  assert.equal((await reviews.stats.handler(ctx,{})).count,104,'new verified imported reviews flow into the total without counting unrelated historical incentives');
  put('reviews',{source:'native',published:true,moderationStatus:'pending',author:'Inconsistent pending review',rating:5,text:'This pending record must remain private.',date:Date.now()+100000});
  put('reviews',{source:'native',published:true,moderationStatus:'rejected',author:'Inconsistent rejected review',rating:1,text:'This rejected record must remain private.',date:Date.now()+100001});
