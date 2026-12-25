@@ -705,8 +705,10 @@ const mocks = {
       const closer = '[aria-label="Close customer profile"]';
       const focused = selector => client.evaluate(`document.activeElement?.matches(${JSON.stringify(selector)}) ?? false`);
       const press = async key => {
+        if (process.env.DBC_PROFILE_FRAME_BEFORE_COMMIT === "1") await client.evaluate(`window.__originalProfileFrame=window.requestAnimationFrame;window.requestAnimationFrame=callback=>{callback(performance.now());return 0}`);
         await client.cmd("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: key === "Enter" ? 13 : 27, ...(key === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {}) });
         await client.cmd("Input.dispatchKeyEvent", { type: "keyUp", key, code: key });
+        if (process.env.DBC_PROFILE_FRAME_BEFORE_COMMIT === "1") await client.evaluate(`window.requestAnimationFrame=window.__originalProfileFrame`);
       };
       const readConversation = () => client.evaluate(`document.querySelector('[data-conversation-scope]')?.getAttribute('data-conversation-scope')`);
       const conversation = await readConversation();

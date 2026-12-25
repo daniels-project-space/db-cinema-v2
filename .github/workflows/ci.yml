@@ -591,6 +591,7 @@ jobs:
               DBC_INBOX_LAYOUT_FIT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
               DBC_CUSTOMER_DETAIL_RETRY_ONLY=1 node scripts/test-customer-workspace-browser.cjs
               DBC_CUSTOMER_PROFILE_KEYBOARD_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+              DBC_CUSTOMER_PROFILE_KEYBOARD_ONLY=1 DBC_PROFILE_FRAME_BEFORE_COMMIT=1 node scripts/test-customer-workspace-browser.cjs
               DBC_CUSTOMER_PROFILE_SEARCH_FOCUS_ONLY=1 node scripts/test-customer-workspace-browser.cjs
               DBC_DIRECTORY_EMPTY_CHAT_PAGE=1 node scripts/test-customer-workspace-browser.cjs
               DBC_ADMIN_CREDIT_CURRENCY_ONLY=1 node scripts/test-customer-workspace-browser.cjs
