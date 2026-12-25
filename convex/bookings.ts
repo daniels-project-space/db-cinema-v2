@@ -1,3 +1,4 @@
+import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { customerDiditFailureNote, DIDIT_GENERIC_RESUBMISSION_NOTE, diditAddressMismatchNotes } from "../shared/diditFailureReason";
 import { HANDOVER_MANIFEST_CAPTURE_ENABLED, MANAGER_HANDOVER_ENABLED, MANAGER_HANDOVER_STOCK_FENCE_READY } from "../shared/managerHandoverRollout";
 import { buildInitialHandoverAllocationManifest } from "./lib/handoverAllocationManifest";
@@ -1998,6 +1999,15 @@ export const managerCancelHandover = fencedInternalMutation({
     if (!await ctx.db.get(input.bookingId)) throw Error("Booking not found.");
     await ctx.db.insert("manager_handover_commands",{...input,status:"cancelled",createdAt:Date.now()});
     return managerHandoverResult(input,"cancelled",undefined,false);
+  },
+});
+
+/** Use the same finance-read boundary as the recorded refund status. */
+export const assertReturnRefundObservationAccess = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    if (!await hasRentalFinanceReadAccess(ctx, token)) throw Error("unauthorized");
+    return true;
   },
 });
 
@@ -6030,21 +6040,27 @@ export const alertDepositRecovery=internalMutation({args:{bookingId:v.id("bookin
  await queueOwnerNotification(ctx,{eventKey:`deposit-return-recovery:${bookingId}:${b.returnDecision.startedAt}`,kind:cashPolicy||capturedHoldReturn?"deposit_refund_failure":"checkout_failure",bookingId,...(b.accountId?{accountId:b.accountId}:{}),title:cashPolicy?"Deposit return needs attention":capturedHoldReturn?"Captured card refund needs attention":hasHoldIntent?"Card hold release needs attention":"Return needs attention",body:cashPolicy?"The saved return has not fully settled. Open the rental and check the Stripe refund before taking action.":capturedHoldReturn?"A refund of captured security funds remains unresolved after automatic retries. Check Stripe before taking any further action.":hasHoldIntent?"A saved return could not finish releasing its card authorisation. Open the rental to check the hold status before retrying.":"The saved return could not finish. Open the rental to review its status before retrying."});
 }});
 
-export const beginDepositRefundRetry=internalMutation({args:{token:v.string(),bookingId:v.id("bookings"),refundId:v.string(),requestId:v.string(),expectedSnapshot:v.string(),failureBalanceTransactionId:v.optional(v.string()),failureBalanceVerifiedAt:v.optional(v.number()),capturedHold:v.optional(v.literal(true))},handler:async(ctx,a)=>{
+export const beginDepositRefundRetry=internalMutation({args:{token:v.string(),bookingId:v.id("bookings"),refundId:v.string(),requestId:v.string(),expectedSnapshot:v.string(),reason:v.optional(v.string()),failureBalanceTransactionId:v.optional(v.string()),failureBalanceVerifiedAt:v.optional(v.number()),capturedHold:v.optional(v.literal(true))},handler:async(ctx,a)=>{
  await assertRentalFinanceWriteAccess(ctx,a.token,"bookings.beginDepositRefundRetry");
+ const reason=normalizeDepositRefundRetryReason(a.reason);
  const b=await ctx.db.get(a.bookingId);
  const eligible=b?.returnDecision && (a.capturedHold ? b.returnDecision.capturedHoldRefunds?.length : hasCashDepositPolicy(b.securityPolicyVersion)||b.returnDecision.legacyRefundTracked);
  if(!b||!eligible||!/^[a-zA-Z0-9-]{16,80}$/.test(a.requestId))throw Error("Invalid deposit refund retry.");
+ const audit=await ctx.db.query("deposit_refund_retry_audit").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(201),prior=audit.filter(entry=>entry.requestId===a.requestId);
+ if(prior.length>1||prior.length===1&&(prior[0].refundId!==a.refundId||prior[0].capturedHold!==!!a.capturedHold||prior[0].reason!==reason))throw Error("Refund retry reason or identity does not match the saved request.");
  const history=(a.capturedHold?b.depositHoldReturnReceiptHistory:b.depositReturnReceiptHistory)??[],rows=(a.capturedHold?b.depositHoldReturnReceipts:b.depositReturnReceipts)??[];
- const replay=rows.find(r=>r.attemptKey===a.requestId);if(replay&&history.some(r=>r.stripeRefundId===a.refundId&&r.paymentIntentId===replay.paymentIntentId))return replay;
+ const replay=rows.find(r=>r.attemptKey===a.requestId);if(replay&&history.some(r=>r.stripeRefundId===a.refundId&&r.paymentIntentId===replay.paymentIntentId)){if(!prior.length&&reason!==undefined)throw Error("Refund retry reason cannot be added to an earlier request.");return replay;}
+ assertDepositRefundRetryReasonForNewRequest(reason,process.env.DEPOSIT_REFUND_RETRY_REASON_ENFORCED);
+ if(prior.length||audit.length>=200)throw Error("Refund retry audit needs review.");
  const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(101);if(refunds.length>100||rentalControlsSnapshot(b,refunds)!==a.expectedSnapshot)throw Error("The refund changed after review. Refresh and review again.");
  const old=rows.find(r=>r.stripeRefundId===a.refundId);if(!old||old.status!=="failed"||history.length>=100)throw Error("Only a provider-confirmed failed refund can be retried.");
  if(!validReturnedRefundBalance(a.failureBalanceTransactionId,a.failureBalanceVerifiedAt,Date.now()))throw Error("Returned funds are not confirmed in the Stripe balance. Reconcile this refund before retrying.");
  const receipt={paymentIntentId:old.paymentIntentId,amountPence:old.amountPence,attemptedAt:Date.now(),attemptKey:a.requestId,status:"unknown" as const};
  const next=rows.map(r=>r===old?receipt:r);
+ await ctx.db.insert("deposit_refund_retry_audit",{bookingId:a.bookingId,requestId:a.requestId,refundId:a.refundId,capturedHold:!!a.capturedHold,...(reason!==undefined?{reason}:{}),createdAt:Date.now()});
  await ctx.db.patch(b._id,a.capturedHold
   ?{depositHoldReturnReceiptHistory:[...history,{...old,failureBalanceTransactionId:a.failureBalanceTransactionId,failureBalanceVerifiedAt:a.failureBalanceVerifiedAt}],depositHoldReturnReceipts:next,depositHoldRefundState:"processing",depositHoldStatus:"refund_pending",...(b.returnStatement?{returnStatement:{...b.returnStatement,holdRefundState:"processing",holdStatus:"refund_pending"}}:{})}
   :{depositRefunded:false,depositReturnReceiptHistory:[...history,{...old,failureBalanceTransactionId:a.failureBalanceTransactionId,failureBalanceVerifiedAt:a.failureBalanceVerifiedAt}],depositReturnReceipts:next});
  await queueRmv2Sync(ctx,b._id);return receipt;
 }});
-export const depositSettlementStatus=query({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,a)=>{if(!await hasRentalFinanceReadAccess(ctx,a.token))throw Error("unauthorized");const b=await ctx.db.get(a.bookingId);if(!b)return null;const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(101);if(refunds.length>100)throw Error("Refund history requires review.");return {...depositRefundProjection(b),capturedHold:capturedHoldRefundProjection(b),decided:!!b.returnDecision,snapshot:rentalControlsSnapshot(b,refunds)};}});
+export const depositSettlementStatus=query({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,a)=>{if(!await hasRentalFinanceReadAccess(ctx,a.token))throw Error("unauthorized");const b=await ctx.db.get(a.bookingId);if(!b)return null;const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(101);if(refunds.length>100)throw Error("Refund history requires review.");const audit=await ctx.db.query("deposit_refund_retry_audit").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(201);if(audit.length>200)throw Error("Refund audit history requires review.");return {...depositRefundProjection(b),capturedHold:capturedHoldRefundProjection(b),retryAudit:audit.map(({requestId,refundId,capturedHold,reason,createdAt})=>({requestId,refundId,capturedHold,...(reason!==undefined?{reason}:{}),createdAt})),decided:!!b.returnDecision,snapshot:rentalControlsSnapshot(b,refunds)};}});

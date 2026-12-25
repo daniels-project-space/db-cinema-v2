@@ -564,6 +564,7 @@ jobs:
               ;;
             customer-workspace)
               node scripts/test-optional-convex-query-browser.cjs
+              DBC_FAVOURITES_SHORTCUT_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
               DBC_ACCOUNT_NOTIFICATION_HANDOFF_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
               DBC_AVAILABILITY_ALERT_CANCEL_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
               DBC_ACCOUNT_VIEWPORT_SCROLL_ONLY=1 node scripts/test-account-renter-mobile-audit-browser.cjs
@@ -595,6 +596,7 @@ jobs:
               DBC_INBOX_LAYOUT_FIT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
               DBC_CUSTOMER_DETAIL_RETRY_ONLY=1 node scripts/test-customer-workspace-browser.cjs
               DBC_CUSTOMER_PROFILE_KEYBOARD_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+              DBC_CUSTOMER_PROFILE_KEYBOARD_ONLY=1 DBC_PROFILE_FRAME_BEFORE_COMMIT=1 node scripts/test-customer-workspace-browser.cjs
               DBC_CUSTOMER_PROFILE_SEARCH_FOCUS_ONLY=1 node scripts/test-customer-workspace-browser.cjs
               DBC_DIRECTORY_EMPTY_CHAT_PAGE=1 node scripts/test-customer-workspace-browser.cjs
               DBC_ADMIN_CREDIT_CURRENCY_ONLY=1 node scripts/test-customer-workspace-browser.cjs
@@ -633,6 +635,9 @@ jobs:
       - name: Verify concurrent refund retry reservations
         timeout-minutes: 5
         run: node scripts/test-refund-retry-atomic-convex-runtime.cjs
+      - name: Verify read-only issued refund observation
+        timeout-minutes: 5
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" unshare -n sh -c 'ip link set lo up && node scripts/test-issued-return-observation-convex-runtime.cjs'
       - name: Verify recovery-code reservations and paid verification
         timeout-minutes: 5
         run: |

@@ -1,6 +1,6 @@
 "use client";
 import { firstDialablePhone, isCheckoutPhone, phoneDialTarget } from "../../../shared/checkoutPhone";
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery, usePaginatedQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import type { Id } from "@cvx/_generated/dataModel";
@@ -147,6 +147,7 @@ export function AccountAdmin({
   const profileDrawerOpener = useRef<HTMLButtonElement>(null);
   const profileDrawerClose = useRef<HTMLButtonElement>(null);
   const profileControlOpener = useRef<HTMLElement | null>(null);
+  const profileFocusIntent = useRef<{ kind: "open" } | { kind: "close"; opener: HTMLElement | null } | null>(null);
   const [profileControlFocus, setProfileControlFocus] = useState<{accountId: string; section: string; selector?: string} | null>(null);
   const verificationRef = useRef<HTMLSelectElement>(null);
   const membershipRef = useRef<HTMLSelectElement>(null);
@@ -188,6 +189,22 @@ export function AccountAdmin({
   const [checked, setChecked] = useState<string[]>([]);
   const [section, setSection] = useState("closed"),
     [panelClosed, setPanelClosed] = useState(false);
+  useLayoutEffect(() => {
+    const intent = profileFocusIntent.current;
+    if (!intent) return;
+    if (intent.kind === "open" && mobilePane === "profile" && !panelClosed) {
+      profileFocusIntent.current = null;
+      profileDrawerClose.current?.focus({ preventScroll: true });
+    } else if (intent.kind === "close" && mobilePane === "conversation") {
+      profileFocusIntent.current = null;
+      const opener = intent.opener;
+      if (opener?.isConnected && opener.getClientRects().length && !opener.closest("[hidden],[inert]")) {
+        opener.focus({ preventScroll: true });
+      } else if (profileDrawerOpener.current?.getAttribute("aria-expanded") === "false") {
+        profileDrawerOpener.current.focus({ preventScroll: true });
+      }
+    }
+  }, [mobilePane, panelClosed]);
   const [rentalView, setRentalView] = useState<"history" | "actions">("history");
   const [managedRentalSelection, setManagedRentalSelection] = useState<{ accountId: string; bookingId: string } | null>(null);
   const [billingView, setBillingView] = useState<"payments" | "invoices" | "credits">("payments");
@@ -231,29 +248,17 @@ export function AccountAdmin({
   const closeProfileDrawer = () => {
     const controlOpener = profileControlOpener.current;
     profileControlOpener.current = null;
+    profileFocusIntent.current = { kind: "close", opener: controlOpener };
     setProfileControlFocus(null);
     setMobilePane("conversation");
-    requestAnimationFrame(() => {
-      if (controlOpener?.isConnected && controlOpener.getClientRects().length && !controlOpener.closest("[hidden],[inert]")) {
-        controlOpener.focus({ preventScroll: true });
-        return;
-      }
-      const opener = profileDrawerOpener.current;
-      if (opener?.getAttribute("aria-expanded") === "false") opener.focus({ preventScroll: true });
-    });
   };
-  const toggleProfileActions = (event: MouseEvent<HTMLButtonElement>) => {
+  const toggleProfileActions = () => {
     if (mobilePane === "profile") {
       closeProfileDrawer();
       return;
     }
-    const opener = event.currentTarget;
+    profileFocusIntent.current = { kind: "open" };
     openMobileProfile();
-    requestAnimationFrame(() => {
-      if (opener.isConnected && opener.getAttribute("aria-expanded") === "true") {
-        profileDrawerClose.current?.focus({ preventScroll: true });
-      }
-    });
   };
   const [note, setNote] = useState(""),
     [noteBusy, setNoteBusy] = useState(false);

@@ -107,6 +107,7 @@ const ctx = {
   scheduler: { runAfter: async (...args) => scheduled.push(args) },
   runQuery: async (ref, args) => {
     if (ref === "bookings.getForRefund") return bookings.getForRefund.handler(ctx, args);
+    if (ref === "bookings.assertReturnRefundObservationAccess") return bookings.assertReturnRefundObservationAccess.handler(ctx, args);
     if (ref === "bookings.invoiceData") return bookings.invoiceData.handler(ctx, args);
     if (ref === "bookings.returnStatementContext") return bookings.returnStatementContext.handler(ctx, args);
     if (ref === "emailInbox.returnStatementDispatchCurrent") return emailInbox.returnStatementDispatchCurrent.handler(ctx, args);
@@ -901,7 +902,7 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   await checkout.reconcileDepositRefund.handler(ctx,{refundId:firstCapturedRefund.id});
   const capturedStatus=await bookings.depositSettlementStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id});
   assert.equal(capturedStatus.capturedHold.state,"failed");
-  const capturedRetry={token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id,refundId:firstCapturedRefund.id,requestId:"captured-hold-retry-fixture",expectedSnapshot:capturedStatus.snapshot,confirmed:true,capturedHold:true};
+  const capturedRetry={token:process.env.ADMIN_TOKEN,bookingId:failedCapturedHoldRefund._id,refundId:firstCapturedRefund.id,requestId:"captured-hold-retry-fixture",expectedSnapshot:capturedStatus.snapshot,confirmed:true,capturedHold:true,reason:"Captured hold returned by bank"};
   const beforeCapturedRetry=refundCalls.length;
   await assert.rejects(checkout.retryDepositRefund.handler(ctx,capturedRetry),/returned.*balance|returned.*funds/i,"Captured-hold retries also require proof that funds returned");
   assert.equal(refundCalls.length,beforeCapturedRetry);
@@ -913,6 +914,10 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(failedCapturedHoldRefund.depositHoldRefundState,"succeeded");
   assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].stripeRefundId,firstCapturedRefund.id);
   assert.equal(failedCapturedHoldRefund.depositHoldReturnReceiptHistory[0].failureBalanceTransactionId,"txn_capturedfixture");
+  const capturedAudit=(await db.query("deposit_refund_retry_audit").withIndex("by_booking",q=>q.eq("bookingId",failedCapturedHoldRefund._id)).take(201))[0];
+  assert.equal(capturedAudit.reason,"Captured hold returned by bank");
+  assert.equal(capturedAudit.capturedHold,true);
+  await assert.rejects(checkout.retryDepositRefund.handler(ctx,{...capturedRetry,reason:"Different captured refund reason"}),/reason|match/i,"Captured-hold retry reason is immutable on replay");
   assert.equal(refundCalls.length,beforeCapturedRetry+1);
   assert.equal(refundCalls.at(-1).args.payment_intent,firstCapturedRefund.payment_intent);
   assert.equal(refundCalls.at(-1).args.amount,5000);

@@ -145,6 +145,40 @@ assert.match(fs.readFileSync(path.join(root, "convex/siteHttpNode.ts"), "utf8"),
   }, new Request("https://example.convex.site/api/empty"));
   assert.equal(empty.status, 204);
   assert.equal(await empty.text(), "");
+  for (const [route, limit] of [["/api/voice/lead", 16384], ["/api/internal/gaffer-rental-planner", 500000], ["/api/checkout-recovery/guest", 32768]]) {
+    let forwardedCount = 0;
+    let forwardedBody;
+    const ctx = { runAction: async (_ref, args) => { forwardedCount++; forwardedBody = Buffer.from(args.bodyBase64, "base64"); return { status: 204, headers: [], bodyBase64: "" }; } };
+    const allowed = await siteHttp.siteRequest(ctx, new Request(`https://example.convex.site${route}`, { method: "POST", body: "x".repeat(limit) }));
+    assert.equal(allowed.status, 204, `${route} permits its documented body limit`);
+    assert.equal(forwardedBody.length, limit);
+    const stream = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(limit)); c.enqueue(new Uint8Array(1)); c.close(); } });
+    const oversized = await siteHttp.siteRequest(ctx, new Request(`https://example.convex.site${route}/`, { method: "POST", body: stream, duplex: "half" }));
+    assert.equal(oversized.status, 413, `${route} bounds chunked input before the Node bridge`);
+    assert.equal(oversized.headers.get("cache-control"), "no-store");
+    assert.equal(forwardedCount, 1, `${route} does not forward oversized input`);
+    const declared = await siteHttp.siteRequest(ctx, new Request(`https://example.convex.site${route}`, { method: "POST", headers: { "content-length": String(limit + 1) }, body: "x" }));
+    assert.equal(declared.status, 413, `${route} rejects oversized declared input`);
+    assert.equal(forwardedCount, 1);
+  }
+  let basketForwarded = 0;
+  let basketBytes;
+  const basketContext = { runAction: async (_ref, args) => { basketForwarded++; basketBytes = Buffer.from(args.bodyBase64, "base64"); return { status: 204, headers: [], bodyBase64: "" }; } };
+  const exact = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(16384).fill(65)); controller.enqueue(new Uint8Array(16384).fill(66)); controller.close(); } });
+  const atLimit = await siteHttp.siteRequest(basketContext, new Request("https://example.convex.site/api/basket-v2", { method: "POST", body: exact, duplex: "half" }));
+  assert.equal(atLimit.status, 204);
+  assert.deepEqual(basketBytes, Buffer.concat([Buffer.alloc(16384, 65), Buffer.alloc(16384, 66)]), "Allowed chunks reach the Node bridge without corruption");
+  const overLimit = await siteHttp.siteRequest(basketContext, new Request("https://example.convex.site/api/basket-v2/", { method: "POST", body: "x".repeat(32769) }));
+  assert.equal(overLimit.status, 413, "Basket input must be bounded before the site gateway forwards its body");
+  assert.equal(overLimit.headers.get("cache-control"), "no-store");
+  assert.equal(basketForwarded, 1);
+  const stream = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(16384)); controller.enqueue(new Uint8Array(16385)); controller.close(); } });
+  const chunked = await siteHttp.siteRequest(basketContext, new Request("https://example.convex.site/api/basket-v2", { method: "POST", body: stream, duplex: "half" }));
+  assert.equal(chunked.status, 413, "The same bound applies without a declared length");
+  assert.equal(basketForwarded, 1);
+  const declared = await siteHttp.siteRequest(basketContext, new Request("https://example.convex.site/api/basket-v2", { method: "POST", headers: { "content-length": "32769" }, body: "x" }));
+  assert.equal(declared.status, 413, "An oversized declared body is rejected before bridge dispatch");
+  assert.equal(basketForwarded, 1);
   console.log("PASS convex site http round trip");
 })().catch((error) => {
   console.error(error);

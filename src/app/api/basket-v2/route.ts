@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { cloudflareIngressMode, cloudflareRequestHost, verifiedCloudflareClientIp } from "@/lib/cloudflareIngressProof";
+import { BASKET_GATEWAY_BODY_LIMIT } from "../../../../shared/basketGatewayBody";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
   if (process.env.GUEST_BASKET_INGRESS_ENABLED !== "true" || !(directVercel || (isCloudflare && !!ip)) || app.protocol !== "https:" || app.username || app.password || app.pathname !== "/" || app.search || app.hash || !gatewaySecret || gatewaySecret.length < 32 || !identitySecret || identitySecret.length < 32 || !convexUrl || !ip || !isIP(ip)) return Response.json({ error: "Basket unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
   if (origin !== app.origin || (!isCloudflare && new URL(request.url).origin !== app.origin) || cloudflareRequestHost(request) !== app.host.toLowerCase() || request.headers.get("content-type")?.split(";")[0] !== "application/json") return Response.json({ error: "Invalid request" }, { status: 403, headers: { "Cache-Control": "no-store" } });
   const length = Number(request.headers.get("content-length"));
-  if (!Number.isSafeInteger(length) || length <= 0 || length > 32768) return Response.json({ error: "Invalid request" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  if (!Number.isSafeInteger(length) || length <= 0 || length > BASKET_GATEWAY_BODY_LIMIT) return Response.json({ error: "Invalid request" }, { status: 400, headers: { "Cache-Control": "no-store" } });
   let body: any;
   try {
     if (!request.body) throw Error("Missing body");
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
       const chunk = await reader.read();
       if (chunk.done) break;
       size += chunk.value.byteLength;
-      if (size > length || size > 32768) { await reader.cancel(); throw Error("Invalid length"); }
+      if (size > length || size > BASKET_GATEWAY_BODY_LIMIT) { await reader.cancel(); throw Error("Invalid length"); }
       chunks.push(chunk.value);
     }
     if (size !== length) throw Error("Invalid length");

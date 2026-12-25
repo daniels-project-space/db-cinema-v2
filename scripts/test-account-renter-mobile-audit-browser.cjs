@@ -299,6 +299,23 @@ const plugin = {
     await browser.cmd("Page.navigate",{url:origin});
     const until=async(expression,label)=>{for(let i=0;i<100;i++){if(await browser.evaluate(expression))return;await wait(50)}throw Error(`Timed out: ${label}`)};
     await until(`!!document.querySelector('[data-management-role="renter"] [data-testid="renter-overview"]')`,"signed-in synthetic renter dashboard renders");
+    if(process.env.DBC_FAVOURITES_SHORTCUT_ONLY==='1'){
+      for(const width of [320,390,768,1280]){
+        await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+        await browser.cmd('Page.navigate',{url:`${origin}/account?shortcut-width=${width}#rentals`});
+        await until(`!!document.querySelector('[data-testid="renter-favourites-shortcut"]')`,`saved favourites shortcut renders at ${width}px`);
+        const shortcut=`document.querySelector('[data-testid="renter-favourites-shortcut"]')`;
+        assert.equal(await browser.evaluate(`${shortcut}.getAttribute('href')`),'#favorites');
+        await browser.evaluate(`${shortcut}.click()`);
+        await until(`location.hash==='#favorites'&&document.activeElement===document.querySelector('[data-testid="renter-favourites"] h2')`,`shortcut focuses saved favourites at ${width}px`);
+        await browser.evaluate(`window.scrollTo({top:0,behavior:'instant'});${shortcut}.focus({preventScroll:true})`);
+        await browser.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+        await browser.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        await until(`document.activeElement===document.querySelector('[data-testid="renter-favourites"] h2')`,`repeat keyboard activation focuses favourites at ${width}px`);
+        assert.equal(await browser.evaluate(`document.documentElement.scrollWidth<=innerWidth`),true,`shortcut does not create horizontal overflow at ${width}px`);
+      }
+      console.log('PASS saved favourites shortcut focuses its existing destination on first and repeated activation.');return;
+    }
     if (process.env.DBC_PROFILE_LONG_IDENTITY_ONLY === "1") {
       for (const width of [320,390,768,1440]) {
         await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
@@ -1432,7 +1449,7 @@ const plugin = {
         await until(`!!document.querySelector('#renter-site-links-menu')`,`desktop site-navigation menu opens at ${width}px`);
         if(width===1440){const shot=await browser.cmd("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(out,"account-site-links-1440.png"),Buffer.from(shot.data,"base64"));}
         const siteLinks=await browser.evaluate(`(()=>[...document.querySelectorAll('#renter-site-links-menu a')].map(link=>({label:link.textContent.trim(),href:link.getAttribute('href')})) )()`);
-        assert.deepEqual(siteLinks.map(link=>link.href),["/gear","/membership","/how-it-works","/guides","/about","/join","/contact"],`Desktop site menu reuses all public destinations at ${width}px: ${JSON.stringify(siteLinks)}`);
+        assert.deepEqual(siteLinks.map(link=>link.href),["/gear","/#reviews","/membership","/how-it-works","/guides","/about","/join","/contact"],`Desktop site menu reuses all public destinations at ${width}px: ${JSON.stringify(siteLinks)}`);
         await browser.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
         await until(`!document.querySelector('#renter-site-links-menu')&&document.activeElement===document.querySelector('[data-testid="management-navigation-toggle"]')`,`Escape closes site menu and restores focus at ${width}px`);
       }
@@ -1510,7 +1527,7 @@ const plugin = {
         assert.deepEqual(drawerSemantics,{role:'dialog',modal:'true',label:'Account and site navigation',headerInert:true,headerHidden:'true',workspaceInert:true,workspaceHidden:'true',bodyOverflow:'hidden',backdropVisible:true},`Mobile account menu behaves as an accessible modal and locks page scroll at ${width}px: ${JSON.stringify(drawerSemantics)}`);
         if(width===390){const shot=await browser.cmd("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(out,"account-site-links-390.png"),Buffer.from(shot.data,"base64"));}
         const mobileLinks=await browser.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Public site pages"] a')].map(link=>link.getAttribute('href')))()`);
-        assert.deepEqual(mobileLinks,["/gear","/membership","/how-it-works","/guides","/about","/join","/contact"],`Mobile account menu includes the same public pages at ${width}px`);
+        assert.deepEqual(mobileLinks,["/gear","/#reviews","/membership","/how-it-works","/guides","/about","/join","/contact"],`Mobile account menu includes the same public pages at ${width}px`);
         const wrapped=await browser.evaluate(`(()=>{const drawer=document.querySelector('aside'),close=drawer?.querySelector('[aria-label="Close account menu"]'),focusable=[...drawer.querySelectorAll('a[href],button:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(el=>el.getClientRects().length>0);close?.focus();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true}));return focusable.at(-1)===document.activeElement})()`);
         assert(wrapped,`Shift+Tab wraps inside the open mobile navigation at ${width}px`);
         await browser.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
@@ -1628,7 +1645,7 @@ const plugin = {
         await browser.evaluate(`document.querySelector('[data-testid="management-navigation-toggle"]')?.click()`);
         await until(`!!document.querySelector('#renter-site-links-menu')`,`The compact site menu opens from Profile at ${width}px`);
         const menu=await browser.evaluate(`(()=>{const root=document.querySelector('#renter-site-links-menu'),r=root.getBoundingClientRect();return{left:r.left,right:r.right,width:r.width,height:r.height,accountLinks:[...root.querySelectorAll('[aria-label="Account pages"] button')].map(button=>button.querySelector('span')?.textContent.trim()),siteLinks:[...root.querySelectorAll('[aria-label="Site pages"] a')].map(link=>link.textContent.trim())}})()`);
-        assert(menu.left>=0&&menu.right<=width&&menu.width<=340&&menu.accountLinks.join('|')==='My rentals|Calendar|Messages|Invoices|Profile'&&!menu.accountLinks.some(label=>/favourites|favorites/i.test(label))&&menu.siteLinks.length===7,`The desktop hamburger shows all renter sections and public pages without a Favourites duplicate at ${width}px: ${JSON.stringify(menu)}`);
+        assert(menu.left>=0&&menu.right<=width&&menu.width<=340&&menu.accountLinks.join('|')==='My rentals|Calendar|Messages|Invoices|Profile'&&!menu.accountLinks.some(label=>/favourites|favorites/i.test(label))&&menu.siteLinks.length===8,`The desktop hamburger shows all renter sections and public pages without a Favourites duplicate at ${width}px: ${JSON.stringify(menu)}`);
         if(width===768||width===1440){const shot=await browser.cmd("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});fs.writeFileSync(path.join(out,`profile-site-overview-${width}.png`),Buffer.from(shot.data,"base64"));}
         await browser.evaluate(`document.querySelector('[data-testid="renter-site-menu-account-calendar"]')?.click()`);
         await until(`document.querySelector('[data-management-role="renter"]')?.getAttribute('data-management-screen')==='calendar'&&!document.querySelector('#renter-site-links-menu')`,`The desktop hamburger opens the renter calendar at ${width}px`);

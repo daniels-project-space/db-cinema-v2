@@ -21,6 +21,7 @@ import { MANUAL_BOOKING_VERIFICATION_READY } from "../../../shared/renterRentalA
 import { ManualBookingVerification } from "./ManualBookingVerification";
 import { RentalFulfilmentDetails } from "./RentalFulfilmentDetails";
 import { DepositRefundStatus } from "./DepositRefundStatus";
+import { ReturnRefundObservation } from "./ReturnRefundObservation";
 import { RentalManagerDelivery } from "./RentalManagerDelivery";
 
 function identityStatusText(status?: string | null, providerPending = false) {
@@ -278,6 +279,7 @@ export function RentalWorkspace({
           </div>
           <div>
             {showDepositRefund && <DepositRefundStatus token={token} bookingId={bookingId} capturedHold={initialAction === "captured-refund-status"} />}
+            {showDepositRefund && b.status === "returned" && !!b.returnDecision && (b.returnStatementStored || !!b.returnStatement) && <ReturnRefundObservation token={token} bookingId={bookingId} />}
             <RentalOrderTools token={token} bookingId={bookingId} showBookingContext={false} showManagerDelivery={!showManagerSync} showReturn={!showDepositRefund} showPriceTools focusStockReview={showStockReview} focusPickupRecord={showPickupRecord} initialMode={initialAction==="change"?"add":initialAction==="dates"?"reschedule":initialAction==="refund"||initialAction==="discount"?"refund":undefined} />
           </div>
           {!showDiditReviewTab && <div className="lg:col-span-2">

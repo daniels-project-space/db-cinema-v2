@@ -275,9 +275,16 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await client.evaluate(`(() => {
       window.invoiceRequests = [];
       window.invoiceDownloads = [];
+      const originalBlob = Response.prototype.blob;
+      Response.prototype.blob = async function () { await new Promise(resolve => setTimeout(resolve, 250)); return originalBlob.call(this); };
       window.fetch = (url, options) => new Promise(resolve => window.invoiceRequests.push({url, options, resolve}));
       HTMLAnchorElement.prototype.click = function () { window.invoiceDownloads.push(this.download); };
     })()`);
+    const waitForDownloads = async count => {
+      const deadline = Date.now() + 5000;
+      while (await client.evaluate('window.invoiceDownloads.length') < count && Date.now() < deadline) await wait(25);
+      assert(await client.evaluate('window.invoiceDownloads.length') >= count, `Expected ${count} downloads before timeout`);
+    };
     await ask('Download the invoice');
     await client.evaluate(`window.calls[12].resolve({answer:'The invoice is ready.',invoiceReady:true,controlIds:['invoices']})`);
     await wait(60);
@@ -297,7 +304,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await wait(50);
     await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Download invoice PDF').click()`);
     await client.evaluate(`window.invoiceRequests[1].resolve(new Response('%PDF-current',{headers:{'content-type':'application/pdf'}}))`);
-    await wait(50);
+    await waitForDownloads(1);
     assert.deepEqual(await client.evaluate('window.invoiceDownloads'),['DB-Cinema-invoice-A.pdf'],'The selected rental produces one browser download');
     const returnCall = await client.evaluate('window.calls.length');
     await ask('Download the return statement');
@@ -308,7 +315,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual(await client.evaluate(`({url:window.invoiceRequests[2].url,authorization:window.invoiceRequests[2].options.headers.Authorization})`),
       {url:'/api/invoice/A?phase=return&expectedAccountId=account',authorization:'Bearer team'});
     await client.evaluate(`window.invoiceRequests[2].resolve(new Response('%PDF-return',{headers:{'content-type':'application/pdf'}}))`);
-    await wait(50);
+    await waitForDownloads(2);
     assert.deepEqual(await client.evaluate('window.invoiceDownloads'),['DB-Cinema-invoice-A.pdf','DB-Cinema-return-A.pdf']);
     const supplementaryCall = await client.evaluate('window.calls.length');
     await ask('Show price adjustment invoices');
@@ -319,7 +326,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual(await client.evaluate(`({url:window.invoiceRequests[3].url,authorization:window.invoiceRequests[3].options.headers.Authorization})`),
       {url:'/api/invoice/A?phase=price-adjustment&adjustmentId=price-second&expectedAccountId=account',authorization:'Bearer team'});
     await client.evaluate(`window.invoiceRequests[3].resolve(new Response('%PDF-supplementary',{headers:{'content-type':'application/pdf'}}))`);
-    await wait(50);
+    await waitForDownloads(3);
     assert.equal(await client.evaluate('window.invoiceDownloads.at(-1)'), 'DB-Cinema-price-adjustment-e-second.pdf');
     const deliveryCall = await client.evaluate('window.calls.length');
     await ask('Show delivery invoices');
@@ -330,7 +337,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual(await client.evaluate(`({url:window.invoiceRequests[4].url,authorization:window.invoiceRequests[4].options.headers.Authorization})`),
       {url:'/api/invoice/A?phase=staff-delivery-receipt&receiptId=collection-second&expectedAccountId=account',authorization:'Bearer team'});
     await client.evaluate(`window.invoiceRequests[4].resolve(new Response('%PDF-delivery',{headers:{'content-type':'application/pdf'}}))`);
-    await wait(50);
+    await waitForDownloads(4);
     assert.equal(await client.evaluate('window.invoiceDownloads.at(-1)'), 'DB-Cinema-delivery-n-second.pdf');
     assert.equal(await client.evaluate('window.mutations.length'),4,'The invoice shortcut is read-only');
     const extensionReviewCall = await client.evaluate('window.calls.length');
