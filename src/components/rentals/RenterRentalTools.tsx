@@ -177,7 +177,7 @@ function RenterRentalToolsContent({ token, bookingId, embeddedInDialog }: { toke
   const rentalItems = context?.items ?? [];
   const canCancel = context?.status === "pending_payment" && (context.canCancelUnpaidCheckout ?? context.direct);
   const canRequestPendingCancellation = context?.canRequestPaidPendingCancellation === true;
-  const canRequestChanges = context?.actionReady === true;
+  const canRequestChanges = context?.actionReady === true || context?.canRequestPendingDateChange === true;
   const canRequestActiveReturnTime = context?.canRequestActiveReturnTime === true && context?.status === "active";
   const canRequestKitChange = context?.canRequestKitChange === true;
   const canRequestCollection = context?.canRequestCollection === true;
@@ -244,7 +244,7 @@ function RenterRentalToolsContent({ token, bookingId, embeddedInDialog }: { toke
   }, [context, itemSelectionStale, modeAvailable, originalRequest, busy]);
   const rescheduleStart = mode === "dates" && rescheduleDate ? dayMs(rescheduleDate) : 0;
   const { data: preview, failed: datePreviewFailed } = useOptionalConvexQuery(api.rentalOperations.renterReschedulePreview,
-    modeAvailable && canRequestChanges && context?.status === "confirmed" && rescheduleStart > 0 && detail.trim().length >= 5
+    modeAvailable && canRequestChanges && (context?.status === "confirmed" || context?.status === "pending_verification" && context?.canRequestPendingDateChange === true) && rescheduleStart > 0 && detail.trim().length >= 5
       ? { token, bookingId: bookingId as any, start: rescheduleStart, reason: detail.trim(), ...previewRetryArgs }
       : "skip");
   const reviewedDates = preview?.ok && preview.start === rescheduleStart &&

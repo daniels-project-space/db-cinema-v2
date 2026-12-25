@@ -158,7 +158,7 @@ export function CartDrawer() {
               </p>
             )}
             {!hasUnavailableListings && !!quote?.sameDayFee && <p className="mt-1 flex justify-between gap-3 text-xs text-white/60">
-              <span>Same-day booking fee (10%)</span>
+              <span>Same-day charge (10%)</span>
               <span className="shrink-0 font-mono">{formatGbp(quote.sameDayFee)}</span>
             </p>}
             {!hasUnavailableListings && !!quote && quote.creditApplied > quote.membershipCreditApplied && <p className="mt-1 flex justify-between gap-3 text-xs text-emerald-300">

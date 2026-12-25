@@ -36,7 +36,7 @@ import {
 import { assertVerificationArchive } from "./verificationArchive";
 import { verificationCoversPickups, verificationPickupIssue, verificationWindowClosed } from "../shared/verificationProgress";
 import { PROPOSED_DATE_REVERIFICATION_READY, proposedVerificationRenewalAllowed, verificationProposalSnapshot } from "../shared/verificationPickupValidity";
-import { bookingVerificationProvenance } from "../shared/renterRentalActionGate";
+import { bookingVerificationProvenance, paidPendingVerificationDateRequestAllowed } from "../shared/renterRentalActionGate";
 import { rentalPaymentSources } from "./lib/rentalPaymentSources";
 import { confirmedRentalRefundPence } from "./lib/rentalPaymentPlan";
 import { positiveStockOccupancyDelta, type StockOccupancyWindow } from "../shared/stockOccupancyDelta";
@@ -425,6 +425,7 @@ async function qualifyReschedule(
     reason: string;
     expectedSnapshot?: string;
     allowAdminUnverified?: boolean;
+    allowPaidPendingDateRequest?: boolean;
     pickupChange?: {lineIndex:number;time:string};
     handoverChange?: {lineIndexes:number[];time:string;kind:"pickup"|"return"};
   },
@@ -436,7 +437,8 @@ async function qualifyReschedule(
     b.verificationConfirmationIssue === "rental_window_expired" &&
     Number.isSafeInteger(b.checkoutPaidAt) && b.checkoutPaidAt! > 0;
   const adminUnverified = args.allowAdminUnverified === true && adminUnverifiedPaidDateSource(b);
-  const paidPendingCorrection = paidDiditDateCorrection || adminUnverified;
+  const paidPendingDateRequest = args.allowPaidPendingDateRequest === true && paidPendingVerificationDateRequestAllowed(b);
+  const paidPendingCorrection = paidDiditDateCorrection || adminUnverified || paidPendingDateRequest;
   if (!b || b.status !== "confirmed" && !activeReturn && !paidPendingCorrection)
     throw Error("Only an upcoming rental or an active rental return can change this time");
   if (b.checkoutSubstitutionStockPending)
@@ -1503,9 +1505,10 @@ export const renterReschedulePreview = query({
     const account = await accountForToken(ctx, token, true);
     if (!account) throw Error("Please sign in to check this rental.");
     const booking = await ownedBooking(ctx, account, bookingId);
-    if (!await renterRentalActionReadyWithSource(ctx,booking)) return { ok: false, needsReverification: false, reason: "Rental changes are available after payment and Didit verification are complete." };
+    const pendingDateRequest = paidPendingVerificationDateRequestAllowed(booking);
+    if (!pendingDateRequest && !await renterRentalActionReadyWithSource(ctx,booking)) return { ok: false, needsReverification: false, reason: "Rental changes are available after payment and Didit verification are complete." };
     try {
-      const proposal = await qualifyReschedule(ctx, booking, { start, reason });
+      const proposal = await qualifyReschedule(ctx, booking, { start, reason, allowPaidPendingDateRequest: pendingDateRequest });
       return {
         ok: true,
         needsReverification: false,
@@ -1805,6 +1808,7 @@ export const reschedule = fencedMutation({
         reason,
         expectedSnapshot,
         allowAdminUnverified: expectedAccountId === undefined && changeRequestId === undefined,
+        allowPaidPendingDateRequest: changeRequestId !== undefined && paidPendingVerificationDateRequestAllowed(b),
       });
     if (request?.requestedStart !== undefined && Math.max(...lines.map((line) => line.end)) !== request.requestedEnd)
       throw Error("The rental dates changed after the request. Ask the renter to send a fresh date request.");

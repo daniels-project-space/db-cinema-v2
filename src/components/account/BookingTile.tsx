@@ -149,12 +149,12 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
       {featured && <>
         {!isPending && <p className="mt-4 break-words text-xs leading-5 text-white/50">{logistics}</p>}
         {booking.status !== "no_handover_closed" && <div data-rental-progress className="mt-6 border-t border-white/10 pt-5"><BookingProgress booking={booking} detailed /></div>}
-        <dl data-rental-security className="mt-6 grid gap-3 border-t border-white/10 pt-5 sm:grid-cols-2">
-          {setupIntentPolicy ? <div className="sm:col-span-2"><dt className="text-xs text-white/45">Saved-card future-claim ceiling</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.savedCardLimit ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">Not charged or held. Any permitted future claim follows the rental agreement you accepted.</p></div> : cardHoldPolicy ? <div className="sm:col-span-2"><dt className="text-xs text-white/45">Temporary card hold</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositHoldAmount ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">{(booking.depositHoldAmount ?? 0) > 0 ? `${booking.depositHoldStatus ?? "Pending"} · not a payment` : "No hold required under the accepted quote"}. An issue-free return cancels the hold; your bank controls when funds are available.</p></div> : <>
+        {!setupIntentPolicy && <dl data-rental-security className="mt-6 grid gap-3 border-t border-white/10 pt-5 sm:grid-cols-2">
+          {cardHoldPolicy ? <div className="sm:col-span-2"><dt className="text-xs text-white/45">Temporary card hold</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositHoldAmount ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">{(booking.depositHoldAmount ?? 0) > 0 ? `${booking.depositHoldStatus ?? "Pending"} · not a payment` : "No hold required under the accepted quote"}. An issue-free return cancels the hold; your bank controls when funds are available.</p></div> : <>
             <div><dt className="text-xs text-white/45">Refundable deposit</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositAmount)}</dd><p className="mt-1 text-[10px] text-white/45">{booking.depositRefunded ? "Contact the team for refund status" : isPending ? "Due with payment" : "Charged separately from the card hold"}</p></div>
             <div><dt className="text-xs text-white/45">Card authorisation</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositHoldAmount ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">{(booking.depositHoldAmount ?? 0) > 0 ? `${booking.depositHoldStatus ?? "Pending"} · not a payment` : "No card hold requested"}</p></div>
           </>}
-        </dl>
+        </dl>}
       </>}
       {err && isPending && <div role="alert" className="mt-1 text-[11px] text-rose-300">{err}</div>}
       {unpaidCancelled && isPending && <p role="status" className="mt-1 text-xs text-emerald-300">Unpaid checkout cancelled.</p>}
@@ -178,7 +178,6 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
         {(booking.discount ?? 0) > 0 && <span className="text-emerald-300/70">−{formatGbp(booking.discount!)}</span>}
         {(booking.creditApplied ?? 0) > 0 && <span className="text-amber-300/70">Credit −{formatGbp(booking.creditApplied!)}</span>}
         {(booking.deliveryFee ?? 0) > 0 && <span>Delivery {formatGbp(booking.deliveryFee!)}</span>}
-        {!featured && setupIntentPolicy && <span>Saved-card future-claim ceiling {formatGbp(booking.savedCardLimit ?? 0)} · not charged or held</span>}
         {!featured && !setupIntentPolicy && !cardHoldPolicy && booking.depositAmount > 0 && (
           <span>
             Refundable security payment {formatGbp(booking.depositAmount)}

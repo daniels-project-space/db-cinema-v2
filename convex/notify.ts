@@ -449,7 +449,7 @@ export const timeChangeEmail = internalAction({
 export const contactAlert = internalAction({
   args: { name: v.string(), email: v.string(), message: v.string() },
   handler: async (ctx, a) => {
-    const owner = process.env.OWNER_EMAIL?.trim() || CONTACT_EMAIL;
+    const owner = OWNER_EMAIL();
     const app = process.env.APP_URL ?? "https://dbcinemarentals.com";
     await email(ctx,
       owner,
@@ -499,7 +499,7 @@ export const contactAutoReply = internalAction({
     const alert = await ctx.runMutation(internal.contact.alertGafferReplyFailure, { id: a.contactId });
     if (!alert) return { ok: true, skipped: true };
     try {
-      await email(ctx, process.env.OWNER_EMAIL?.trim() || CONTACT_EMAIL, "Website message needs a reply", `<p>Gaffer could not complete a reply to a contact-form enquiry.</p>${a.threadId ? `<p><a href="${esc(`${baseUrl}${ownerConversationUrl({ emailThreadId: String(a.threadId) })}`)}">Open the email conversation</a></p>` : ""}<p>Contact ID: ${esc(a.contactId)}</p>`, undefined, undefined, `contact-failed:${a.contactId}`);
+      await email(ctx, OWNER_EMAIL(), "Website message needs a reply", `<p>Gaffer could not complete a reply to a contact-form enquiry.</p>${a.threadId ? `<p><a href="${esc(`${baseUrl}${ownerConversationUrl({ emailThreadId: String(a.threadId) })}`)}">Open the email conversation</a></p>` : ""}<p>Contact ID: ${esc(a.contactId)}</p>`, undefined, undefined, `contact-failed:${a.contactId}`);
     } catch {
       console.error("[contact] owner email alert failed; the durable admin alert remains active");
     }
@@ -687,7 +687,7 @@ export const ownerLead = internalAction({
     message: v.string(),
   },
   handler: async (ctx, a) => {
-    const owner = process.env.OWNER_EMAIL?.trim() || CONTACT_EMAIL;
+    const owner = OWNER_EMAIL();
     const who = `${a.name}${a.phone ? ` · ${a.phone}` : ""}${a.email ? ` · ${a.email}` : ""}`;
     await email(ctx,
       owner,

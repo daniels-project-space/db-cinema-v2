@@ -80,7 +80,7 @@ import { rentalBillingLines } from "./lib/rentalBillingLines";
 import { issuedRentalReturnStatement, returnStatementDeliverySnapshot, suppressUncollectedReturnStatement } from "./lib/returnStatementDelivery";
 import { isLegacyStripeIdentity } from "../shared/identityProvider";
 import { assertRenterExposure, renterExposure, replacementValues, totalReplacementValuePence, attachRenterPerson, authorizeCheckoutRetryExposure, paidBookingExposureIssue } from "./lib/rentalExposure";
-import { securityReady, paidVerificationNoticeOpen, VERIFICATION_APPROVAL_EXPIRED_NOTE, verificationCanStart, verificationSessionCanOpen, diditCreationSnapshot, canRequestFreshDiditSession, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, renterVerificationNote, verificationExpired, verificationValidUntil, verificationCoversPickups, verificationDeadlineAt, verificationWindowClosed, diditApprovalWithinVerificationWindow, validDiditEventTimestamp, hasValidVerificationLateOverride, verificationNoticeBlocked } from "../shared/verificationProgress";
+import { securityReady, paidVerificationNoticeOpen, VERIFICATION_APPROVAL_EXPIRED_NOTE, verificationCanStart, verificationSessionCanOpen, diditCreationSnapshot, canRequestFreshDiditSession, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, renterVerificationNote, verificationExpired, verificationValidUntil, verificationCoversPickups, verificationDeadlineAt, verificationWindowClosed, diditApprovalWithinVerificationWindow, validDiditEventTimestamp, hasValidVerificationLateOverride, verificationNoticeBlocked, staleVerificationReuseNote } from "../shared/verificationProgress";
 import { verificationCoversSelectedPickups } from "../shared/verificationPickupValidity";
 import { verificationProposalStillValid } from "../shared/verificationPickupValidity";
 import { assertDroneApproval, requiresDroneLicence, droneLicenceStatusForRental } from "./lib/droneVerification";
@@ -3955,6 +3955,54 @@ export const adminRequestDiditRestart = fencedMutation({
       meta:{kind:"verification_restart_requested",requestedAt}});
     await queueRentalEmail(ctx, args.bookingId, "verification", { verificationStatus: "restart_requested", recipientEmail: account.email });
     return {requested:true,alreadyRequested:false};
+  },
+});
+
+/** Clear stale Didit tracking flags without weakening verification provenance. */
+export const adminResetStaleDiditState = fencedMutation({
+  args: { token: v.string(), bookingId: v.id("bookings"), reason: v.string() },
+  handler: async (ctx, args) => {
+    const reason = args.reason.trim();
+    if (reason.length < 5 || reason.length > 400) throw Error("Enter a reason between 5 and 400 characters.");
+    const auditReset = async () => {
+      if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled") {
+        await assertAdminScopeSession(ctx, args.token, "verification:write");
+        await ctx.db.insert("admin_audit_log", { at: Date.now(), success: true, limited: false, fn: "bookings.adminResetStaleDiditState", entityId: String(args.bookingId), reason });
+      } else {
+        await assertAdmin(ctx, args.token, "bookings.adminResetStaleDiditState", { entityId: String(args.bookingId), reason });
+      }
+    };
+    if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled") {
+      await assertAdminScopeSession(ctx, args.token, "verification:write");
+    } else {
+      await assertAdmin(ctx, args.token, "bookings.adminResetStaleDiditState", { entityId: String(args.bookingId), reason });
+    }
+    const booking = await ctx.db.get(args.bookingId);
+    if (!booking || booking.verificationProvider !== "didit") throw Error("This rental is not using Didit verification.");
+    const patch: Record<string, undefined> = {};
+    const cleared: string[] = [];
+    const unavailableKeyNotice = "Didit approved the identity, but cross-account identity matching is unavailable.";
+    if (booking.identityRiskNotice === unavailableKeyNotice && booking.diditPersonKeySessionId === booking.diditSessionId && /^[a-f0-9]{64}$/.test(booking.renterPersonKey ?? "")) {
+      patch.identityRiskNotice = undefined;
+      cleared.push("stale_identity_advisory");
+    }
+    if (staleVerificationReuseNote(booking.verificationNote, booking.idVerifyStatus, booking.diditProviderPendingRevision != null)) {
+      patch.verificationNote = undefined;
+      cleared.push("stale_reuse_note");
+    }
+    const now = Date.now();
+    if (booking.diditSessionClaim && typeof booking.diditSessionClaim.leaseUntil === "number" && booking.diditSessionClaim.leaseUntil <= now) {
+      patch.diditSessionClaim = undefined;
+      cleared.push("stale_session_claim");
+    }
+    if (booking.diditReviewClaim && !booking.diditReviewClaim.outcomeUnknown && typeof booking.diditReviewClaim.startedAt === "number" && now - booking.diditReviewClaim.startedAt > 15 * 60_000) {
+      patch.diditReviewClaim = undefined;
+      cleared.push("stale_review_claim");
+    }
+    if (!cleared.length) return { reset: false, cleared };
+    await ctx.db.patch(args.bookingId, patch);
+    if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled") await auditReset();
+    return { reset: true, cleared };
   },
 });
 

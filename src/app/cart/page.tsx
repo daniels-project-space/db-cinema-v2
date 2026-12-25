@@ -272,7 +272,7 @@ export default function CartPage() {
 
                 <div className="mt-4 flex flex-col gap-1.5 text-sm">
                   <SummaryRow label="Rental subtotal" value={hasUnavailableListings ? "Unavailable" : quote?.subtotal ?? subtotal} />
-                  {!hasUnavailableListings && !!quote?.sameDayFee && <SummaryRow label="Same-day booking fee (10%)" value={quote.sameDayFee} />}
+                  {!hasUnavailableListings && !!quote?.sameDayFee && <SummaryRow label="Same-day charge (10%)" value={quote.sameDayFee} />}
                   {!hasUnavailableListings && !!quote && quote.totalReduction - quote.membershipSignupOfferSaving > 0 && (
                     <SummaryRow
                       label={quote.reductionLabel ?? "Rental discount"}

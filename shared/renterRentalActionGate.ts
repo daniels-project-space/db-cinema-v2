@@ -12,6 +12,14 @@ export function paidPendingVerificationTimestampInvalid(booking: any, now = Date
     !hasValidPaidCheckoutTimestamp(booking, now);
 }
 
+/** Paid booking still awaiting verification may ask for a date change.
+ * This does not unlock handover, pickup details, or confirmation. */
+export function paidPendingVerificationDateRequestAllowed(booking: any, now = Date.now()): boolean {
+  return isPaidPendingVerificationBooking(booking, now) &&
+    !booking.cancellationDecision && !booking.returnDecision &&
+    booking.noHandoverClosureFence == null;
+}
+
 export function isPaidPendingVerificationBooking(booking: any, now = Date.now()): boolean {
   return booking?.status === "pending_verification" &&
     !checkoutLocalStockNeedsReview(booking) &&

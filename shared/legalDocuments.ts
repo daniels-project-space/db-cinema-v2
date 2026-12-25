@@ -21,6 +21,7 @@ import currentCancellationCutoffTerms from "./legal-history/2026-11-v34";
 import currentCheckoutAgreements from "./legal-history/2026-12-v35";
 import currentExcessInvoiceAgreements from "./legal-history/2026-12-v36";
 import currentEquipmentClaimsAgreements from "./legal-history/2026-12-v37";
+import currentCosmeticJudgementAgreements from "./legal-history/2026-12-v38";
 import privacyNoticeV2 from "./legal-history/privacy-2026-11-10-v2";
 import privacyNotice20261208 from "./legal-history/privacy-2026-12-08";
 import refundable from './legal-history/2026-10-v14';
@@ -50,6 +51,7 @@ export const LEGAL_ARCHIVE: Record<string, Record<string, LegalDoc>> = {
   "2026-12-v35":currentCheckoutAgreements,
   "2026-12-v36":currentExcessInvoiceAgreements,
   "2026-12-v37":currentEquipmentClaimsAgreements,
+  "2026-12-v38":currentCosmeticJudgementAgreements,
   "2026-11-v27":currentCancellationBoundaryTerms,
   "2026-11-v26":currentFutureClaimTerms,
   "2026-11-v25":currentBookingConfirmationTerms,

@@ -607,6 +607,7 @@ call src/components/rentals/RentalSwapApproval.tsx:rentalSwapState.customerDecli
 call src/components/rentals/RentalSwapApproval.tsx:rentalSwapState.customerProposal
 call src/components/rentals/RentalVerificationSummary.tsx:bookings.adminAllowLateVerification
 call src/components/rentals/RentalVerificationSummary.tsx:bookings.adminRequestDiditRestart
+call src/components/rentals/RentalVerificationSummary.tsx:bookings.adminResetStaleDiditState
 call src/components/rentals/RentalVerificationSummary.tsx:bookings.verificationProgress
 call src/components/rentals/RentalVerificationSummary.tsx:didit.adminResubmissionOptions
 call src/components/rentals/RentalVerificationSummary.tsx:didit.adminReview
@@ -1059,6 +1060,7 @@ export convex/bookings.ts:adminRecheckInsuranceCapacity
 export convex/bookings.ts:adminRentalDocumentAvailability
 export convex/bookings.ts:adminRequestDiditRestart
 export convex/bookings.ts:adminRequireReverification
+export convex/bookings.ts:adminResetStaleDiditState
 export convex/bookings.ts:adminRetryPaidDiditConfirmation
 export convex/bookings.ts:adminSetIdStatus
 export convex/bookings.ts:adminSetStatus

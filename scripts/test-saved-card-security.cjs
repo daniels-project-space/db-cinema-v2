@@ -80,8 +80,10 @@ const actionCtx={runQuery:async(ref,args)=>{
  const allowanceCopy=consent.immediateClaimConsentText(250);
  assert(allowanceCopy.includes('below £1,000 it is £50; from £1,000 to below £4,000 it is £100; at £4,000 it is £200'));
  assert(allowanceCopy.includes('£4,500 gives £250 and £8,000 gives £600'),'new-booking consent discloses the scaled replacement-value formula and examples');
- assert.equal(IMMEDIATE_CLAIM_LEGAL_VERSION,'2026-12-v37');
- assert.equal(allowanceCopy,consent.immediateClaimConsentText(250,'2026-12-v36'),'v37 does not change the agreed saved-card payment authority');
+ assert.equal(IMMEDIATE_CLAIM_LEGAL_VERSION,'2026-12-v38');
+ assert.equal(consent.immediateClaimConsentText(250,'2026-12-v37'),consent.immediateClaimConsentText(250,'2026-12-v36'),'v37 does not change the agreed saved-card payment authority');
+ assert.match(allowanceCopy,/Cosmetic damage may also be claimed under our judgement/);
+ assert.doesNotMatch(consent.immediateClaimConsentText(250,'2026-12-v37'),/under our judgement/);
  const scaledUnit={...line,qty:2},scaledLimit=policy.cardLimitForPolicy(scaledPolicy,8000);
  const pennyBasket={lineItems:[{...line,qty:3},{...line,listingId:'other-listing',qty:1}],replacementValues:[{listingId:line.listingId,unitPence:1001},{listingId:'other-listing',unitPence:1002}]};
  assert.equal(consent.savedCardRentalValue(pennyBasket),40.05,'Replacement values accumulate in whole pennies before conversion');

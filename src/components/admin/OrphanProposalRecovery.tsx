@@ -13,7 +13,7 @@ export function OrphanProposalRecovery({ token }: { token: string }) {
   const page = useQuery(api.verificationRetentionReview.orphanProposalEvents, { token, cursor });
   const reconcile = useMutation(api.verificationRetentionReview.reconcileOrphanProposal);
 
-  if (!page || (!page.events.length && cursor === null && !notice)) return null;
+  if (!page || !Array.isArray(page.events) || (!page.events.length && cursor === null && !notice)) return null;
 
   return <details className="min-w-0 rounded-2xl border border-[#d6ad7840] bg-[#211e1a]/85 p-3 text-sm text-stone-100" data-testid="orphan-proposal-recovery">
     <summary className="cursor-pointer font-semibold text-[#f4d4a9]">Verification history · attention</summary>

@@ -8,6 +8,7 @@ import { availableRenterRequestActions } from "../../shared/renterChatAction";
 import { rentalPaymentSources } from "./rentalPaymentSources";
 import { hasBlockingRentalOperation as rentalOperationBlocked } from "./rentalOperationFence";
 import { activeReturnTimeRequestReady, renterRentalActionReadyWithSource } from "./renterRentalActionGate";
+import { paidPendingVerificationDateRequestAllowed } from "../../shared/renterRentalActionGate";
 import { RENTAL_REQUEST_HISTORY_LIMIT, summarizeBookingChangeRequests } from "./rentalRequestStatus";
 import { bookingCancelKindOrNull } from "../../src/lib/cancellationPolicy";
 import { handoverReceiptTotals } from "../../shared/handoverReceipts";
@@ -107,6 +108,7 @@ export async function rentalRequestCapabilities(ctx: any, booking: any) {
     canRequestDelivery: actionReady && rentalDeliveryRequestRouteAvailable(booking, "one_way"),
     canRequestCollection: actionReady && rentalDeliveryRequestRouteAvailable(booking, "collection_only"),
     canRequestPaidPendingCancellation,
+    canRequestPendingDateChange: paidPendingVerificationDateRequestAllowed(booking),
     canCancelUnpaidCheckout: await unpaidCheckoutCancellationAvailable(ctx, booking),
     canRequestRefund: await paidRefundReviewReady(ctx, booking, cleanReturn),
     direct: booking.siteOnly === true || canRequestPaidPendingCancellation,

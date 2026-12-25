@@ -5,7 +5,7 @@ const {ConvexHttpClient}=require('convex/browser'),{makeFunctionReference}=requi
 const root=path.resolve(__dirname,'..'),workspace=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-credit-atomic-'));
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));let child;
 async function main(){
-  for(const name of ['convex','shared','src/lib'])fs.cpSync(path.join(root,name),path.join(workspace,name),{recursive:true});
+  for(const name of ['convex','shared','src/lib','src'])fs.cpSync(path.join(root,name),path.join(workspace,name),{recursive:true});
   fs.mkdirSync(path.join(workspace,'src/components/admin'),{recursive:true});
   fs.copyFileSync(path.join(root,'src/components/admin/accountControlSearch.ts'),path.join(workspace,'src/components/admin/accountControlSearch.ts'));
   for(const name of ['package.json','tsconfig.json'])fs.copyFileSync(path.join(root,name),path.join(workspace,name));
