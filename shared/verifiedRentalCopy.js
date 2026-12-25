@@ -135,7 +135,9 @@ function fx3ReadableDisplayTitle(title) {
   return qty + "Sony FX3 4K Camera" + kit;
 }
 
-function displayListingTitle(value) {
+// Search identity keeps the stored wording (including SEO aliases) after the
+// older display cleanup. Readable FX3 names are applied only for display.
+function listingIdentityTitle(value) {
   if (typeof value !== "string") return value;
   const title = value.replace(/[\t ]{2,}/g, " ").trim();
   const curated = legacyDisplayTitles.get(title.toLowerCase());
@@ -145,9 +147,14 @@ function displayListingTitle(value) {
     return "2× Sony FX3 4K Camera Kit";
   }
   const marker = /\s+(?:\||;|—|–)\s*(?:search\s+)?(?:tags|keywords|search terms)\s*:/i.exec(title);
-  if (!marker) return fx3ReadableDisplayTitle(title);
+  if (!marker) return title;
   const name = title.slice(0, marker.index).trim();
-  return fx3ReadableDisplayTitle(/[\p{L}\p{N}]{2}/u.test(name) ? name : title);
+  return /[\p{L}\p{N}]{2}/u.test(name) ? name : title;
+}
+
+function displayListingTitle(value) {
+  const identity = listingIdentityTitle(value);
+  return typeof identity === "string" ? fx3ReadableDisplayTitle(identity) : identity;
 }
 
 function displayListingCopy(listing, gimbalOwners = []) {
@@ -259,6 +266,7 @@ function mayHaveGimbalComponents(listing) {
 module.exports = {
   sanitizeCustomerCopy,
   displayListingTitle,
+  listingIdentityTitle,
   isVerifiedGimbalOwner,
   displayListingCopy,
   bundleContentSimilarity,
