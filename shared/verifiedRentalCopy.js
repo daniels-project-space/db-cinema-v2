@@ -107,6 +107,34 @@ const legacyDisplayTitles = new Map([
   ["jbl eon208p eon 208p pa speakers | powered mixer / stands aputure nanlite", "JBL EON208P PA System with Mixer & Stands"],
 ]);
 
+// Imported FX3 titles repeat the model and append the A7S III search alias.
+// Show a short FX3 name, keep any "+ accessory" tail, and leave the stored
+// title untouched so catalogue search still matches the alias.
+function fx3ReadableDisplayTitle(title) {
+  const alias = /\ba7s/i.test(title);
+  const stripped = title
+    .replace(/\(\s*(?:same sensor(?: as)?|like|such as|similar to|comparable to|vs\.?|alternative to)\b[^)]*(?:\)|$)/gi, " ")
+    .replace(/\s+/g, " ")
+    .replace(/[\s,;|–—-]+$/g, "")
+    .trim();
+  const lead = /^\s*(?:(\d+)\s*[x×]\s*)?(?:sony\s+)?fx\s*[- ]?3(?!\d)/i.exec(stripped);
+  if (!lead) return title;
+  // An unlabelled "| ..." suffix can be real kit contents. If the A7S alias
+  // sits only in that suffix, drop the suffix and keep the readable name.
+  const pipe = /\s\|\s/.exec(stripped);
+  if (pipe && !/\ba7s/i.test(stripped.slice(0, pipe.index))) {
+    return /\ba7s/i.test(stripped.slice(pipe.index)) ? stripped.slice(0, pipe.index).trim() : title;
+  }
+  const mentions = stripped.match(/\bfx\s*[- ]?(?:3|iii)\b/gi) || [];
+  const seoSoup = mentions.length >= 2 && /\bfull frame\b/i.test(stripped) && !stripped.includes("·");
+  if (!alias && !seoSoup) return title;
+  const qty = lead[1] ? lead[1] + "× " : "";
+  const plus = stripped.indexOf("+");
+  if (plus > 0) return (qty + "Sony FX3 " + stripped.slice(plus).trim()).replace(/\s+/g, " ");
+  const kit = lead[1] && Number(lead[1]) > 1 ? " Kit" : "";
+  return qty + "Sony FX3 4K Camera" + kit;
+}
+
 function displayListingTitle(value) {
   if (typeof value !== "string") return value;
   const title = value.replace(/[\t ]{2,}/g, " ").trim();
@@ -117,9 +145,9 @@ function displayListingTitle(value) {
     return "2× Sony FX3 4K Camera Kit";
   }
   const marker = /\s+(?:\||;|—|–)\s*(?:search\s+)?(?:tags|keywords|search terms)\s*:/i.exec(title);
-  if (!marker) return title;
+  if (!marker) return fx3ReadableDisplayTitle(title);
   const name = title.slice(0, marker.index).trim();
-  return /[\p{L}\p{N}]{2}/u.test(name) ? name : title;
+  return fx3ReadableDisplayTitle(/[\p{L}\p{N}]{2}/u.test(name) ? name : title);
 }
 
 function displayListingCopy(listing, gimbalOwners = []) {
