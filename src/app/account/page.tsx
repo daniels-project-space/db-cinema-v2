@@ -517,19 +517,22 @@ function Dashboard() {
   // Gaffer sends people here with /account#chat when it says "I'll pick this up
   // in your chat" — the chat is a tab, so the hash has to select it or they land
   // on Rentals wondering where the conversation went.
+  function focusAccountSection(hash: string, id: string, focusSelector: string, isActive: () => boolean = () => true) {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!isActive() || window.location.hash.toLowerCase() !== hash) return;
+      const target = document.getElementById(id);
+      if (!target) return;
+      if (target instanceof HTMLDetailsElement) target.open = true;
+      target.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+      target.querySelector<HTMLElement>(focusSelector)?.focus({ preventScroll: true });
+    }));
+  }
   useEffect(() => {
     const openCredit = () => openCreditSection("credits");
     let active = true;
     function openSection(tab: "rentals" | "profile", hash: string, id: string, focusSelector: string) {
       setTab(tab);
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (!active || window.location.hash.toLowerCase() !== hash) return;
-        const target = document.getElementById(id);
-        if (!target) return;
-        if (target instanceof HTMLDetailsElement) target.open = true;
-        target.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-        target.querySelector<HTMLElement>(focusSelector)?.focus({ preventScroll: true });
-      }));
+      focusAccountSection(hash, id, focusSelector, () => active);
     }
     const openFromLocation = () => {
       const currentUrl = new URL(window.location.href);
@@ -768,6 +771,15 @@ function Dashboard() {
           </article>
           {account.token&&<div className="min-w-0 sm:col-span-2 lg:col-span-1"><ReferralPanel token={account.token}/></div>}
         </section>
+        <a href="#favorites" data-testid="renter-favourites-shortcut" aria-label="Jump to saved favourites" onClick={event => {
+          if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && window.location.hash.toLowerCase() === "#favorites") {
+            event.preventDefault();
+            focusAccountSection("#favorites", "favorites", "h2");
+          }
+        }} className="mb-1 mt-3 inline-flex min-h-9 items-center gap-2 self-start rounded-full border border-white/10 bg-white/[.035] px-3 text-xs text-white/65 transition hover:border-amber-100/25 hover:bg-white/[.06] hover:text-amber-100">
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M20.8 4.8a5.5 5.5 0 0 0-7.8 0L12 5.9l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.4a5.5 5.5 0 0 0 0-7.8Z" /></svg>
+          Saved favourites
+        </a>
         <RentalHistory key={JSON.stringify([account.token, tab])} token={account.token!} mode={tab}>
           {(bookings, loading) => <RenterOverview bookings={bookings} token={account.token!}
             historyLoading={loading} unreadMessages={unreadMessages}
