@@ -348,7 +348,7 @@ export const start = action({
     // Replacement quotes use a separate allocation flow before saved-attempt
     // lookup. Keep them fenced until cross-cutover recovery is qualified.
     if(crossCutover&&a.replacementQuote)throw Error("Basket checkout is unavailable. Refresh and try again.");
-    if(basketCutover&&!a.token&&a.selectedMembership)throw Error("Sign in and accept membership terms before selecting a plan.");
+    if(basketCutover&&!crossCutover&&!a.token&&a.selectedMembership)throw Error("Sign in and accept membership terms before selecting a plan.");
     let leasedBasket:{capability:string;leaseId:string}|undefined;
     if(a.basketLease){
       if(a.token){
@@ -447,7 +447,7 @@ export const start = action({
     } catch { currentAgreementAccepted=false; }
 
     const {checkoutInputFingerprint,checkoutPhotoCapabilityHash}=checkoutIdentity();
-    const priorAttempt=await ctx.runQuery(internal.bookings.checkoutAttempt,{requestId:a.agreement.requestId,checkoutInputFingerprint,...(a.token?{accountToken:a.token}:{}),...(crossCutover?{recoveryAcrossCutover:true}:{}),...(leasedBasket?{basketLease:leasedBasket}:{})});
+    const priorAttempt=await ctx.runQuery(internal.bookings.checkoutAttempt,{requestId:a.agreement.requestId,checkoutInputFingerprint,...(a.token?{accountToken:a.token}:{}),...(a.selectedMembership?.requestId?{membershipRequestId:a.selectedMembership.requestId}:{}),...(crossCutover?{recoveryAcrossCutover:true}:{}),...(leasedBasket?{basketLease:leasedBasket}:{})});
     if(crossCutover&&(!priorAttempt?.sessionId||!priorAttempt.fingerprintMatches))throw Error("Basket checkout is unavailable. Refresh and try again.");
     if (legacyPhone && (!priorAttempt || (!priorAttempt.sessionId && (!priorAttempt.membershipCheckoutId || !priorAttempt.fingerprintMatches))))
       throw new Error("Enter a valid phone number for your rental.");

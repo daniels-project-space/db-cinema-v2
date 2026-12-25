@@ -238,8 +238,16 @@ export const recoveryStock = query({args:{requestId:v.string(),token:v.optional(
   return {ready:await checkoutStockReady(ctx,b)};
 }});
 
+async function matchesGuestMembershipRecovery(ctx:any,booking:any,membershipRequestId?:string):Promise<boolean>{
+  if(!booking.accountId||!booking.membershipCheckoutId||!membershipRequestId||!/^[A-Za-z0-9_-]{32,100}$/.test(membershipRequestId))return false;
+  const [account,membership]=await Promise.all([ctx.db.get(booking.accountId),ctx.db.get(booking.membershipCheckoutId)]);
+  if(!account||account.blockedAt!=null||account.emailVerificationRequired!==true||account.hash||account.googleId||account.stripeSubscriptionId||!account.checkoutSeedHash||!membership||String(membership.accountId)!==String(account._id)||membership.requestId!==membershipRequestId)return false;
+  const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(membershipRequestId));
+  return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,"0")).join("")===account.checkoutSeedHash;
+}
+
 export const checkoutAttempt = internalQuery({
-  args:{requestId:v.string(),checkoutInputFingerprint:v.string(),accountToken:v.optional(v.string()),recoveryAcrossCutover:v.optional(v.boolean()),basketLease:v.optional(v.object({capability:v.string(),leaseId:v.string()}))},
+  args:{requestId:v.string(),checkoutInputFingerprint:v.string(),accountToken:v.optional(v.string()),membershipRequestId:v.optional(v.string()),recoveryAcrossCutover:v.optional(v.boolean()),basketLease:v.optional(v.object({capability:v.string(),leaseId:v.string()}))},
   handler:async(ctx,a)=>{
     const crossCutover=a.recoveryAcrossCutover===true||(process.env.GUEST_BASKET_CHECKOUT_ENABLED === "true") !== !!a.basketLease;
     const b=await ctx.db.query("bookings").withIndex("by_agreement_request",q=>q.eq("agreementRequestId",a.requestId)).unique();
@@ -247,7 +255,8 @@ export const checkoutAttempt = internalQuery({
     if(!b?.checkoutInputFingerprint)return null;
     if(crossCutover){
       const owner=a.accountToken ? await accountForToken(ctx,a.accountToken,true) : null;
-      if(b.accountId ? !owner || String(owner._id)!==String(b.accountId) : !!a.accountToken)throw new Error("Basket checkout is unavailable. Refresh and try again.");
+      const guest=!a.accountToken&&await matchesGuestMembershipRecovery(ctx,b,a.membershipRequestId);
+      if(b.accountId ? (!owner || String(owner._id)!==String(b.accountId))&&!guest : !!a.accountToken)throw new Error("Basket checkout is unavailable. Refresh and try again.");
     }
     await assertExistingBookingLease(ctx,b,a.basketLease);
     if(b.status!=="pending_payment")throw new ConvexError({code:"CHECKOUT_CLOSED",message:"This checkout has completed or closed. Open your existing booking, or refresh checkout and review a new attempt."});
