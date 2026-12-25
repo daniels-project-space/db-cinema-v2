@@ -239,11 +239,16 @@ export const recoveryStock = query({args:{requestId:v.string(),token:v.optional(
 }});
 
 export const checkoutAttempt = internalQuery({
-  args:{requestId:v.string(),checkoutInputFingerprint:v.string(),basketLease:v.optional(v.object({capability:v.string(),leaseId:v.string()}))},
+  args:{requestId:v.string(),checkoutInputFingerprint:v.string(),accountToken:v.optional(v.string()),recoveryAcrossCutover:v.optional(v.boolean()),basketLease:v.optional(v.object({capability:v.string(),leaseId:v.string()}))},
   handler:async(ctx,a)=>{
-    if ((process.env.GUEST_BASKET_CHECKOUT_ENABLED === "true") !== !!a.basketLease) throw new Error("Basket checkout is unavailable. Refresh and try again.");
+    const crossCutover=a.recoveryAcrossCutover===true||(process.env.GUEST_BASKET_CHECKOUT_ENABLED === "true") !== !!a.basketLease;
     const b=await ctx.db.query("bookings").withIndex("by_agreement_request",q=>q.eq("agreementRequestId",a.requestId)).unique();
+    if(crossCutover&&(!b?.stripeCheckoutSessionId||!b.checkoutInputFingerprint||b.checkoutInputFingerprint!==a.checkoutInputFingerprint))throw new Error("Basket checkout is unavailable. Refresh and try again.");
     if(!b?.checkoutInputFingerprint)return null;
+    if(crossCutover){
+      const owner=a.accountToken ? await accountForToken(ctx,a.accountToken,true) : null;
+      if(b.accountId ? !owner || String(owner._id)!==String(b.accountId) : !!a.accountToken)throw new Error("Basket checkout is unavailable. Refresh and try again.");
+    }
     await assertExistingBookingLease(ctx,b,a.basketLease);
     if(b.status!=="pending_payment")throw new ConvexError({code:"CHECKOUT_CLOSED",message:"This checkout has completed or closed. Open your existing booking, or refresh checkout and review a new attempt."});
     return {bookingId:b._id,sessionId:b.stripeCheckoutSessionId,membershipCheckoutId:b.membershipCheckoutId,
@@ -345,7 +350,18 @@ export const createPending = fencedInternalMutation({
   },
   handler: async (ctx, a) => {
     const basketCutover = process.env.GUEST_BASKET_CHECKOUT_ENABLED === "true";
-    if (basketCutover !== !!a.basketLease) throw new Error("Basket checkout is unavailable. Refresh and try again.");
+    if (basketCutover !== !!a.basketLease) {
+      // Across a cutover, only an already-bound, exact pending attempt may
+      // proceed. The mutation remains the authoritative no-new-booking fence.
+      const previous = a.agreementRequestId && a.expectedExistingBookingId
+        ? await ctx.db.query("bookings").withIndex("by_agreement_request", q => q.eq("agreementRequestId", a.agreementRequestId)).unique()
+        : null;
+      const exact = fingerprintAgreement({...a,phone:typeof a.phone === "string" ? a.phone.trim() : a.phone,expectedExistingBookingId:undefined,basketLease:undefined});
+      if (!previous || String(previous._id) !== String(a.expectedExistingBookingId) || previous.status !== "pending_payment" || !previous.stripeCheckoutSessionId || !a.checkoutInputFingerprint || previous.checkoutInputFingerprint !== a.checkoutInputFingerprint || previous.agreementRequestFingerprint !== exact ||
+          (a.accountId ? String(previous.accountId) !== String(a.accountId) : previous.guestEmail?.trim().toLowerCase() !== a.customerEmail?.trim().toLowerCase()))
+        throw new Error("Basket checkout is unavailable. Refresh and try again.");
+      await assertExistingBookingLease(ctx, previous, a.basketLease);
+    }
     if (typeof a.phone !== "string") throw new Error("Enter a valid phone number for your rental.");
     if (!Boolean(isCheckoutPhone(a.phone))) {
       // Only a previously admitted exact attempt may retain a legacy phone.

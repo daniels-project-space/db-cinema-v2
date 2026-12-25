@@ -343,7 +343,11 @@ export const start = action({
     assertCheckoutLineShape(input.items);
     const a = { ...input, customer: { ...input.customer } };
     const basketCutover=process.env.GUEST_BASKET_CHECKOUT_ENABLED==="true";
-    if(basketCutover&&!a.basketLease||!basketCutover&&a.basketLease)throw Error("Basket checkout is unavailable. Refresh and try again.");
+    const crossCutover=basketCutover!==!!a.basketLease;
+    if(crossCutover&&(!a.agreement?.requestId||!/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId)))throw Error("Basket checkout is unavailable. Refresh and try again.");
+    // Replacement quotes use a separate allocation flow before saved-attempt
+    // lookup. Keep them fenced until cross-cutover recovery is qualified.
+    if(crossCutover&&a.replacementQuote)throw Error("Basket checkout is unavailable. Refresh and try again.");
     if(basketCutover&&!a.token&&a.selectedMembership)throw Error("Sign in and accept membership terms before selecting a plan.");
     let leasedBasket:{capability:string;leaseId:string}|undefined;
     if(a.basketLease){
@@ -443,7 +447,8 @@ export const start = action({
     } catch { currentAgreementAccepted=false; }
 
     const {checkoutInputFingerprint,checkoutPhotoCapabilityHash}=checkoutIdentity();
-    const priorAttempt=await ctx.runQuery(internal.bookings.checkoutAttempt,{requestId:a.agreement.requestId,checkoutInputFingerprint,...(leasedBasket?{basketLease:leasedBasket}:{})});
+    const priorAttempt=await ctx.runQuery(internal.bookings.checkoutAttempt,{requestId:a.agreement.requestId,checkoutInputFingerprint,...(a.token?{accountToken:a.token}:{}),...(crossCutover?{recoveryAcrossCutover:true}:{}),...(leasedBasket?{basketLease:leasedBasket}:{})});
+    if(crossCutover&&(!priorAttempt?.sessionId||!priorAttempt.fingerprintMatches))throw Error("Basket checkout is unavailable. Refresh and try again.");
     if (legacyPhone && (!priorAttempt || (!priorAttempt.sessionId && (!priorAttempt.membershipCheckoutId || !priorAttempt.fingerprintMatches))))
       throw new Error("Enter a valid phone number for your rental.");
     const retireMembershipCheckout = async (sb:Stripe,bookingId:any,session:Stripe.Checkout.Session,requiresFreshAcceptance:boolean,timingMessage?:string) => {

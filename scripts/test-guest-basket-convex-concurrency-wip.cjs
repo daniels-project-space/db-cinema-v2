@@ -27,7 +27,7 @@ import { reserveCheckoutSnapshot, bindPendingBookingInTransaction, bindCheckoutF
 export const seed = mutation({args:{},handler:async(ctx)=>ctx.db.insert("listings",{slug:"fixture-camera",title:"Fixture camera",category:"camera",pricing:{daily:10},depositAmount:0,components:[],active:true})});
 export const seedAccounts = mutation({args:{},handler:async(ctx)=>{
   const now=Date.now();
-  for(const name of ["alpha","beta","expired"]) {
+  for(const name of ["alpha","beta","expired","cutover"]) {
     const accountId=await ctx.db.insert("accounts",{email:name+"@fixture.invalid",createdAt:now,emailVerifiedAt:now});
     await ctx.db.insert("sessions",{token:"fixture-account-"+name,accountId,expiresAt:now+(name==="expired"?-1000:3600000)});
   }
@@ -63,6 +63,18 @@ export const bindAccountPaid = mutation({args:{token:v.string(),capability:v.str
   await bindCheckoutForBookingInTransaction(ctx,await ctx.db.get(bookingId),"cs_test_fixture_account_paid");
   return bookingId;
 }});
+export const bindAccountCutover = mutation({args:{token:v.string(),capability:v.string(),generation:v.number(),listingId:v.id("listings")},handler:async(ctx,a)=>{
+  const session=await ctx.db.query("sessions").withIndex("by_token",q=>q.eq("token",a.token)).unique();
+  if(!session)throw Error("Fixture account session unavailable");
+  const start=Date.parse("2030-01-01T00:00:00Z"),end=Date.parse("2030-01-02T00:00:00Z");
+  const item={listingId:a.listingId,start,end,qty:1,pickupTime:"10:00",returnTime:"10:00"};
+  const bookingId=await ctx.db.insert("bookings",{accountId:session.accountId,status:"pending_payment",lineItems:[{...item,title:"Fixture camera",lineTotal:10}],fulfilment:"pickup",deliveryFee:0,subtotal:10,discount:0,depositAmount:0,total:10,currency:"GBP",checkoutExpectedAmountPence:1000,agreementRequestId:"fixture-cutover-attempt-01",checkoutInputFingerprint:"a".repeat(64)});
+  await bindPendingBookingInTransaction(ctx,{capability:a.capability,leaseId:"fixture-account-paid-lease",generation:a.generation,bookingId});
+  await ctx.db.patch(bookingId,{stripeCheckoutSessionId:"cs_test_fixture_cutover"});
+  await bindCheckoutForBookingInTransaction(ctx,await ctx.db.get(bookingId),"cs_test_fixture_cutover");
+  return bookingId;
+}});
+export const lookupCutover = action({args:{requestId:v.string(),fingerprint:v.string(),accountToken:v.optional(v.string()),capability:v.optional(v.string()),leaseId:v.optional(v.string()),recoveryAcrossCutover:v.optional(v.boolean())},handler:async(ctx,a)=>ctx.runQuery((internal as any).bookings.checkoutAttempt,{requestId:a.requestId,checkoutInputFingerprint:a.fingerprint,...(a.accountToken?{accountToken:a.accountToken}:{}),...(a.capability&&a.leaseId?{basketLease:{capability:a.capability,leaseId:a.leaseId}}:{}),...(a.recoveryAcrossCutover?{recoveryAcrossCutover:true}:{})})});
 export const rotateSession = mutation({args:{token:v.string()},handler:async(ctx,a)=>{
   const session=await ctx.db.query("sessions").withIndex("by_token",q=>q.eq("token",a.token)).unique();
   if(!session)throw Error("Fixture account session unavailable");
@@ -132,6 +144,21 @@ export const reconcile = action({args:{bookingId:v.id("bookings")},handler:async
   assert.deepEqual(await client.mutation(ref("read"),{gatewaySecret,clientKey,capability:issued.capability}),cleared,"Account changes do not modify guest basket");
   const listingId = await client.mutation(fixture("seed"), {});
   const paidLine = { key: "fixture-paid", listingId, start: "2030-01-01", end: "2030-01-02", pickupTime: "10:00", returnTime: "10:00" };
+  const cutoverToken="fixture-account-cutover";
+  const cutoverInitial=await client.mutation(accountRef("read"),{token:cutoverToken});
+  const cutoverBasket=await client.mutation(accountRef("execute"),{token:cutoverToken,expectedRevision:cutoverInitial.revision,requestId:"fixture-cutover-add-0001",command:{type:"add",line:{...paidLine,key:"cutover-account"}}});
+  const cutoverReservation=await client.action(fixture("reserveAccount"),{token:cutoverToken,revision:cutoverBasket.revision,fingerprint:cutoverBasket.fingerprint,listingId});
+  const cutoverBooking=await client.mutation(fixture("bindAccountCutover"),{token:cutoverToken,capability:cutoverReservation.capability,generation:cutoverReservation.generation,listingId});
+  const lookup={requestId:"fixture-cutover-attempt-01",fingerprint:"a".repeat(64),accountToken:cutoverToken,capability:cutoverReservation.capability,leaseId:"fixture-account-paid-lease"};
+  execFileSync(cli,["env","set","GUEST_BASKET_CHECKOUT_ENABLED","false"],{cwd:workspace,env,stdio:"ignore",timeout:30000});
+  const found=await client.action(fixture("lookupCutover"),lookup);
+  assert.equal(found.bookingId,cutoverBooking);assert.equal(found.sessionId,"cs_test_fixture_cutover");
+  await assert.rejects(()=>client.action(fixture("lookupCutover"),{...lookup,accountToken:"fixture-account-beta"}),/basket checkout is unavailable/i,"another account cannot look up the saved session");
+  await assert.rejects(()=>client.action(fixture("lookupCutover"),{...lookup,accountToken:undefined}),/basket checkout is unavailable/i,"a missing account session is rejected");
+  await assert.rejects(()=>client.action(fixture("lookupCutover"),{...lookup,fingerprint:"b".repeat(64)}),/basket checkout is unavailable/i,"changed checkout evidence is rejected");
+  await assert.rejects(()=>client.action(fixture("lookupCutover"),{...lookup,leaseId:"another-basket-lease-001"}),/another basket session/i,"another lease is rejected");
+  execFileSync(cli,["env","set","GUEST_BASKET_CHECKOUT_ENABLED","true"],{cwd:workspace,env,stdio:"ignore",timeout:30000});
+  await assert.rejects(()=>client.action(fixture("lookupCutover"),{...lookup,accountToken:"fixture-account-beta",recoveryAcrossCutover:true}),/basket checkout is unavailable/i,"initial cross-cutover recovery remains owner-scoped if the flag changes before lookup");
   const accountCleared=await client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountCommitted.revision,requestId:"fixture-account-clear-0001",command:{type:"clear"}});
   const accountPay=await client.mutation(accountRef("execute"),{token:alpha,expectedRevision:accountCleared.revision,requestId:"fixture-account-add-0001",command:{type:"add",line:{...paidLine,key:"account-paid"}}});
   const setCutover = value => execFileSync(cli, ["env", "set", "GUEST_BASKET_CHECKOUT_ENABLED", value], { cwd: workspace, env, stdio: "ignore", timeout: 30000 });
