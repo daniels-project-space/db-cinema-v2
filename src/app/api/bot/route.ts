@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
     if(verifiedMessageId&&secret.length<32)return NextResponse.json({reply:"Gaffer couldn't save that reply securely. Please try again.",cards:[],suggestions:[]},{status:503,headers:{"cache-control":"no-store"}});
     // Shared customer memory: resolved server-side from the session token only.
     const token = typeof body?.token === "string" && body.token ? body.token : null;
-    const memoryClient = token ? new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!) : null;
+    const memoryClient = token ? convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!) : null;
     const customerMemory = memoryClient && token ? await memoryClient.query(api.customerMemory.mine, { token }).catch(() => null) : null;
     const out = await handleChat(body, customerMemory ? { customerMemory } : undefined);
     if (memoryClient && token) {
