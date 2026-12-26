@@ -183,6 +183,15 @@ export default defineSchema({
     holdStatus:v.union(v.literal("not_started"),v.literal("released"),v.literal("pending"),v.literal("attention")),
     creditIssueRequestId:v.optional(v.string()), createdAt:v.number(), updatedAt:v.number(),
   }).index("by_booking",["bookingId"]).index("by_request",["requestId"]).index("by_state_updated",["state","updatedAt"]),
+  payer_links: defineTable({
+    bookingId: v.id("bookings"), accountId: v.optional(v.id("accounts")), createdByAdmin: v.optional(v.boolean()), tokenHash: v.string(),
+    createdAt: v.number(), expiresAt: v.number(), revokedAt: v.optional(v.number()), paidAt: v.optional(v.number()),
+    acceptedAt: v.optional(v.number()), payerName: v.optional(v.string()), payerEmail: v.optional(v.string()),
+  }).index("by_token", ["tokenHash"]).index("by_booking", ["bookingId"]),
+  case_evidence_packs: defineTable({
+    bookingId: v.id("bookings"), caseId: v.optional(v.id("rental_damage_cases")), accountId: v.optional(v.id("accounts")),
+    markdown: v.string(), json: v.string(), generatedAt: v.number(), revision: v.number(),
+  }).index("by_case", ["caseId"]).index("by_booking", ["bookingId"]).index("by_account", ["accountId"]),
   rental_damage_cases: defineTable({
     bookingId: v.id("bookings"), accountId: v.optional(v.id("accounts")),
     itemKey: v.string(), title: v.string(), inventoryUnitId: v.optional(v.id("inventory_units")),
@@ -190,7 +199,12 @@ export default defineSchema({
     details: v.string(), status: v.union(v.literal("open"), v.literal("closed")),
     openedAt: v.number(), closedAt: v.optional(v.number()), resolution: v.optional(v.string()), requestId: v.optional(v.string()), lifecycleVersion:v.optional(v.number()),
     claimAmountPence:v.optional(v.number()), claimReason:v.optional(v.string()), claimBasis:v.optional(v.union(v.literal("loss"),v.literal("severe_cosmetic_damage"))), claimEvidenceIds:v.optional(v.array(v.id("chat_attachment_attempts"))),
-  }).index("by_booking", ["bookingId"]).index("by_account", ["accountId"]).index("by_booking_account", ["bookingId", "accountId"]).index("by_booking_request", ["bookingId", "requestId"]).index("by_booking_item", ["bookingId", "itemKey"]).index("by_opened", ["openedAt"]),
+    mediationEmail:v.optional(v.object({ to:v.string(), subject:v.string(), text:v.string(), html:v.string(), queuedAt:v.number(), state:v.union(v.literal("queued"),v.literal("sent"),v.literal("failed"),v.literal("skipped")), sentAt:v.optional(v.number()), error:v.optional(v.string()) })),
+    mediationDowntimeDays:v.optional(v.number()), mediationEvidencedExtraCostsPence:v.optional(v.number()), mediationDailyRatePence:v.optional(v.number()),
+    mediationOutcome:v.optional(v.union(v.literal("resolved"),v.literal("unresolved"))), mediationClosedAt:v.optional(v.number()), mediationCloseReason:v.optional(v.string()), mediationClosedEarly:v.optional(v.boolean()),
+    mediationFeePence:v.optional(v.number()), mediationDowntimePence:v.optional(v.number()), mediationTotalPence:v.optional(v.number()),
+    mediationPayToken:v.optional(v.string()), mediationPaidAt:v.optional(v.number()), mediationPaySessionId:v.optional(v.string()),
+  }).index("by_booking", ["bookingId"]).index("by_account", ["accountId"]).index("by_booking_account", ["bookingId", "accountId"]).index("by_booking_request", ["bookingId", "requestId"]).index("by_booking_item", ["bookingId", "itemKey"]).index("by_opened", ["openedAt"]).index("by_mediation_pay_token", ["mediationPayToken"]),
   rental_case_identity_links: defineTable({ caseId:v.id("rental_damage_cases"), bookingId:v.id("bookings"), personKey:v.string(), verifiedAt:v.number(), source:v.union(v.literal("didit"),v.literal("reused_didit")), revokedAt:v.optional(v.number()), createdAt:v.number() }).index("by_case", ["caseId"]).index("by_person", ["personKey"]),
   rental_case_identity_jobs: defineTable({ bookingId:v.id("bookings"), state:v.union(v.literal("pending"),v.literal("complete"),v.literal("attention")), generation:v.number(), attempts:v.number(), dueAt:v.number(), cursor:v.optional(v.string()), createdAt:v.number(), updatedAt:v.number() }).index("by_booking", ["bookingId"]).index("by_state_due", ["state", "dueAt"]),
   rental_case_identity_rechecks: defineTable({ linkId:v.id("rental_case_identity_links"), personKey:v.string(), state:v.union(v.literal("pending"),v.literal("complete"),v.literal("attention")), generation:v.number(), attempts:v.number(), dueAt:v.number(), stage:v.number(), cursor:v.optional(v.string()), createdAt:v.number(), updatedAt:v.number() }).index("by_link", ["linkId"]).index("by_state_due", ["state", "dueAt"]),
@@ -698,6 +712,11 @@ export default defineSchema({
     securityHoldConsentAt: v.optional(v.number()),
     securityPolicyVersion: v.optional(v.string()),
     laterChargeConsentAt: v.optional(v.number()),
+    lossTheftSavedCardConsent: v.optional(v.boolean()),
+    lossTheftSavedCardConsentAt: v.optional(v.number()),
+    lossTheftSavedCardConsentText: v.optional(v.string()),
+    acceptanceAudit: v.optional(v.object({ ip: v.optional(v.string()), userAgent: v.optional(v.string()), deviceFingerprint: v.optional(v.string()), accountId: v.optional(v.string()), acceptedAt: v.number(), agreementVersion: v.string(), signerName: v.string() })),
+    payerAcceptances: v.optional(v.array(v.object({ payerName: v.string(), payerEmail: v.string(), acceptedAt: v.number(), agreementVersion: v.string(), lossTheftSavedCardConsent: v.boolean(), ip: v.optional(v.string()), userAgent: v.optional(v.string()), stripeSessionId: v.optional(v.string()), threeDSecureResult: v.optional(v.string()) }))),
     agreementName: v.optional(v.string()),
     agreementDocs: v.optional(
       v.array(v.object({ kind: v.string(), version: v.string() })),
@@ -2006,6 +2025,7 @@ export default defineSchema({
     leaseUntil: v.optional(v.number()), attempts: v.number(), attemptStartedAt: v.optional(v.number()), dispatchStartedAt: v.optional(v.number()), deliveredAt: v.optional(v.number()),
     activityDuringDispatchAt: v.optional(v.number()),
     emailFollowupConsentAt: v.optional(v.number()),
+    nudgeSentAt: v.optional(v.number()),
     // Transport is pinned for the lifecycle of each outbound reminder. Legacy
     // rows with prior attempts are lazily pinned to Resend before retrying.
     deliveryTransport: v.optional(v.union(v.literal("gmail"), v.literal("resend"))),
@@ -2107,6 +2127,8 @@ export default defineSchema({
     noticeEmail:v.optional(v.string()),noticeSubject:v.optional(v.string()),noticeHtml:v.optional(v.string()),
     receiptEmail:v.optional(v.string()),receiptSubject:v.optional(v.string()),receiptHtml:v.optional(v.string()),
     attemptedAt:v.optional(v.number()),leaseUntil:v.optional(v.number()),
+    collectionAttempts:v.optional(v.number()),
+    previousAttemptIntentIds:v.optional(v.array(v.string())),
     reconcileNextAt:v.optional(v.number()),reconcileCount:v.optional(v.number()),reconcileFailures:v.optional(v.number()),
     refundReconcileAt:v.optional(v.number()),refundReconcileCount:v.optional(v.number()),
     intentId:v.optional(v.string()),paidPence:v.optional(v.number()),

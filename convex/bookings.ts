@@ -1,3 +1,6 @@
+import { LOSS_THEFT_AUTHORISATION_TEXT } from "../shared/legal-history/2026-12-v39";
+import { startMediationForCase } from "./mediationCases";
+import { generateCaseEvidencePack } from "./caseEvidencePacks";
 import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { customerDiditFailureNote, DIDIT_GENERIC_RESUBMISSION_NOTE, diditAddressMismatchNotes } from "../shared/diditFailureReason";
 import { HANDOVER_MANIFEST_CAPTURE_ENABLED, MANAGER_HANDOVER_ENABLED, MANAGER_HANDOVER_STOCK_FENCE_READY } from "../shared/managerHandoverRollout";
@@ -333,6 +336,10 @@ export const createPending = fencedInternalMutation({
     checkoutPhotoProfileConsent: v.optional(v.boolean()),
     securityHoldConsent: v.optional(v.boolean()),
     laterChargeConsent: v.optional(v.boolean()),
+    lossTheftSavedCardConsent: v.optional(v.boolean()),
+    acceptanceUserAgent: v.optional(v.string()),
+    acceptanceIp: v.optional(v.string()),
+    acceptanceDeviceFingerprint: v.optional(v.string()),
     deliveryAccepted: v.optional(v.boolean()),
     agreementDocs: v.optional(
       v.array(v.object({ kind: v.string(), version: v.string() })),
@@ -629,6 +636,8 @@ export const createPending = fencedInternalMutation({
       throw Error("The card authorisation amount changed. Review the hold and accept the current agreement before paying.");
     if (savedCard && (a.depositAmount !== requiredDeposit || (refundablePolicy && !assessmentPolicy && !!a.securityWaiverReason) || (a.depositHoldAmount ?? 0) !== 0 || a.savedCardLimit !== cardLimit || !a.laterChargeConsent))
       throw Error("Review the current saved-card limit and explicitly consent; review the quoted refundable deposit and no additional card hold is permitted.");
+    if (savedCard && a.agreementDocs?.some(d => d.kind === "rental-agreement" && d.version === "2026-12-v39") && a.lossTheftSavedCardConsent !== true)
+      throw Error("Please accept the separate Loss, Theft & Unreturned-Equipment Saved-Card Authorisation to continue.");
     const acceptedAt = Date.now();
     const cardConsent = setupIntentPolicy&&cardLimit!==undefined?(isImmediateClaimSecurityPolicy(a.securityPolicyVersion)?immediateClaimConsentText(cardLimit):setupIntentConsentText(cardLimit)):assessmentPolicy?assessmentConsentText(a.depositAmount):cardLimit !== undefined ? savedCardConsentText(cardLimit,refundablePolicy?a.depositAmount:undefined) : undefined;
     const bookingLines = prepared?.bookingLines ?? identifyNewBookingLines(a.lineItems);
@@ -700,6 +709,19 @@ export const createPending = fencedInternalMutation({
       securityHoldPolicyVersion: savedCard ? undefined : cardHoldPolicy ? CHECKOUT_CARD_HOLD_POLICY : CHECKOUT_HOLD_POLICY,
       securityHoldConsentAt: a.securityHoldConsent ? Date.now() : undefined,
       laterChargeConsentAt: a.laterChargeConsent ? Date.now() : undefined,
+      ...(a.agreementDocs?.some(d => d.kind === "rental-agreement" && d.version === "2026-12-v39") ? {
+        lossTheftSavedCardConsent: a.lossTheftSavedCardConsent === true,
+        ...(a.lossTheftSavedCardConsent === true ? { lossTheftSavedCardConsentAt: acceptedAt, lossTheftSavedCardConsentText: LOSS_THEFT_AUTHORISATION_TEXT } : {}),
+        acceptanceAudit: {
+          acceptedAt,
+          agreementVersion: "2026-12-v39",
+          signerName: (a.agreementName ?? "").trim(),
+          ...(a.acceptanceIp?.trim() ? { ip: a.acceptanceIp.trim().slice(0, 64) } : {}),
+          ...(a.acceptanceUserAgent?.trim() ? { userAgent: a.acceptanceUserAgent.trim().slice(0, 400) } : {}),
+          ...(a.acceptanceDeviceFingerprint?.trim() ? { deviceFingerprint: a.acceptanceDeviceFingerprint.trim().slice(0, 128) } : {}),
+          ...(a.accountId ? { accountId: String(a.accountId) } : {}),
+        },
+      } : {}),
       agreementDocs: a.agreementDocs,
       protection: a.protection,
       // A new web checkout can never self-assert verification or choose a
@@ -2082,6 +2104,8 @@ async function ensureReturnDamageCase(ctx: any, args: {
       claimEvidenceIds,
     });
     await bumpVerificationRetentionRevision(ctx, args.bookingId);
+    await startMediationForCase(ctx, caseId);
+    await generateCaseEvidencePack(ctx, args.bookingId, caseId);
     caseRecord = await ctx.db.get(caseId);
   } else if (args.damageKept > 0) {
     const existingEvidence = [...(caseRecord.claimEvidenceIds ?? [])].map(String).sort();
@@ -2250,6 +2274,8 @@ export const beginReturnDecision = internalMutation({
         const openedAt = Date.now();
         const caseId = await ctx.db.insert("rental_damage_cases", { bookingId, accountId, itemKey: item.key, title: item.title, inventoryUnitId: item.inventoryUnitId as any, details: item.details, status: "open", openedAt });
         await bumpVerificationRetentionRevision(ctx, bookingId);
+        await startMediationForCase(ctx, caseId);
+        await generateCaseEvidencePack(ctx, bookingId, caseId);
         await archiveCaseConversation(ctx, { _id: caseId, bookingId, accountId, openedAt });
         openedCase = true;
       }

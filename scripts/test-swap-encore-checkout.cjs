@@ -28,7 +28,7 @@ const start = Date.UTC(2030, 1, 1);
 const args = {
   pricingVersion: "single-benefit-v1", benefitKind: "loyalty", customerEmail: account.email, customerName: "Synthetic Membership Renter", billingAddress: "1 Synthetic Street, London SW1A 1AA", phone: "+447700900123", accountId: account._id, accountAccessRequired: false, creditAccountId: account._id,
   pickupTime: "10:00", returnTime: "18:00",
-  securityPolicyVersion: IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, savedCardLimit: 50, securityHoldConsent: true, laterChargeConsent: true,
+  securityPolicyVersion: IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, savedCardLimit: 50, securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true,
   agreementName: "Synthetic Membership Renter", agreementRequestId: "encore-checkout-acceptance-0001", agreementDocs: agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION),
   fulfilment: "pickup", deliveryFee: 0, lineItems: [{ listingId: listing._id, title: listing.title, start, end: start, qty: 1, lineTotal: 100 }],
   subtotal: 100, discount: 10, loyaltySaving: 10, total: 90, expectedTotalDue: 90, depositAmount: 0, currency: "GBP",

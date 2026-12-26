@@ -19,7 +19,7 @@ put('sessions', {token:'other-renter', accountId:other._id, expiresAt:Date.now()
 const line = {listingId:'listing-fixture', title:'Camera', qty:1, start:Date.now()-86400000, end:Date.now(), lineTotal:100};
 function rental(overrides={}) {
   const signed=Date.now()-10*86400000;
-  const a={customerName:'Card Owner',customerEmail:account.email,billingAddress:'London fixture',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',lineItems:[line],subtotal:100,deliveryFee:0,depositAmount:0,depositHoldAmount:0,currency:'GBP',securityPolicyVersion:policy.SECURITY_POLICY_VERSION,savedCardLimit:250,savedCardConsentText:consent.savedCardConsentText(250),agreementName:'Card Owner',agreementDocs:AGREEMENTS,securityHoldConsent:true,laterChargeConsent:true};
+  const a={customerName:'Card Owner',customerEmail:account.email,billingAddress:'London fixture',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',lineItems:[line],subtotal:100,deliveryFee:0,depositAmount:0,depositHoldAmount:0,currency:'GBP',securityPolicyVersion:policy.SECURITY_POLICY_VERSION,savedCardLimit:250,savedCardConsentText:consent.savedCardConsentText(250),agreementName:'Card Owner',agreementDocs:AGREEMENTS,securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true};
   return put('bookings',{...a,accountId:account._id,status:'returned',agreementSignedAt:signed,laterChargeConsentAt:signed,agreementSnapshot:agreement.snapshotAgreement(a,signed,100,0),savedCardStatus:'saved',savedCardCustomerId:'cus_owned',savedCardPaymentMethodId:'pm_owned',pickedUpAt:Date.now()-2*86400000,actualReturnedAt:Date.now()-86400000,replacementValues:[{listingId:line.listingId,unitPence:250000}],returnDecision:{damageKept:200,inspection:[{listingId:line.listingId,condition:'issue',note:'Housing damaged'}]},lateFeeAmount:100,...overrides});
 }
 const state=load('convex/securityChargeState.ts');
@@ -80,8 +80,10 @@ const actionCtx={runQuery:async(ref,args)=>{
  const allowanceCopy=consent.immediateClaimConsentText(250);
  assert(allowanceCopy.includes('below £1,000 it is £50; from £1,000 to below £4,000 it is £100; at £4,000 it is £200'));
  assert(allowanceCopy.includes('£4,500 gives £250 and £8,000 gives £600'),'new-booking consent discloses the scaled replacement-value formula and examples');
- assert.equal(IMMEDIATE_CLAIM_LEGAL_VERSION,'2026-12-v37');
- assert.equal(allowanceCopy,consent.immediateClaimConsentText(250,'2026-12-v36'),'v37 does not change the agreed saved-card payment authority');
+ assert.equal(IMMEDIATE_CLAIM_LEGAL_VERSION,'2026-12-v39');
+ assert.equal(consent.immediateClaimConsentText(250,'2026-12-v37'),consent.immediateClaimConsentText(250,'2026-12-v36'),'v37 does not change the agreed saved-card payment authority');
+ assert.match(allowanceCopy,/Cosmetic damage may also be claimed under our judgement/);
+ assert.doesNotMatch(consent.immediateClaimConsentText(250,'2026-12-v37'),/under our judgement/);
  const scaledUnit={...line,qty:2},scaledLimit=policy.cardLimitForPolicy(scaledPolicy,8000);
  const pennyBasket={lineItems:[{...line,qty:3},{...line,listingId:'other-listing',qty:1}],replacementValues:[{listingId:line.listingId,unitPence:1001},{listingId:'other-listing',unitPence:1002}]};
  assert.equal(consent.savedCardRentalValue(pennyBasket),40.05,'Replacement values accumulate in whole pennies before conversion');
@@ -113,7 +115,7 @@ const actionCtx={runQuery:async(ref,args)=>{
  const listing=put('listings',{title:'Canonical camera',active:true,depositAmount:2500,pricing:{daily:100}});
  const bookings=load('convex/bookings.ts');
  const futureStart=Math.floor(Date.now()/86400000)*86400000+7*86400000;
- const createArgs={customerEmail:account.email,customerName:'Card Owner',phone:'  +44 7700 900123  ',billingAddress:'London fixture',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',lineItems:[{...line,listingId:listing._id,start:futureStart,end:futureStart+86400000}],subtotal:100,deliveryFee:0,depositAmount:0,depositHoldAmount:0,total:100,expectedTotalDue:100,currency:'GBP',securityPolicyVersion:policy.SECURITY_POLICY_VERSION,savedCardLimit:250,agreementName:'Card Owner',agreementDocs:AGREEMENTS,securityHoldConsent:true,laterChargeConsent:true,agreementRequestId:'canonical-saved-card-attempt-001'};
+ const createArgs={customerEmail:account.email,customerName:'Card Owner',phone:'  +44 7700 900123  ',billingAddress:'London fixture',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',lineItems:[{...line,listingId:listing._id,start:futureStart,end:futureStart+86400000}],subtotal:100,deliveryFee:0,depositAmount:0,depositHoldAmount:0,total:100,expectedTotalDue:100,currency:'GBP',securityPolicyVersion:policy.SECURITY_POLICY_VERSION,savedCardLimit:250,agreementName:'Card Owner',agreementDocs:AGREEMENTS,securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,agreementRequestId:'canonical-saved-card-attempt-001'};
  createArgs.checkoutPhotoCapabilityHash=require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},account.email).capabilityHash;
  delete process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED;
  await assert.rejects(bookings.createPending.handler(ctx,createArgs),/security terms changed/,
@@ -146,7 +148,7 @@ const actionCtx={runQuery:async(ref,args)=>{
  assert.equal(consent.assertSavedCardConsent(staggeredBooking),530,'the persisted consent validates for the full staggered basket');
  delete process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED;
  const setup=rental(),setupLegal=load('src/lib/legal.ts'),setupPolicy=policy.SETUP_INTENT_SECURITY_POLICY_VERSION,setupLimit=50,setupConsent=consent.setupIntentConsentText(setupLimit),setupDocs=setupLegal.agreementsForSecurityPolicy(setupPolicy),setupSigned=Date.now()-10*86400000;
- const setupAcceptance={...setup,securityPolicyVersion:setupPolicy,savedCardLimit:setupLimit,savedCardConsentText:setupConsent,agreementDocs:setupDocs,securityHoldConsent:true,laterChargeConsent:true};
+ const setupAcceptance={...setup,securityPolicyVersion:setupPolicy,savedCardLimit:setupLimit,savedCardConsentText:setupConsent,agreementDocs:setupDocs,securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true};
  await db.patch(setup._id,{securityPolicyVersion:setupPolicy,savedCardLimit:setupLimit,savedCardConsentText:setupConsent,agreementDocs:setupDocs,agreementSignedAt:setupSigned,laterChargeConsentAt:setupSigned,agreementSnapshot:agreement.snapshotAgreement(setupAcceptance,setupSigned,100,0),depositAmount:0,depositHoldAmount:0});
  assert.equal(consent.assertSavedCardConsent(setup),setupLimit);consent.assertSavedCardCollection(setup);
  const recoveryJobs=[];
@@ -289,7 +291,7 @@ const actionCtx={runQuery:async(ref,args)=>{
  assert(checkout.includes("This checkbox does not authorise later off-session charges"),'Card Hold wording remains distinct');
  const holdDocs=setupLegal.agreementsForSecurityPolicy(policy.CARD_HOLD_SECURITY_POLICY_VERSION);
  assert.doesNotThrow(()=>agreement.assertCurrentAgreement({name:'Card Owner',securityHoldConsent:true,laterChargeConsent:false,documents:holdDocs,securityPolicyVersion:policy.CARD_HOLD_SECURITY_POLICY_VERSION},'pickup'));
- assert.throws(()=>agreement.assertCurrentAgreement({name:'Card Owner',securityHoldConsent:true,laterChargeConsent:true,documents:holdDocs,securityPolicyVersion:policy.CARD_HOLD_SECURITY_POLICY_VERSION},'pickup'),/does not authorise later off-session charges/);
+ assert.throws(()=>agreement.assertCurrentAgreement({name:'Card Owner',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,documents:holdDocs,securityPolicyVersion:policy.CARD_HOLD_SECURITY_POLICY_VERSION},'pickup'),/does not authorise later off-session charges/);
  bankMode='paid';await notified(setupDamage);await db.patch(setupDamage,{collectAfter:Date.now()-1});const beforeSetupCharge=createCalls;assert.equal((await actions.collect.handler(actionCtx,{token:owner,id:setupDamage})).status,'paid');assert.equal(createCalls,beforeSetupCharge+1);assert.equal(setup.savedCardChargePaidPence,2000,'The SetupIntent-policy consent can support the later off-session claim after the notice window.');
  assert(!consent.savedCardConsentText(250).includes('administration'));assert(!fs.readFileSync('src/app/checkout/page.tsx','utf8').includes('£100 damage'));
  assert.deepEqual(legal.LEGAL_ARCHIVE['2026-10-v12'],load('shared/legal-history/2026-10-v12.ts').default);

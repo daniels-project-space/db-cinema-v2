@@ -25,6 +25,7 @@ import { RentalDeliveryOutcomeCard } from "./RentalDeliveryOutcomeCard";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
 import { SavedCardCharges } from "./SavedCardCharges";
+import { MediationCaseStatus } from "./MediationCaseStatus";
 import { RENTAL_STAGE_LABELS } from "@/lib/rentalPresentation";
 import { ChatAvatar, GafferIcon } from "./ChatIdentity";
 import { RentalCreditOffer } from "./RentalCreditOffer";
@@ -2415,6 +2416,7 @@ function RentalConversationContent({
       {bookingId && (!admin || !tools) && !workspaceIdentity && <RentalExtensionPanel key={bookingId} token={token} bookingId={bookingId} admin={admin} showTrigger={false} paymentRequestsInChat={[...latestExtensionPaymentMessages.keys()]} stateRefreshKey={extensionStateRefreshKey} onStateRetry={retryExtensionState} />}
       {bookingId && (!admin || !tools) && !workspaceIdentity && <RentalPricePanel key={`price-${bookingId}`} token={token} bookingId={bookingId} admin={admin} excludePriceAdjustmentIds={latestPriceProposalMessages}/>}
       {!admin && bookingId && <SavedCardCharges token={token} bookingId={bookingId} />}
+      {bookingId && <MediationCaseStatus token={token} bookingId={bookingId} admin={admin} />}
       <div
         ref={body}
         className={`management-conversation-messages ${styles.messages}`}

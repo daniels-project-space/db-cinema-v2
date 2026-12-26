@@ -49,7 +49,7 @@ const pendingArgs = (price, agreementRequestId, customerEmail = email) => ({
   securityPolicyVersion: currentRentalSecurityPolicy(process.env),
   savedCardLimit: price.savedCardLimit,
   securityHoldConsent: true,
-  laterChargeConsent: true,
+  laterChargeConsent: true, lossTheftSavedCardConsent: true,
   agreementName: "Fixture renter",
   agreementRequestId,
   agreementDocs: agreementsForSecurityPolicy(currentRentalSecurityPolicy(process.env), process.env.CANCELLATION_PROTECTION_POLICY_ENABLED === "true"),

@@ -51,7 +51,7 @@ const { currentRentalSecurityPolicy } = harness.load('shared/rentalSecurity.ts')
         throw Error('Unexpected checkout query');
       } };
       const quoteCustomer = { email: 'renter@example.invalid', name: 'Checkout Renter', phone: '+447700900123', billingAddress: '123 Fixture Street, London SW1A 1AA', billingPostcode: 'SW1A 1AA' };
-      const agreement = { name: quoteCustomer.name, requestId: 'checkout-time-fixture-001', securityHoldConsent: true, laterChargeConsent: true, documents: agreementsForSecurityPolicy(currentRentalSecurityPolicy(process.env)) };
+      const agreement = { name: quoteCustomer.name, requestId: 'checkout-time-fixture-001', securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true, documents: agreementsForSecurityPolicy(currentRentalSecurityPolicy(process.env)) };
       const paymentInput = { items: [invalidSameDayLine], customer: quoteCustomer, fulfilment: 'pickup', pickupTime: '11:00', returnTime: '10:00', agreement };
       await assert.rejects(checkout.start.handler(checkoutReadContext, paymentInput), error => error.data?.code === 'RENTAL_TIME_ORDER_INVALID', 'a new checkout rejects invalid time order after checking for an existing payment and before stock or Stripe');
       assert.deepEqual(readRefs, ['settings.get', 'bookings.checkoutAttempt']);

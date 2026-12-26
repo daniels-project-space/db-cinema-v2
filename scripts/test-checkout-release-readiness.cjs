@@ -212,7 +212,7 @@ async function runSavedSessionGateCase() {
     expectedSavedCardLimit: 100,
     pickupTime: "10:00",
     returnTime: "18:00",
-    agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: require("./lib/rentalTestHarness.cjs").load("src/lib/legal.ts").agreementsForSecurityPolicy(require("./lib/rentalTestHarness.cjs").load("shared/rentalSecurity.ts").SECURITY_POLICY_VERSION, false).map(({kind,version}) => ({kind,version})) },
+    agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true, documents: require("./lib/rentalTestHarness.cjs").load("src/lib/legal.ts").agreementsForSecurityPolicy(require("./lib/rentalTestHarness.cjs").load("shared/rentalSecurity.ts").SECURITY_POLICY_VERSION, false).map(({kind,version}) => ({kind,version})) },
   };
   let unavailableListing = { title: "Display only", displayOnly: true };
   const priorAttempt = { bookingId: "bookings-saved", sessionId: "cs-saved", fingerprintMatches: true, membershipCheckoutId: "membership-checkout-saved" };
@@ -323,7 +323,7 @@ async function runSavedMembershipReplayPaid() {
     items: [{ listingId: "listings-fixture", title: "Fixture camera", start: 1_900_000_000_000, end: 1_900_086_400_000, qty: 1, total: 100, deposit: 50 }],
     customer: { email: "renter@example.invalid", name: "Fixture Renter", phone: "+447700900123", billingAddress: "123 Fixture Street, London" },
     fulfilment: "pickup", deliveryFee: 0, expectedTotalDue: 100, expectedSavedCardLimit: 100, pickupTime: "10:00", returnTime: "18:00",
-    agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: [] },
+    agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true, documents: [] },
     selectedMembership: { requestId, intro: "none", tier: "pro" },
   };
   const priorAttempt = { bookingId: "bookings-saved", fingerprintMatches: true, membershipCheckoutId: "membership-checkout-saved" };
@@ -419,7 +419,7 @@ async function runReadinessSuite() {
     items: [{ listingId: "listings-fixture", title: "Fixture camera", start: 1_900_000_000_000, end: 1_900_086_400_000, qty: 1, total: 100, deposit: 50 }],
     customer: { email: "renter@example.invalid", name: "Fixture Renter", phone: "+447700900123", billingAddress: "123 Fixture Street, London" },
     fulfilment: "pickup", deliveryFee: 0, expectedTotalDue: 100, expectedSavedCardLimit: 100, pickupTime: "10:00", returnTime: "18:00",
-    agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: [] },
+    agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true, documents: [] },
   };
   await assert.rejects(() => checkout.start.handler(ctx, args), error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
     "Opening the agreement gate must not bypass stock coordination");

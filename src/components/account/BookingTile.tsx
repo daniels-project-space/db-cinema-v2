@@ -1,4 +1,6 @@
 "use client";
+import { PayerLinkButton } from "@/components/account/PayerLinkButton";
+import { RentalExtensionPanel } from "@/components/rentals/RentalExtensionPanel";
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -163,6 +165,8 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
       {token && token !== "preview" && !setupIntentPolicy && <HoldRenewal bookingId={booking._id} token={token} status={booking.depositHoldRenewalStatus} expiresAt={booking.depositHoldExpiresAt} releasePending={booking.depositHoldReleasePending} />}
       {token && token !== "preview" && <LateFeeApproval bookingId={booking._id} token={token} status={booking.lateFeeStatus} amount={booking.lateFeeAmount} />}
 
+      {token && token !== "preview" && !isHistory && ["confirmed", "active"].includes(booking.status) && <div data-testid="extend-rental" className="mt-5 border-t border-white/[0.06] pt-4"><p className="mb-2 text-xs font-medium text-white/70">Extend rental</p><RentalExtensionPanel token={token} bookingId={booking._id} compact /></div>}
+      {token && token !== "preview" && booking.status === "pending_payment" && <PayerLinkButton token={token} bookingId={booking._id} />}
       <div data-rental-actions className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4">
         {showVerify && featured && <VerificationLink booking={booking} compact />}
         <button onClick={chat} className={`${isHistory ? "text-white/65 hover:text-white" : "rounded-full bg-accent-500 px-5 py-2.5 text-white hover:bg-accent-400"} text-xs font-medium`}>Open rental chat</button>

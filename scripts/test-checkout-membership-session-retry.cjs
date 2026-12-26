@@ -132,7 +132,7 @@ async function runCase() {
     expectedSavedCardLimit: 100,
     pickupTime: "10:00",
     returnTime: "18:00",
-    agreement: { name: "Fixture Renter", requestId: "combined-rental-membership-retry-0001", securityHoldConsent: true, laterChargeConsent: true, documents: agreementsForSecurityPolicy(securityPolicyVersion, cancellationProtectionEnabled).map(({kind,version})=>({kind,version})) },
+    agreement: { name: "Fixture Renter", requestId: "combined-rental-membership-retry-0001", securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true, documents: agreementsForSecurityPolicy(securityPolicyVersion, cancellationProtectionEnabled).map(({kind,version})=>({kind,version})) },
     selectedMembership: { requestId, intro: "none", tier: "pro", termsVersion: MEMBERSHIP_TERMS_VERSION },
   };
   if (scenario === "prior-attempt-legacy-phone-paid" || scenario === "prior-attempt-legacy-phone-open") args.customer.phone = "0000000000";

@@ -1,3 +1,5 @@
+import { generateCaseEvidencePack } from "./caseEvidencePacks";
+import { startMediationForCase } from "./mediationCases";
 import {depositRefundProjection} from "../shared/depositRefundStatus";
 import {replacementValueForLine} from "../shared/replacementValueSnapshot";
 import {rentalControlsSnapshot} from "./lib/rentalControlsSnapshot";
@@ -112,6 +114,8 @@ export const openCase = mutation({ args: { token: v.string(), bookingId: v.id("b
   const openedAt = Date.now();
   const id = await ctx.db.insert("rental_damage_cases", { bookingId: booking._id, ...(account ? { accountId: account._id } : {}), itemKey: item.key, title: item.title, ...(item.inventoryUnitId ? { inventoryUnitId: item.inventoryUnitId as any } : {}), caseType, details, status: "open", openedAt, requestId: args.requestId });
   await bumpVerificationRetentionRevision(ctx,booking);
+  await generateCaseEvidencePack(ctx, booking._id, id);
+  await startMediationForCase(ctx, id);
   await archiveCaseConversation(ctx, { _id: id, bookingId: booking._id, ...(account ? { accountId: account._id } : {}), openedAt });
   await queueRmv2Sync(ctx, booking._id);
   return id;

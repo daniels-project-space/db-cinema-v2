@@ -125,7 +125,7 @@ const {agreementsForSecurityPolicy}=load('src/lib/legal.ts');
     {customerEmail:'other@example.invalid',customerName:'Other Customer',phone:'+447700900123',fulfilment:'pickup',deliveryFee:0,
       creditAccountId:'owner-account',lineItems:[{listingId:'fixture-listing',title:'Fixture listing',qty:1,lineTotal:100,start:Math.floor((now+3*86400000)/86400000)*86400000,end:Math.floor((now+3*86400000)/86400000)*86400000+86400000}],
       subtotal:100,depositAmount:0,depositHoldAmount:0,total:100,expectedTotalDue:100,currency:'GBP',
-      securityPolicyVersion:IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,savedCardLimit:0,securityHoldConsent:true,laterChargeConsent:true,
+      securityPolicyVersion:IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,savedCardLimit:0,securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,
       agreementName:'Other Customer',agreementRequestId:'stripe-reconcile-foreign-customer-0001',
       agreementDocs:agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION).map(({kind,version})=>({kind,version}))}),/different customer/);
 

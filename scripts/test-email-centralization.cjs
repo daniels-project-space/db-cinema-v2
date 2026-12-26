@@ -35,7 +35,7 @@ const securityContact = fs.readFileSync(path.resolve(__dirname, "../public/.well
 assert.ok(securityContact.includes(`Contact: mailto:${BUSINESS_CONTACT_EMAIL}`), "public security contact uses the canonical monitored business email");
 assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired public contact mailbox is not published in security.txt");
 assert.doesNotMatch(JSON.stringify(CURRENT_PRIVACY_NOTICE), /bookings@dbcinemarentals\.com|dbcinemarentals@gmail\.com/i, "the active privacy notice does not send renters to a retired mailbox");
-assert.equal(CURRENT_PRIVACY_NOTICE_VERSION, "2026-12-13", "the canonical contact change is a new notice version");
+assert.equal(CURRENT_PRIVACY_NOTICE_VERSION, "2026-12-26", "the canonical contact change is a new notice version");
 assert.match(JSON.stringify(CURRENT_PRIVACY_NOTICE), /info@dbcinemarentals\.com/i, "the current privacy notice gives renters the monitored contact address");
 assert.match(JSON.stringify(LEGAL_ARCHIVE["2026-12-08"]?.privacy), /dbcinemarentals@gmail\.com/i, "the previously accepted notice remains available unchanged");
 

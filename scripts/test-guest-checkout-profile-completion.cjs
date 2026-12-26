@@ -85,7 +85,7 @@ db.system.get = async id => {
     agreementName: name,
     agreementDocs: [...agreementsForSecurityPolicy(securityPolicyVersion, process.env.CANCELLATION_PROTECTION_POLICY_ENABLED === "true"), { kind: "delivery-disclaimer", version: DELIVERY_TERMS_VERSION }],
     securityHoldConsent: true,
-    laterChargeConsent: true,
+    laterChargeConsent: true, lossTheftSavedCardConsent: true,
     deliveryAccepted: true,
     agreementRequestId: requestId,
     checkoutPhotoCapabilityHash: capabilityHash,

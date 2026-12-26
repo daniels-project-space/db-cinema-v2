@@ -113,7 +113,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
       runMutation: async (ref,args) => { assert.equal(ref,'bookings:createPending'); pending=args; throw stop; },
     };
     const deliveryPricingVersion = fulfilment === 'delivery' ? TIMED_DELIVERY_PRICING_VERSION : undefined;
-    const args={expectedSavedCardLimit:prices.length*100*qty,items:prices.map((_,i)=>({listingId:`listing${i}`,title:submittedTitle??`Item ${i}`,start:rentalDay,end:rentalDay,qty,total:submittedTotal,deposit:0,...(i?{offerType:'tripod50'}:{})})),token,customer:{email:customerEmail,name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment,address,deliveryPostcode,deliveryLegs,deliveryPricingVersion,deliveryFee,promoCode:code,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,deliveryAccepted:fulfilment==='delivery',documents:fulfilment==='delivery'?[...AGREEMENTS,{kind:'delivery-disclaimer',version:'2026-10-delivery-v2'}]:AGREEMENTS}};
+    const args={expectedSavedCardLimit:prices.length*100*qty,items:prices.map((_,i)=>({listingId:`listing${i}`,title:submittedTitle??`Item ${i}`,start:rentalDay,end:rentalDay,qty,total:submittedTotal,deposit:0,...(i?{offerType:'tripod50'}:{})})),token,customer:{email:customerEmail,name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment,address,deliveryPostcode,deliveryLegs,deliveryPricingVersion,deliveryFee,promoCode:code,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,deliveryAccepted:fulfilment==='delivery',documents:fulfilment==='delivery'?[...AGREEMENTS,{kind:'delivery-disclaimer',version:'2026-10-delivery-v2'}]:AGREEMENTS}};
     const quoteArgs = {items:args.items,token,customerEmail,fulfilment,address,deliveryPostcode,deliveryLegs,promoCode:code,pickupTime:args.pickupTime,returnTime:args.returnTime};
     if (expectDeliveryRefresh) {
       await assert.rejects(priceQuote.handler(ctx,{...quoteArgs,deliveryFee}), error => error.data?.code === 'DELIVERY_PRICING_REFRESH');
@@ -171,7 +171,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     customerEmail:'owner@example.invalid',phone:'07123456789',fulfilment:'pickup',deliveryFee:0,
     lineItems:[],subtotal:200,depositAmount:25,total:225,expectedTotalDue:200,expectedSavedCardLimit:100,
     creditAccountId:'acct-1',currency:'GBP',securityPolicyVersion:currentRentalSecurityPolicy(process.env),
-    agreementDocs:AGREEMENTS,agreementName:'Test Renter',agreementRequestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,
+    agreementDocs:AGREEMENTS,agreementName:'Test Renter',agreementRequestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,
   }),/available credit changed/);
   assert.equal(inserted,false);
 
@@ -201,7 +201,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     items:checkoutItems,expectedQuoteProof:checkoutQuote.quoteProof,
     customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},
     fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',
-    agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS},
+    agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,documents:AGREEMENTS},
     origin:'https://attacker.invalid',
   });
   assert.equal(checkoutResult.url,'https://checkout.stripe.test/session');
@@ -217,7 +217,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   const promoItems=[{listingId:'camera-1',title:'Camera',start:rentalDay,end:rentalDay,qty:1,total:1,deposit:0}];
   const promoQuoteArgs={items:promoItems,customerEmail:'test@example.invalid',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00'};
   const promoQuote=await priceQuote.handler(checkoutCtx,{...promoQuoteArgs,promoCode:'TEN'});
-  await start.handler(checkoutCtx,{items:promoItems,expectedQuoteProof:promoQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:190,expectedSavedCardLimit:100,promoCode:'TEN',pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}});
+  await start.handler(checkoutCtx,{items:promoItems,expectedQuoteProof:promoQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:190,expectedSavedCardLimit:100,promoCode:'TEN',pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,documents:AGREEMENTS}});
   assert.equal(StripeStub.lastCheckout.line_items[0].price_data.unit_amount,19000,'nonmember discount reduces rental only');
   assert.equal(StripeStub.lastCheckout.line_items.length,1,'Nonmembers and referrals also pay no upfront security');
   assert.equal(StripeStub.lastCheckout.discounts,undefined,'no global coupon may discount security');
@@ -235,7 +235,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     if(ref==='bookings:placeHolds')throw Error('Physical equipment is already reserved');
     if(ref==='bookings:expireUnpaidPending')return stockBookings.expireUnpaidPending.handler({db:stockHarness.db},args);
     throw Error('Unexpected stock-rejection mutation '+ref);
-  }},{items:promoItems,expectedQuoteProof:stockQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-stock-rejection-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}}),error=>{assert.equal(error.data.code,'CHECKOUT_STOCK_REJECTED');assert.equal(error.data.freshAcceptanceRequired,true);assert.match(error.data.message,/already reserved/);return true;});
+  }},{items:promoItems,expectedQuoteProof:stockQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-stock-rejection-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,documents:AGREEMENTS}}),error=>{assert.equal(error.data.code,'CHECKOUT_STOCK_REJECTED');assert.equal(error.data.freshAcceptanceRequired,true);assert.match(error.data.message,/already reserved/);return true;});
   assert.equal(StripeStub.lastCheckout,priorCheckout,'Stock rejection cannot create a payment session');
   assert.equal(failedStockBooking.status,'cancelled','Actual cleanup releases the unbound pending order/credit reservation');
   assert.deepEqual(stockCalls.map(c=>c.ref),['bookings:createPending','bookings:placeHolds','bookings:expireUnpaidPending']);

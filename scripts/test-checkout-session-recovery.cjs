@@ -37,7 +37,7 @@ async function testOpenRentalResume() {
   const { finalize, reconcilePendingPayments, stripeWebhook } = load('convex/checkout.ts');
   const verified = {expectedAmountPence:12000,stockHoldFingerprint:'original-hold',currency:'GBP',securityPolicyVersion,fulfilment:'pickup',
     agreementName:'Fixture Renter',agreementDocs:agreementsForSecurityPolicy(securityPolicyVersion,process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==='true'),
-    securityHoldConsent:true,laterChargeConsent:true,deliveryAccepted:false,membershipAttached:false};
+    securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,deliveryAccepted:false,membershipAttached:false};
   let evidence = verified, accepting = true, rentalPaymentReady = true, refreshFails = false;
   const stockChecks = [];
   const ctx = {

@@ -162,45 +162,21 @@ const runDue = () => mail.processDue.handler(worker, {});
   assert(dayOneMail.html.includes("turn off future reminders"));
   assert(!dayOneMail.html.includes("DBC10OFF"), "The recovery code is withheld from the day-one email");
   assert.equal((await h.db.query("recovery_code_issues").collect()).length, 0, "The day-one reminder does not issue the later discount");
-  assert.equal(row.state, "waiting");
-  assert.equal(row.followupStage, "week_one");
-  assert.equal(row.dueAt, row.updatedAt + 7 * 86400000, "Second reminder is one week after the last basket activity");
-
-  now += 60_000;
-  await recovery.sync.handler(ctx, { token: "owner", lines: updatedLines, emailFollowupConsent: true, basketVersion: recoveryBasketVersion(row) });
-  assert.equal(row.followupStage, "week_one", "Editing pickup or return times after the first email preserves the one-week stage");
-  assert.equal(row.emailFollowupConsentAt, originalConsentAt, "A same-basket edit retains the original opt-in");
-  assert.equal(row.dueAt, now + 7 * 86400000);
-  await recovery.sync.handler(ctx, { token: "owner", lines, emailFollowupConsent: true, basketVersion: recoveryBasketVersion(row) });
-  assert.equal(row.followupStage, "week_one", "Repeated edits cannot restart the first reminder");
-
-  const weekDue = row.dueAt;
-  now = weekDue - 1;
-  assert.equal(await recovery._claim.handler(ctx, { id }), null, "Week-one reminder is not claimed early");
-  now = weekDue;
-  beforeTrackedMail = async () => {
-    const dispatchStartedAt = row.dispatchStartedAt;
-    await recovery.sync.handler(ctx, { token: "owner", lines, emailFollowupConsent: true });
-    assert.equal(row.dispatchStartedAt, dispatchStartedAt);
-    assert(row.leaseUntil > now, "An unchanged signed-in basket refresh preserves the in-flight delivery");
-  };
-  assert.equal((await runDue()).sent, 1);
-  const weekOneMail = deliveries.at(-1);
-  assert.equal(deliveryTransports.at(-1), "resend", "A new reminder stage may select its own provider after the prior stage succeeds");
-  assert.notEqual(weekOneMail.deliveryKey, dayOneMail.deliveryKey, "Each stage has a distinct provider idempotency key");
-  assert.match(weekOneMail.deliveryKey, new RegExp(`${id}-week_one-${originalConsentAt}-${row.updatedAt}`));
-  assert(weekOneMail.html.includes("DBC10OFF"), "The one-week email includes the working recovery code");
-  assert(weekOneMail.html.includes("10% off eligible rental charges"));
-  assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 123.45, rentalSubtotal: 123.45, email: owner.email })).valid, true, "The recipient can redeem the code after the week-one email is confirmed sent");
-  assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: "different@example.invalid" })).valid, false, "A different address cannot use another renter's emailed code");
-  const issuedCode=(await h.db.query("recovery_code_issues").withIndex("by_email",q=>q.eq("email",owner.email)).first());
-  assert.equal(issuedCode.issuedAt,now,"The code issue is recorded at successful week-one delivery");
-  assert.equal(issuedCode.expiresAt,undefined,"No expiry is added until DB Cinema approves an explicit offer term");
-  await h.db.insert("promo_redemptions", { email: owner.email, code: "dbc10off", at: now });
-  assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: owner.email })).valid, false, "A redeemed code cannot be reused on a later rental");
-  assert.equal(row.followupStage, "complete");
+  // Single abandoned-basket nudge: the first reminder is the only reminder.
   assert.equal(row.state, "sent");
-  assert.equal(row.emailFollowupConsentAt, undefined, "The completed two-email cycle clears active consent");
+  assert.equal(row.followupStage, "complete");
+  assert.equal(row.nudgeSentAt, row.deliveredAt, "The single nudge delivery is recorded");
+  assert.equal(row.emailFollowupConsentAt, undefined, "The completed single-reminder cycle clears active consent");
+  const deliveredCount = deliveries.length;
+  now += 60_000;
+  await recovery.sync.handler(ctx, { token: "owner", lines: updatedLines, basketVersion: recoveryBasketVersion(row) });
+  assert.equal(row.followupStage, "complete", "Editing pickup or return times after the single reminder cannot restart reminders");
+  await recovery.sync.handler(ctx, { token: "owner", lines, basketVersion: recoveryBasketVersion(row) });
+  assert.equal(row.followupStage, "complete", "Repeated edits cannot restart the reminder");
+  now += 60_000;
+  assert.equal((await runDue()).sent, 0, "No second (week-one) reminder is ever sent");
+  assert.equal(deliveries.length, deliveredCount, "Exactly one reminder email was delivered for this basket");
+  assert.equal((await h.db.query("recovery_code_issues").collect()).length, 0, "The single reminder does not issue the retired week-one discount");
   assert.equal((await runDue()).sent, 0, "Completed reminder stages are never sent twice");
 
   const ambiguousOwner = makeAccount("ambiguous-provider@example.invalid", "ambiguous-provider");
@@ -326,7 +302,7 @@ const runDue = () => mail.processDue.handler(worker, {});
   assert.equal(recovery._finish.args.dispatchStartedAt.isOptional,"optional","An in-flight pre-boundary worker can still submit its old finish argument shape");
   const markerlessFinish=h.put("checkout_recoveries",{accountId:retryOwner._id,lines,state:"waiting",followupStage:"day_one",updatedAt:now,dueAt:now+60000,expiresAt:now+86400000,emailFollowupConsentAt:now,leaseUntil:now+60000,attempts:1});
   await recovery._finish.handler(ctx,{id:markerlessFinish._id,leaseUntil:markerlessFinish.leaseUntil,sent:true,stage:"day_one",updatedAt:markerlessFinish.updatedAt,emailFollowupConsentAt:markerlessFinish.emailFollowupConsentAt});
-  assert.equal(markerlessFinish.followupStage,"week_one","A legacy markerless finish advances only its matching old lease");
+  assert.equal(markerlessFinish.followupStage,"complete","A legacy markerless finish completes the single-reminder cycle on its matching old lease");
   const markedFinish=h.put("checkout_recoveries",{accountId:retryOwner._id,lines,state:"waiting",followupStage:"day_one",updatedAt:now,dueAt:now+60000,expiresAt:now+86400000,emailFollowupConsentAt:now,leaseUntil:now+60000,dispatchStartedAt:now+1,attempts:1});
   await recovery._finish.handler(ctx,{id:markedFinish._id,leaseUntil:markedFinish.leaseUntil,sent:true,stage:"day_one",updatedAt:markedFinish.updatedAt,emailFollowupConsentAt:markedFinish.emailFollowupConsentAt});
   assert.equal(markedFinish.followupStage,"day_one","A markerless old caller cannot finish a row already owned by the new dispatch protocol");
@@ -346,7 +322,7 @@ const runDue = () => mail.processDue.handler(worker, {});
   await recovery.sync.handler(ctx, { token: "race", lines: [{ ...raceLines[0], pickupTime: "20:00" }], emailFollowupConsent: true, basketVersion:JSON.stringify([String(raceId),(await h.db.get(raceId)).basketRevision??0]) });
   assert.equal(await recovery._beginDispatch.handler(ctx, lease), null, "The edit preserves the already committed dispatch fence");
   await recovery._finish.handler(ctx, { id: raceId, leaseUntil: lease.leaseUntil, sent: true, stage: lease.stage, updatedAt: lease.updatedAt, emailFollowupConsentAt: lease.emailFollowupConsentAt,dispatchStartedAt:staleWorkerDispatch.dispatchStartedAt });
-  assert.equal((await h.db.get(raceId)).followupStage, "week_one", "An exact receipt for an already committed dispatch advances the same stage once");
+  assert.equal((await h.db.get(raceId)).followupStage, "complete", "An exact receipt for an already committed dispatch advances the same stage once");
   assert.equal((await h.db.get(raceId)).accountId, raceOwner._id);
 
   const paymentRaceOwner = makeAccount("payment-race@example.invalid", "payment-race");
@@ -427,10 +403,11 @@ const runDue = () => mail.processDue.handler(worker, {});
     await recovery.disableFollowups.handler(ctx,{token:"offer-dispatch",id:offerId});
   };
   const offerWorker={...worker,runQuery:(ref,args)=>ref.endsWith("._due")?Promise.resolve([offerRow]):worker.runQuery(ref,args)};
-  assert.equal((await mail.processDue.handler(offerWorker,{})).sent,1);
-  assert(deliveries.at(-1).html.includes("DBC10OFF"));
-  assert.equal((await promo.validate.handler(ctx,{code:"DBC10OFF",eligibleSubtotal:100,email:offerOwner.email})).valid,true,"An accepted offer survives a concurrent account opt-out");
-  assert.equal(offerRow.followupStage,"complete","Opt-out still stops the account reminder cycle");
+  const offerDeliveriesBefore=deliveries.length;
+  assert.equal((await mail.processDue.handler(offerWorker,{})).sent,0,"A legacy week-one row never sends a second reminder");
+  assert.equal(deliveries.length,offerDeliveriesBefore);
+  assert.equal(offerRow.followupStage,"complete","A legacy week-one row is closed without a second email");
+  assert.equal(offerOwner.email,"offer-dispatch@example.invalid");
 
   const beforeEditScenario = now;
   makeAccount("dispatch-edited@example.invalid", "dispatch-edited");
@@ -443,9 +420,9 @@ const runDue = () => mail.processDue.handler(worker, {});
     await recovery.sync.handler(ctx, { token: "dispatch-edited", lines: updatedLines, emailFollowupConsent: true, basketVersion: recoveryBasketVersion(editedRow) });
   };
   assert.equal((await mail.processDue.handler(editedWorker, {})).sent, 1);
-  assert.equal(editedRow.followupStage, "week_one", "A saved edit during transport cannot detach the accepted day-one receipt");
+  assert.equal(editedRow.followupStage, "complete", "A saved edit during transport cannot detach the accepted day-one receipt");
   assert.deepEqual(editedRow.lines, updatedLines);
-  assert.equal(editedRow.dueAt, now + 7 * 86400000);
+  assert.equal(editedRow.state, "sent", "The single reminder completes the cycle even when the basket was edited in flight");
   now = beforeEditScenario;
 
   const crashOwner=makeAccount("dispatch-crash@example.invalid","dispatch-crash");
@@ -575,13 +552,14 @@ const runDue = () => mail.processDue.handler(worker, {});
   await h.db.patch(spentId,{followupStage:'week_one',dueAt:now});
   await h.db.insert('promo_redemptions',{email:spentOwner.email,code:'dbc10off',at:now});
   await runDue();const spentMail=deliveries.find(message=>message.to===spentOwner.email);
-  assert(spentMail,'The final reminder still sends when the one-use code has already been redeemed');
-  assert(!spentMail.html.includes('DBC10OFF'),'A used code is not advertised as an available discount');
+  assert(!spentMail,'A legacy week-one row sends no second reminder, redeemed code or not');
+  assert.equal((await h.db.get(spentId)).followupStage,'complete','The legacy week-one row is closed');
   const raceCodeOwner=makeAccount('race-code@example.invalid','race-code');
   const raceCodeId=await recovery.sync.handler(ctx,{token:'race-code',lines:futureLines,emailFollowupConsent:true});
   await h.db.patch(raceCodeId,{followupStage:'week_one',dueAt:now});const raceCodeClaim=await recovery._claim.handler(ctx,{id:raceCodeId});
-  assert.equal(raceCodeClaim.codeAvailable,true);await h.db.insert('promo_redemptions',{email:raceCodeOwner.email,code:'dbc10off',at:now});
-  assert.equal(await recovery._ready.handler(ctx,raceCodeClaim),false,'A redemption after claim fences a stale discount email');
+  assert.equal(raceCodeClaim,null,'A legacy week-one row is never claimed for a second reminder');await h.db.insert('promo_redemptions',{email:raceCodeOwner.email,code:'dbc10off',at:now});
+  assert.equal((await h.db.get(raceCodeId)).followupStage,'complete');
+  assert.equal(raceCodeOwner.email,'race-code@example.invalid');
 
   makeAccount('batch-broken@example.invalid','batch-broken');
   makeAccount('batch-healthy@example.invalid','batch-healthy');
@@ -590,7 +568,7 @@ const runDue = () => mail.processDue.handler(worker, {});
   await h.db.patch(brokenId,{dueAt:now}); await h.db.patch(healthyId,{dueAt:now});
   const batchWorker={...worker,runQuery:(ref,args)=>ref.endsWith('._due')?[h.db.get(brokenId),h.db.get(healthyId)].reduce(async (pending,row)=>[...await pending,await row],Promise.resolve([])):worker.runQuery(ref,args),runMutation:(ref,args)=>ref.endsWith('._claim')&&args.id===brokenId?Promise.reject(Error('transient read failed')):worker.runMutation(ref,args)};
   assert.equal((await mail.processDue.handler(batchWorker,{})).sent,1,'One failed claim must not block another renter’s follow-up');
-  assert.equal((await h.db.get(healthyId)).followupStage,'week_one');
+  assert.equal((await h.db.get(healthyId)).followupStage,'complete','The healthy day-one reminder completes the single-reminder cycle');
   assert((await h.db.get(brokenId)).dueAt>now,'The failed row is deferred so it cannot starve later batches');
   const brokenRow=await h.db.get(brokenId),oldDue=brokenRow.dueAt,oldUpdate=brokenRow.updatedAt;
   await h.db.patch(brokenId,{updatedAt:oldUpdate+1,dueAt:now+60000});
@@ -637,7 +615,7 @@ const runDue = () => mail.processDue.handler(worker, {});
   assert.equal(deliveries.length, beforePausedBatch + 1);
   assert.equal(deliveries.at(-1).to, queuedAccount.email);
   assert(!deliveries.at(-1).html.includes("DBC10OFF"), "The unrelated day-one reminder is still offered without a code");
-  assert.equal(accountReminder.followupStage, "week_one");
+  assert.equal(accountReminder.followupStage, "complete");
   assert.equal(incompleteGuest.state, "stopped", "An incomplete legacy guest cannot block the queue indefinitely");
   assert(pausedGuests.every(row => row.state === "waiting" && row.emailFollowupConsentAt === queuedReminder.emailFollowupConsentAt && row.attempts === 0));
   const [resumedGuest] = pausedGuests;
@@ -685,22 +663,23 @@ const runDue = () => mail.processDue.handler(worker, {});
   try {
     mailMock.sendBusinessMailOnTransport = actualMailer.sendBusinessMailOnTransport;
     mailMock.preferredBusinessMailTransport = actualMailer.preferredBusinessMailTransport;
-    for (const stage of ["day_one", "week_one"]) {
+    for (const stage of ["day_one"]) {
       assert.equal(routedRow.followupStage, stage);
       now = routedRow.dueAt;
       assert.equal((await mail.processDue.handler(providerWorker, {})).sent, 1);
     }
-    assert.equal(providerRequests.length, 2);
+    assert.equal(routedRow.followupStage, "complete", "The single reminder completes the cycle");
+    now += 7 * 86400000;
+    assert.equal((await mail.processDue.handler(providerWorker, {})).sent, 0, "No week-one reminder follows");
+    assert.equal(providerRequests.length, 1);
     for (const { body } of providerRequests) {
       assert.equal(body.from, "DB Cinema Rentals <info@dbcinemarentals.com>");
       assert.equal(body.to, routedOwner.email);
       assert(body.html.includes(`https://checkout.example.invalid/plan?recovery=${routedId}`));
     }
     assert.match(providerRequests[0].key, /-day_one-/);
-    assert.match(providerRequests[1].key, /-week_one-/);
     assert.doesNotMatch(providerRequests[0].body.html, /DBC10OFF/i);
-    assert.match(providerRequests[1].body.html, /DBC10OFF/);
-    assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: routedOwner.email })).valid, true);
+    assert.equal((await promo.validate.handler(ctx, { code: "DBC10OFF", eligibleSubtotal: 100, email: routedOwner.email })).valid, false, "The single reminder issues no week-one discount code");
   } finally {
     mailMock.sendBusinessMailOnTransport = mockedTransport;
     mailMock.preferredBusinessMailTransport = mockedPreference;
@@ -711,7 +690,7 @@ const runDue = () => mail.processDue.handler(worker, {});
     }
   }
 
-  console.log("PASS opt-in day-one/week-one basket recovery: explicit consent, exact stages, unsubscribe, idempotent retry and stage keys, activity/lease fencing, conversion and pending-payment suppression, blocked/unverified account suppression, checkout pause, ownership and private resume. No provider writes.");
+  console.log("PASS opt-in single day-one basket reminder: explicit consent, exact stages, unsubscribe, idempotent retry and stage keys, activity/lease fencing, conversion and pending-payment suppression, blocked/unverified account suppression, checkout pause, ownership and private resume. No provider writes.");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

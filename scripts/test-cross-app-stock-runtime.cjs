@@ -4465,7 +4465,7 @@ async function qualifyPairedCheckout(site, manager) {
     await site.client.action(accept, {quoteId:quote.quoteId,token,presentedOffer:quote.offer,accepted:true});
     return {...base,checkoutPhotoCapability:capability,items:[item], deliveryFee:0, expectedTotalDue:quote.offer.totalDuePence/100,
       expectedSavedCardLimit:quote.offer.savedCardLimitPence/100,
-      agreement:{name:customer.name,requestId,securityHoldConsent:true,laterChargeConsent:true,documents:quote.offer.documents.map(({kind,version})=>({kind,version}))},
+      agreement:{name:customer.name,requestId,securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,documents:quote.offer.documents.map(({kind,version})=>({kind,version}))},
       replacementQuote:{quoteId:quote.quoteId}};
   };
   const first = await makeQuote('paired-checkout-first-0001');
