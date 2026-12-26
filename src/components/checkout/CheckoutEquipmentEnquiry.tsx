@@ -6,7 +6,7 @@ import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import type { Id } from "@cvx/_generated/dataModel";
 import { rentalDate } from "@/lib/rentalPresentation";
-import { displayListingTitle } from "../../../shared/verifiedRentalCopy";
+import { displayTitle } from "../../../shared/displayTitle";
 import styles from "@/app/checkout/checkout.module.css";
 
 export type EquipmentEnquiryLine = { key: string; listingId: string; title: string; start: number; end: number };
@@ -76,7 +76,7 @@ export function CheckoutEquipmentEnquiry({ token, bookingId, href, lines, disabl
                     return selected;
                   });
                 }} />
-              <span className="min-w-0 break-words">{displayListingTitle(line.title)}</span>
+              <span className="min-w-0 break-words">{displayTitle(line.title)}</span>
             </label><small>{rentalDate(line.start, line.end)}</small>
           </li>)}
         </ul>

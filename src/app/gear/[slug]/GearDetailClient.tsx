@@ -3,7 +3,7 @@
 import { pickRentalDates, withinRentalDateSpan } from "@/lib/dateSelection";
 import { addDaysIso, isCalendarDate, londonCalendarMonth, londonDateIso } from "@/lib/dates";
 import { LivePriceAmount } from "@/components/LivePriceAmount";
-import { rentalTitle } from "@/lib/rentalPresentation";
+import { displayTitleParts } from "../../../../shared/displayTitle";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent as ReactTouchEvent } from "react";
@@ -349,8 +349,9 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
               {listing.category}
             </span>
             <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-white lg:text-4xl">
-              {rentalTitle(listing.title)}
+              {displayTitleParts(listing.title).title}
             </h1>
+            {displayTitleParts(listing.title).detail && <p data-testid="gear-title-detail" className="mt-1 text-sm text-white/55">{displayTitleParts(listing.title).detail}</p>}
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
               {reviewStats && reviewStats.count > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-white/70">

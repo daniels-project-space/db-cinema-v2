@@ -347,7 +347,7 @@ export function BookingPanel({
         </div>
       ) : !calendarStock.ready && <p role="status" className="text-sm text-white/70">Checking available dates…</p>}
 
-      {start&&end&&<p className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-xs text-white/50">Exact pickup and return times are chosen at checkout.</p>}
+      {start&&end&&<p className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-xs text-white/50">Exact pickup and return times are chosen at checkout. Discounts and fees are confirmed there too.</p>}
       {start&&end&&<ClosedDayNotice ranges={[{ start, end }]} />}
       {start&&end&&needsRequestReview&&!listing.marketingOnly&&<p role="status" className="rounded-xl border border-amber-300/20 bg-amber-300/[.05] p-3 text-xs leading-5 text-amber-100/80">{listing.bookable === false ? "This listing needs an availability check." : "These dates need a check. Add the item to your kit and we’ll confirm the full kit before payment."}</p>}
       <div className="spot gradient-border rounded-2xl p-5">
@@ -389,7 +389,6 @@ export function BookingPanel({
                     £{q.total}
                   </span>
                 </div>
-                <p className="mt-1 text-right text-[11px] text-white/50">Discounts and fees are confirmed at checkout.</p>
                 {q.saved > 0 && (
                   <div className="mt-1.5 text-right text-xs font-medium text-emerald-300" role="status" data-testid="booking-duration-saving">
                     ✓ {q.tier.label} discount applied · save £{formatRate(q.saved)}{(q.days === 3 && listing.pricing.day3Total !== undefined) || (q.days === 7 && listing.pricing.day7Total !== undefined) ? "" : ` (${q.discountPercent}% before whole-pound rounding)`}

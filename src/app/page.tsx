@@ -15,7 +15,6 @@ import { CameraDeconstruct } from "@/components/CameraDeconstruct";
 import { Reveal } from "@/components/Reveal";
 import { Marquee } from "@/components/Marquee";
 import { ViewfinderHUD } from "@/components/ViewfinderHUD";
-import type { GearListing } from "@/components/GearCard";
 import { HomeGearSearch } from "@/components/HomeGearSearch";
 import { ShootBundles } from "@/components/ShootBundles";
 import { HomeCategoryGrid } from "@/components/HomeCategoryGrid";
@@ -31,7 +30,6 @@ import { publicContentQuery } from "@/lib/publicContentClient";
 import { legalVersionForPolicy } from "../../shared/legalVersioning";
 
 const homeHyggloReviews = unstable_cache(async (_revision: string) => publicContentQuery(api.reviews.listVerifiedHyggloHighlights, { limit: 100 }), ["public-home-reviews-v4", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 300 });
-const homeBest = unstable_cache(async (_revision: string) => publicContentQuery(api.catalog.bestSellers, { limit: 8, homeShowcase: true }), ["public-home-best-v3", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 86400 });
 const homeCategories = unstable_cache(async (_revision: string) => publicContentQuery(api.catalog.categories, {}), ["public-home-categories-v1", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 86400 });
 
 const trustTiles = [
@@ -77,7 +75,6 @@ function loadHomeData() {
   return {
     revision,
     policy: publicContentQuery(api.settings.get, {}).catch(() => null),
-    featured: revision.then(async (version) => version === null ? [] : (await homeBest(version)) ?? []).catch(() => []),
     categories: revision.then((version) => version === null ? [] : homeCategories(version))
       .then((categories) => categories.filter((category) => category.count > 0))
       .catch(() => []),
@@ -150,10 +147,8 @@ export default function Home() {
 }
 
 async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) {
-  const [catalogVersion, policy, featured, categories, hyggloReviews] = await Promise.all([
-    data.revision,
+  const [policy, categories, hyggloReviews] = await Promise.all([
     data.policy,
-    data.featured as Promise<GearListing[]>,
     data.categories,
     data.reviews as Promise<VerifiedHyggloHighlight[]>,
   ]);
@@ -161,7 +156,7 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
   return (
     <>
       {/* ───────────────── London, on the label ───────────────── */}
-      <section className="section-window border-y border-white/5 px-4 py-6 sm:px-6 sm:py-12">
+      <section className="section-window border-y border-white/5 px-4 py-6 sm:px-6 sm:py-10">
         {/* Four visual proof cards make the London base and rental service clear at a glance. */}
         <div className="mx-auto grid max-w-7xl grid-cols-2 gap-2 sm:gap-4 lg:grid-cols-4">
           {trustTiles.map((tile, i) => (
@@ -210,10 +205,6 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
         </div>
       </section>
 
-      <section className="section-window px-4 pb-6 sm:px-6 sm:pb-10" aria-label="Preset shoot kits">
-        <div className="mx-auto max-w-7xl"><ShootBundles /></div>
-      </section>
-
       {/* ──────────── the instrument — scroll-scrubbed deconstruction ──────────── */}
       <div className="h-8 lg:h-0" aria-hidden />
       <CameraDeconstruct />
@@ -221,14 +212,16 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
       <div className="h-8 lg:h-0" aria-hidden />
       <div className="film-strip" aria-hidden />
 
-      {/* ───────────────── featured gear ───────────────── */}
-      <HomeGearSearch categories={categories} featured={featured} initialRevision={catalogVersion} />
+      {/* ──────────── ready-to-shoot kits (the homepage's one kit rail) ──────────── */}
+      <section className="section-window px-4 py-10 sm:px-6 sm:py-14" aria-label="Ready-to-shoot kits">
+        <div className="mx-auto max-w-7xl"><ShootBundles /></div>
+      </section>
 
       {/* ───────────────── categories ───────────────── */}
       {categories.length > 0 && <HomeCategoryGrid categories={categories} />}
 
       <ReviewsAnchor />
-      <section id="reviews" className="section-glass scroll-mt-24 px-4 py-12 sm:px-6 sm:py-20">
+      <section id="reviews" className="section-glass scroll-mt-24 px-4 py-10 sm:px-6 sm:py-14">
         <Reveal className="mx-auto max-w-6xl">
           <div className="text-center">
             <div className="hud-label !text-accent-400/90">What crews say</div>

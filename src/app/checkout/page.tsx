@@ -77,7 +77,7 @@ import { CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning"
 import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 import { validAccountEmail } from "../../../shared/accountAuth";
 import { isCheckoutPhone } from "../../../shared/checkoutPhone";
-import { displayListingTitle } from "../../../shared/verifiedRentalCopy";
+import { displayTitle } from "../../../shared/displayTitle";
 import { CheckoutSummaryItem, checkoutSummaryDateRange } from "./CheckoutSummaryItem";
 import { canReuseCheckoutPhotoStage, checkoutPhotoStageExpiry, type CheckoutPhotoStage } from "@/lib/checkoutPhotoStage";
 import { CHECKOUT_AGREEMENT_GROUPS, checkoutAgreementBundleHref } from "@/lib/checkoutAgreementBundles";
@@ -1943,7 +1943,7 @@ export default function CheckoutPage() {
                           sharedDates={openStep !== "03" && items.every(line => line.start === items[0].start && line.end === items[0].end) && !!checkoutSummaryDateRange(items[0].start, items[0].end)}
                           dailyRate={openStep !== "03" && pricedItem?.dailyRate !== undefined && Number.isFinite(pricedItem.dailyRate) ? formatGbp(pricedItem.dailyRate) : undefined}
                           title={<>
-                            {displayListingTitle(pricedItem?.title ?? item.title)}
+                            {displayTitle(pricedItem?.title ?? item.title)}
                             {item.offerType === CHECKOUT_ACCESSORY_OFFER
                               ? <span className="ml-1 text-[10px] text-emerald-200/75">· accessory offer</span>
                               : item.offerType ? " (offer)" : ""}
@@ -2126,7 +2126,7 @@ export default function CheckoutPage() {
             {checkout.enabled&&unavailableLineIndices.length>0&&!canRecover&&<section id="checkout-unavailable-alternatives" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4" aria-label="Other available rental times">
               <h3 className="text-sm font-semibold text-amber-100">Try another rental time</h3>
               <NextAvailableRentalOptions lineIndices={unavailableLineIndices} quoteEnabled={checkout.enabled} />
-              <p className="mt-2 text-xs leading-5 text-white/55">Any replacement suggestions appear directly under the affected item above. Your other basket items stay in place.</p>
+              <p className="mt-2 text-xs leading-5 text-white/55">Replacement suggestions appear under the affected item above.</p>
             </section>}
             {reviewComponent && replacementInput && replacementInputKey && <div ref={replacementReviewRef} id="checkout-kit-change-quote" tabIndex={-1} className="scroll-mt-24 rounded-[24px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-200">
               <ComponentReplacementReview key={replacementInputKey} input={replacementInput} onAccepted={quote => { if (activeReplacementInputKey.current === replacementInputKey) setAcceptedReplacement(quote ? { inputKey: replacementInputKey, quote } : null); }} onClose={() => { setAcceptedReplacement(null); setComponentSelection(null); }} />

@@ -13,7 +13,7 @@ import { LivePriceAmount } from "@/components/LivePriceAmount";
 import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { trackGenerateLead } from "@/lib/analytics";
-import { displayListingTitle } from "../../shared/verifiedRentalCopy";
+import { displayTitle as cleanDisplayTitle } from "../../shared/displayTitle";
 
 export type GearListing = {
   _id: string;
@@ -37,7 +37,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
   const liveReady = !liveRead.failed && liveRead.data !== undefined;
   const listing = liveReady && liveRead.data ? { ...supplied, ...liveRead.data } : supplied;
   const { slug, title, category, heroImage, pricing } = listing;
-  const cardTitle = displayTitle || displayListingTitle(title);
+  const cardTitle = displayTitle || cleanDisplayTitle(title);
   const displayOnly = liveReady && listing.displayOnly === true && !listing.marketingOnly;
   const account = useAccount();
   const router = useRouter();

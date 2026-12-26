@@ -23,7 +23,7 @@ import { stockDisplayState } from "@/lib/stockDisplayState";
 import { CartItemDates } from "@/components/cart/CartItemDates";
 import { CartThirdDayOffer, type AppliedDuration } from "@/components/cart/CartThirdDayOffer";
 import { IconX, IconArrowRight, IconLock } from "@/components/icons";
-import { rentalTitle } from "@/lib/rentalPresentation";
+import { displayTitle, displayTitleParts } from "../../../shared/displayTitle";
 import { useAsyncCartAction } from "@/components/cart/useAsyncCartAction";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
@@ -176,15 +176,16 @@ export default function CartPage() {
                         href={`/gear/${it.slug}`}
                         className="block h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-charcoal-800 sm:h-20 sm:w-20"
                       >
-                        <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={rentalTitle(it.title)} className="h-full w-full" imgClassName={dim ? "grayscale" : ""} />
+                        <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={displayTitle(it.title)} className="h-full w-full" imgClassName={dim ? "grayscale" : ""} />
                       </Link>
                       <div className="min-w-0 flex-1">
                         <Link
                           href={`/gear/${it.slug}`}
                           className="break-words leading-snug text-white/85 transition-colors hover:text-white [overflow-wrap:anywhere]"
                         >
-                          {rentalTitle(it.title)}
+                          {displayTitle(it.title)}
                         </Link>
+                        {displayTitleParts(it.title).detail && <div data-testid="cart-item-title-detail" className="mt-0.5 text-xs text-white/45">{displayTitleParts(it.title).detail}</div>}
                         <div data-testid="cart-item-date-range" className="mt-1.5 font-mono text-xs text-white/40">
                           {dateRangeLabel(it.start, it.end)} · {it.days}d
                         </div>
@@ -204,7 +205,7 @@ export default function CartPage() {
                           onClick={() => void cartAction.run(() => removeAsync(it.key))}
                           disabled={cartAction.pending}
                           className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full text-white/30 transition-colors hover:bg-white/5 hover:text-rec-500 sm:h-7 sm:w-7"
-                          aria-label={`Remove ${rentalTitle(it.title)}`}
+                          aria-label={`Remove ${displayTitle(it.title)}`}
                         >
                           <IconX className="h-3.5 w-3.5" />
                         </button>
