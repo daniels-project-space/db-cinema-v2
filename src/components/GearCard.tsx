@@ -26,6 +26,7 @@ const SHOOT_STOCK_TONE: Record<ShootDateStock, string> = {
   "min-days": "text-amber-200",
   "request-only": "text-sky-300",
 };
+import { trackMetaLead } from "@/lib/metaPixel";
 
 export type GearListing = {
   _id: string;
@@ -89,6 +90,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
       price: pricing.daily,
       quantity: 1,
     });
+    trackMetaLead("gear-card-interest");
   }
 
   async function toggleFav(e: React.MouseEvent) {

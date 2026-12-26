@@ -1,4 +1,6 @@
 import {HIRE_CATEGORIES} from "@/lib/hireCategories";
+import { DEFAULT_OG_IMAGE } from "@/lib/pageMetadata";
+import { MAX_TITLE_LENGTH, TITLE_SUFFIX, fitTitle } from "@/lib/seoTitles";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -24,10 +26,10 @@ export async function generateMetadata({
   const g = guideBySlug(slug);
   if (!g) return { title: "Guide" };
   return {
-    title: g.title,
+    title: fitTitle(g.title, MAX_TITLE_LENGTH - TITLE_SUFFIX.length),
     description: g.description,
     alternates: { canonical: `/guides/${slug}` },
-    openGraph: { title: g.title, description: g.description, type: "article", url: `${BASE}/guides/${slug}` },
+    openGraph: { title: g.title, description: g.description, type: "article", url: `${BASE}/guides/${slug}`, images: [DEFAULT_OG_IMAGE] },
   };
 }
 

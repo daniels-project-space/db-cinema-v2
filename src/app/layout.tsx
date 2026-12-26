@@ -18,6 +18,9 @@ import { SpotlightEffect } from "@/components/SpotlightEffect";
 import { ScrollProgress } from "@/components/ScrollProgress";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { GoogleAnalytics } from "@/components/GoogleAnalytics";
+import { MetaPixel } from "@/components/MetaPixel";
+import { PageBreadcrumbJsonLd } from "@/components/PageBreadcrumbJsonLd";
+import { META_PIXEL_ID } from "@/lib/metaPixel";
 import { CookieConsent } from "@/components/CookieConsent";
 import { DeferredSiteWidgets } from "@/components/DeferredSiteWidgets";
 import { ClientErrorReporter } from "@/components/ClientErrorReporter";
@@ -69,7 +72,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
     default: "Camera Hire London | DB Cinema Rentals",
-    template: "%s | Db Cinema Rentals",
+    template: "%s | DB Cinema",
   },
   description:
     "Hire cinema cameras, lenses, lighting and sound in London. See daily and weekly rates, check your dates and book online with collection or local delivery.",
@@ -142,6 +145,8 @@ export default function RootLayout({
         <ConvexClientProvider>
           <AnalyticsTracker />
           <GoogleAnalytics />
+          {META_PIXEL_ID ? <MetaPixel /> : null}
+          <PageBreadcrumbJsonLd />
           <AccountProvider>
             <CartProvider>
               {/* Outside the session provider on purpose: gear tiles subscribe

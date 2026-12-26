@@ -14,6 +14,7 @@ import { EmailLink } from "@/components/EmailLink";
 import { AskGaffer } from "@/components/gaffer/AskGaffer";
 import { CONTACT_TEAM_DISCLOSURE_LABEL, ContactGafferHero } from "@/components/gaffer/ContactGafferHero";
 import { trackGenerateLead } from "@/lib/analytics";
+import { trackMetaLead } from "@/lib/metaPixel";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
 import { createClientRequestId } from "@/lib/clientRequestId";
 import { ChatErrorBoundary } from "@/components/rentals/ChatErrorBoundary";
@@ -113,6 +114,7 @@ export default function ContactPage() {
         setErr(null);
         setSent(true);
         trackGenerateLead({ form_name: "enquiry", form_id: "contact" });
+        trackMetaLead("contact");
       }, () => {});
       await withActionDeadline(request, "We haven't received confirmation yet. Retry to check the same message.");
     } catch (e) {

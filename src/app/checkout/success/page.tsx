@@ -14,6 +14,7 @@ import { WhatHappensNext } from "@/components/checkout/WhatHappensNext";
 import { tierByKey } from "@/lib/membership";
 import { loadStripe } from "@stripe/stripe-js";
 import { ANALYTICS_CONSENT_EVENT, trackPurchase } from "@/lib/analytics";
+import { trackMetaPurchase } from "@/lib/metaPixel";
 import { rentalPricingDays } from "../../../../shared/rentalDuration";
 import { browserCheckoutStorage } from "@/lib/checkoutDraft";
 import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
@@ -338,13 +339,16 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
         rental_days,
       };
     });
-    const send = () => trackPurchase({
-      transactionId: bookingId,
-      dedupeId: sessionId,
-      value: purchase.total,
-      currency: purchase.currency,
-      items,
-    });
+    const send = () => {
+      trackPurchase({
+        transactionId: bookingId,
+        dedupeId: sessionId,
+        value: purchase.total,
+        currency: purchase.currency,
+        items,
+      });
+      trackMetaPurchase({ bookingId, value: purchase.total });
+    };
     send();
     window.addEventListener(ANALYTICS_CONSENT_EVENT, send);
     return () => window.removeEventListener(ANALYTICS_CONSENT_EVENT, send);
