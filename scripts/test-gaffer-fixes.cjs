@@ -5,6 +5,7 @@ const path = require('node:path');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 const compiledSources = new Map();
+const moduleCaches = new Map();
 function load(file, mocks = {}, globals = {}) {
   const filename = path.resolve(root, file);
   let source = compiledSources.get(filename);
@@ -14,7 +15,11 @@ function load(file, mocks = {}, globals = {}) {
     }).outputText;
     compiledSources.set(filename, source);
   }
+  let cache = moduleCaches.get(mocks);
+  if (!cache) { cache = new Map(); moduleCaches.set(mocks, cache); }
+  if (cache.has(filename)) return cache.get(filename);
   const mod = { exports: {} };
+  cache.set(filename, mod.exports);
   const req = (name) => {
     if (name in mocks) return mocks[name];
     if (name.startsWith("@/")) {
@@ -32,6 +37,7 @@ function load(file, mocks = {}, globals = {}) {
     return require(name);
   };
   new Function('require', 'module', 'exports', ...Object.keys(globals), source)(req, mod, mod.exports, ...Object.values(globals));
+  cache.set(filename, mod.exports);
   return mod.exports;
 }
 const registered = { query: x => x, mutation: x => x, internalQuery: x => x, internalMutation: x => x, action: x => x, internalAction: x => x };

@@ -15,11 +15,9 @@ import { CameraDeconstruct } from "@/components/CameraDeconstruct";
 import { Reveal } from "@/components/Reveal";
 import { Marquee } from "@/components/Marquee";
 import { ViewfinderHUD } from "@/components/ViewfinderHUD";
-import { HomeGearSearch } from "@/components/HomeGearSearch";
 import { ShootBundles } from "@/components/ShootBundles";
 import { HomeCategoryGrid } from "@/components/HomeCategoryGrid";
 import { BadgeTruck, BadgeSquare, BadgeShield, BadgeClock } from "@/components/AnimatedIcons";
-import { HowItWorksSteps } from "@/components/HowItWorksSteps";
 import { DeliveryProtectionTile } from "@/components/DeliveryProtectionTile";
 import { CONTACT_EMAIL, SITE_URL, SITE_NAME, BRANDS, HOURS_WINDOWS } from "@/lib/site";
 import { unstable_cache } from "next/cache";
@@ -198,13 +196,6 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
         </div>
       </section>
 
-      {/* Keep the primary kit finder directly beneath the four proof tiles. */}
-      <section className="section-window px-4 py-5 sm:px-6 sm:py-8" aria-label="Find and book rental gear">
-        <div className="mx-auto max-w-7xl">
-          <HomeGearSearch categories={categories} />
-        </div>
-      </section>
-
       {/* ──────────── the instrument — scroll-scrubbed deconstruction ──────────── */}
       <div className="h-8 lg:h-0" aria-hidden />
       <CameraDeconstruct />
@@ -234,8 +225,6 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
           <HomeStats ratingValue={rating.ratingValue} reviewCount={rating.reviewCount} itemCount={publicItemCount} />
         </Reveal>
       </section>
-
-      <HowItWorksSteps />
 
       <div className="film-strip" aria-hidden />
 

@@ -44,7 +44,7 @@ export type GearListing = {
   bookable?: boolean;
 };
 
-export function GearCard({ listing: supplied, mobileCompact = false, priorityImage = false, displayTitle, shootDates }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean; displayTitle?: string; shootDates?: ShootDates & { stock: ShootDateStock } }) {
+export function GearCard({ listing: supplied, mobileCompact = false, priorityImage = false, displayTitle, shootDates, catalogClean = false }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean; displayTitle?: string; shootDates?: ShootDates & { stock: ShootDateStock }; catalogClean?: boolean }) {
   const liveRead = useOptionalConvexQuery(api.catalog.getListingBySlug, supplied.slug ? { slug: supplied.slug } : "skip");
   const liveReady = !liveRead.failed && liveRead.data !== undefined;
   const listing = liveReady && liveRead.data ? { ...supplied, ...liveRead.data } : supplied;
@@ -120,7 +120,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
       data-studio-frame="dark"
       className="gear-card gear-card--studio group lift spot gradient-border relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl"
     >
-      <button
+      {!catalogClean && <button
         onClick={toggleFav}
         aria-label={faved ? "Remove favourite" : "Add favourite"}
         aria-pressed={faved}
@@ -132,8 +132,8 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
         }`}
       >
         <IconHeart filled={faved} className="h-4 w-4" />
-      </button>
-      {favouriteError && <p role="alert" className="absolute right-2 top-14 z-20 max-w-[12rem] rounded-lg bg-black/90 px-3 py-2 text-xs text-white">Couldn’t update favourite. Try again.</p>}
+      </button>}
+      {!catalogClean && favouriteError && <p role="alert" className="absolute right-2 top-14 z-20 max-w-[12rem] rounded-lg bg-black/90 px-3 py-2 text-xs text-white">Couldn’t update favourite. Try again.</p>}
 
       <Link href={shootDates ? datedListingHref(slug, shootDates.start, shootDates.end) : `/gear/${slug}`} data-listing-id={listing._id} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden"
         onClick={() => { void trackFirstPartyEvent(track, { type: "listing_open", path: slug, listingId: listing._id, title }).catch(() => {}); }}>
@@ -157,16 +157,16 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
       </div>
 
       <div className={mobileCompact ? "flex min-w-0 flex-1 flex-col gap-1.5 p-2.5 sm:gap-1.5 sm:p-3" : "flex min-w-0 flex-1 flex-col gap-2 p-3 sm:p-4"}>
-        <span className="hud-label !text-accent-400/90">{category}</span>
+        {!catalogClean && <span className="hud-label !text-accent-400/90">{category}</span>}
         <h3 className="line-clamp-2 min-h-[2.75em] flex-1 text-sm leading-snug text-white/85 transition-colors group-hover:text-white">
           {cardTitle}
         </h3>
         {!displayOnly ? (
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5">
-              <LivePriceAmount quote={liveReady ? (liveRead.data?.pricing ?? null) : undefined} compact={mobileCompact} withWeekly />
+              <LivePriceAmount quote={liveReady ? (liveRead.data?.pricing ?? null) : undefined} compact={mobileCompact} withWeekly={!catalogClean} />
             </div>
-            {shootDates && (
+            {shootDates && !catalogClean && (
               <div data-testid="shoot-dates-card" data-stock={shootDates.stock} className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 rounded-lg border border-white/[0.06] bg-black/25 px-2 py-1 text-[10px] sm:text-[11px]">
                 <span className={`font-medium ${SHOOT_STOCK_TONE[shootDates.stock]}`}>{SHOOT_DATE_STOCK_LABEL[shootDates.stock]}</span>
                 {datedQuote && !datedQuote.belowMinimum ? (
@@ -176,11 +176,19 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
                 ) : null}
               </div>
             )}
-            <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{liveReady ? (!displayOnly && (listing.marketingOnly || listing.bookable !== false) ? "Choose dates" : "View details") : "Checking availability"} <span aria-hidden="true" className="text-accent-300">→</span></span>
+            {!catalogClean && <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{liveReady ? (!displayOnly && (listing.marketingOnly || listing.bookable !== false) ? "Choose dates" : "View details") : "Checking availability"} <span aria-hidden="true" className="text-accent-300">→</span></span>}
+            {catalogClean && shootDates?.stock === "unavailable" && <span className="text-[11px] text-white/45">Booked these dates</span>}
           </div>
         ) : null}
       </div>
       </Link>
+      {catalogClean && !displayOnly && <button
+        type="button"
+        aria-label={`Add ${cardTitle} to kit`}
+        data-testid="gear-card-add"
+        onClick={() => { router.push(shootDates ? datedListingHref(slug, shootDates.start, shootDates.end) : `/gear/${slug}`); }}
+        className="absolute bottom-2.5 right-2.5 z-20 flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/55 text-lg font-semibold text-white"
+      >+</button>}
       {displayOnly && <button
         onClick={registerInterest}
         disabled={registered}

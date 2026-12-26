@@ -53,7 +53,7 @@ export function CustomerConversationsView({ groups: loaded, search, onSearch, on
               return <button key={key} type="button" title={conversation.lastMessage ?? undefined}
                 onClick={() => onOpen(conversation.kind === "email" ? { kind: "email", threadId: conversation.threadId } : { kind: "chat", accountId: conversation.accountId, bookingId: conversation.bookingId })}
                 className={`inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100 ${conversation.unread > 0 ? "border-amber-200/40 bg-amber-100/[.1] text-amber-50" : "border-white/10 bg-black/20 text-white/70 hover:text-white"}`}>
-                <span aria-hidden="true">{conversation.kind === "email" ? "✉" : "💬"}</span>
+                <span aria-hidden="true" className="text-[9px] font-semibold uppercase tracking-wide opacity-70">{conversation.kind === "email" ? "Mail" : "Chat"}</span>
                 <span className="truncate">{conversation.bookingId ? "Rental" : "General"} · {conversation.channel.replace("via ", "")}</span>
               </button>;
             })}

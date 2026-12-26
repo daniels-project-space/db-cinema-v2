@@ -82,6 +82,10 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
           case "@/components/gaffer/GafferSession": contents = `export const useGafferSession=()=>({state:location.search.includes('fixture-call')?'live':'idle',speaking:false,secs:0,dockOpen:false,setDockOpen(value){window.fixtureDockOpen=value}})`; break;
           case "@/components/rentals/HumanHandoffOffer": contents = `${common}export const HumanHandoffOffer=()=>null`; break;
           case "@/components/rentals/GafferDeliveryQuoteCard": contents = `${common}export const GafferDeliveryQuoteCard=({quote})=><section data-testid="widget-delivery-estimate" data-postcode={quote.postcode}><a href={'/checkout?deliveryPostcode='+quote.postcode.replaceAll(' ','')}>Continue at £{quote.oneWayTotal}</a></section>`; break;
+          case "@/components/chat/useChatPresence": contents = `export function useChatPresence(){}`; break;
+          case "@/components/chat/ChatCards": contents = `export function ChatCardShortcuts(){return null}export function DetailsUploadCard(){return null}export function SignupChatCard(){return null}`; break;
+          case "@/components/account/GuestChatHandoff": contents = `export const GUEST_CHAT_HANDOFF_KEY='dbc_guest_chat_handoff_v1';export function persistGuestHandoff(){}export function GuestChatAutoConvert(){return null}export function GuestChatHandoff(){return null}`; break;
+          case "@/components/chat/PwaPushCard": contents = `export function PwaPushCard(){return null}`; break;
           default: throw Error(`Unexpected fixture import ${args.path}`);
         }
         if (args.path === "convex/react") contents += ";export const useConvex=()=>({query:async()=>[]})";

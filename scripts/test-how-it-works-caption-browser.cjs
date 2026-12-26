@@ -15,6 +15,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     'next/image': `import React from 'react';export default function Image({priority,sizes,...props}){return <img {...props}/>}`,
     'next/link': `import React from 'react';export default function Link(props){return <a {...props}/>}`,
     '@/components/SiteHeader': `export function SiteHeader(){return null}`,
+    '@/lib/useHolidayHours': `import { resolveHolidayHours } from '${path.join(root,'src/lib/holidayHours.ts')}';export function useHolidayHours(){return resolveHolidayHours(null)}`,
     '@/lib/currentLegalVersion': `export async function currentLegalVersion(){return '2026-12-v37'}`,
     '@/lib/pageMetadata': `export function publicPageMetadata(){return {}}`,
   };

@@ -53,7 +53,7 @@ export function CameraDeconstruct() {
         // desktop: big base zoom (fills the screen) → gentle pull-back as it
         // deconstructs. mobile: stay at 1 so the full frame fits (no extra crop).
         const scale = coarse ? 1 : 1.18 - 0.1 * p;
-        stageRef.current.style.transform = `scale(${scale.toFixed(4)})`;
+        stageRef.current.style.transform = `translate3d(0,0,0) scale(${scale.toFixed(4)})`;
       }
       if (barRef.current) barRef.current.style.transform = `scaleX(${p.toFixed(4)})`;
       if (headRef.current) headRef.current.style.left = `${(p * 100).toFixed(2)}%`;
@@ -130,13 +130,17 @@ export function CameraDeconstruct() {
     const SEEK_EPSILON = coarse ? 0.08 : 1 / 30;
     const SEEK_INTERVAL = 1000 / 24;
 
-    const readTarget = () => {
+    let cachedStart = 0;
+    let cachedScrollable = 1;
+    const measureTrack = () => {
       const stickyTop = Math.max(0, Number.parseFloat(getComputedStyle(stickyStage).top) || 0);
       const trackDocumentTop = track.getBoundingClientRect().top + window.scrollY;
-      const startScroll = Math.max(0, trackDocumentTop - stickyTop);
+      cachedStart = Math.max(0, trackDocumentTop - stickyTop);
       const endScroll = trackDocumentTop + track.offsetHeight - stickyStage.offsetHeight - stickyTop;
-      const scrollable = Math.max(1, endScroll - startScroll);
-      const prog = clamp((window.scrollY - startScroll) / scrollable, 0, 1);
+      cachedScrollable = Math.max(1, endScroll - cachedStart);
+    };
+    const readTarget = () => {
+      const prog = clamp((window.scrollY - cachedStart) / cachedScrollable, 0, 1);
       targetTime = prog * (duration - 0.05);
     };
 
@@ -171,7 +175,7 @@ export function CameraDeconstruct() {
     const tick = (now: number) => {
       const dt = prev ? Math.min(now - prev, 50) : 1000 / 60;
       prev = now;
-      const k = 1 - Math.pow(1 - RESPONSE, dt / (1000 / 60));
+      const k = 1 - Math.exp(-10 * (dt / 1000));
       const delta = targetTime - displayTime;
       if (Math.abs(delta) < EPS) {
         displayTime = targetTime;
@@ -208,17 +212,22 @@ export function CameraDeconstruct() {
       paint(clamp(displayTime / (duration - 0.05), 0, 1));
     };
 
+    measureTrack();
+    const resizeObserver = new ResizeObserver(() => { measureTrack(); wake(); });
+    resizeObserver.observe(track);
     setTotal();
     if (video.readyState >= 1) onMeta();
     else video.addEventListener("loadedmetadata", onMeta, { once: true });
 
     window.addEventListener("scroll", wake, { passive: true });
-    window.addEventListener("resize", wake);
+    const onResize = () => { measureTrack(); wake(); };
+    window.addEventListener("resize", onResize);
     video.addEventListener("seeked", wake);
     video.addEventListener("progress", wake);
     return () => {
       window.removeEventListener("scroll", wake);
-      window.removeEventListener("resize", wake);
+      window.removeEventListener("resize", onResize);
+      resizeObserver.disconnect();
       video.removeEventListener("seeked", wake);
       video.removeEventListener("progress", wake);
       if (prime) window.removeEventListener("touchstart", prime);

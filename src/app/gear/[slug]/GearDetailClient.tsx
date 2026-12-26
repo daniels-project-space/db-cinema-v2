@@ -500,32 +500,25 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
         />
       </main>
       {canChooseDates && !bookingActionVisible && (
-        <div data-testid="mobile-booking-jump-bar" data-mobile-booking-dock="true" className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-charcoal-950/95 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-10px_36px_rgba(0,0,0,.35)] backdrop-blur-xl lg:hidden">
+        <div data-testid="mobile-booking-jump-bar" data-mobile-booking-dock="true" className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-charcoal-950/95 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-10px_36px_rgba(0,0,0,.35)] backdrop-blur-xl md:hidden">
           <div className="mx-auto flex max-w-7xl items-center gap-3">
             <p className="min-w-0 shrink-0 whitespace-nowrap text-[11px] text-white/55 min-[360px]:text-xs">
               From <strong className="ml-1 font-display text-sm text-accent-300 min-[360px]:text-base">{pricesReady && listing?.pricing ? <LivePriceAmount quote={listing.pricing} compact /> : <LivePriceAmount quote={undefined} compact />}</strong>
             </p>
             <button
               type="button"
-              data-testid="mobile-gaffer-trigger"
-              aria-label="Ask Gaffer about this listing"
-              onClick={() => window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat", { detail: { prompt: `Tell me about ${listing.title}` } }))}
-              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-accent-300/30 bg-white/[0.04] px-2.5 text-xs font-semibold text-accent-200 transition hover:border-accent-300/60 hover:bg-accent-300/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-300 min-[360px]:px-3"
-            >
-              <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3.5 4.5h13v9h-8l-4 3v-12Z" />
-                <path d="M6.5 8h7M6.5 10.5h4" />
-              </svg>
-              <span>Gaffer</span>
-            </button>
-            <button
-              type="button"
               data-testid="mobile-booking-jump"
               aria-controls="rental-booking-panel"
-              onClick={jumpToBookingPanel}
+              onClick={() => {
+                if (start && end) {
+                  const add = document.querySelector<HTMLButtonElement>('[data-testid="booking-add-to-kit"]');
+                  if (add && !add.disabled) { add.click(); return; }
+                }
+                jumpToBookingPanel();
+              }}
               className="btn-primary min-h-11 min-w-0 flex-1 whitespace-nowrap px-1.5 text-[11px] min-[360px]:px-5 min-[360px]:text-sm"
             >
-              {start && end ? <><span className="hidden min-[360px]:inline">Review price &amp; add</span><span className="min-[360px]:hidden">Review &amp; add</span></> : "Choose dates"}
+              {start && end ? "Add to Cart" : "Choose dates"}
             </button>
           </div>
         </div>

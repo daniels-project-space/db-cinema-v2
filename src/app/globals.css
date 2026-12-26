@@ -3338,8 +3338,7 @@ body[data-aperture-transition="revealing"] #main-content { position: relative; z
   opacity: 0;
   transition:
     grid-template-columns 0.5s var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)),
-    opacity 0.28s ease,
-    margin 0.5s var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+    opacity 0.28s ease;
 }
 .f7-reveal > span { overflow: hidden; white-space: nowrap; }
 
@@ -3379,8 +3378,7 @@ body[data-aperture-transition="revealing"] #main-content { position: relative; z
      movement evenly across the whole duration so it genuinely drifts in. */
   transition:
     grid-template-columns 0.8s cubic-bezier(0.45, 0.05, 0.3, 1),
-    opacity 0.7s cubic-bezier(0.4, 0, 0.6, 1),
-    margin 0.8s cubic-bezier(0.45, 0.05, 0.3, 1);
+    opacity 0.7s cubic-bezier(0.4, 0, 0.6, 1);
 }
 .f7-lockup[data-intro="true"] .f7-reveal--tail { transition-delay: 0.18s; }
 

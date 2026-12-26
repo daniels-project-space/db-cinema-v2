@@ -506,7 +506,7 @@ function GearPageInner() {
             <div className="dim-grid mt-4 grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:gap-4 md:grid-cols-3 lg:grid-cols-6">
               {best.map((l, i) => (
                 <Reveal key={l._id} delay={i * 40}>
-                  <GearCard listing={l} mobileCompact />
+                  <GearCard listing={l} mobileCompact catalogClean />
                 </Reveal>
               ))}
             </div>
@@ -571,7 +571,7 @@ function GearPageInner() {
           <div className={`dim-grid gear-listing-grid mt-4 sm:mt-8 ${visibleListings.length === 1 ? "gear-listing-grid--single" : ""}`}>
             {visibleListings.map((l, i) => (
               <Reveal key={l._id} delay={Math.min(i, 8) * 50} className="min-w-0">
-                <GearCard listing={l} mobileCompact priorityImage={i < 2} shootDates={shootDates ? { ...shootDates, stock: shootStock[l._id] ?? "checking" } : undefined} />
+                <GearCard listing={l} mobileCompact catalogClean priorityImage={i < 2} shootDates={shootDates ? { ...shootDates, stock: shootStock[l._id] ?? "checking" } : undefined} />
               </Reveal>
             ))}
           </div>

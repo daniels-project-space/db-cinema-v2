@@ -28,6 +28,7 @@ const mocks = {
   "@cvx/_generated/api": { api: { checkoutCartData: { get: "get" } } },
   "@/components/SiteHeader": { SiteHeader: () => null },
   "@/components/SmartImage": { SmartImage: () => null },
+  "@/components/HolidayHours": { ClosedDayNotice: () => null, HolidayHoursNote: () => null },
   "./CartProvider": { useCart: () => ({ items: [], async replaceAsync() {} }) },
   "@/lib/pricing": { formatGbp: value => `£${value}` },
   "@/lib/rentalPresentation": load("src/lib/rentalPresentation.ts"),

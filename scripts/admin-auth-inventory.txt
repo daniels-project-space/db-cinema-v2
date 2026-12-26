@@ -88,8 +88,12 @@ call src/app/api/admin/search-console/route.ts:adminAuth.verify
 call src/app/api/admin/session-attestation/route.ts:adminAccountSessionV2.gatewayIdentityDigest
 call src/app/api/assemble/route.ts:availability.forListing
 call src/app/api/assemble/route.ts:catalog.compatibilityKits
+call src/app/api/assemble/route.ts:customerMemory.mine
+call src/app/api/assemble/route.ts:customerMemory.recordMine
 call src/app/api/assemble/route.ts:sync.refreshCartStock
 call src/app/api/bot/route.ts:chat.myThread
+call src/app/api/bot/route.ts:customerMemory.mine
+call src/app/api/bot/route.ts:customerMemory.recordMine
 call src/app/api/checkout-recovery/guest/route.ts:checkoutRecovery.syncGuest
 call src/app/api/compat/route.ts:availability.forTimeSlots
 call src/app/api/compat/route.ts:catalog.compatibilityKits
@@ -109,6 +113,7 @@ call src/app/api/kit-check/route.ts:availability.forCartLines
 call src/app/api/kit-check/route.ts:catalog.listListings
 call src/app/api/voice/lead/route.ts:voice.lead
 call src/app/api/voice/route.ts:catalog.getListingBySlug
+call src/app/api/voice/route.ts:customerMemory.voiceFollowUpMemory
 call src/app/api/voice/route.ts:followUp.sendVoice
 call src/app/api/voice/route.ts:settings.get
 call src/app/api/voice/route.ts:voice.lead
@@ -146,7 +151,6 @@ call src/app/gear/[slug]/GearDetailClient.tsx:reviews.stats
 call src/app/hire/[category]/page.tsx:catalog.cinemaSpotlight
 call src/app/join/page.tsx:collective.apply
 call src/app/membership/page.tsx:checkout.startMembership
-call src/app/page.tsx:catalog.bestSellers
 call src/app/page.tsx:catalog.categories
 call src/app/page.tsx:catalog.publicRevision
 call src/app/page.tsx:reviews.listVerifiedHyggloHighlights
@@ -180,6 +184,8 @@ call src/components/FilmFundInvite.tsx:filmFund.schedule
 call src/components/Footer.tsx:settings.get
 call src/components/GearCard.tsx:analytics.track
 call src/components/GearCard.tsx:catalog.getListingBySlug
+call src/components/HeaderGearSearch.tsx:catalog.categories
+call src/components/HeaderGearSearch.tsx:catalog.listListings
 call src/components/HireProfessionals.tsx:catalog.categories
 call src/components/HireProfessionals.tsx:operators.list
 call src/components/HireProfessionals.tsx:operators.requestQuote
@@ -246,6 +252,7 @@ call src/components/account/PrivatePortraitOnboarding.tsx:privateVerificationPor
 call src/components/account/PrivatePortraitOnboarding.tsx:privateVerificationPortrait.setPreference
 call src/components/account/PrivatePortraitPreference.tsx:privateVerificationPortrait.preference
 call src/components/account/PrivatePortraitPreference.tsx:privateVerificationPortrait.setPreference
+call src/components/account/RebookLastKit.tsx:catalog.listingsByIds
 call src/components/account/ReferralPanel.tsx:referrals.ensureMine
 call src/components/account/ReferralPanel.tsx:referrals.mine
 call src/components/account/RenterNotificationBell.tsx:renterNotifications.device
@@ -486,6 +493,7 @@ call src/components/cart/CartProvider.tsx:catalog.resolveCartListings
 call src/components/cart/CartProvider.tsx:checkout.priceQuote
 call src/components/cart/CartProvider.tsx:checkoutRecovery.mine
 call src/components/cart/CartProvider.tsx:checkoutRecovery.sync
+call src/components/cart/CartQuoteActions.tsx:checkoutCartData.createLink
 call src/components/cart/CartReplacements.tsx:analytics.track
 call src/components/cart/CartReplacements.tsx:cartReplacements.forCart
 call src/components/cart/CartReplacements.tsx:sync.refreshCartStock
@@ -504,6 +512,8 @@ call src/components/cart/usePromo.ts:promo.validate
 call src/components/chat/ChatCards.tsx:settings.get
 call src/components/chat/ChatCards.tsx:unifiedContact.detailsCardUploadUrl
 call src/components/chat/ChatCards.tsx:unifiedContact.submitDetailsCard
+call src/components/chat/PwaPushCard.tsx:renterNotifications.device
+call src/components/chat/PwaPushCard.tsx:renterNotifications.subscribe
 call src/components/chat/useChatPresence.ts:unifiedContact.markChatActive
 call src/components/checkout/CheckoutAccessoryOffers.tsx:liveRecommendations.checkoutAccessoryOffers
 call src/components/checkout/CheckoutAccessoryOffers.tsx:sync.refreshCartStock
@@ -511,6 +521,7 @@ call src/components/checkout/CheckoutEquipmentEnquiry.tsx:rentalRequests.request
 call src/components/checkout/NextAvailableRentalOptions.tsx:availability.forCartLines
 call src/components/checkout/NextAvailableRentalOptions.tsx:availability.nextAvailableForCart
 call src/components/checkout/NextAvailableRentalOptions.tsx:checkout.priceQuote
+call src/components/checkout/WhatHappensNext.tsx:bookings.verificationProgress
 call src/components/gaffer/GafferSession.tsx:analytics.recordGafferCallTelemetry
 call src/components/gaffer/GafferSession.tsx:analytics.track
 call src/components/gaffer/useGafferTools.ts:accountCodes.request
@@ -522,6 +533,8 @@ call src/components/gaffer/useGafferTools.ts:catalog.getListingBySlug
 call src/components/gaffer/useGafferTools.ts:catalog.listListings
 call src/components/gaffer/useGafferTools.ts:checkout.priceQuote
 call src/components/gaffer/useGafferTools.ts:checkoutCarts.email
+call src/components/gaffer/useGafferTools.ts:customerMemory.mine
+call src/components/gaffer/useGafferTools.ts:customerMemory.recordMine
 call src/components/gaffer/useGafferTools.ts:followUp.send
 call src/components/gaffer/useGafferTools.ts:offers.forCart
 call src/components/gaffer/useGafferTools.ts:promo.validate
@@ -529,6 +542,8 @@ call src/components/gaffer/useGafferTools.ts:settings.get
 call src/components/gaffer/useGafferTools.ts:voiceCatalog.byCategory
 call src/components/gaffer/useGafferTools.ts:voiceCatalog.recommend
 call src/components/gaffer/useGafferTools.ts:voiceCatalog.search
+call src/components/gaffer/useGafferTools.ts:voiceParity.rentalRights
+call src/components/gear/useShootDateStock.ts:availability.forListing
 call src/components/management/AdminInvoiceLibrary.tsx:bookings.adminInvoicePage
 call src/components/management/AdminRentalCalendar.tsx:bookings.adminCalendarPage
 call src/components/management/InvoiceLibrary.tsx:bookings.invoiceData
@@ -1399,6 +1414,7 @@ export convex/checkoutAccessoryUnitReviews.ts:review
 export convex/checkoutCartData.ts:cartLine
 export convex/checkoutCartData.ts:create
 export convex/checkoutCartData.ts:createAdmin
+export convex/checkoutCartData.ts:createLink
 export convex/checkoutCartData.ts:get
 export convex/checkoutCartData.ts:purgeExpired
 export convex/checkoutCarts.ts:adminShare
@@ -1477,6 +1493,14 @@ export convex/contact.ts:submit
 export convex/credits.ts:_balance
 export convex/credits.ts:_issue
 export convex/credits.ts:expire
+export convex/customerMemory.ts:adminProfile
+export convex/customerMemory.ts:customerFactsForAccount
+export convex/customerMemory.ts:mine
+export convex/customerMemory.ts:profileForAccount
+export convex/customerMemory.ts:recordCustomerSignal
+export convex/customerMemory.ts:recordMine
+export convex/customerMemory.ts:recordSignal
+export convex/customerMemory.ts:voiceFollowUpMemory
 export convex/delivery.ts:allowBenefitPreview
 export convex/delivery.ts:priceDeliveryLoad
 export convex/delivery.ts:quote
@@ -2068,6 +2092,8 @@ export convex/lib/creditLedger.ts:creditDebit
 export convex/lib/creditLedger.ts:creditRemainingPence
 export convex/lib/creditLedger.ts:membershipCreditDebt
 export convex/lib/creditLedger.ts:usableCredit
+export convex/lib/customerMemoryValidator.ts:customerMemoryChannel
+export convex/lib/customerMemoryValidator.ts:customerProfileFields
 export convex/lib/deliveryPaymentMessage.ts:activeDeliveryPaymentUrl
 export convex/lib/deliveryPaymentMessage.ts:currentExtensionPaymentMessage
 export convex/lib/deliveryPaymentMessage.ts:deliveryQuoteForPaymentMessage
@@ -3590,6 +3616,8 @@ export convex/voiceCatalog.ts:byCategory
 export convex/voiceCatalog.ts:overview
 export convex/voiceCatalog.ts:recommend
 export convex/voiceCatalog.ts:search
+export convex/voiceParity.ts:rentalRights
+export convex/voiceParity.ts:voiceSession
 export convex/waitlist.ts:_claim
 export convex/waitlist.ts:_dispatchCurrent
 export convex/waitlist.ts:_finish

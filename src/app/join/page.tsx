@@ -176,7 +176,7 @@ function PricingCoach({
         </div>
       </div>
       <p className="mt-3 text-xs leading-relaxed text-white/55">
-        💡 Undercut the average to rank higher and get picked first. Quotes at or below <b className="text-accent-300">£{bm.recDay}/day</b> win the most work — raise it once you&apos;ve built up reviews.
+        Undercut the average to rank higher and get picked first. Quotes at or below <b className="text-accent-300">£{bm.recDay}/day</b> win the most work — raise it once you&apos;ve built up reviews.
       </p>
       {fb && <p className={`mt-1.5 text-xs font-medium ${fb.cls}`}>{fb.text}</p>}
     </div>

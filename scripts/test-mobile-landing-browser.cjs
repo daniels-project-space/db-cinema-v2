@@ -9,9 +9,10 @@ assert(homeHeroClasses && fixtureHeroClasses === homeHeroClasses, 'The mobile fi
 const homeHeroPosition = homePageSource.indexOf('data-testid="home-hero"');
 const homeCategoriesPosition = homePageSource.indexOf('<HomeCategoryGrid categories={categories} />');
 const homeReviewsPosition = homePageSource.indexOf('<section id="reviews"');
-const homeHowItWorksPosition = homePageSource.indexOf('<HowItWorksSteps />');
-assert(homeHeroPosition >= 0 && homeCategoriesPosition > homeHeroPosition && homeReviewsPosition > homeCategoriesPosition && homeHowItWorksPosition > homeReviewsPosition,
-  'The main review section remains after the catalogue categories and before How It Works');
+assert(homeHeroPosition >= 0 && homeCategoriesPosition > homeHeroPosition && homeReviewsPosition > homeCategoriesPosition,
+  'The main review section remains after the catalogue categories');
+assert(!homePageSource.includes('<HowItWorksSteps />'),
+  'The homepage no longer renders the How it works band (the standalone /how-it-works route stays)');
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-mobile-landing-'));
   const mockPlugin = {

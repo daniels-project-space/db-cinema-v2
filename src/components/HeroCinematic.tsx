@@ -426,7 +426,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         // (scaleX 1.0325 scaleY 1.0125), so no CSS transform — alignment is in
         // the pixels and immune to window size / sub-pixel rendering.
         data-testid="hero-video-intro"
-        style={{ opacity: !reduce && firstShotReady && phase === "c1" ? 1 : 0, transition: phase === "c2" ? holdOutgoingShot : shotFade }}
+        style={{ opacity: !reduce && firstShotReady && phase === "c1" ? 1 : 0, transition: phase === "c2" ? holdOutgoingShot : shotFade }} data-motion=";"
         autoPlay={motionPreferenceReady && !reduce && phase === "c1"}
         muted
         playsInline
@@ -439,7 +439,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       <video
         ref={c2Ref}
         className="absolute inset-0 h-full w-full object-cover object-center"
-        style={{ opacity: !reduce && phase === "c2" ? 1 : 0, transition: phase === "loop" ? holdOutgoingShot : shotFade }}
+        style={{ opacity: !reduce && phase === "c2" ? 1 : 0, transition: phase === "loop" ? holdOutgoingShot : shotFade }} data-motion=";"
         autoPlay={motionPreferenceReady && !reduce && phase === "c2"}
         muted
         playsInline
@@ -452,7 +452,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       <video
         ref={loopRef}
         className="absolute inset-0 h-full w-full object-cover object-center"
-        style={{ opacity: !reduce && phase === "loop" ? 1 : 0, transition: shotFade }}
+        style={{ opacity: !reduce && phase === "loop" ? 1 : 0, transition: shotFade }} data-motion=";"
         autoPlay={motionPreferenceReady && !reduce && phase === "loop"}
         muted
         loop
@@ -512,7 +512,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
                   strokeDashoffset: gearVisible ? 0 : 1,
                   transition: "stroke-dashoffset .75s cubic-bezier(0.16,1,0.3,1)",
                   transitionDelay: delay,
-                }}
+                }} data-motion=";"
               />
               <circle cx={c.dot[0]} cy={c.dot[1]} r={3.5} fill="currentColor" />
               <circle

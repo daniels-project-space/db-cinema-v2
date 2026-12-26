@@ -40,7 +40,7 @@ async function configurationGuards(){
  const {applyCatalog}=require('./lib/rentalTestHarness.cjs').load('convex/sync.ts');
  for(const changed of [false,true]){
   const writes=[];const unit={_id:'unit',rmv2ItemId:'camera',sku:'mi-camera',quantityOwned:1};const row={_id:'listing',title:'Old package',hyggloProductId:1,components:[{inventoryUnitId:'unit',qty:1}],rentalContents:{included:['Old lens']}};
-  const ctx={db:{query:table=>({withIndex:()=>({first:async()=>table==='inventory_units'?unit:table==='listings'?row:null,take:async()=>table==='inventory_units'?[unit]:table==='listings'?[row]:[],collect:async()=>[]})}),patch:async(id,patch)=>writes.push({id,patch}),insert:async()=>{}}};
+  const ctx={db:{query:table=>({collect:async()=>table==='inventory_units'?[unit]:table==='listings'?[row]:[],withIndex:()=>({first:async()=>table==='inventory_units'?unit:table==='listings'?row:null,take:async()=>table==='inventory_units'?[unit]:table==='listings'?[row]:[],collect:async()=>[]})}),patch:async(id,patch)=>writes.push({id,patch}),insert:async()=>{}}};
   await applyCatalog.handler(ctx,{items:[{hyggloProductId:1,stockMappingStatus:'complete',stockComponents:[{masterItemId:'camera',name:'Camera',qty:1,quantityOwned:1,active:true,replacementCost:100}],slug:'listing',title:changed?'New package':'Old package',category:'Cameras',itemType:'camera-body',sourceImages:[],pricing:{daily:20},depositAmount:100,replacementCost:100,minimumRentalDays:1,unavailableDates:[]}]});
   const patch=writes.find(x=>x.id==='listing').patch;
   assert.equal(Object.hasOwn(patch,'rentalContents'),changed);
