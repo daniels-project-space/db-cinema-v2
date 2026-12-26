@@ -229,7 +229,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       assert.equal(drawer.dates, false, 'The unavailable listing does not offer date changes');
       assert.equal(drawer.otherDates, false, 'A mixed unavailable basket cannot offer edits that require a full-basket quote');
       assert.match(drawer.receipt, /Replace or remove unavailable gear to see your total/);
-      assert.doesNotMatch(drawer.receipt, /£|credit applied|Rental discount|Same-day booking fee/i, 'A mixed unavailable basket hides stale amounts and adjustments');
+      assert.doesNotMatch(drawer.receipt, /£|credit applied|Rental discount|Same-day booking fee|Same-day charge/i, 'A mixed unavailable basket hides stale amounts and adjustments');
       assert.equal(drawer.membershipPitch, false, 'The drawer does not upsell a subscription before the renter resolves unavailable stock');
       assert.equal(drawer.remove, true, 'The customer can remove the unavailable listing');
       assert.match(drawer.review, /See available alternatives/);

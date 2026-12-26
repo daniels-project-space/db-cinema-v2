@@ -141,16 +141,17 @@ export default function CartPage() {
         ) : (
           <>
             <CartStockNotice needsTimes={stock.needsTimes} missingItems={stock.missingTimeItems} invalidTimeOrder={stock.invalidTimeOrder} ready={stock.ready} checking={stock.checking} error={stock.error} hasUnavailableListings={hasUnavailableListings} alternativesHref={replacementGroups.length ? `#basket-alternatives-${items.indexOf(replacementGroups[0])}` : undefined} onRetry={()=>void stock.recheck()}/>
-            {!hasUnavailableListings && <CheckoutMembership
+            <div className="flex flex-col gap-6 sm:block">
+            {!hasUnavailableListings && <div className="order-2 sm:order-none"><CheckoutMembership
               compact
               loading={loading}
               suggestions={recommendations}
               appliedSavings={quote ?? undefined}
               selected={membership}
               onChange={setMembership}
-            />}
-            <div className="mt-8 grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_330px]">
-              <div className="flex min-w-0 flex-col gap-3">
+            /></div>}
+            <div className="contents min-w-0 gap-8 sm:mt-8 sm:grid lg:grid-cols-[minmax(0,1fr)_330px]">
+              <div className="order-1 flex min-w-0 flex-col gap-3 sm:order-none">
                 {items.map((it, idx) => {
                   const a = stock.lineAvailability?.[idx];
                   const state = stockDisplayState(a);
@@ -216,7 +217,7 @@ export default function CartPage() {
                 })}
               </div>
 
-              <aside data-testid="basket-summary" className="ticket spot gradient-border h-fit rounded-2xl p-4 sm:p-5 lg:sticky! lg:top-24">
+              <aside data-testid="basket-summary" className="order-3 sm:order-none ticket spot gradient-border h-fit rounded-2xl p-4 sm:p-5 lg:sticky! lg:top-24">
                 <div className="hud-label !text-accent-400/90">Summary</div>
 
                 {/* promo */}
@@ -334,6 +335,7 @@ export default function CartPage() {
                   {cartAction.error && <p role="alert" className="text-xs text-amber-200">{cartAction.error}</p>}
                 </div>
               </aside>
+            </div>
             </div>
 
             <div className="mt-8">

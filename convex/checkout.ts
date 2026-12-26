@@ -953,7 +953,7 @@ export const start = action({
       price_data: {
         currency: "gbp",
         unit_amount: pence(sameDayFee),
-        product_data: { name: "Same-day booking fee · 10% of today’s discounted gear" },
+        product_data: { name: "Same-day charge · 10% of today’s discounted gear" },
       },
     } : null;
     const line_items: Stripe.Checkout.SessionCreateParams.LineItem[] = [

@@ -917,7 +917,7 @@ export function useGafferTools() {
           `Added ${hit.title}` +
           (hit.includesLens && hit.lensFocal ? ` (includes the ${hit.lensFocal} lens)` : "") +
           `, ${startIso} to ${endIso}, ${days} day${days > 1 ? "s" : ""}. ` +
-          `The complete basket rental subtotal after current pricing and any valid promo is £${basketRentalTotal.toFixed(2)}${sameDayFee > 0 ? `, including a £${sameDayFee.toFixed(2)} same-day booking fee` : ""} before optional account credit, security, delivery, or a separate membership fee. ` +
+          `The complete basket rental subtotal after current pricing and any valid promo is £${basketRentalTotal.toFixed(2)}${sameDayFee > 0 ? `, including a £${sameDayFee.toFixed(2)} same-day charge` : ""} before optional account credit, security, delivery, or a separate membership fee. ` +
           `Basket is now ${cart.count + 1} item${cart.count ? "s" : ""}. ` +
           // Say the dates back. A misheard date is the single most expensive
           // thing to get wrong here and the least likely to be noticed.

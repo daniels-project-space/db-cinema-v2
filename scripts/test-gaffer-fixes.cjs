@@ -325,7 +325,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
 
   cart.items=[];cart.count=0;quotedSameDayFee=10.25;
   const sameDayGafferQuote=await priceTool.clientTools.add_to_basket({item:'Sony FX3',start:'2026-09-13',end:'2026-09-13'});
-  assert.match(sameDayGafferQuote,/complete basket rental subtotal .*£57\.25, including a £10\.25 same-day booking fee/,'Gaffer includes the authoritative same-day fee once in its spoken rental subtotal and discloses it separately');
+  assert.match(sameDayGafferQuote,/complete basket rental subtotal .*£57\.25, including a £10\.25 same-day charge/,'Gaffer includes the authoritative same-day fee once in its spoken rental subtotal and discloses it separately');
   assert.equal(toolActions.filter(action=>action.ref==='checkout:priceQuote').at(-1).args.items.at(-1).start,Date.parse('2026-09-13T00:00:00Z'),'The same-day Gaffer quote uses the normal authoritative checkout quote path');
   assert.equal(cart.items.at(-1).total,47,'The fee stays a separate quote charge and is not duplicated into the cart line');
   quotedSameDayFee=0;

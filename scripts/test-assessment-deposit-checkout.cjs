@@ -459,8 +459,8 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   const sameDayQuote=await checkout.priceQuote.handler(ctx,{items:sameDay.items,customerEmail:sameDay.customer.email,fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00'});
   sameDay.expectedTotalDue=sameDayQuote.combinedTotalDue;sameDay.expectedSavedCardLimit=sameDayQuote.savedCardLimit;sameDay.expectedQuoteProof=sameDayQuote.quoteProof;
   await startWithPhoto(ctx,sameDay);
-  const stripeLines=captured.at(-1).line_items,feeLine=stripeLines.find(line=>line.price_data.product_data.name.startsWith('Same-day booking fee'));
-  assert.equal(feeLine.price_data.product_data.name,'Same-day booking fee · 10% of today’s discounted gear','Stripe explains the same fee basis as checkout');
+  const stripeLines=captured.at(-1).line_items,feeLine=stripeLines.find(line=>line.price_data.product_data.name.startsWith('Same-day charge'));
+  assert.equal(feeLine.price_data.product_data.name,'Same-day charge · 10% of today’s discounted gear','Stripe explains the same fee basis as checkout');
   assert.equal(feeLine.price_data.unit_amount,Math.round(sameDayQuote.sameDayFee*100),'Stripe receives the authoritative fee once');
   assert.equal(stripeLines.reduce((total,line)=>total+line.price_data.unit_amount*line.quantity,0),Math.round(sameDayQuote.totalDue*100),'Stripe and checkout totals match');
   Date.now=()=>Date.UTC(2030,0,3,8);
@@ -481,7 +481,7 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   assert.deepEqual(saved.checkoutLineFunding.map(line=>line.lineInstanceId),saved.lineItems.map(line=>line.lineInstanceId),'checkout funding retains each immutable line identity');
   assert.equal(new Set(saved.checkoutLineFunding.map(line=>line.lineInstanceId)).size,2,'duplicate listings have distinct funding identities');
   assert.deepEqual(mixedLines.slice(0,2).map(line=>line.price_data.unit_amount),[5000,4000],'Stripe uses the same per-line discount as the persisted booking');
-  assert.equal(mixedLines.find(line=>line.price_data.product_data.name.startsWith('Same-day booking fee')).price_data.unit_amount,400);
+  assert.equal(mixedLines.find(line=>line.price_data.product_data.name.startsWith('Same-day charge')).price_data.unit_amount,400);
   assert.equal(mixedLines.reduce((total,line)=>total+line.price_data.unit_amount*line.quantity,0),Math.round(mixedQuote.totalDue*100));
   const selectionApi=h.load('convex/gafferSelection.ts'),selectionDate=today+90*86400000;
   h.put('chat_threads',{accountId:member._id,escalated:false,updatedAt:Date.now()});

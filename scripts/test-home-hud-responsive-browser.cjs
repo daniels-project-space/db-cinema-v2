@@ -150,7 +150,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     assert.equal(menuLayout.documentWidth, menuLayout.viewportWidth, "The full-screen mobile menu has no horizontal overflow");
     assert.equal(menuLayout.menu.left, 0, "The mobile menu begins at the left edge");
     assert.equal(menuLayout.menu.right, 390, "The mobile menu uses the full viewport width");
-    assert.equal(menuLayout.links.length, 8, "The complete set of menu destinations is present");
+    assert.equal(menuLayout.links.length, 9, "The complete set of menu destinations is present");
     assert(menuLayout.links.every(link => link.opacity > 0.95), "Every menu destination finishes its staggered entrance");
     assert.equal(menuLayout.footerVisible, true, "The menu footer line remains inside the mobile viewport");
     assert.equal(menuLayout.launcherOverlapsFooter, false, "The fixed Gaffer launcher does not cover the menu footer line");

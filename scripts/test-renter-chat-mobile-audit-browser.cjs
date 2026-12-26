@@ -4284,7 +4284,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert.deepEqual(timeScope,{checked:'Pickup 10:00 · Return 17:00 (London)',unchecked:'Pickup 10:00 · Return 17:00 (London)'},'A dated suggestion discloses the exact times its stock or price was checked against');
         const recoveredDates = await client.evaluate(`document.querySelector('[data-message-id="catalogue-link-audit"] [aria-label="View Camera awaiting stock check"]').closest('article').textContent`);
         assert.match(recoveredDates,/Dates: 2 Jan 2030 – 3 Jan 2030/,'A suggestion carrying structured dates shows its window even without a separate dates label');
-        assert.match(recoveredDates,/£90\.00 for 1 day.*Same-day fee £6\.00/,'Invalid historical member data falls back to the standard quote and matching fee');
+        assert.match(recoveredDates,/£90\.00 for 1 day.*Same-day charge £6\.00/,'Invalid historical member data falls back to the standard quote and matching fee');
         assert.doesNotMatch(recoveredDates,/NaN|undefined|Member price|saves £9/);
 
 
@@ -5527,7 +5527,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert(actionLinkAudit.catalogue.some(item=>item.title==='Unsafe listing'&&item.availability==='Listing unavailable'&&!item.href&&!item.quotes)&&actionLinkAudit.catalogue.some(item=>item.title==='Missing route'&&item.availability==='Listing unavailable'&&!item.href&&!item.quotes),`Pass 6 malformed or missing listing paths have no availability claim, quote copy, or action link: ${JSON.stringify(actionLinkAudit.catalogue)}`);
         const pricedSuggestion=await client.evaluate(`document.querySelector('[data-message-id="catalogue-link-audit"] [data-testid="gaffer-catalogue-card"]')?.innerText??''`);
         assert.match(pricedSuggestion,/Dates: 2 Jan 2030 – 3 Jan 2030/,'A historical quote shows the dates it applies to');
-        assert.match(pricedSuggestion,/Same-day fee £9\.00/,'A member quote displays its own same-day fee rather than the standard fee');
+        assert.match(pricedSuggestion,/Same-day charge £9\.00/,'A member quote displays its own same-day fee rather than the standard fee');
         fs.writeFileSync('/tmp/dbc-renter-chat-link-buttons-390.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
         await client.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:true});
         await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?link-audit=1`});

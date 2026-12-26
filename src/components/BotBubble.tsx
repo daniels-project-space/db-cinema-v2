@@ -243,6 +243,8 @@ export function BotBubble() {
     else if (pathname === "/checkout") observer?.observe(document.body);
     const changes = new MutationObserver(measure);
     const content = document.querySelector("#main-content");
+    // Images and lazy sections resize the page without a DOM mutation; re-measure then too.
+    if (content) observer?.observe(content);
     if (content) changes.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "open"] });
     else if (pathname === "/checkout") changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
     return () => { cancelAnimationFrame(frame); observer?.disconnect(); changes.disconnect(); window.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); window.removeEventListener("dbc:cookie-consent-layout", measure); };
@@ -1760,7 +1762,7 @@ function CardView({
               {card.item.days > 0 && <>{card.item.days} rental {card.item.days === 1 ? "day" : "days"} · </>}
               {price.start && price.end && recommendationDate.formatRange(new Date(price.start), new Date(price.end))}
             </div>}
-            {!swap && !addonItem?.addonBookingId && price.total !== null && price.start === londonDay && <p className="mt-1 text-[10px] leading-relaxed text-amber-100/80">Same-day fee applies at checkout</p>}
+            {!swap && !addonItem?.addonBookingId && price.total !== null && price.start === londonDay && <p className="mt-1 text-[10px] leading-relaxed text-amber-100/80">Same-day charge (10%) applies at checkout</p>}
             {card.reason && <div className="mt-1.5 line-clamp-2 text-[10px] leading-relaxed text-white/50">{card.reason}</div>}
             {includedPreview.length > 0 && <div className="mt-1 line-clamp-1 text-[9px] leading-relaxed text-white/35">Includes {includedPreview.join(" · ")}</div>}
           </div>

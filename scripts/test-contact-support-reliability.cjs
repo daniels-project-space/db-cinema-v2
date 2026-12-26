@@ -9,6 +9,7 @@ let failOwnerAlertEmail = false;
 let convexClientCreations = 0;
 let gafferCalls = 0;
 setMock("./lib/mailer", {
+  OWNER_EMAIL: () => "info@dbcinemarentals.com",
   sendMail: async (_ctx, payload) => { if (failOwnerAlertEmail) throw new Error("simulated owner email transport failure"); if (payload.deliveryKey && sentDeliveryKeys.has(payload.deliveryKey)) return true; if (payload.deliveryKey) sentDeliveryKeys.add(payload.deliveryKey); sentMail.push(payload); return true; },
 });
 setMock("convex/browser", { ConvexHttpClient: class { constructor() { convexClientCreations += 1; } } });

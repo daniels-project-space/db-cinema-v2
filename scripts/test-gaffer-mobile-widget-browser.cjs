@@ -2167,8 +2167,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.match(recommendationPrices[0], /14 rental days · 1[–-]15 Jan 2030/);
     assert.match(recommendationPrices[1], /From\s+£62\.00\s+\/ day/, 'An undated recommendation shows the base daily rate');
     assert.doesNotMatch(recommendationPrices[1], /equipment total|4[–-]6 Jan 2030|£167/, 'Placeholder dates and their provisional total stay hidden');
-    assert.match(recommendationPrices[2], /£18\.00\s+equipment total[\s\S]*Same-day fee applies at checkout/, 'Same-day recommendation clearly labels equipment-only pricing');
-    assert.doesNotMatch(recommendationPrices[3], /Same-day fee applies/, 'A change to an existing rental does not advertise a new-checkout same-day fee');
+    assert.match(recommendationPrices[2], /£18\.00\s+equipment total[\s\S]*Same-day charge \(10%\) applies at checkout/, 'Same-day recommendation clearly labels equipment-only pricing');
+    assert.doesNotMatch(recommendationPrices[3], /Same-day (fee|charge)/, 'A change to an existing rental does not advertise a new-checkout same-day fee');
     assert.equal(await client.evaluate(`document.querySelector('.chat-panel img[alt="Sony FX3 camera"]')?.getAttribute('src')`),listingImage,'A rental card uses its listing image when only imageSources is present');
     for (const width of [320,390]) {
       await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,mobile:true,deviceScaleFactor:1});
