@@ -2686,6 +2686,7 @@ export const finalize = action({
     if(m.activeExchangeAttemptId)return await ctx.runAction((internal as any).activeExchangeCheckout.verifyPaid,{sessionId});
     if(m.pickupCardBookingId){const bookingId=await recoverPickupCard(ctx,session);if(!bookingId)throw Error("This card update is no longer current. Refresh your rental account.");const b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:requireMetaId("bookings", bookingId)});return {bookingId,paid,holdStatus:b?.depositHoldStatus??"none",cardSaved:true};}
     if(m.filmFundEntryId){const r=await ctx.runAction(internal.filmFundPayments.fulfill,{sessionId});return {bookingId:null,paid:r.paid};}
+    if(m.filmFundChallengeApplicationId){const r=await ctx.runAction(internal.filmFundChallengePayments.fulfill,{sessionId});return {bookingId:null,paid:r.paid};}
     if (m.rentalDeliveryQuoteId) {
       if (paid) {
         const delivery = await ctx.runAction(internal.rentalDelivery.finalizePaid, { id: requireMetaId("rental_delivery_quotes", m.rentalDeliveryQuoteId), sessionId });
@@ -3151,6 +3152,7 @@ async function processStripeEvent(ctx: ActionCtx, event: Stripe.Event): Promise<
       if(m.activeExchangeAttemptId){if(checkoutCompleted(s))await ctx.runAction((internal as any).activeExchangeCheckout.verifyPaid,{sessionId:s.id});return true;}
       if(m.pickupCardBookingId){await recoverPickupCard(ctx,await stripe().checkout.sessions.retrieve(s.id));return true;}
       if(m.filmFundEntryId){await ctx.runAction(internal.filmFundPayments.fulfill,{sessionId:s.id});return true;}
+      if(m.filmFundChallengeApplicationId){await ctx.runAction(internal.filmFundChallengePayments.fulfill,{sessionId:s.id});return true;}
       if(m.rentalDeliveryQuoteId){if(checkoutCompleted(s))await ctx.runAction(internal.rentalDelivery.finalizePaid,{id:requireMetaId("rental_delivery_quotes", m.rentalDeliveryQuoteId),sessionId:s.id});return true;}
       if(m.itemSwapId){if(checkoutCompleted(s))await ctx.runAction(internal.rentalSwapPayments.finalize,{sessionId:s.id});return true;}
       if (m.membershipTier && !m.bookingId) {
@@ -3312,6 +3314,7 @@ async function processStripeEvent(ctx: ActionCtx, event: Stripe.Event): Promise<
       }
       await reconcileFullyRefundedMembership(ctx,refund);
       await ctx.runAction(internal.filmFundPayments.reconcileRefund,{refundId:refund.id});
+      await ctx.runAction(internal.filmFundChallengePayments.reconcileRefund,{refundId:refund.id});
       if(refund.metadata?.rentalRefundId)await ctx.runAction(internal.checkout.reconcileRentalRefund,{refundId:refund.id});
     }
     // Retrieve current state: delayed webhook snapshots must not re-enable a canceled subscription.

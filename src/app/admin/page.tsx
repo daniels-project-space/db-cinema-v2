@@ -10,6 +10,7 @@ import { ReferralCampaignAdmin } from "@/components/admin/ReferralCampaignAdmin"
 import { StoryPrizeAdmin } from "@/components/admin/StoryPrizeAdmin";
 import { CreatorsAdmin } from "@/components/admin/CreatorsAdmin";
 import { FilmFundAdmin } from "@/components/admin/FilmFundAdmin";
+import { FilmFundChallengeAdmin } from "@/components/admin/FilmFundChallengeAdmin";
 import { AdminGafferCalls } from "@/components/admin/GafferCalls";
 import { RentalInbox } from "@/components/admin/RentalInbox";
 import { CustomerConversations } from "@/components/admin/CustomerConversations";
@@ -43,7 +44,7 @@ export default function AdminPage() {
   const [tab, setTab] = useState<
     "overview" | "bookings" | "insights" | "inbox" | "settings" | "promotions" | "accounts"
   >("overview");
-  const [promotionSection, setPromotionSection] = useState<"campaigns" | "fund" | "stories" | "vouchers" | "creators">("campaigns");
+  const [promotionSection, setPromotionSection] = useState<"campaigns" | "fund" | "challenge" | "stories" | "vouchers" | "creators">("campaigns");
   const [customerSection, setCustomerSection] = useState<"customers" | "invoices">("customers");
   const [accountControlFocus, setAccountControlFocus] = useState<{accountId:string; email:string; bookingId?:string; controlId:string} | null>(null);
   const [controlGuideQuery, setControlGuideQuery] = useState("");
@@ -371,8 +372,9 @@ export default function AdminPage() {
         )}
 
 
-        {tab === "promotions" && <div className="admin-section-tabs" role="group" aria-label="Promotional actions"><button aria-pressed={promotionSection === "campaigns"} onClick={() => setPromotionSection("campaigns")}>Campaigns & referrals</button><button aria-pressed={promotionSection === "vouchers"} onClick={() => setPromotionSection("vouchers")}>Discounts voucher</button><button aria-pressed={promotionSection === "fund"} onClick={() => setPromotionSection("fund")}>Film Fund</button><button aria-pressed={promotionSection === "stories"} onClick={() => setPromotionSection("stories")}>Story Prize</button><button aria-pressed={promotionSection === "creators"} onClick={() => setPromotionSection("creators")}>Creators</button></div>}
+        {tab === "promotions" && <div className="admin-section-tabs" role="group" aria-label="Promotional actions"><button aria-pressed={promotionSection === "campaigns"} onClick={() => setPromotionSection("campaigns")}>Campaigns & referrals</button><button aria-pressed={promotionSection === "vouchers"} onClick={() => setPromotionSection("vouchers")}>Discounts voucher</button><button aria-pressed={promotionSection === "fund"} onClick={() => setPromotionSection("fund")}>Film Fund</button><button aria-pressed={promotionSection === "challenge"} onClick={() => setPromotionSection("challenge")}>Film Fund Challenge</button><button aria-pressed={promotionSection === "stories"} onClick={() => setPromotionSection("stories")}>Story Prize</button><button aria-pressed={promotionSection === "creators"} onClick={() => setPromotionSection("creators")}>Creators</button></div>}
         {tab === "promotions" && promotionSection === "fund" && <FilmFundAdmin token={token}/>}
+        {tab === "promotions" && promotionSection === "challenge" && <FilmFundChallengeAdmin token={token}/>}
         {tab === "promotions" && promotionSection === "vouchers" && <div className="admin-tool-panel"><AdminPromos token={token}/><p>DB10OFF · 10% off the first order per account. Cannot combine with other discounts.</p></div>}
         {tab === "promotions" && promotionSection === "campaigns" && <div className="admin-tool-panel"><ReferralCampaignAdmin token={token}/></div>}
         {tab === "accounts" && !documentsOpen && <div className="admin-section-tabs" role="group" aria-label="Customer pages"><button aria-pressed={customerSection === "customers"} onClick={() => setCustomerSection("customers")}>Customers & members</button><button aria-pressed={customerSection === "invoices"} onClick={() => setCustomerSection("invoices")}>Invoices & PDFs</button></div>}
