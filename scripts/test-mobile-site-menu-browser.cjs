@@ -12,11 +12,12 @@ const connect = new Function("require", membershipSource.slice(0, membershipSour
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 const aliases = new Map([
+  ["@/components/HeaderGearSearch", `export function HeaderGearSearch(){return <div data-testid="header-search-pill" className="flex h-11 shrink-0 items-center gap-0.5 rounded-full border border-white/10 p-1"><button type="button" aria-label="Search gear" className="flex h-9 min-w-9 items-center justify-center rounded-full px-2 lg:w-40" /><a href="/gear" className="flex h-9 items-center rounded-full px-2.5 text-xs sm:px-3">All gear</a></div>}`],
   ["./account/CreditEnergyBar", `export function CreditEnergyBar(){return null}`],
   ["@/lib/membership", `export function tierByKey(){return undefined}`],
   ["./account/AccountFrame", `export function AccountFrame({children}){return <span>{children}</span>}`],
   ["./rentals/ChatIdentity", `export function ChatAvatar({name}){return <span>{name}</span>}`],
-  ["convex/react", `export function useQuery(){return undefined}`],
+  ["convex/react", `export function useQuery(){return undefined};export function useQueries(){return {}}`],
   ["@cvx/_generated/api", `export const api={settings:{get:"settings.get"},rentalChat:{unreadBreakdown:"rentalChat.unreadBreakdown"}}`],
   ["next/link", `import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`],
   ["next/navigation", `export function usePathname(){return window.location.pathname}`],
@@ -229,7 +230,7 @@ const plugin = {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 });
       if (width >= 768) {
         const header = await browser.evaluate(`(()=>{const h=document.querySelector('header'),row=h.firstElementChild,brand=row.firstElementChild.getBoundingClientRect(),nav=h.querySelector('nav').getBoundingClientRect(),review=h.querySelector('nav a[href="/#reviews"]')?.getBoundingClientRect();return {brandRight:brand.right,navLeft:nav.left,navRight:nav.right,review:review&&{left:review.left,right:review.right,width:review.width},pageWidth:document.documentElement.scrollWidth}})()`);
-        assert((width < 1024 ? header.review?.width === 0 : header.review?.width > 0) && header.brandRight <= header.navLeft + 1 && header.navRight <= width + 1 && header.pageWidth <= width, `Desktop header links remain visible without overlap at ${width}: ${JSON.stringify(header)}`);
+        assert(!header.review /* Reviews lives in the menu sheet; the desktop row is essentials only */ && header.brandRight <= header.navLeft + 1 && header.navRight <= width + 1 && header.pageWidth <= width, `Desktop header links remain visible without overlap at ${width}: ${JSON.stringify(header)}`);
       }
       await browser.evaluate(`window.scrollTo(0,0);document.querySelector('[aria-label="Open menu"]').click()`);
       await until(`document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='false'`, `menu opens at ${width}×${height}`);
