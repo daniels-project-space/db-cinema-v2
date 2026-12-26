@@ -14,6 +14,18 @@ import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { trackGenerateLead } from "@/lib/analytics";
 import { displayListingTitle } from "../../shared/verifiedRentalCopy";
+import { formatRate } from "@/lib/pricing";
+import { datedListingHref } from "@/lib/datedListingHref";
+import { SHOOT_DATE_STOCK_LABEL, shootDatesQuote, type ShootDates, type ShootDateStock } from "@/lib/shootDates";
+
+const SHOOT_STOCK_TONE: Record<ShootDateStock, string> = {
+  checking: "text-white/45",
+  available: "text-emerald-300",
+  unavailable: "text-rose-300",
+  unknown: "text-amber-200",
+  "min-days": "text-amber-200",
+  "request-only": "text-sky-300",
+};
 
 export type GearListing = {
   _id: string;
@@ -32,13 +44,14 @@ export type GearListing = {
   bookable?: boolean;
 };
 
-export function GearCard({ listing: supplied, mobileCompact = false, priorityImage = false, displayTitle }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean; displayTitle?: string }) {
+export function GearCard({ listing: supplied, mobileCompact = false, priorityImage = false, displayTitle, shootDates }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean; displayTitle?: string; shootDates?: ShootDates & { stock: ShootDateStock } }) {
   const liveRead = useOptionalConvexQuery(api.catalog.getListingBySlug, supplied.slug ? { slug: supplied.slug } : "skip");
   const liveReady = !liveRead.failed && liveRead.data !== undefined;
   const listing = liveReady && liveRead.data ? { ...supplied, ...liveRead.data } : supplied;
   const { slug, title, category, heroImage, pricing } = listing;
   const cardTitle = displayTitle || displayListingTitle(title);
   const displayOnly = liveReady && listing.displayOnly === true && !listing.marketingOnly;
+  const datedQuote = shootDates && liveReady ? shootDatesQuote(liveRead.data?.pricing, shootDates, listing.minimumRentalDays) : null;
   const account = useAccount();
   const router = useRouter();
   const track = useMutation(api.analytics.track);
@@ -121,7 +134,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
       </button>
       {favouriteError && <p role="alert" className="absolute right-2 top-14 z-20 max-w-[12rem] rounded-lg bg-black/90 px-3 py-2 text-xs text-white">Couldn’t update favourite. Try again.</p>}
 
-      <Link href={`/gear/${slug}`} data-listing-id={listing._id} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden"
+      <Link href={shootDates ? datedListingHref(slug, shootDates.start, shootDates.end) : `/gear/${slug}`} data-listing-id={listing._id} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden"
         onClick={() => { void trackFirstPartyEvent(track, { type: "listing_open", path: slug, listingId: listing._id, title }).catch(() => {}); }}>
 
       <div className="relative overflow-hidden">
@@ -152,6 +165,16 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5">
               <LivePriceAmount quote={liveReady ? (liveRead.data?.pricing ?? null) : undefined} compact={mobileCompact} withWeekly />
             </div>
+            {shootDates && (
+              <div data-testid="shoot-dates-card" data-stock={shootDates.stock} className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 rounded-lg border border-white/[0.06] bg-black/25 px-2 py-1 text-[10px] sm:text-[11px]">
+                <span className={`font-medium ${SHOOT_STOCK_TONE[shootDates.stock]}`}>{SHOOT_DATE_STOCK_LABEL[shootDates.stock]}</span>
+                {datedQuote && !datedQuote.belowMinimum ? (
+                  <span data-testid="shoot-dates-total" className="whitespace-nowrap font-mono text-white/85">£{formatRate(datedQuote.total)} · {datedQuote.days} {datedQuote.days === 1 ? "day" : "days"}</span>
+                ) : datedQuote?.belowMinimum ? (
+                  <span className="whitespace-nowrap text-white/55">Min {datedQuote.minimumRentalDays} days</span>
+                ) : null}
+              </div>
+            )}
             <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{liveReady ? (!displayOnly && (listing.marketingOnly || listing.bookable !== false) ? "Choose dates" : "View details") : "Checking availability"} <span aria-hidden="true" className="text-accent-300">→</span></span>
           </div>
         ) : null}

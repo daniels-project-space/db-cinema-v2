@@ -13,6 +13,8 @@ import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { BookingPanel } from "@/components/booking/BookingPanel";
+import { useCart } from "@/components/cart/CartProvider";
+import { readStoredShootDates } from "@/lib/useShootDates";
 import { GearDetailAlternatives } from "@/components/booking/GearDetailAlternatives";
 import {RentalContentsList} from "@/components/booking/RentalContentsList";
 import { CompatibleAddOns } from "@/components/booking/CompatibleAddOns";
@@ -95,13 +97,15 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
   const listingRetryPending = readAttempt > 0 && liveListing === undefined && !listingNeedsRetry;
   const { data: reviewStats } = useOptionalConvexQuery(api.reviews.stats, {});
 
+  const cart = useCart();
   const [start, setStart] = useState<string | null>(null);
   const [end, setEnd] = useState<string | null>(null);
   const [expiredLinkedDates, setExpiredLinkedDates] = useState(false);
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
-    const from = query.get("start");
-    const to = query.get("end");
+    const saved = query.has("start") || query.has("end") ? null : readStoredShootDates();
+    const from = query.get("start") ?? saved?.start;
+    const to = query.get("end") ?? saved?.end;
     if (!from || !to || !isCalendarDate(from) || !isCalendarDate(to) || to < from || !withinRentalDateSpan(from, to)) return;
     const today = londonDateIso();
     if (from < today) {
@@ -467,6 +471,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                 demand={(listing as any).demandScore ?? 0}
                 touchFriendlyCalendar
                 pricesReady={pricesReady}
+                onAdded={cart.open}
               />
             )}
           </div>

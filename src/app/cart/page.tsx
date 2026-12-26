@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { SiteHeader } from "@/components/SiteHeader";
 import { GearLoopBanner } from "@/components/GearLoopBanner";
 import { CartPlanning } from "@/components/plans/CartPlanning";
+import { CartQuoteActions } from "@/components/cart/CartQuoteActions";
 import { KitCompatibility } from "@/components/cart/KitCompatibility";
 import { CartMismatchWarnings, ShootKitAddedNotice } from "@/components/cart/CartMismatchWarnings";
 import { useCart } from "@/components/cart/CartProvider";
@@ -343,6 +344,11 @@ export default function CartPage() {
             </div>
             </div>
 
+            <CartQuoteActions
+              items={items}
+              lineTotals={items.map((item, index) => quote?.items[index]?.total ?? item.total)}
+              subtotal={quote?.subtotal ?? subtotal}
+            />
             <div className="mt-8">
               <KitCompatibility />
             </div>

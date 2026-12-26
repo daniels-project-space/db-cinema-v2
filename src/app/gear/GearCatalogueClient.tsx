@@ -21,6 +21,11 @@ import { Reveal } from "@/components/Reveal";
 import { firstPartySessionId, trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { COMPLETE_SEARCH_FILTERED, COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS } from "../../../shared/analyticsTraffic";
 import { gearSearchIntent } from "@/lib/gearSearchIntent";
+import { useCart } from "@/components/cart/CartProvider";
+import { ShootDatesBar } from "@/components/gear/ShootDatesBar";
+import { useShootDateStock } from "@/components/gear/useShootDateStock";
+import { useShootDates } from "@/lib/useShootDates";
+import { filterAvailableOnly } from "@/lib/shootDates";
 
 /** Both spellings are in the wild: links use ?cat / ?q, Gaffer's navigate_to
  *  pushes ?category / ?search. Accept either rather than silently ignoring one. */
@@ -88,6 +93,9 @@ function GearPageInner() {
   const [maxDailyPrice, setMaxDailyPrice] = useState("");
   const [packageFilter, setPackageFilter] = useState("all");
   const [showMobileFilters, setShowMobileFilters] = useState(false);
+  const { dates: shootDates, setDates: setShootDates } = useShootDates();
+  const [availableOnly, setAvailableOnly] = useState(false);
+  const cart = useCart();
   const [catalogReadAttempt, setCatalogReadAttempt] = useState(0);
   const [assemblyReadAttempt, setAssemblyReadAttempt] = useState(0);
   const assemblySection = useRef<HTMLDivElement>(null);
@@ -194,14 +202,20 @@ function GearPageInner() {
     if (brandFilter !== "all") brands.add(brandFilter);
     return [...brands].sort((a, b) => a.localeCompare(b));
   }, [listings, brandFilter]);
-  const visibleListings = useMemo(() => (listings ?? []).filter((listing) => {
+  const refinedListings = useMemo(() => (listings ?? []).filter((listing) => {
     if (brandFilter !== "all" && brandForTitle(listing.title) !== brandFilter) return false;
     if (maxDailyPrice && listing.pricing.daily > Number(maxDailyPrice)) return false;
     if (packageFilter === "packages" && !isPackageListing(listing)) return false;
     if (packageFilter === "individual" && isPackageListing(listing)) return false;
     return true;
   }), [listings, brandFilter, maxDailyPrice, packageFilter]);
-  const hasRefinements = brandFilter !== "all" || !!maxDailyPrice || packageFilter !== "all";
+  const shootStock = useShootDateStock(refinedListings, shootDates);
+  const visibleListings = useMemo(
+    () => shootDates ? filterAvailableOnly(refinedListings, shootStock, availableOnly) : refinedListings,
+    [refinedListings, shootStock, shootDates, availableOnly],
+  );
+  const shootAvailableCount = refinedListings.filter((listing) => shootStock[listing._id] === "available").length;
+  const hasRefinements = brandFilter !== "all" || !!maxDailyPrice || packageFilter !== "all" || (availableOnly && !!shootDates);
   const hasActiveSelection = hasRefinements || !!search.trim() || cat !== "All";
   const activeRefinementCount = Number(brandFilter !== "all") + Number(!!maxDailyPrice) + Number(packageFilter !== "all");
 
@@ -217,6 +231,7 @@ function GearPageInner() {
     setBrandFilter("all");
     setMaxDailyPrice("");
     setPackageFilter("all");
+    setAvailableOnly(false);
     setShowMobileFilters(false);
     router.replace("/gear", { scroll: false });
   }
@@ -275,7 +290,7 @@ function GearPageInner() {
           />}
         </div>
 
-        <div className="order-5 mt-8 min-w-0 px-2 lg:order-2 lg:mb-10 lg:mt-6 sm:px-4 xl:px-6"><ShootBundles /></div>
+        <div className="order-5 mt-8 min-w-0 px-2 lg:order-2 lg:mb-10 lg:mt-6 sm:px-4 xl:px-6"><ShootBundles onAdded={cart.open} /></div>
 
         {/* hire professionals — crew for hire, booked through us (shows on every
             category so it's there when a category is clicked from the home page; hidden only on search) */}
@@ -474,6 +489,14 @@ function GearPageInner() {
 
         {/* grid */}
         <div className="order-4 lg:order-5">
+        <ShootDatesBar
+          dates={shootDates}
+          onChange={setShootDates}
+          availableOnly={availableOnly}
+          onAvailableOnlyChange={setAvailableOnly}
+          availableCount={shootAvailableCount}
+          checkedCount={refinedListings.length}
+        />
         {listingsUnavailable ? (
           <div className="mt-4 rounded-2xl border border-white/10 bg-white/[.025] p-5 text-sm text-white/75 sm:mt-8" role="status">
             <p>Couldn’t load the gear results.</p>
@@ -521,7 +544,7 @@ function GearPageInner() {
           <div className={`dim-grid gear-listing-grid mt-4 sm:mt-8 ${visibleListings.length === 1 ? "gear-listing-grid--single" : ""}`}>
             {visibleListings.map((l, i) => (
               <Reveal key={l._id} delay={Math.min(i, 8) * 50} className="min-w-0">
-                <GearCard listing={l} mobileCompact priorityImage={i < 2} />
+                <GearCard listing={l} mobileCompact priorityImage={i < 2} shootDates={shootDates ? { ...shootDates, stock: shootStock[l._id] ?? "checking" } : undefined} />
               </Reveal>
             ))}
           </div>
