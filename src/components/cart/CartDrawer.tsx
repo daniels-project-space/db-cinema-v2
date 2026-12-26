@@ -18,6 +18,7 @@ import { BasketVersionRecovery } from "./BasketVersionRecovery";
 import { GuestBasketTransfer } from "./GuestBasketTransfer";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
 import { useBoundCheckoutPayment } from "@/lib/useBoundCheckoutPayment";
+import { SaveShootKitButton } from "@/components/plans/SavedShootKits";
 
 export function CartDrawer() {
   const [appliedDuration, setAppliedDuration] = useState<AppliedDuration | null>(null);
@@ -194,6 +195,7 @@ export function CartDrawer() {
               {paymentSession ? "Check existing payment" : hasUnavailableListings ? "See available alternatives" : "Review kit"}
               <IconArrowRight className="h-4 w-4" />
             </Link>
+            <SaveShootKitButton />
             <div className="mt-3 flex justify-center">
               <button
                 type="button"

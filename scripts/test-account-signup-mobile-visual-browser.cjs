@@ -24,6 +24,7 @@ const common = `
 import {useEffect,useState} from 'react';
 export const api=new Proxy({}, {get:(_,namespace)=>new Proxy({}, {get:(_,name)=>String(namespace)+'.'+String(name)})});
 export const AccountCreditReceipts=()=>null,ReferralPanel=()=>null,EncoreCrest=()=>null,GearCard=()=>null,AccountFrame=({children})=><span>{children}</span>,AccountProfilePill=({children})=><span>{children}</span>,ChatAvatar=()=>null,RenterChat=()=>null,MembershipPlanCard=()=>null,AccentPicker=()=>null,CollectiveProfile=()=>null,RenterNotificationBell=()=>null,GuestChatHandoff=()=>null,GuestRentalRecovery=()=>null,RenterOverview=()=>null,RentalCalendar=()=>null,ShootLists=()=>null,AvatarUpload=()=>null,ManagementShell=({children})=><div>{children}</div>,InvoiceLibrary=()=>null,PrivatePortraitPreference=()=>null,SiteHeader=()=> <header className="border-b border-white/10 bg-black px-4 py-3 text-sm">DB CINEMA <span className="ml-2 text-white/45">/ Account</span></header>;
+export const AccountHubTabs=()=>null, hubFromSearch=()=>null, MyShootKits=()=>null, ProductionBillingFields=()=>null, RenterOnboardingCard=()=>null;
 export function useCreditBalance(){return null}
 export const ManagementProfileMenuTrigger=({children})=><button type="button">{children}</button>;
 export const useSearchParams=()=>new URLSearchParams(location.search);

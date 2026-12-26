@@ -140,4 +140,6 @@ crons.interval("sync-business-gmail", { minutes: 1 }, internal.gmailSync.sync, {
 // Resend status polling backs up generic inbox messages when outbound-status
 // webhooks are not configured. Booking transactional mail has its own poller.
 crons.interval("generic-email-provider-status", { minutes: 5 }, (internal as any).emailInbox.checkResendDeliveryDue, {});
+crons.interval("waitlist-entries-notify", { hours: 1 }, internal.waitlistEntries.notifyAvailable, {});
+crons.interval("pickup-reminder-24h", { hours: 1 }, internal.pickupReminder24h.sendDue, {});
 export default crons;

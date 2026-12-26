@@ -21,6 +21,9 @@ import { HoldRenewal } from "@/components/account/HoldRenewal";
 import { RentalAdditionApproval } from "@/components/rentals/RentalAdditionApproval";
 import { LateFeeApproval } from "@/components/account/LateFeeApproval";
 import { AuthenticatedBookingDownload } from "@/components/account/AuthenticatedBookingDownload";
+import { ProductionBillingSummary } from "@/components/checkout/ProductionBillingFields";
+import { ForgotEssentialsStrip } from "@/components/rentals/ForgotEssentialsStrip";
+import { useQuery } from "convex/react";
 import { type EnrichedBooking, groupOf, fmtRange, rentalDays, countdown, rentalReceiptAvailable } from "@/lib/bookingDisplay";
 import { laterPickupBlocked } from "../../../shared/rentalHandover";
 import { isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy } from "../../../shared/rentalSecurity";
@@ -209,7 +212,13 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
           </Link>
         )}
         {rentalReceiptAvailable(booking) && token && token !== "preview" && (
+          <>
+          <BookingBilling bookingId={String(booking._id)} token={token} billing={(booking as any).productionBilling} />
           <AuthenticatedBookingDownload bookingId={booking._id} token={token} kind="invoice" label="Invoice" className="font-medium text-white/55 hover:text-white" />
+          </>
+        )}
+        {["confirmed", "active"].includes(booking.status) && token && token !== "preview" && (
+          <ForgotEssentialsStrip bookingId={String(booking._id)} />
         )}
         {booking.hasReturnStatement && token && token !== "preview" && (
           <AuthenticatedBookingDownload bookingId={booking._id} token={token} kind="return" label="Return statement" className="font-medium text-white/55 hover:text-white" />
@@ -228,4 +237,9 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
       </div>
     </article>
   );
+}
+
+function BookingBilling({ bookingId, token, billing }: { bookingId: string; token: string; billing?: any }) {
+  const loaded = useQuery(api.productionBilling.forBooking, token && token !== "preview" ? { bookingId: bookingId as any, token } : "skip");
+  return <ProductionBillingSummary billing={loaded ?? billing} />;
 }
