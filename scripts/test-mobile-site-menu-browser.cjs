@@ -12,7 +12,7 @@ const connect = new Function("require", membershipSource.slice(0, membershipSour
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 const aliases = new Map([
-  ["@/components/HeaderGearSearch", `export function HeaderGearSearch(){return <div data-testid="header-search-pill" className="flex h-11 shrink-0 items-center gap-0.5 rounded-full border border-white/10 p-1"><button type="button" aria-label="Search gear" className="flex h-9 min-w-9 items-center justify-center rounded-full px-2 lg:w-40" /><a href="/gear" className="flex h-9 items-center rounded-full px-2.5 text-xs sm:px-3">All gear</a></div>}`],
+  ["@/components/HeaderGearSearch", `export function HeaderGearSearch(){return <div data-testid="header-search-pill" className="flex h-11 shrink-0 items-center gap-0.5 rounded-full border border-white/10 p-0.5 sm:p-1"><button type="button" aria-label="Search gear" className="flex h-9 min-w-9 items-center justify-center rounded-full px-2 max-[359px]:hidden lg:w-40" /><a href="/gear" className="flex h-9 items-center rounded-full px-2.5 text-xs sm:px-3">All gear</a></div>}`],
   ["./account/CreditEnergyBar", `export function CreditEnergyBar(){return null}`],
   ["@/lib/membership", `export function tierByKey(){return undefined}`],
   ["./account/AccountFrame", `export function AccountFrame({children}){return <span>{children}</span>}`],

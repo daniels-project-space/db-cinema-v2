@@ -227,7 +227,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
               onMouseLeave={() => setHover(null)}
               onFocus={() => setHover("db")}
               onBlur={() => setHover(null)}
-              className="group inline-flex min-h-[44px] items-center gap-1.5 font-display text-xl font-bold tracking-tight sm:text-2xl"
+              className="group inline-flex min-h-[44px] items-center gap-1.5 font-display text-lg font-bold tracking-tight min-[360px]:text-xl sm:text-2xl"
             >
               <span className="text-white">DB</span>
               <span className="gradient-text">CINEMA</span>
@@ -282,7 +282,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
             </span>
           </div>
 
-          <nav className="flex min-w-0 shrink-0 items-center gap-1.5 text-sm sm:gap-2.5">
+          <nav className="flex min-w-0 shrink-0 items-center gap-1 text-sm sm:gap-2.5">
             <HeaderGearSearch />
             {/* sits hard against the account slot rather than drifting toward
                 the middle of the bar */}
@@ -430,7 +430,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
               )}
             </div>
 
-            <div className="relative md:hidden"><Link href={me ? "/account#chat" : "/account"} onClick={() => { if (me) window.dispatchEvent(new CustomEvent("dbc:open-rental-chat")); }} aria-label={unread ? `Account, ${unread} unread messages` : "Account"} className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] md:hidden">
+            <div className="relative max-[359px]:hidden md:hidden"><Link href={me ? "/account#chat" : "/account"} onClick={() => { if (me) window.dispatchEvent(new CustomEvent("dbc:open-rental-chat")); }} aria-label={unread ? `Account, ${unread} unread messages` : "Account"} className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] md:hidden">
               {me ? <AccountFrame tier={memberTier?.key}><ChatAvatar sender="renter" photo={avatar} name={me.name || me.email} className="!h-7 !w-7" /></AccountFrame> : <IconUser className="h-4 w-4 text-white/70" />}
               {messageBadge}
             </Link>{me&&account.token&&<CreditEnergyBar key={me._id} token={account.token} accountId={me._id} compact/>}</div>
@@ -438,7 +438,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
 
             <button
               onClick={open}
-              className="relative flex min-h-11 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/80 transition hover:border-accent-400/40 hover:text-white sm:px-4"
+              className="relative flex min-h-11 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-white/80 transition hover:border-accent-400/40 hover:text-white sm:px-4"
               aria-label="Open kit"
             >
               <IconCart className="h-4 w-4" />
