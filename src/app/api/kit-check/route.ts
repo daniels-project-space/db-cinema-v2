@@ -50,9 +50,9 @@ export async function GET(req: NextRequest) {
   const window = windowFrom(params);
   if (window === "invalid") return fail("Choose valid future rental dates.", 400);
   const slug = params.get("slug");
-  const bundleId = params.get("bundle") as ShootBundleId | null;
+  const bundleId = params.get("bundle") as ShootBundleId | "all" | null;
   if (!slug && !bundleId) return fail("Missing listing or shoot kit.", 400);
-  if (bundleId && !SHOOT_BUNDLES.some((b) => b.id === bundleId)) return fail("Unknown shoot kit.", 404);
+  if (bundleId && bundleId !== "all" && !SHOOT_BUNDLES.some((b) => b.id === bundleId)) return fail("Unknown shoot kit.", 404);
   if (bundleId && !window) return fail("Choose rental dates first.", 400);
 
   const c = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
@@ -85,26 +85,36 @@ export async function GET(req: NextRequest) {
     }, { headers: { "cache-control": "private, max-age=30" } });
   }
 
+
   const win = window!;
+  if (bundleId === "all") {
+    const bundles = await Promise.all(SHOOT_BUNDLES.map((b) => bundlePayload(c, catalogue, b.id, win)));
+    return NextResponse.json({ bundles }, { headers: { "cache-control": "private, max-age=30" } });
+  }
+  return NextResponse.json(await bundlePayload(c, catalogue, bundleId!, win), { headers: { "cache-control": "private, max-age=30" } });
+}
+
+/** One preset resolved against bookable listings, swapping out lines that are out of stock for the window. */
+async function bundlePayload(c: ConvexHttpClient, catalogue: any[], bundleId: ShootBundleId, win: { start: string; end: string; days: number }) {
   const eligible = (card: any) => (card.minimumRentalDays ?? 1) <= win.days;
-  let resolved = resolveShootBundle(bundleId!, catalogue, eligible);
+  let resolved = resolveShootBundle(bundleId, catalogue, eligible);
   let stockChecked = false;
   try {
     const ok = await stockOk(c, resolved.lines.map((l) => l.card), win);
     const failed = new Set(resolved.lines.filter((_, i) => ok[i] === false).map((l) => l.card._id));
     stockChecked = ok.every((value) => value !== null);
     if (failed.size) {
-      resolved = resolveShootBundle(bundleId!, catalogue, (card) => eligible(card) && !failed.has(card._id));
+      resolved = resolveShootBundle(bundleId, catalogue, (card) => eligible(card) && !failed.has(card._id));
       const recheck = await stockOk(c, resolved.lines.map((l) => l.card), win);
       const stillFailed = new Set(resolved.lines.filter((_, i) => recheck[i] === false).map((l) => l.slot));
       resolved = { lines: resolved.lines.filter((l) => !stillFailed.has(l.slot)), skipped: [...resolved.skipped, ...stillFailed] };
     }
   } catch { /* stock is rechecked live in the basket before checkout */ }
   const bundle = SHOOT_BUNDLES.find((b) => b.id === bundleId)!;
-  return NextResponse.json({
+  return {
     bundle: { id: bundle.id, name: bundle.name },
     lines: resolved.lines.map((l) => ({ slot: l.slot, ...line(l.card, win) })),
     skipped: [...new Set(resolved.skipped)],
     stockChecked,
-  }, { headers: { "cache-control": "private, max-age=30" } });
+  };
 }
