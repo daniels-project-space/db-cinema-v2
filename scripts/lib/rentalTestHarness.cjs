@@ -57,7 +57,9 @@ function load(file) {
               ? load(
                   path.relative(
                     root,
-                    path.resolve(path.dirname(filename), name + ".ts"),
+                    /\.[cm]?js$/.test(name) && fs.existsSync(path.resolve(path.dirname(filename), name))
+                      ? path.resolve(path.dirname(filename), name)
+                      : path.resolve(path.dirname(filename), name + ".ts"),
                   ),
                 )
         : name.startsWith("@/")
