@@ -81,6 +81,9 @@ import type * as componentReplacementQuoteState from "../componentReplacementQuo
 import type * as contact from "../contact.js";
 import type * as credits from "../credits.js";
 import type * as crons from "../crons.js";
+import type * as customerMemory from "../customerMemory.js";
+import type * as voiceParity from "../voiceParity.js";
+import type * as lib_customerMemoryValidator from "../lib/customerMemoryValidator.js";
 import type * as delivery from "../delivery.js";
 import type * as deliveryInvoice from "../deliveryInvoice.js";
 import type * as duplicateCheckoutRefunds from "../duplicateCheckoutRefunds.js";
@@ -485,6 +488,9 @@ declare const fullApi: ApiFromModules<{
   contact: typeof contact;
   credits: typeof credits;
   crons: typeof crons;
+  customerMemory: typeof customerMemory;
+  voiceParity: typeof voiceParity;
+  "lib/customerMemoryValidator": typeof lib_customerMemoryValidator;
   delivery: typeof delivery;
   deliveryInvoice: typeof deliveryInvoice;
   duplicateCheckoutRefunds: typeof duplicateCheckoutRefunds;

@@ -36,7 +36,16 @@ export async function POST(req: NextRequest) {
     }
     const secret=process.env.GAFFER_COMPLETION_PROOF_SECRET??"";
     if(verifiedMessageId&&secret.length<32)return NextResponse.json({reply:"Gaffer couldn't save that reply securely. Please try again.",cards:[],suggestions:[]},{status:503,headers:{"cache-control":"no-store"}});
-    const out = await handleChat(body);
+    // Shared customer memory: resolved server-side from the session token only.
+    const token = typeof body?.token === "string" && body.token ? body.token : null;
+    const memoryClient = token ? new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!) : null;
+    const customerMemory = memoryClient && token ? await memoryClient.query(api.customerMemory.mine, { token }).catch(() => null) : null;
+    const out = await handleChat(body, customerMemory ? { customerMemory } : undefined);
+    if (memoryClient && token) {
+      const lastUser = [...(Array.isArray(body?.messages) ? body.messages : [])].reverse().find((message: any) => message?.role === "user");
+      const text = typeof lastUser?.content === "string" ? lastUser.content.slice(0, 4000) : "";
+      if (text) await memoryClient.mutation(api.customerMemory.recordMine, { token, channel: "website_chat", text }).catch(() => undefined);
+    }
     const completionProof=verifiedMessageId?await signGafferCompletion(secret,{messageId:verifiedMessageId,answer:out.reply.trim(),resolved:out.resolvedInquiry===true,expiresAt:Date.now()+120000}):undefined;
     return NextResponse.json({...out,...(completionProof?{completionProof}:{})},{headers:{"cache-control":"no-store"}});
   } catch (e) {

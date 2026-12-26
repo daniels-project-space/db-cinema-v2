@@ -193,7 +193,8 @@ async function processGafferInboundEmail(message: InboundEmail) {
       cards: [], suggestions: [], booking: null, resolvedInquiry: false, hoursEvidence: NO_HOURS_USED,
     } : await handleChat(
       { messages: claim.history, channel: "email", emailSubject: safeSubject },
-      claim.rentalContext ?? null,
+      // claim.customerMemory is resolved by claimInbound only for a verified account-owned thread.
+      claim.customerMemory ? { ...(claim.rentalContext ?? {}), customerMemory: claim.customerMemory } : claim.rentalContext ?? null,
     );
     if (!assistant?.reply?.trim() || assistant.reply.includes("The assistant isn't configured yet.")) {
       throw new Error("Gaffer could not produce an email reply");

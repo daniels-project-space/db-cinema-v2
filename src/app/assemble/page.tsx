@@ -207,7 +207,7 @@ export default function AssemblePage() {
         const response = await fetch("/api/assemble", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ shootType, start, end, budget, cameras, size, note, categories: gearCats }),
+          body: JSON.stringify({ shootType, start, end, budget, cameras, size, note, categories: gearCats, ...(account.token ? { token: account.token } : {}) }),
           signal: controller.signal,
         });
         const result = await response.json();
