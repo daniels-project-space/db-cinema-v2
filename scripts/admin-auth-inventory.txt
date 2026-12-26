@@ -1,5 +1,6 @@
 call convex/accountCodes.ts:settings.get
 call convex/accounts.ts:settings.get
+call convex/adminGaffer.ts:catalog.adminListListings
 call convex/adminGaffer.ts:didit.refreshProgress
 call convex/adminGaffer.ts:emailInbox.rentalOwnerEmailTarget
 call convex/adminGaffer.ts:rentalOperations.previewHandoverTimes

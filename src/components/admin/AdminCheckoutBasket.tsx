@@ -5,6 +5,9 @@ import { useAction, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import type { Id } from "@cvx/_generated/dataModel";
 import { SmartImage } from "@/components/SmartImage";
+import { kitOfferPreview } from "../../../shared/kitOfferPreview";
+import type { Pricing } from "../../../shared/rentalPricing";
+import { formatGbp } from "@/lib/pricing";
 
 type ListingChoice = {
   _id: Id<"listings">;
@@ -14,6 +17,7 @@ type ListingChoice = {
   imageSources: string[];
   bookable: boolean;
   displayOnly: boolean;
+  pricing?: Pricing | null;
 };
 
 function secureShareKey() {
@@ -70,6 +74,7 @@ export function AdminCheckoutBasket({
   const hasBothDates = !!startDate && !!endDate;
   const invalidDates = hasBothDates && endDate < startDate;
   const locked = shareCreated && emailSent === false;
+  const pricePreview = kitOfferPreview(selected.map(item => ({ listingId: item._id, title: item.title, qty: quantities[item._id] ?? 1, pricing: item.pricing ?? null })), { startDate, endDate, todayIso: londonToday() });
 
   useLayoutEffect(() => {
     const panel = dialog.current;
@@ -218,7 +223,7 @@ export function AdminCheckoutBasket({
             <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-1" aria-label="Catalogue results">
               {listings === undefined ? <p className="rounded-xl border border-white/10 p-4 text-xs text-white/45" role="status">Loading listings…</p>
                 : listings.page.length ? listings.page.map(listing => {
-                  const choice: ListingChoice = { _id: listing._id, title: listing.title, slug: listing.slug, heroImage: listing.heroImage, imageSources: listing.imageSources ?? [], bookable: listing.bookable, displayOnly: listing.displayOnly };
+                  const choice: ListingChoice = { _id: listing._id, title: listing.title, slug: listing.slug, heroImage: listing.heroImage, imageSources: listing.imageSources ?? [], bookable: listing.bookable, displayOnly: listing.displayOnly, pricing: listing.pricing ?? null };
                   const included = selected.some(item => item._id === choice._id);
                   const selectable = choice.bookable && !choice.displayOnly;
                   return <article key={choice._id} className={`flex items-center gap-3 rounded-2xl border p-2.5 transition ${included ? "border-accent-200/30 bg-accent-200/[.06]" : "border-white/[.08] bg-black/15"}`}>
@@ -247,6 +252,14 @@ export function AdminCheckoutBasket({
               {!!startDate !== !!endDate && <p role="alert" className="mt-2 text-[10px] text-amber-200">Choose both dates, or leave both blank.</p>}
               {invalidDates && <p role="alert" className="mt-2 text-[10px] text-amber-200">Return must be on or after the first day.</p>}
               {!!startDate && startDate < londonToday() && <p role="alert" className="mt-2 text-[10px] text-amber-200">The first day is in the past. Choose today or later.</p>}
+              {selected.length > 0 && <div data-testid="admin-kit-price-preview" aria-live="polite" className="mt-3 rounded-xl border border-white/[.08] bg-black/20 p-3 text-[11px] text-white/70">
+                {pricePreview.days === null ? <p className="text-white/40">Add both dates to preview prices.</p> : <>
+                  <p className="text-[10px] uppercase tracking-[.14em] text-white/40">Price preview · {pricePreview.days} day{pricePreview.days === 1 ? "" : "s"}</p>
+                  <ul className="mt-2 space-y-1">{pricePreview.lines.map(line => <li key={line.listingId} className="flex justify-between gap-3"><span className="min-w-0 break-words">{line.qty}× {line.title}</span><span className="shrink-0 tabular-nums">{line.lineTotal === null ? "—" : formatGbp(line.lineTotal)}</span></li>)}</ul>
+                  <p className="mt-2 flex justify-between gap-3 border-t border-white/10 pt-2 font-semibold text-white/85"><span>Estimated equipment total</span><span className="tabular-nums">{pricePreview.total === null ? "—" : formatGbp(pricePreview.total)}</span></p>
+                  <p className="mt-1 text-[10px] text-white/35">Before delivery, same-day charge, member benefits and security.</p>
+                </>}
+              </div>}
               <p className="mt-2 text-[10px] leading-relaxed text-white/35">Exact times, delivery and payment are completed at checkout. The kit link does not reserve stock.</p>
             </div>
             <fieldset className="mt-4 space-y-2" disabled={locked}>

@@ -711,6 +711,7 @@ export const _gafferContext = internalQuery({
           facts,
           item: {
             index,
+            listingId: li.listingId == null ? null : String(li.listingId),
             title: displayListingTitle(li.title),
             qty: li.qty,
             ...(listedRentalLineAmount !== null ? { listedRentalLineAmount } : {}),
