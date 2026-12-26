@@ -12,6 +12,7 @@
 import { beforeHumanHandoffHypothetical, explicitlyRequestsHuman, requestsHumanIntroductionOrCallback } from "../../convex/lib/gafferHumanIntent";
 import { accountAccessDestination } from "../../shared/accountAccess";
 import { hasInternalRouteDiagnostics, stripInternalRouteDiagnostics } from "../../shared/chatMessageDiagnostics";
+import { accountFunnelLine } from "../../shared/basketLinks";
 
 /** gaffer+<key>@domain — the key that says which conversation this belongs to. */
 export function replyKeyFrom(...candidates: unknown[]): string | null {
@@ -267,7 +268,16 @@ function emailModelBody(value: string) {
 }
 
 /** Preserve Gaffer's exact catalogue cards in email, where there is no separate card UI. */
-export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: import("../../shared/gafferEmailQuote").GafferEmailQuote, preparedBasketUrl?: string, additionalAnswer?: string, recipientName?: string, customerText?: string, alternativesAllowed?: boolean, alternativeHistory?: { role?: string; content?: unknown }[], includeGreeting = true): string {
+/** Live-checked card options an email shows (and its undated basket contains): sold-out and unlinked cards dropped, duplicates merged. */
+export function emailCardOptions(cards: unknown): any[] {
+  const rows: any[] = Array.isArray(cards) ? cards : [];
+  const kitRecommendation = rows.some(card => /^Kit\b/i.test(String(card?.reason ?? "")));
+  return [...new Map(rows.filter(card => card?.item?.listingId != null &&
+    !(Number.isSafeInteger(card.item.availableUnits) && card.item.availableUnits === 0))
+    .map(card => [String(card.item.listingId), card])).values()].slice(0, kitRecommendation ? 6 : 2);
+}
+
+export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: import("../../shared/gafferEmailQuote").GafferEmailQuote, preparedBasketUrl?: string, additionalAnswer?: string, recipientName?: string, customerText?: string, alternativesAllowed?: boolean, alternativeHistory?: { role?: string; content?: unknown }[], includeGreeting = true, accountFunnelUrl?: string): string {
   const gbp = (value: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(value);
   const quoteAmount = (quote: import("../../shared/gafferEmailQuote").GafferEmailQuote) => quote.sameDayFee
     ? gafferQuotePriceBreakdown(quote)
@@ -280,6 +290,11 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
   const firstName = String(recipientName ?? "").trim().replace(/^['"]|['"]$/g, "").split(/\s+/)[0] ?? "";
   const greeting = /^[\p{L}][\p{L}\p{M}'’-]{0,31}$/u.test(firstName) ? `Hi ${firstName},` : "Hi there,";
   const sections: string[] = includeGreeting ? [greeting] : [];
+  const basketLinkSection = (label: string) => {
+    if (!preparedBasketUrl) return;
+    sections.push(`[${label}](${preparedBasketUrl})`);
+    if (accountFunnelUrl) sections.push(accountFunnelLine(accountFunnelUrl));
+  };
   const modelBody = emailModelBody(String(reply ?? ""));
   const supplementalBody = additionalAnswer ? emailModelBody(additionalAnswer) : undefined;
   const customerEquipmentText = customer.replace(/\b(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/gi, " ");
@@ -491,7 +506,7 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
       const label = minimumRentalBasketLines(enquiry)
         ? chooseTimes ? "Review the later return and choose times" : "Review this option and its later return"
         : chooseTimes ? "Review your gear and choose times" : "Review your gear and continue to checkout";
-      sections.push(`[${label}](${preparedBasketUrl})`);
+      basketLinkSection(label);
     }
     else if (lines.length && enquiry.timed) sections.push("Availability is checked again when you book.");
   } else {
@@ -502,9 +517,7 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
     const rentalDateMentioned = /\b(?:20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i.test(customer);
     const rentalRequestWithoutQuote = requestedModels.length > 0 &&
       (rentalDateMentioned || /\b(?:rent|hire|book|quote|price|cost|available|availability|rental)\b/i.test(customer));
-    const options = [...new Map(rows.filter(card => card?.item?.listingId != null &&
-      !(Number.isSafeInteger(card.item.availableUnits) && card.item.availableUnits === 0))
-      .map(card => [String(card.item.listingId), card])).values()].slice(0, kitRecommendation ? 6 : 2);
+    const options = emailCardOptions(rows);
     const optionLine = (card: any, suppressUnconfirmedStock = false) => {
       const item = card.item;
       const price = Number.isFinite(item.perDay) ? `£${gbp(item.perDay).replace(/^£/, "")}/day` : "";
@@ -531,6 +544,7 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
             : "Availability is checked again when you book.";
           sections.push(`Indicative gear-only estimate for these listed components (${days} rental day${days === 1 ? "" : "s"}): ${gbp(total)}. ${timingNote}`);
         }
+        basketLinkSection("Pick your dates and review this kit");
       } else {
         sections.push("I couldn't pull together catalogue suggestions in this pass. Which parts of the kit should I prioritise: camera, lenses, lighting or audio?");
       }
@@ -551,6 +565,7 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
       if (text) sections.push(text);
       if (options.length) {
         sections.push(options.map(card => optionLine(card)).join("\n"));
+        basketLinkSection("Pick your dates and review this gear");
       }
     }
   }

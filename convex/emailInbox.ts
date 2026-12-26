@@ -51,7 +51,8 @@ import { redactAccountBearerLinks } from "../shared/redactAccountBearerLinks";
 import { canUseGmailTransactional } from "./gmailConnection";
 import { accountAccessDestination } from "../shared/accountAccess";
 import { reusableGeneralEmailThread } from "./lib/unifiedContact";
-import { chatConversationHref } from "../shared/unifiedConversation";
+import { chatConversationHref, renterActiveInChat } from "../shared/unifiedConversation";
+import { undatedCartLine } from "../shared/basketLinks";
 import { contactFormEmail } from "./lib/contactFormEmail";
 
 const OWNER_EMAIL = BUSINESS_CONTACT_EMAIL;
@@ -2111,6 +2112,7 @@ export const claimInbound = mutation({
       threadId: message.threadId,
       inboundId,
       history,
+      chatActive: await renterLiveInWebChat(ctx, thread.accountId, claimed.bookingId, now),
       email: thread.email,
       rentalContext,
       ...(equipmentTarget ? { equipmentAddition: equipmentBooking
@@ -2119,6 +2121,13 @@ export const claimInbound = mutation({
     };
   },
 });
+
+/** The same presence signal that pauses chat-to-email mirrors: a linked renter with the website chat open right now. */
+async function renterLiveInWebChat(ctx: any, accountId: any, bookingId: any, now: number): Promise<boolean> {
+  if (!accountId) return false;
+  if (renterActiveInChat(await rentalThread(ctx, accountId, bookingId), now)) return true;
+  return bookingId !== undefined && renterActiveInChat(await rentalThread(ctx, accountId, undefined), now);
+}
 
 async function rentalContextForClaim(ctx: any, message: any, thread: any, now: number) {
   if (
@@ -4396,7 +4405,7 @@ export const prepareQuotedCart = mutation({
     }
     const existing = await ctx.db.query("checkout_carts").withIndex("by_share", q => q.eq("shareKey", a.shareKey)).unique();
     if (existing) return { ok: true };
-    for (const line of a.lines) if (line.start === undefined || line.end === undefined || !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.end) || line.end < line.start || line.end - line.start > 365 * 86400000 || !!line.pickupTime !== !!line.returnTime || (line.pickupTime && (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.pickupTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.returnTime!) || (line.start === line.end && line.returnTime! <= line.pickupTime))) || !await ctx.db.get(line.listingId)) throw new Error("Invalid proposed item");
+    for (const line of a.lines) if ((!undatedCartLine(line) && (line.start === undefined || line.end === undefined || !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.end) || line.end < line.start || line.end - line.start > 365 * 86400000 || !!line.pickupTime !== !!line.returnTime || (line.pickupTime && (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.pickupTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.returnTime!) || (line.start === line.end && line.returnTime! <= line.pickupTime))))) || !await ctx.db.get(line.listingId)) throw new Error("Invalid proposed item");
     await ctx.db.insert("checkout_carts", { email: thread.email, accountId: thread.accountId, shareKey: a.shareKey, lines: a.lines, createdAt: Date.now(), expiresAt: Date.now() + 7 * 86400000 });
     return { ok: true };
   },
