@@ -10,6 +10,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { useCart } from "@/components/cart/CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
 import { VerificationProgress } from "@/components/rentals/VerificationProgress";
+import { WhatHappensNext } from "@/components/checkout/WhatHappensNext";
 import { tierByKey } from "@/lib/membership";
 import { loadStripe } from "@stripe/stripe-js";
 import { ANALYTICS_CONSENT_EVENT, trackPurchase } from "@/lib/analytics";
@@ -487,7 +488,7 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
 
   return <><div ref={paymentResultRegion} tabIndex={-1} role="region" aria-label="Rental verification">
     <VerificationProgress bookingId={bookingId} checkoutSessionId={sessionId} presentation="page" />
-  </div>{cleanupNotice}</>;
+  </div><div className="px-6 pb-12"><WhatHappensNext bookingId={bookingId} checkoutSessionId={sessionId} /></div>{cleanupNotice}</>;
 }
 
 function Msg({

@@ -70,6 +70,7 @@ import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } from "../../../sha
 import { ANALYTICS_CONSENT_EVENT, trackBeginCheckout } from "@/lib/analytics";
 import { checkoutDeliveryAddress, deliveryAddressHasConflictingPostcode, formatDeliveryPostcode, normalizeDeliveryPostcode, postcodeFromAddress } from "../../../shared/deliveryPostcode";
 import { gafferDeliveryCheckoutPrefill } from "../../../shared/gafferDeliveryQuote";
+import { returningRenterPrefill } from "../../../shared/returningRenterPrefill";
 import { CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
 import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 import { validAccountEmail } from "../../../shared/accountAuth";
@@ -624,16 +625,17 @@ export default function CheckoutPage() {
     furthestStep.current = draft?.stage ?? "01";
     pendingResumeStep.current = furthestStep.current;
     setOpenStep("01");
-    const profile = account.me;
-    setEmail(draft?.email ?? profile?.email ?? "");
-    setName(draft?.name ?? profile?.name ?? "");
-    setPhone(draft?.phone ?? profile?.phone ?? "");
-    setBillingAddress(draft?.billingAddress ?? profile?.address ?? "");
-    setBillingPostcode(draft?.billingPostcode ?? postcodeFromAddress(draft?.billingAddress ?? profile?.address ?? ""));
+    // Returning renters: restored draft values win; blanks fall back to the saved profile.
+    const contact = returningRenterPrefill(draft, account.me);
+    setEmail(contact.email);
+    setName(contact.name);
+    setPhone(contact.phone);
+    setBillingAddress(contact.billingAddress);
+    setBillingPostcode(draft?.billingPostcode?.trim() ? draft.billingPostcode : postcodeFromAddress(contact.billingAddress));
     setBillingPostcodeTouched(false);
     setFulfilment(draft?.fulfilment ?? "pickup");
     setDeliveryLegs(draft?.deliveryLegs ?? "round_trip");
-    setAddress(draft?.address ?? profile?.address ?? "");
+    setAddress(contact.address);
     setDeliveryPostcodeOverride(draft?.deliveryPostcode);
     if (!deliveryChatPrefillApplied.current && typeof window !== "undefined") {
       const prefill = gafferDeliveryCheckoutPrefill(window.location.search);
@@ -683,12 +685,13 @@ export default function CheckoutPage() {
   useEffect(() => {
     const profile = account.me;
     if (!profile) return;
-    setEmail(v => v || profile.email);
-    setName(v => v || profile.name || "");
-    setPhone(v => v || profile.phone || "");
-    setBillingAddress(v => v || profile.address || "");
-    setBillingPostcode(v => v || postcodeFromAddress(profile.address ?? ""));
-    setAddress(v => v || profile.address || "");
+    // Never overwrite what the renter already typed; only fill blank fields.
+    setEmail(v => returningRenterPrefill({ email: v }, profile).email);
+    setName(v => returningRenterPrefill({ name: v }, profile).name);
+    setPhone(v => returningRenterPrefill({ phone: v }, profile).phone);
+    setBillingAddress(v => returningRenterPrefill({ billingAddress: v }, profile).billingAddress);
+    setBillingPostcode(v => v.trim() ? v : postcodeFromAddress(profile.address ?? ""));
+    setAddress(v => returningRenterPrefill({ address: v }, profile).address);
   }, [account.me?.email]);
   const timedDeliveryPricing = checkoutSettings?.deliveryTimedTripPricing === true;
   const deliveryPricingVersion = timedDeliveryPricing ? TIMED_DELIVERY_PRICING_VERSION : undefined;

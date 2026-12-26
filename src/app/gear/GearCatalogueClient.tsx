@@ -4,7 +4,6 @@ import { Suspense, useState, useEffect, useRef, useMemo } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGafferFocus } from "@/components/gaffer/GafferFocus";
-import { IconSearch } from "@/components/icons";
 import { AssemblyShowcase, assemblyShowcaseListingTypes } from "@/components/AssemblyShowcase";
 import { CategoryIcon } from "@/components/CategoryIcon";
 import { GearLoopBanner } from "@/components/GearLoopBanner";
@@ -14,6 +13,7 @@ import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
 import { catalogueRevealReady } from "../../../shared/gearCatalogueReadiness";
 import { api } from "@cvx/_generated/api";
 import { GearCard, type GearListing } from "@/components/GearCard";
+import { GearLiveSearch } from "@/components/GearLiveSearch";
 import { HireProfessionals } from "@/components/HireProfessionals";
 import { SiteHeader } from "@/components/SiteHeader";
 import { ShootBundles } from "@/components/ShootBundles";
@@ -131,6 +131,8 @@ function GearPageInner() {
       ...readAttempt,
     });
   const catalogueIsNarrowed = !!(queryCategory || catalogueSearch.search);
+  // Whole catalogue for the typo-tolerant dropdown; same subscription as the unfiltered grid.
+  const { data: liveSearchListings } = useOptionalConvexQuery(api.catalog.listListingCards, search.trim() ? {} : "skip");
   const { data: crossDepartmentListings, failed: assemblyReadFailed } = useOptionalConvexQuery(
     api.catalog.byItemType, catalogueIsNarrowed ? { types: assemblyShowcaseListingTypes, ...(assemblyReadAttempt ? { readAttempt: assemblyReadAttempt } : {}) } : "skip",
   );
@@ -298,14 +300,7 @@ function GearPageInner() {
           <div className="flex min-w-0 flex-col gap-2.5 lg:flex-row lg:items-center lg:gap-3">
             <div className="flex min-w-0 gap-2 sm:block sm:w-full sm:max-w-md">
             <div className="relative min-w-0 flex-1 sm:w-full sm:max-w-md sm:flex-none">
-              <IconSearch className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-white/30" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                ref={searchInput}
-                placeholder="Search gear…"
-                className="input h-11 w-full rounded-full !border-white/15 !bg-white/[0.04] !pl-11 shadow-inner focus:!border-accent-300/50"
-              />
+              <GearLiveSearch value={search} onChange={setSearch} inputRef={searchInput} listings={liveSearchListings} />
             </div>
             <button
               ref={filterToggle}

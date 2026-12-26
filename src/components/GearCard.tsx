@@ -104,7 +104,8 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
       data-gaffer-focus={picked ? "true" : undefined}
       data-gaffer-suggested={suggested ? "true" : undefined}
       data-gaffer-dimmed={dimmed ? "true" : undefined}
-      className="gear-card group lift spot gradient-border relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl"
+      data-studio-frame="dark"
+      className="gear-card gear-card--studio group lift spot gradient-border relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl"
     >
       <button
         onClick={toggleFav}
@@ -124,7 +125,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
       <Link href={`/gear/${slug}`} data-listing-id={listing._id} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden"
         onClick={() => { void trackFirstPartyEvent(track, { type: "listing_open", path: slug, listingId: listing._id, title }).catch(() => {}); }}>
 
-      <div className="relative overflow-hidden">
+      <div className="relative aspect-[4/3] overflow-hidden">
         {liveReady && displayOnly ? (
           <span className="absolute left-2.5 top-2.5 z-10 rounded-full bg-sky-500/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-lg">
             Display only
@@ -135,7 +136,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
           fallbackSources={listing.imageSources}
           alt={cardTitle}
           loading={priorityImage ? "eager" : "lazy"}
-          className={mobileCompact ? "aspect-[16/10]" : "aspect-[4/3]"}
+          className="gear-card-frame h-full w-full"
           imgClassName="transition-transform duration-700 ease-out group-hover:scale-[1.07]"
         />
         {/* bottom fade so the title zone reads cleanly */}
@@ -144,7 +145,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
 
       <div className={mobileCompact ? "flex min-w-0 flex-1 flex-col gap-1.5 p-2.5 sm:gap-1.5 sm:p-3" : "flex min-w-0 flex-1 flex-col gap-2 p-3 sm:p-4"}>
         <span className="hud-label !text-accent-400/90">{category}</span>
-        <h3 className="line-clamp-2 flex-1 text-sm leading-snug text-white/85 transition-colors group-hover:text-white">
+        <h3 className="line-clamp-2 min-h-[2.75em] flex-1 text-sm leading-snug text-white/85 transition-colors group-hover:text-white">
           {cardTitle}
         </h3>
         {!displayOnly ? (
