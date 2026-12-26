@@ -23,6 +23,7 @@ import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { recordUnavailableDemand } from "@/lib/demandTracking";
 import { withActionDeadline } from "@/lib/withActionDeadline";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 
 function WaitlistForm({ listingId, start, end }: { listingId: string; start: number; end: number }) {
@@ -347,6 +348,7 @@ export function BookingPanel({
       ) : !calendarStock.ready && <p role="status" className="text-sm text-white/70">Checking available dates…</p>}
 
       {start&&end&&<p className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-xs text-white/50">Exact pickup and return times are chosen at checkout.</p>}
+      {start&&end&&<ClosedDayNotice ranges={[{ start, end }]} />}
       {start&&end&&needsRequestReview&&!listing.marketingOnly&&<p role="status" className="rounded-xl border border-amber-300/20 bg-amber-300/[.05] p-3 text-xs leading-5 text-amber-100/80">{listing.bookable === false ? "This listing needs an availability check." : "These dates need a check. Add the item to your kit and we’ll confirm the full kit before payment."}</p>}
       <div className="spot gradient-border rounded-2xl p-5">
         {/* base rate row */}

@@ -1,6 +1,6 @@
 import type { BusinessReplyReceipt } from "./emailMailer";
 import { NO_HOURS_USED, safeOpeningHours } from "../shared/gafferHours";
-import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "../src/lib/holidayHours";
+import { gafferHolidayHours, holidayStoredFromRow, resolveHolidayHours } from "../src/lib/holidayHours";
 import { ConvexError, v } from "convex/values";
 import { emailBookedKitQuestionText, existingRentalEquipmentTarget, gafferBookedKitQuestion, gafferBookingLineItemHasOrderedDates, gafferBookingLineItemsHaveOrderedDates, selectGafferCancellationBooking } from "../shared/gafferBookingContext";
 import { gafferMembershipSnapshot } from "./lib/gafferMembershipSnapshot";
@@ -2393,7 +2393,7 @@ export const scheduleHumanRequestAlertRetry = internalMutation({
 
 async function currentAutomaticReplyHours(ctx: QueryCtx | MutationCtx): Promise<string> {
   const settings = await ctx.db.query("settings").first();
-  return safeOpeningHours({ hours: settings?.openingHours, hoursVerified: typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null });
+  return safeOpeningHours({ hours: settings?.openingHours, hoursVerified: typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours: gafferHolidayHours(holidayStoredFromRow(settings)), expectedHolidayHours: resolveHolidayHours(holidayStoredFromRow(settings)).bannerText });
 }
 const hoursEvidenceRequired = () => process.env.GAFFER_HOURS_EVIDENCE_REQUIRED === "enabled";
 

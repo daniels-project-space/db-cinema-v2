@@ -28,6 +28,7 @@ import { useAsyncCartAction } from "@/components/cart/useAsyncCartAction";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
 import { useBoundCheckoutPayment } from "@/lib/useBoundCheckoutPayment";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 
 export default function CartPage() {
@@ -219,6 +220,7 @@ export default function CartPage() {
                 })}
               </div>
 
+              <ClosedDayNotice ranges={items} className="order-3 sm:order-none" />
               <aside data-testid="basket-summary" className="order-3 sm:order-none ticket spot gradient-border h-fit rounded-2xl p-4 sm:p-5 lg:sticky! lg:top-24">
                 <div className="hud-label !text-accent-400/90">Summary</div>
 

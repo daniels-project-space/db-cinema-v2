@@ -62,6 +62,7 @@ import type * as cancellationRefundAlerts from "../cancellationRefundAlerts.js";
 import type * as cartReplacements from "../cartReplacements.js";
 import type * as caseIdentity from "../caseIdentity.js";
 import type * as catalog from "../catalog.js";
+import type * as catalogAdmin from "../catalogAdmin.js";
 import type * as changes from "../changes.js";
 import type * as chat from "../chat.js";
 import type * as chatAttachments from "../chatAttachments.js";
@@ -141,6 +142,7 @@ import type * as lib_cancellationCreditIssue from "../lib/cancellationCreditIssu
 import type * as lib_cancellationFields from "../lib/cancellationFields.js";
 import type * as lib_cancellationInventory from "../lib/cancellationInventory.js";
 import type * as lib_caseIdentity from "../lib/caseIdentity.js";
+import type * as lib_adminCatalogOverride from "../lib/adminCatalogOverride.js";
 import type * as lib_catalogImages from "../lib/catalogImages.js";
 import type * as lib_catalogPricing from "../lib/catalogPricing.js";
 import type * as lib_catalogRevision from "../lib/catalogRevision.js";
@@ -461,6 +463,7 @@ declare const fullApi: ApiFromModules<{
   cartReplacements: typeof cartReplacements;
   caseIdentity: typeof caseIdentity;
   catalog: typeof catalog;
+  catalogAdmin: typeof catalogAdmin;
   changes: typeof changes;
   chat: typeof chat;
   chatAttachments: typeof chatAttachments;
@@ -540,6 +543,7 @@ declare const fullApi: ApiFromModules<{
   "lib/cancellationFields": typeof lib_cancellationFields;
   "lib/cancellationInventory": typeof lib_cancellationInventory;
   "lib/caseIdentity": typeof lib_caseIdentity;
+  "lib/adminCatalogOverride": typeof lib_adminCatalogOverride;
   "lib/catalogImages": typeof lib_catalogImages;
   "lib/catalogPricing": typeof lib_catalogPricing;
   "lib/catalogRevision": typeof lib_catalogRevision;

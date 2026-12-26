@@ -82,6 +82,7 @@ import { CHECKOUT_AGREEMENT_GROUPS, checkoutAgreementBundleHref } from "@/lib/ch
 import {useCreditBalance} from "@/components/account/useCreditBalance";
 import { ASSESSMENT_SECURITY_POLICY_VERSION, hasCashDepositPolicy, isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy, savedCardChargeLimit, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, immediateClaimSecurityLimit, setupIntentSecurityLimit } from "../../../shared/rentalSecurity";
 import styles from "./checkout.module.css";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 const DRAFT_TERMS = JSON.stringify({ documents: AGREEMENTS, activeLegalVersion: IMMEDIATE_CLAIM_LEGAL_VERSION, delivery: DELIVERY_TERMS_VERSION });
 const AUTHORITATIVE_CHECKOUT_CUTOVER: boolean = false;
@@ -1655,6 +1656,7 @@ export default function CheckoutPage() {
       <main className={`${styles.checkoutMain} section-window mx-auto min-w-0 px-4 pb-28 pt-2 sm:px-6 sm:pb-12`}>
         <h1 className="sr-only">Checkout</h1>
         {storageRecoveryWarning && <div role="alert" className="mb-5 rounded-2xl border border-amber-300/30 bg-amber-300/5 p-4 text-sm text-amber-100">Some saved items could not be restored. <Link href="/cart" className="font-semibold underline underline-offset-4">Review your basket</Link> before booking. <button type="button" onClick={acknowledgeStorageRecovery} className="ml-3 underline underline-offset-4">I’ve reviewed my basket</button></div>}
+        <ClosedDayNotice ranges={items} className="mb-4" />
         <div data-testid="checkout-layout" className={`${styles.checkoutLayout} mt-4 grid min-w-0 grid-cols-1 gap-8 sm:mt-1`}>
           <div className="flex flex-col gap-5">
             {/* 01 — details */}

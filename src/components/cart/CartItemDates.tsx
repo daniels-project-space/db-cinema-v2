@@ -23,6 +23,7 @@ import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 import { accessoryOfferRecovery, type AccessoryOfferRecovery } from "../../../shared/checkoutAccessoryOffer";
 import { CheckoutAccessoryRecovery } from "../checkout/CheckoutAccessoryRecovery";
 import { useRentalPickupClockHour } from "./useLondonRentalDay";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 function dateEditQuoteLines(items: CartItem[], key: string, start: string, end: string, now: number) {
   const today = londonDateKey(now);
@@ -189,6 +190,7 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
       {refreshError && <p role="alert" className="mt-1 text-[10px] text-amber-200">{refreshError}</p>}
       {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
       {error && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={cart.items} scope={cart.checkoutScope} removeMany={cart.removeManyAsync} onRemoved={() => { setError(null); setAccessoryRecovery(null); }} />}
+      <ClosedDayNotice ranges={[{ start, end }]} className="mt-2" />
       <button type="button" data-cart-date-save onClick={save} disabled={!canCheck || stockState !== "available" || busy} className="btn-ghost mt-3 min-h-9 w-full !px-3 !py-2 text-xs">{busy ? "Updating…" : "Save dates"}</button>
     </div>}
   </div>;

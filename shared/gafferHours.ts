@@ -4,7 +4,7 @@ import { HOLIDAY_HOURS_TEXT } from "../src/lib/holidayHours";
 export const NO_HOURS_USED = "no-hours-used-v1";
 
 /** Only display a saved, narrowly formatted range and the known holiday notice. */
-export function safeOpeningHours(facts: { hours?: unknown; hoursVerified?: unknown; holidayHours?: unknown }): string {
+export function safeOpeningHours(facts: { hours?: unknown; hoursVerified?: unknown; holidayHours?: unknown; expectedHolidayHours?: unknown }): string {
   const raw = typeof facts.hours === "string" ? facts.hours.trim() : "";
   const match = /^(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?\s*(?:[–-]|to)\s*(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?(?:,\s*(daily|every day))?$/i.exec(raw);
   const clock = (hourText: string, minuteText: string | undefined, period: string | undefined): string | null => {
@@ -18,6 +18,8 @@ export function safeOpeningHours(facts: { hours?: unknown; hoursVerified?: unkno
   const start = match ? clock(match[1], match[2], match[3]) : null;
   const end = match ? clock(match[4], match[5], match[6]) : null;
   const hours = start && end ? `${start}–${end}${match?.[7] ? ", daily" : ""}` : null;
-  if (facts.hoursVerified !== true || !hours || (facts.holidayHours !== null && facts.holidayHours !== HOLIDAY_HOURS_TEXT)) return "I can’t confirm the opening hours right now. Please ask the team to check the date and time.";
-  return `Usual hours: ${hours}.${facts.holidayHours === HOLIDAY_HOURS_TEXT ? ` ${HOLIDAY_HOURS_TEXT}` : ""} Ask the team to confirm a specific date or time.`;
+  // The holiday text must match the configured notice (built-in text when the caller has no configured value).
+  const expected = typeof facts.expectedHolidayHours === "string" ? facts.expectedHolidayHours : HOLIDAY_HOURS_TEXT;
+  if (facts.hoursVerified !== true || !hours || (facts.holidayHours !== null && facts.holidayHours !== expected)) return "I can’t confirm the opening hours right now. Please ask the team to check the date and time.";
+  return `Usual hours: ${hours}.${facts.holidayHours === expected ? ` ${expected}` : ""} Ask the team to confirm a specific date or time.`;
 }

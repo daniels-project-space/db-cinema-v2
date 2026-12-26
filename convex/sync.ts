@@ -10,6 +10,7 @@ import { automaticMarketingFields, conflictsWithCurrentManagerTag } from "./lib/
 import { inventoryCapacity } from "./lib/inventoryCapacity";
 import { CART_STOCK_SYNC_MAX_AGE_MS, hasCurrentStockGeneration, isSharedStockSnapshotFresh, isSharedStockSyncFresh, sharedStockGenerationEnabled } from "./lib/shared_stock_sync";
 import { bumpCatalogRevision } from "./lib/catalogRevision";
+import { reapplyAdminCatalogOverrides } from "./lib/adminCatalogOverride";
 import { applyWebsitePriceFactors, websitePriceFactorsForPolicy, WEBSITE_PRICE_POLICY_VERSION } from "./lib/websitePricing";
 import { componentReplacementEvidenceValidator, validatedComponentReplacementEvidence } from "./lib/componentReplacementEvidence";
 import { readStockQuarantine, stockQuarantineEnabled } from "./lib/sharedStockQuarantine";
@@ -603,6 +604,7 @@ export const applyCatalog = fencedInternalMutation({
     }
     if (sharedStock && stockMappingChanged && !sharedStock.stockMappingRefreshRequired)
       await ctx.db.patch(sharedStock._id, { stockMappingRefreshRequired: true });
+    await reapplyAdminCatalogOverrides(ctx);
     await bumpCatalogRevision(ctx);
     return { listings: listingCount, units: unitCount, deactivated, skipped: false };
   },
@@ -1061,6 +1063,7 @@ export const applySharedStock = fencedInternalMutation({
     const mirrored = expected.length;
     const record={key,lastSyncedAt:Date.now(),status:"ok",cursor,...(checkSequence === undefined ? {} : {stockCheckSuccessSequence:Math.max(checkSequence,state?.stockCheckSuccessSequence ?? 0)})};
     if(state)await ctx.db.patch(state._id,{...record, stockMappingRefreshRequired:undefined});else await ctx.db.insert("rmv2_sync_state",record);
+    await reapplyAdminCatalogOverrides(ctx);
     return {mirrored,rows:snapshot.units.length};
   },
 });

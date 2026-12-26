@@ -14,6 +14,7 @@ import { MAX_RENTAL_DATE_SPAN_DAYS, validNewRentalDateRange } from "../../../sha
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { withActionDeadline } from "@/lib/withActionDeadline";
 import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 const utcDay = (value: string) => value ? Date.parse(`${value}T00:00:00.000Z`) : undefined;
 
@@ -150,6 +151,7 @@ function ScopedEmailedCart({ shareKey }: { shareKey: string }) {
                   <label className="text-xs text-white/55">First day<input aria-label="Rental start date" type="date" value={startDate} max={endDate || undefined} onChange={event => { setStartDate(event.target.value); setError(null); }} className="input mt-1 w-full" /></label>
                   <label className="text-xs text-white/55">Last day<input aria-label="Rental return date" type="date" value={endDate} min={startDate || undefined} onChange={event => { setEndDate(event.target.value); setError(null); }} className="input mt-1 w-full" /></label>
                 </div>
+                {startDate && endDate && hasValidDateRange && <ClosedDayNotice ranges={[{ start: startDate, end: endDate }]} className="mt-3" />}
                 {startDate && endDate && !hasValidDateRange && <p className="mt-3 text-xs text-rose-200" role="alert">
                   {endDate < startDate ? "Return date must be on or after the first day." : `Choose valid rental dates no more than ${MAX_RENTAL_DATE_SPAN_DAYS} days apart.`}
                 </p>}

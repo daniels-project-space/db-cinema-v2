@@ -232,6 +232,12 @@ export default defineSchema({
     })),
     hyggloProductId: v.optional(v.number()),
     reviewedSubstituteOnly: v.optional(v.literal(true)),
+    notes: v.optional(v.string()),
+    // Staff edits from /admin Catalog. Re-applied after every catalog/stock sync.
+    adminOverride: v.optional(v.object({
+      name: v.optional(v.string()), category: v.optional(v.string()), quantityOwned: v.optional(v.number()),
+      replacementCost: v.optional(v.number()), active: v.optional(v.boolean()), updatedAt: v.number(),
+    })),
     active: v.boolean(),
   })
     .index("by_sku", ["sku"])
@@ -315,6 +321,16 @@ export default defineSchema({
     publicUrl: v.optional(v.string()),
     minimumRentalDays: v.optional(v.number()),
     featured: v.optional(v.boolean()),
+    // Staff edits from /admin Catalog. Re-applied after every catalog sync.
+    adminOverride: v.optional(v.object({
+      title: v.optional(v.string()), category: v.optional(v.string()), description: v.optional(v.string()),
+      included: v.optional(v.array(v.string())), mount: v.optional(v.string()),
+      pricing: v.optional(v.object({
+        daily: v.number(), day3: v.optional(v.number()), day3Total: v.optional(v.number()), day7: v.optional(v.number()),
+        day7Total: v.optional(v.number()), day14: v.optional(v.number()), day30: v.optional(v.number()),
+      })),
+      depositAmount: v.optional(v.number()), active: v.optional(v.boolean()), updatedAt: v.number(),
+    })),
     active: v.boolean(),
   })
     .index("by_slug", ["slug"])
@@ -1330,6 +1346,12 @@ export default defineSchema({
     googleReviewUrl: v.optional(v.string()),
     businessAddress: v.optional(v.string()),
     businessPhone: v.optional(v.string()),
+    // /admin Holiday Hours control. Unset fields fall back to the built-in src/lib/holidayHours.ts values.
+    holidayBannerEnabled: v.optional(v.boolean()),
+    holidayBannerText: v.optional(v.string()),
+    holidayClosedDates: v.optional(v.array(v.string())),
+    holidayAutoHideAfter: v.optional(v.string()),
+    holidayCheckoutNotice: v.optional(v.string()),
   }),
 
   rmv2_sync_state: defineTable({

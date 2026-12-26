@@ -1,7 +1,7 @@
 import { savedCardChargeLimit } from "../../../../shared/rentalSecurity";
 import { asksWhetherDbCinemaSetsUpEquipment, DELIVERY_SCOPE_NOTE } from "../../../../shared/deliveryScope";
 import { NO_HOURS_USED, safeOpeningHours } from "../../../../shared/gafferHours";
-import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "@/lib/holidayHours";
+import { gafferHolidayHours, resolveHolidayHours } from "@/lib/holidayHours";
 import { combineQuotedCartLines } from "../../../../shared/quotedCartLines";
 import { existingRentalEquipmentTarget } from "../../../../shared/gafferBookingContext";
 import { accountAccessDestination } from "../../../../shared/accountAccess";
@@ -439,11 +439,11 @@ export async function POST(req: NextRequest) {
           const setupNote = "We transport the equipment but do not set it up, assemble, install, rig or operate it. Setup is the renter’s responsibility.";
           if (!hoursRequested) return say(setupNote);
           const st: any = await c.query(api.settings.get, {}).catch(() => null);
-          return say(`${setupNote} ${safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null })}`);
+          return say(`${setupNote} ${safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: gafferHolidayHours(st?.holidayHours), expectedHolidayHours: resolveHolidayHours(st?.holidayHours).bannerText })}`);
         }
         const st: any = await c.query(api.settings.get, {}).catch(() => null);
         const bits: string[] = [];
-        bits.push(safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null }));
+        bits.push(safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: gafferHolidayHours(st?.holidayHours), expectedHolidayHours: resolveHolidayHours(st?.holidayHours).bannerText }));
         if (st?.deliveryMaxKm) bits.push(`we deliver up to about ${st.deliveryMaxKm} kilometres across London`);
         bits.push("pickup is in Trafalgar Square and we'll confirm the exact spot when the booking's set");
         bits.push(DELIVERY_SCOPE_NOTE);

@@ -1,7 +1,7 @@
 import { ConvexHttpClient } from "convex/browser";
 import { asksContextualEquipmentSetup, asksWhetherDbCinemaSetsUpEquipment, enforceDeliveryScope } from "../../shared/deliveryScope";
 import { NO_HOURS_USED, safeOpeningHours } from "../../shared/gafferHours";
-import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "./holidayHours";
+import { gafferHolidayHours, resolveHolidayHours } from "./holidayHours";
 import { api } from "@cvx/_generated/api";
 import { z } from "zod";
 import { generateBotObject } from "@/lib/ai";
@@ -1207,7 +1207,7 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
   if (ctx.rentalPricingLinked) ctx.publicFacts.push("EXISTING RENTAL PRICING: Catalogue rates are standalone estimates, not prices to add or extend this booking. Member savings for an existing rental must be calculated by its rental-change quote; never apply or promise a fresh weekend allowance from catalogue estimates.");
   try {
     const settings = await c.query(api.settings.get, {});
-    const hoursGuidance = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null });
+    const hoursGuidance = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: gafferHolidayHours(settings?.holidayHours), expectedHolidayHours: resolveHolidayHours(settings?.holidayHours).bannerText });
     ctx.hoursGuidance = hoursGuidance;
     ctx.faqFacts = faqsForPolicy(settings).map(faq => faq.q === "What are your opening hours?" ? { ...faq, a: hoursGuidance } : faq);
     ctx.deliveryTimedTripPricing = settings.deliveryTimedTripPricing === true;
@@ -3304,7 +3304,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   try {
     const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
     const settings = await client.query(api.settings.get, {});
-    current = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null });
+    current = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: gafferHolidayHours(settings?.holidayHours), expectedHolidayHours: resolveHolidayHours(settings?.holidayHours).bannerText });
   } catch { /* An unavailable recheck cannot confirm previously available hours. */ }
   if (current === witnessedHours) {
     const lastQuestion = String(Array.isArray(body?.messages) ? [...body.messages].reverse().find((message: any) => message?.role === "user")?.content ?? "" : "");

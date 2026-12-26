@@ -306,6 +306,10 @@ call src/components/admin/AdminGaffer.tsx:deliveryInvoice.retryReceiptEmail
 call src/components/admin/AdminInsights.tsx:analytics.cartDemand
 call src/components/admin/AdminInsights.tsx:analytics.insights
 call src/components/admin/AdminInsights.tsx:analytics.verifiedCashPage
+call src/components/admin/CatalogAdmin.tsx:catalogAdmin.list
+call src/components/admin/CatalogAdmin.tsx:catalogAdmin.updateListing
+call src/components/admin/CatalogAdmin.tsx:catalogAdmin.updateUnit
+call src/components/admin/CatalogAdmin.tsx:marketingAdmin.saveThroughManager
 call src/components/admin/CustomerConversations.tsx:unifiedContact.adminChatPresence
 call src/components/admin/CustomerConversations.tsx:unifiedContact.adminCustomerConversations
 call src/components/admin/CustomerInvite.tsx:accountCodes.request
@@ -321,6 +325,8 @@ call src/components/admin/FilmFundAdmin.tsx:filmFund.setRoundState
 call src/components/admin/GafferDiditReviewDraft.tsx:didit.adminResubmissionOptions
 call src/components/admin/GafferDiditReviewDraft.tsx:didit.adminReview
 call src/components/admin/GafferProfileEditDraft.tsx:accountAdmin.updateProfile
+call src/components/admin/HolidayHoursAdmin.tsx:settings.adminHolidayHours
+call src/components/admin/HolidayHoursAdmin.tsx:settings.adminSaveHolidayHours
 call src/components/admin/InventoryConflictRefund.tsx:cancellationRecovery.inventoryConflictStatus
 call src/components/admin/InventoryConflictRefund.tsx:checkout.refundInventoryConflict
 call src/components/admin/MarketingListingsAdmin.tsx:marketingAdmin.list
@@ -689,6 +695,7 @@ call src/lib/gaffer.ts:liveRecommendations.options
 call src/lib/gaffer.ts:settings.get
 call src/lib/gaffer.ts:sync.refreshCartStock
 call src/lib/ratelimit.ts:rateLimit.hit
+call src/lib/useHolidayHours.ts:settings.get
 export convex/accountAccess.ts:exchange
 export convex/accountAccess.ts:requestGuestRecovery
 export convex/accountAccess.ts:requestSignIn
@@ -1258,6 +1265,9 @@ export convex/catalog.ts:publicRevision
 export convex/catalog.ts:recommendations
 export convex/catalog.ts:repriceLines
 export convex/catalog.ts:searchHomeGear
+export convex/catalogAdmin.ts:list
+export convex/catalogAdmin.ts:updateListing
+export convex/catalogAdmin.ts:updateUnit
 export convex/changes.ts:_applyReschedule
 export convex/changes.ts:_changeAlert
 export convex/changes.ts:_decline
@@ -1887,6 +1897,9 @@ export convex/lib/activeExchangeHandoverTime.ts:validExchangeHandoverTime
 export convex/lib/activeExchangeLineReservations.ts:assertExchangeStockConservation
 export convex/lib/activeExchangeLineReservations.ts:planActiveExchangeLineReservations
 export convex/lib/additionRequestIdentity.ts:assertSameAdditionRequest
+export convex/lib/adminCatalogOverride.ts:listingOverridePatch
+export convex/lib/adminCatalogOverride.ts:reapplyAdminCatalogOverrides
+export convex/lib/adminCatalogOverride.ts:unitOverridePatch
 export convex/lib/adminGafferModelText.ts:redactAdminGafferModelText
 export convex/lib/adminGoogleProvider.ts:adminGoogleProvider
 export convex/lib/adminLateLedger.ts:adminLateBillingLines
@@ -3372,6 +3385,8 @@ export convex/securityCharges.ts:sendRefundNotice
 export convex/securityCharges.ts:submitClaim
 export convex/securityCharges.ts:submitReturnDecisionClaim
 export convex/settings.ts:adminGet
+export convex/settings.ts:adminHolidayHours
+export convex/settings.ts:adminSaveHolidayHours
 export convex/settings.ts:adminUpdate
 export convex/settings.ts:get
 export convex/settings.ts:opsPatch

@@ -6,6 +6,7 @@ import { useCart } from "@/components/cart/CartProvider";
 import { SmartImage } from "@/components/SmartImage";
 import { addDaysIso, londonDateIso } from "@/lib/dates";
 import { HOLIDAY_CLOSED_DATES } from "@/lib/holidayHours";
+import { useHolidayHours } from "@/lib/useHolidayHours";
 import { SHOOT_KIT_NOTICE_KEY } from "@/lib/shootKitNotice";
 import { IconArrowRight, IconCheck } from "@/components/icons";
 import { SHOOT_BUNDLES, type ShootBundleId } from "../../shared/gearCompatibility";
@@ -24,10 +25,10 @@ const KIT_COPY: Record<ShootBundleId, { tag: string; pitch: string }> = {
 };
 
 /** The basket's dates when it has items, otherwise the next open day as a 1-day rental. */
-function defaultWindow(first?: { start: string; end: string }) {
+function defaultWindow(first?: { start: string; end: string }, closedDates: readonly string[] = HOLIDAY_CLOSED_DATES) {
   if (first) return { start: first.start, end: first.end };
   let start = addDaysIso(londonDateIso(), 1);
-  for (let i = 0; i < 14 && HOLIDAY_CLOSED_DATES.includes(start); i++) start = addDaysIso(start, 1);
+  for (let i = 0; i < 14 && closedDates.includes(start); i++) start = addDaysIso(start, 1);
   return { start, end: start };
 }
 const dayLabel = (iso: string, weekday = false) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { ...(weekday ? { weekday: "short" as const } : {}), day: "numeric", month: "short", timeZone: "UTC" });
@@ -82,7 +83,8 @@ export function ShootBundles({ className = "" }: { className?: string }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   // Dates depend on the stored basket and today's London date, so they only render after mount (no hydration mismatch).
-  const win = mounted && cart.hydrated ? defaultWindow(first) : null;
+  const { closedDates } = useHolidayHours();
+  const win = mounted && cart.hydrated ? defaultWindow(first, closedDates) : null;
   const windowKey = win ? win.start + "_" + win.end : "";
 
   useEffect(() => {
@@ -110,7 +112,7 @@ export function ShootBundles({ className = "" }: { className?: string }) {
   async function addKit(id: ShootBundleId) {
     if (pending.current) return;
     pending.current = true; setBusy(id); setError(null);
-    const window = defaultWindow(cart.items[0]);
+    const window = defaultWindow(cart.items[0], closedDates);
     try {
       const res = await fetch(`/api/kit-check?bundle=${id}&start=${window.start}&end=${window.end}`);
       const data = await res.json().catch(() => null);
