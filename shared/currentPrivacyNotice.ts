@@ -1,8 +1,8 @@
 import { LEGAL_DOCS, type LegalDoc } from "./legalDocuments";
-import { CURRENT_PRIVACY_NOTICE_VERSION } from "./privacyNoticeVersion";
+import { CURRENT_PRIVACY_NOTICE_VERSION, PREVIOUS_PRIVACY_NOTICE_VERSION } from "./privacyNoticeVersion";
 import privacyNotice20261208 from "./legal-history/privacy-2026-12-08";
 
-export { CURRENT_PRIVACY_NOTICE_VERSION };
+export { CURRENT_PRIVACY_NOTICE_VERSION, PREVIOUS_PRIVACY_NOTICE_VERSION };
 
 const COOKIES_SECTION = {
   h: "Cookies and analytics",
@@ -31,11 +31,33 @@ export const PRIVACY_NOTICE_2026_12_08: LegalDoc = {
   sections: privacyNotice20261208.sections.map((section) => ({ ...section })),
 };
 
-export const CURRENT_PRIVACY_NOTICE: LegalDoc = {
+/** Frozen notice accepted under version 2026-12-13 (contact email change only). */
+export const PRIVACY_NOTICE_2026_12_13: LegalDoc = {
   ...PRIVACY_NOTICE_2026_12_08,
   updated: "December 2026",
   sections: PRIVACY_NOTICE_2026_12_08.sections.map((section) => ({
     ...section,
     p: section.p.replace(/dbcinemarentals@gmail\.com/gi, "info@dbcinemarentals.com"),
   })),
+};
+
+const DEBT_DISCLOSURE =
+  " If an amount properly due remains unpaid, we may also share the booking, account and verification-status information reasonably necessary to recover it with a debt collection agency, tracing agent or solicitor acting for us. Raw Didit biometric data is never shared for this purpose.";
+
+const CHECKOUT_RECORDS_DISCLOSURE =
+  " At checkout we also record the public IP address, a device fingerprint of at least 20 characters, the account or login ID, the 3DS authentication reference, and the Didit ID verification match, and we use those records to evidence acceptance and to respond to chargeback or payment-dispute requests.";
+
+/** Current notice (2026-12-26): adds debt collection, tracing and solicitor disclosure. */
+export const CURRENT_PRIVACY_NOTICE: LegalDoc = {
+  ...PRIVACY_NOTICE_2026_12_13,
+  sections: PRIVACY_NOTICE_2026_12_13.sections.map((section) =>
+    section.h === "3. Sharing"
+      ? {
+          ...section,
+          p:
+            section.p +
+            (section.p.includes("tracing agent") ? "" : DEBT_DISCLOSURE) +
+            (section.p.includes("device fingerprint") ? "" : CHECKOUT_RECORDS_DISCLOSURE),
+        }
+      : { ...section }),
 };

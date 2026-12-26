@@ -329,6 +329,7 @@ export default function CheckoutPage() {
   };
   const [agreed, setAgreed] = useState(false);
   const [signature, setSignature] = useState("");
+  const [lossTheftAgreed, setLossTheftAgreed] = useState(false);
   const [securityConsentContext, setSecurityConsentContext] = useState<string | null>(null);
   const agreementRequest = useRef<string | null>(null);
   const signatureLimit = useRef<number | null>(null);
@@ -917,6 +918,14 @@ export default function CheckoutPage() {
   const signingPolicy = replacementCheckout ? replacementSummary!.security.policy : currentQuote?.securityPolicyVersion;
   const cardHoldPolicy=isCardHoldSecurityPolicy(signingPolicy);
   const setupIntentPolicy=isSetupIntentSecurityPolicy(signingPolicy);
+  const v39Checkout = !replacementCheckout && agreementsForSecurityPolicy(signingPolicy, currentQuote?.cancellationProtectionEnabled).some(document => document.kind === "rental-agreement" && document.version === "2026-12-v39");
+  const [acceptanceAudit, setAcceptanceAudit] = useState<{ ip?: string | null; userAgent?: string | null; deviceFingerprint?: string | null }>({});
+  useEffect(() => {
+    if (!v39Checkout) return;
+    let live = true;
+    fetch("/api/acceptance-audit", { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(data => { if (live && data) setAcceptanceAudit(data); }).catch(() => {});
+    return () => { live = false; };
+  }, [v39Checkout]);
   const rentalAgreements = replacementCheckout
     ? replacementSummary!.documents
     : agreementsForSecurityPolicy(signingPolicy, currentQuote?.cancellationProtectionEnabled);
@@ -965,16 +974,16 @@ export default function CheckoutPage() {
     if (securityConsentContext !== effectiveConsentContext) setAgreed(false);
     setSecurityConsentContext(effectiveConsentContext);
   }, [draftReady, effectiveConsentContext, securityConsentContext]);
-  const signDone = (!componentSelection || replacementCheckout) && agreedToCurrentQuote && signature.trim().length > 2 && signatureLimit.current === futureChargeLimit && signedContext.current === signingContext;
+  const signDone = (!componentSelection || replacementCheckout) && agreedToCurrentQuote && signature.trim().length > 2 && signatureLimit.current === futureChargeLimit && signedContext.current === signingContext && (!v39Checkout || cardHoldPolicy || lossTheftAgreed);
   const agreementQuoteReady = draftReady && (replacementCheckout ? RENTAL_DRAFT_RELEASE_READY && replacementAgreementsReady && effectiveConsentMatches : !componentSelection && savedCardQuoteReady && !!currentQuote?.quoteProof && !!currentQuote.quoteSemantic && securityConsentMatchesQuote);
-  const agreementGuidance = [agreementQuoteReady && !agreedToCurrentQuote && "your agreement to the rental terms", agreementQuoteReady && signature.trim().length < 3 && "your full name as a signature", agreementQuoteReady && signature.trim().length >= 3 && (signatureLimit.current !== futureChargeLimit || signedContext.current !== signingContext) && "your signature again for the updated terms"].filter(Boolean);
+  const agreementGuidance = [agreementQuoteReady && !agreedToCurrentQuote && "your agreement to the rental terms", agreementQuoteReady && signature.trim().length < 3 && "your full name as a signature", agreementQuoteReady && signature.trim().length >= 3 && (signatureLimit.current !== futureChargeLimit || signedContext.current !== signingContext) && "your signature again for the updated terms", agreementQuoteReady && v39Checkout && !cardHoldPolicy && !lossTheftAgreed && "your separate Loss, Theft & Unreturned-Equipment Saved-Card Authorisation"].filter(Boolean);
   const agreementActionTarget = agreementQuoteReady && !signDone ? (agreedToCurrentQuote ? "co-sig" : "co-rental-agreement") : null;
 
   const currentAccountTermsVersion = rentalAgreements.find(doc => doc.kind === "terms")?.version;
   const accountConsentReady = !membership || !!account.me || (!!currentAccountTermsVersion &&
     membership.accountTermsAcceptedVersion === currentAccountTermsVersion &&
     membership.privacyNoticeAcceptedVersion === CURRENT_PRIVACY_NOTICE_VERSION);
-  const valid = draftReady && (!componentSelection || replacementCheckout) && depositTotal !== null && agreementQuoteReady && (!account.token || !!account.me) && (!membership || membership.termsAccepted) && accountConsentReady && items.length > 0 && detailsDone && fulfilmentDone && signDone && (replacementCheckout || (!!currentQuote && !quoteError));
+  const valid = draftReady && (!componentSelection || replacementCheckout) && depositTotal !== null && agreementQuoteReady && (!account.token || !!account.me) && (!membership || membership.termsAccepted) && accountConsentReady && items.length > 0 && detailsDone && fulfilmentDone && signDone && (!v39Checkout || cardHoldPolicy || lossTheftAgreed) && (replacementCheckout || (!!currentQuote && !quoteError));
 
   const analyticsScope = draftReady && items.length ? draftScope : null;
   const checkoutAnalytics = useRef<((type: CheckoutStage) => Promise<void>) | null>(null);
@@ -1317,7 +1326,7 @@ export default function CheckoutPage() {
         protection,useAccountCredit,
         pickupTime:effectivePickupTime,
         returnTime:effectiveReturnTime,
-        agreement: { name: signature.trim(), requestId: acceptanceAttempt, securityHoldConsent: agreed, laterChargeConsent: cardHoldPolicy ? false : agreed, deliveryAccepted: deliveryConsent, documents: docs },
+        agreement: { name: signature.trim(), requestId: acceptanceAttempt, securityHoldConsent: agreed, laterChargeConsent: cardHoldPolicy ? false : agreed, ...(v39Checkout ? { lossTheftSavedCardConsent: lossTheftAgreed, ...(acceptanceAudit.userAgent ? { acceptanceUserAgent: acceptanceAudit.userAgent } : {}), ...(acceptanceAudit.ip ? { acceptanceIp: acceptanceAudit.ip } : {}), ...(acceptanceAudit.deviceFingerprint ? { acceptanceDeviceFingerprint: acceptanceAudit.deviceFingerprint } : {}) } : {}), deliveryAccepted: deliveryConsent, documents: docs },
       }), "Stripe checkout is taking longer than expected. Retry to check the same attempt.", 45_000);
       if (!basketStillCurrent()) {
         setErr(accountSessionIsCurrent() ? "Your checkout changed while payment was being prepared. Review the current basket before continuing." : accountChangedMessage);
@@ -1886,10 +1895,31 @@ export default function CheckoutPage() {
                     Saved-card allowance <strong className="text-white">£{futureChargeLimit.toFixed(2)}</strong>. No funds are reserved. Any supported excess is invoiced separately, due within 7 days.
                   </p>
                 )}
+                {signingPolicy === IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION && (
+                  <p data-testid="saved-card-mit-disclosure" className="mt-2 text-xs leading-5 text-white/55">
+                    The payment card you provide is stored for future unscheduled merchant-initiated charges. The saved-card allowance is £50 below £1,000 equipment replacement value, £100 from £1,000 to below £4,000, £200 at £4,000, then rising by £100 for each additional £1,000. Triggering events are damage, late return, and unreturned or lost gear after 24 hours, and DB may make up to three off-session saved-card attempts. Charges appear on your card statement as &ldquo;DB CINEMA RENTALS&rdquo;.
+                  </p>
+                )}
                 <label className="mt-4 flex items-start gap-2.5 text-sm leading-6 text-white/80">
                   <input id="co-rental-agreement" data-testid="rental-agreement-checkbox" type="checkbox" checked={agreedToCurrentQuote} disabled={!agreementQuoteReady} onChange={e=>{const accepted=e.target.checked;setAgreed(accepted);agreementRequest.current=null;if(!accepted){setSignature("");signatureLimit.current=null;signedContext.current=null;setRecovery(null);}if(membership&&!account.me)setMembership({...membership,accountTermsAcceptedVersion:accepted?currentAccountTermsVersion:undefined,privacyNoticeAcceptedVersion:accepted?CURRENT_PRIVACY_NOTICE_VERSION:undefined});}} className={styles.agreementCheckbox}/>
                   <span><span data-testid="saved-card-consent-text">{componentSelection && !replacementCheckout?"Review updated security terms before confirming this kit change.":"I agree to all terms and conditions above. I have read them."}</span>{checkoutPhotoNeeded && <span data-testid="checkout-photo-consent" className="mt-1 block text-xs text-white/65">I also agree to use my uploaded photo on my profile and in chat after email verification.</span>}</span>
                 </label>
+                {v39Checkout && !cardHoldPolicy && (
+                  <label className="mt-3 flex items-start gap-2.5 text-sm leading-6 text-white/80">
+                    <input id="co-loss-theft-authorisation" data-testid="loss-theft-authorisation-checkbox" type="checkbox" checked={lossTheftAgreed} disabled={!agreementQuoteReady} onChange={e => setLossTheftAgreed(e.target.checked)} />
+                    <span data-testid="loss-theft-authorisation-text"><strong>Separate Loss, Theft &amp; Unreturned-Equipment Saved-Card Authorisation.</strong> I separately authorise DB Cinema Rentals to make off-session charges to my saved card if equipment is not returned within 24 hours after the scheduled return without an approved extension, or is lost or stolen, up to the verified replacement value plus up to 14 days of booked daily late fees. This is separate from the saved-card damage allowance above and is not a card hold.</span>
+                  </label>
+                )}
+                {v39Checkout && (
+                  <ul data-testid="checkout-v39-summary" className="ml-7 mt-2 list-disc space-y-1 pl-4 text-xs leading-5 text-white/50">
+                    <li>48-hour mediation window: resolving within 48 hours waives the 15% handling fee and downtime.</li>
+                    <li>Saved-card payment is optional, not the only way to pay: you can settle by Stripe payment link or UK bank transfer within the mediation window.</li>
+                    <li>Report any pre-existing flaw or defect within 2 hours of pickup or delivery, with photo or video evidence.</li>
+                    <li>UK-only use unless you disclose the itinerary and get prior written permission.</li>
+                    <li>No sub-hiring and never leave equipment unattended in any vehicle.</li>
+                    <li>No DIY repairs, modifications or firmware changes.</li>
+                  </ul>
+                )}
                 {membership && !account.me && <p data-testid="checkout-membership-account-consent" className="ml-7 mt-2 text-xs leading-5 text-white/55">Your agreement also records acceptance of the current account Terms and Privacy Notice for membership setup.</p>}
                 {!componentSelection && cardHoldPolicy && <details data-testid="hold-return-details" className={`${styles.agreementDetail} group ml-7 mt-2 rounded-lg border border-white/10 bg-white/[.025] px-3 py-2 text-xs text-white/55`}>
                   <summary className="flex cursor-pointer list-none select-none items-center justify-between gap-3 text-accent-300 [&::-webkit-details-marker]:hidden"><span className="inline-flex min-w-0 items-center gap-2"><svg data-testid="hold-return-glyph" className={styles.detailGlyph} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true"><circle className={styles.glyphOrbit} cx="12" cy="12" r="10" strokeDasharray="4 6"/><path d="M12 3.7 18.5 6v5.1c0 4.2-2.7 7.3-6.5 9.2-3.8-1.9-6.5-5-6.5-9.2V6L12 3.7Z"/><path className={styles.glyphMark} d="m9.3 12 1.8 1.8 3.8-4" strokeLinecap="round" strokeLinejoin="round"/></svg><span>Hold & return details</span></span><svg data-testid="agreement-disclosure-chevron" className="h-4 w-4 shrink-0 transition-transform duration-300 ease-out group-open:rotate-180 motion-reduce:transition-none" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg></summary>

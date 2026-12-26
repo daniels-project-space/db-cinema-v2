@@ -24,7 +24,7 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  fulfilment:'pickup',deliveryFee:0,lineItems:[{listingId:item._id,title:item.title,start:day,end:day+86400000,qty:1,lineTotal:100,dailyRate:50}],
  subtotal:100,depositAmount:securityDeposit,depositHoldAmount:securityHold,total:checkoutTotal,expectedTotalDue:checkoutTotal,currency:'GBP',securityPolicyVersion:activeSecurityPolicy,savedCardLimit:security.cardLimitForPolicy(activeSecurityPolicy,replacementValue),
  agreementName:'Original Renter',agreementDocs:activeAgreementDocs.map(({kind,version})=>({kind,version})),
- agreementRequestId:'agreement-fixture-attempt-0001',securityHoldConsent:true,laterChargeConsent:!security.isCardHoldSecurityPolicy(activeSecurityPolicy),pickupTime:'10:00',returnTime:'18:00'};
+ agreementRequestId:'agreement-fixture-attempt-0001',securityHoldConsent:true,laterChargeConsent:!security.isCardHoldSecurityPolicy(activeSecurityPolicy),lossTheftSavedCardConsent:true,pickupTime:'10:00',returnTime:'18:00'};
 (async()=>{
  assert.match(CURRENT_PRIVACY_NOTICE.sections.find(s=>s.h==='5. Retention').p,/delete the copies after 90 days/i);
  assert.match(CURRENT_PRIVACY_NOTICE.sections.find(s=>s.h==='5. Retention').p,/until it closes, then delete them after 90 days/i);
@@ -37,8 +37,10 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  assert(archivedPrivacy20261208,'The notice accepted before the contact update remains addressable');
  assert.equal(require('node:crypto').createHash('sha256').update(JSON.stringify(archivedPrivacy20261208)).digest('hex'),'13e3efb57b802fe8728e90c39924c3531b0f4db662231f88b3e8eaadb43c1f4b','Prior current privacy notice remains an immutable exact snapshot');
  assert.match(JSON.stringify(archivedPrivacy20261208),/dbcinemarentals@gmail\.com/,'The prior accepted notice preserves its original contact details');
- assert.equal(CURRENT_PRIVACY_NOTICE_VERSION,'2026-12-13');
- assert.deepEqual(CURRENT_PRIVACY_NOTICE.sections,archivedPrivacy20261208.sections.map(section=>({...section,p:section.p.replace(/dbcinemarentals@gmail\.com/gi,'info@dbcinemarentals.com')})),'The new notice changes only the retired public email and preserves all other accepted wording');
+ assert.equal(CURRENT_PRIVACY_NOTICE_VERSION,'2026-12-26');
+ const privacy20261213=archivedPrivacy20261208.sections.map(section=>({...section,p:section.p.replace(/dbcinemarentals@gmail\.com/gi,'info@dbcinemarentals.com')}));
+ assert.deepEqual(load('shared/currentPrivacyNotice.ts').PRIVACY_NOTICE_2026_12_13.sections,privacy20261213,'The 2026-12-13 notice changed only the retired public email and stays frozen');
+ assert.deepEqual(CURRENT_PRIVACY_NOTICE.sections,privacy20261213.map(section=>section.h==='3. Sharing'?{...section,p:section.p+' If an amount properly due remains unpaid, we may also share the booking, account and verification-status information reasonably necessary to recover it with a debt collection agency, tracing agent or solicitor acting for us. Raw Didit biometric data is never shared for this purpose. At checkout we also record the public IP address, a device fingerprint of at least 20 characters, the account or login ID, the 3DS authentication reference, and the Didit ID verification match, and we use those records to evidence acceptance and to respond to chargeback or payment-dispute requests.'}:section),'The 2026-12-26 notice adds only the debt collection, tracing and solicitor disclosure and the checkout acceptance-records disclosure');
  const privacyRoute=fs.readFileSync('src/app/legal/[slug]/page.tsx','utf8');
  assert.match(privacyRoute,/LEGAL_ARCHIVE\[version\]\?\.\[slug\]/,'The legal route resolves archived privacy versions through the archive map');
  assert.match(privacyRoute,/isPrivacyPage \? `Privacy notice /,'Archived privacy pages identify their own privacy notice version');
@@ -53,12 +55,12 @@ const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash
  assert.doesNotMatch(LEGAL_ARCHIVE['2026-10-v16'].privacy.sections.find(s=>s.h==='5. Retention').p,/90 days/,'A current privacy notice must not rewrite archived agreements');
  const count=()=>tables.get('bookings')?.length??0;
  assert.throws(()=>contract.assertCurrentAgreement(undefined,'pickup'),/sign/);
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs.slice(1)},'pickup'),/current rental/);
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs.map(d=>({...d,version:'stale'}))},'pickup'),/current rental/);
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:[...args.agreementDocs,args.agreementDocs[0]]},'pickup'),/current rental/);
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs},'delivery'),/current rental/);
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs.slice(1)},'pickup'),/current rental/);
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs.map(d=>({...d,version:'stale'}))},'pickup'),/current rental/);
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:[...args.agreementDocs,args.agreementDocs[0]]},'pickup'),/current rental/);
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:args.agreementDocs},'delivery'),/current rental/);
  const deliveryDocs=[...args.agreementDocs,{kind:'delivery-disclaimer',version:contract.DELIVERY_TERMS_VERSION}];
- assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:deliveryDocs},'delivery'),/accept the delivery arrangements/i,
+ assert.throws(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,securityPolicyVersion:activeSecurityPolicy,documents:deliveryDocs},'delivery'),/accept the delivery arrangements/i,
   'The versioned delivery document alone cannot stand in for the delivery assent checkbox');
  assert.doesNotThrow(()=>contract.assertCurrentAgreement({name:'Person',securityHoldConsent:true,laterChargeConsent:!security.isCardHoldSecurityPolicy(activeSecurityPolicy),securityPolicyVersion:activeSecurityPolicy,deliveryAccepted:true,documents:deliveryDocs},'delivery'));
  await assert.rejects(bookings.createPending.handler(ctx,{...args,agreementRequestId:undefined}),/acceptance attempt/);assert.equal(count(),0);

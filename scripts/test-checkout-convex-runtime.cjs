@@ -496,7 +496,7 @@ globalThis.fetch = (input, ...args) => {
             expectedSavedCardLimit: current.savedCardLimit, expectedQuoteProof: current.quoteProof, checkoutPhotoCapability: capability,
             checkoutPhotoProfileConsent: !token,
             agreement: { name: customer.name, requestId: randomUUID(), securityHoldConsent: true,
-              laterChargeConsent: true, deliveryAccepted: delivery, documents },
+              laterChargeConsent: true, lossTheftSavedCardConsent: true, deliveryAccepted: delivery, documents },
           };
           if (expectConfigurationRejection) {
             await assert.rejects(() => pay(checkout), /payment configuration must use a reusable card/i);

@@ -1,5 +1,4 @@
 import { londonRentalInstant } from "../../shared/rentalWindow";
-import { diffLondonCalendarDays, londonDayLabel } from "../../shared/londonTime";
 
 /** One policy for the cancellation action, account UI, and signed agreement. */
 export const CANCELLATION_FULL_REFUND_DAYS = 14;
@@ -8,8 +7,8 @@ export const SEVEN_DAY_CANCELLATION_VERSION = "2026-11-v18";
 export const NO_REFUND_WITHIN_48_HOURS_CANCELLATION_VERSION = "2026-11-v21";
 export const IMMEDIATE_CLAIM_CANCELLATION_VERSION = "2026-11-v22";
 export const PREVIOUS_CANCELLATION_WINDOW_VERSION = "2026-11-v33";
-export const INCLUSIVE_SEVEN_DAY_CANCELLATION_VERSION = "2026-12-v38";
-export const INCLUSIVE_SEVEN_DAY_CANCELLATION_VERSIONS = ["2026-11-v23", "2026-11-v24", "2026-11-v25", "2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29", "2026-11-v30", "2026-11-v31", "2026-11-v32", PREVIOUS_CANCELLATION_WINDOW_VERSION, "2026-11-v34", "2026-12-v35", "2026-12-v36", "2026-12-v37", INCLUSIVE_SEVEN_DAY_CANCELLATION_VERSION] as const;
+export const INCLUSIVE_SEVEN_DAY_CANCELLATION_VERSION = "2026-12-v39";
+export const INCLUSIVE_SEVEN_DAY_CANCELLATION_VERSIONS = ["2026-11-v23", "2026-11-v24", "2026-11-v25", "2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29", "2026-11-v30", "2026-11-v31", "2026-11-v32", PREVIOUS_CANCELLATION_WINDOW_VERSION, "2026-11-v34", "2026-12-v35", "2026-12-v36", "2026-12-v37", "2026-12-v38", INCLUSIVE_SEVEN_DAY_CANCELLATION_VERSION] as const;
 export const LESS_THAN_48_HOUR_CANCELLATION_VERSIONS = ["2026-11-v28", "2026-11-v29", PREVIOUS_CANCELLATION_WINDOW_VERSION] as const;
 export const NO_REFUND_WITHIN_48_HOURS_CANCELLATION_VERSIONS = [
   NO_REFUND_WITHIN_48_HOURS_CANCELLATION_VERSION,
@@ -92,11 +91,17 @@ export function assertCancellationRequestCurrent(booking: CancellationBooking, r
 }
 
 export function londonStartOfDay(ms: number): number {
-  return londonDayLabel(ms);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date(ms));
+  const year = Number(parts.find((part) => part.type === "year")!.value);
+  const month = Number(parts.find((part) => part.type === "month")!.value);
+  const day = Number(parts.find((part) => part.type === "day")!.value);
+  return Date.UTC(year, month - 1, day);
 }
 
 export function cancelKind(start: number, now: number, fullRefundDays = CANCELLATION_FULL_REFUND_DAYS): "full_refund" | "store_credit" {
-  const days = diffLondonCalendarDays(now, start);
+  const days = Math.round((londonStartOfDay(start) - londonStartOfDay(now)) / 86400000);
   return days >= fullRefundDays ? "full_refund" : "store_credit";
 }
 
@@ -135,11 +140,11 @@ export function bookingCancelKind(booking: CancellationBooking, now: number) {
     catch { throw new CancellationTimingUnavailableError("Cancellation timing is unavailable. Check the scheduled pickup time before proceeding."); }
     const untilPickup=pickupInstant-now;
     if(isLessThan48HoursCancellationVersion(cancellationVersion)?untilPickup<48*60*60*1000:untilPickup<=48*60*60*1000)return "no_refund" as const;
-    const days=diffLondonCalendarDays(now, start);
+    const days=Math.round((londonStartOfDay(start)-londonStartOfDay(now))/86400000);
     return (isInclusiveSevenDayCancellationVersion(cancellationVersion)?days>=7:days>7)?"full_refund" as const:"store_credit" as const;
   }
   if(booking.agreementDocs?.some(d=>d.kind==="cancellation"&&SEVEN_DAY_CANCELLATION_VERSIONS.includes(d.version))){
-    const days=diffLondonCalendarDays(now, rentalCancellationStart(booking));
+    const days=Math.round((londonStartOfDay(rentalCancellationStart(booking))-londonStartOfDay(now))/86400000);
     return days>7?"full_refund" as const:"store_credit" as const;
   }
   return cancelKind(rentalCancellationStart(booking), now, fullRefundDays);

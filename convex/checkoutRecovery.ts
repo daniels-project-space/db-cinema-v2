@@ -627,6 +627,11 @@ export const _claim = internalMutation({
       else await stopGuestRecovery(ctx, r, now);
       return null;
     }
+    if (r.followupStage === "week_one") {
+      // Rows that already received the first reminder never get a second one.
+      await ctx.db.patch(id,{state:"sent",followupStage:"complete",emailFollowupConsentAt:undefined,leaseUntil:undefined,...(r.nudgeSentAt??r.deliveredAt?{nudgeSentAt:r.nudgeSentAt??r.deliveredAt}:{})});
+      return null;
+    }
     if (!r.followupStage) {
       const dueAt=followupDueAt(r.updatedAt,"day_one");
       await ctx.db.patch(id,{followupStage:"day_one",dueAt});
@@ -679,7 +684,7 @@ export const _claim = internalMutation({
       ...(r.dispatchStartedAt === undefined ? {} : { activityDuringDispatchAt: r.activityDuringDispatchAt ?? r.updatedAt }),
     });
     const email = account?.email ?? r.guestEmail!;
-    const codeAvailable = r.followupStage === "week_one" && await recoveryCodeUnused(ctx, email);
+    const codeAvailable = (r.followupStage as string) === "week_one" && await recoveryCodeUnused(ctx, email);
     const guestToken = account ? undefined : await checkoutRecoveryGuestToken(r._id, r.consentAt, r.guestSessionId!, email, checkoutRecoveryLinkSecret());
     return { id, leaseUntil, email, stage:r.followupStage, updatedAt:r.updatedAt, emailFollowupConsentAt:r.emailFollowupConsentAt, codeAvailable, guestToken,transport:deliveryTransport };
   },
@@ -720,19 +725,8 @@ export const _finish = internalMutation({
     if (a.dispatchStartedAt === undefined && a.stage === "week_one" && a.codeAvailable && a.email)
       await issueRecoveryCode(ctx,a.email,deliveredAt);
     if (a.stage === "day_one") {
-      await ctx.db.patch(a.id,{
-        state:"waiting",
-        followupStage:"week_one",
-        deliveredAt,
-        updatedAt,
-        dueAt:followupDueAt(updatedAt,"week_one"),
-        attempts:0,
-        deliveryTransport:undefined,
-        attemptStartedAt:undefined,
-        leaseUntil:undefined,
-        dispatchStartedAt:undefined,
-        activityDuringDispatchAt:undefined,
-      });
+      // Single abandoned-basket nudge: the first reminder is the only reminder.
+      await ctx.db.patch(a.id,{state:"sent",followupStage:"complete",emailFollowupConsentAt:undefined,deliveredAt,nudgeSentAt:deliveredAt,updatedAt,attempts:0,deliveryTransport:undefined,attemptStartedAt:undefined,leaseUntil:undefined,dispatchStartedAt:undefined,activityDuringDispatchAt:undefined});
       return;
     }
     await ctx.db.patch(a.id,{state:"sent",followupStage:"complete",emailFollowupConsentAt:undefined,deliveredAt,updatedAt,attempts:0,attemptStartedAt:undefined,leaseUntil:undefined,dispatchStartedAt:undefined,activityDuringDispatchAt:undefined});

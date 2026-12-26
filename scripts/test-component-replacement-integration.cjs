@@ -96,7 +96,7 @@ const ctx = { db,
     weekendSaving: price.weekendSaving, loyaltySaving: price.loyaltySaving, quotedDeliveryFee: price.quotedDeliveryFee,
     currency: 'GBP', agreementName: input.customer.name, agreementRequestId: requestId,
     checkoutPhotoCapabilityHash: stagePhoto({put}, input.customer.email).capabilityHash,
-    securityHoldConsent: true, laterChargeConsent: true, deliveryAccepted: true,
+    securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true, deliveryAccepted: true,
     agreementDocs: issued.offer.documents.map(({kind,version}) => ({kind,version})), protection: price.protection,
     pickupTime: input.pickupTime, returnTime: input.returnTime, replacementQuoteProof: checked.proof,
   };

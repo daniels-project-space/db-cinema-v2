@@ -26,7 +26,7 @@ assert.equal(security.currentRentalSecurityPolicy({CARD_HOLD_SECURITY_POLICY_ENA
 assert.match(bookingSource, /a\.securityPolicyVersion !== activeSecurityPolicy/,
   'new bookings must use the exact policy selected by the shared current-policy source');
 assert.equal(versioning.legalVersionForPolicy({ setupIntentSecurityEnabled: true }), legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
-assert.equal(legal.IMMEDIATE_CLAIM_LEGAL_VERSION, '2026-12-v38');
+assert.equal(legal.IMMEDIATE_CLAIM_LEGAL_VERSION, '2026-12-v39');
 assert.equal(checkoutDocuments.find(doc => doc.kind === 'rental-agreement').version, legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
 assert.equal(checkoutDocuments.find(doc => doc.kind === 'terms').version, legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
 const expectedDocumentKinds = ['cancellation','credit-funding','deposit-agreement','insurance','privacy','referrals','rental-agreement','rental-terms','terms'];
@@ -72,7 +72,7 @@ for (const kind of ['terms', 'rental-terms', 'rental-agreement']) {
 const accepted = {
   name: 'Fixture Renter',
   securityHoldConsent: true,
-  laterChargeConsent: true,
+  laterChargeConsent: true, lossTheftSavedCardConsent: true,
   securityPolicyVersion: checkoutPolicy,
   documents: checkoutDocuments,
 };
@@ -81,7 +81,7 @@ const snapshot = JSON.parse(agreement.snapshotAgreement({
   agreementName: accepted.name,
   agreementDocs: checkoutDocuments,
   securityHoldConsent: true,
-  laterChargeConsent: true,
+  laterChargeConsent: true, lossTheftSavedCardConsent: true,
   securityPolicyVersion: checkoutPolicy,
   customerName: accepted.name,
   customerEmail: 'fixture@agreement.invalid',
@@ -96,13 +96,13 @@ const snapshot = JSON.parse(agreement.snapshotAgreement({
   depositHoldAmount: 0,
   currency: 'GBP',
 }, Date.UTC(2030, 4, 1), 100, 0));
-assert.equal(snapshot.version, '2026-12-v38');
+assert.equal(snapshot.version, '2026-12-v39');
 assert.deepEqual(snapshot.documents.map(document => document.kind).sort(), expectedDocumentKinds,
   'the signed checkout snapshot retains all binding document IDs');
 for (const kind of ['terms', 'rental-terms', 'rental-agreement']) {
   const saved = snapshot.documents.find(doc => doc.kind === kind);
-  assert.equal(saved.version, '2026-12-v38');
-  assert.deepEqual(saved.text, documents.LEGAL_ARCHIVE['2026-12-v38'][kind], 'new acceptance stores the complete current rendered copy');
+  assert.equal(saved.version, '2026-12-v39');
+  assert.deepEqual(saved.text, documents.LEGAL_ARCHIVE['2026-12-v39'][kind], 'new acceptance stores the complete current rendered copy');
   assert(saved.text.sections.some(section => section.h === 'Verification timing'));
 }
 const v31SnapshotData = JSON.parse(JSON.stringify(snapshot));

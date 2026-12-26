@@ -47,7 +47,7 @@ const snapshot = JSON.stringify({ format: 1, version: docs.find(doc => doc.kind 
     currency: "GBP", verificationProvider: "didit", accountAccessRequired: true, checkoutPhotoCapabilityHash: capabilityHash,
     checkoutPhotoProfileConsent: true, agreementName: signer, agreementRequestId: "paid-photo-fixture-booking-01",
     securityPolicyVersion: IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,
-    savedCardLimit: cardLimitForPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, listing.depositAmount), securityHoldConsent: true, laterChargeConsent: true,
+    savedCardLimit: cardLimitForPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, listing.depositAmount), securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true,
     agreementDocs: [...docs.map(({ kind, version }) => ({ kind, version })), { kind: "delivery-disclaimer", version: DELIVERY_TERMS_VERSION }],
   });
   const booking = await db.get(bookingId);

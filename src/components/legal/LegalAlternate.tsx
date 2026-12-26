@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { LEGAL_VERSION } from "@/lib/legal";
 import { LEGAL_ARCHIVE, LEGAL_DOCS } from "../../../shared/legalDocuments";
-import { CURRENT_PRIVACY_NOTICE, CURRENT_PRIVACY_NOTICE_VERSION, PRIVACY_NOTICE_2026_11_28 } from "../../../shared/currentPrivacyNotice";
+import { CURRENT_PRIVACY_NOTICE, CURRENT_PRIVACY_NOTICE_VERSION, PREVIOUS_PRIVACY_NOTICE_VERSION, PRIVACY_NOTICE_2026_12_13, PRIVACY_NOTICE_2026_11_28 } from "../../../shared/currentPrivacyNotice";
 import { DELIVERY_ACCEPTANCE_TEXT, DELIVERY_TERMS_VERSION } from "../../../shared/rentalAgreement";
 import { DELIVERY_SCOPE_NOTE } from "../../../shared/deliveryScope";
 import { resolveCheckoutAgreementBundle } from "@/lib/checkoutAgreementBundles";
@@ -13,6 +13,7 @@ function documentFor(slug: string, version: string) {
   if (slug === "referrals" && version === "2026-10-referrals-v2") return LEGAL_DOCS.referrals ?? null;
   if (slug === "privacy" && version === CURRENT_PRIVACY_NOTICE_VERSION) return CURRENT_PRIVACY_NOTICE;
   if (slug === "privacy" && version === "2026-11-28") return PRIVACY_NOTICE_2026_11_28;
+  if (slug === "privacy" && version === PREVIOUS_PRIVACY_NOTICE_VERSION) return PRIVACY_NOTICE_2026_12_13;
   if (slug === "delivery-disclaimer" && version === DELIVERY_TERMS_VERSION) {
     return { title: "Delivery arrangements", updated: "October 2026", sections: [{ h: "Delivery", p: `${DELIVERY_ACCEPTANCE_TEXT} ${DELIVERY_SCOPE_NOTE}` }] };
   }

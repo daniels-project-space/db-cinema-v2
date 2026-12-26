@@ -1974,6 +1974,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     try { await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`,'Quote enables agreement'); }
     catch (error) { console.error(await browser.evaluate(`document.body.innerText`)); throw error; }
     await browser.evaluate(`(()=>{document.querySelector('[data-testid="rental-agreement-checkbox"]').click();const input=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Test Renter');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await browser.evaluate(`(()=>{const a=document.querySelector('[data-testid="rental-agreement-checkbox"]');const lt=document.querySelector('[data-testid="loss-theft-authorisation-checkbox"]');if(a&&a.checked&&lt&&!lt.checked)lt.click()})()`);
     try { await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`,'Photo, times and agreement allow payment'); }
     catch (error) { console.error(await browser.evaluate(`document.body.innerText`)); throw error; }
     await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
@@ -2027,6 +2028,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`, 'Review the updated agreement');
     await browser.evaluate(`(()=>{const agree=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!agree.checked)agree.click();const input=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Test Renter');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await browser.evaluate(`(()=>{const a=document.querySelector('[data-testid="rental-agreement-checkbox"]');const lt=document.querySelector('[data-testid="loss-theft-authorisation-checkbox"]');if(a&&a.checked&&lt&&!lt.checked)lt.click()})()`);
     await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`, 'Checkout is ready to submit the replacement photo');
     await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`document.getElementById('co-checkout-photo')?.getClientRects().length > 0 && document.getElementById('co-checkout-photo-error')?.textContent.includes('Choose a different')`, 'A rejected upload returns to the required photo field');
@@ -2072,6 +2074,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Unchanged legal terms retain consent across photo selection');
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'A different photo cannot use the previous signature');
     await browser.evaluate(`(()=>{const agree=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!agree.checked)agree.click();const field=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Test Renter');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await browser.evaluate(`(()=>{const a=document.querySelector('[data-testid="rental-agreement-checkbox"]');const lt=document.querySelector('[data-testid="loss-theft-authorisation-checkbox"]');if(a&&a.checked&&lt&&!lt.checked)lt.click()})()`);
     await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`, 'Fresh photo consent and signature enable payment');
     await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     await until(`typeof window.__resolvePhoto==='function'`,'Replacement photo upload begins');
@@ -2090,6 +2093,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     await browser.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`,'Updated delivery price enables agreement');
     await browser.evaluate(`(()=>{document.querySelector('[data-testid="rental-agreement-checkbox"]').click();const input=document.getElementById('co-sig');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Changed Renter');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await browser.evaluate(`(()=>{const a=document.querySelector('[data-testid="rental-agreement-checkbox"]');const lt=document.querySelector('[data-testid="loss-theft-authorisation-checkbox"]');if(a&&a.checked&&lt&&!lt.checked)lt.click()})()`);
     await until(`!document.querySelector('[data-testid="checkout-pay-button"]').disabled`,'Signed delivery quote can be submitted');
     await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').click()`);
     try { await until(`document.querySelector('[data-testid="checkout-delivery-terms"]')?.checked===false`,'A price change during payment submission clears delivery consent'); }
@@ -2531,6 +2535,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
   }
   assert.match(await browser.evaluate(`document.getElementById('checkout-step-guidance-03')?.textContent??''`),/agreement to the rental terms[\s\S]*full name as a signature/i,'The agreement screen explains both missing consent and signature');
   await browser.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);
+  await browser.evaluate(`(()=>{const a=document.querySelector('[data-testid="rental-agreement-checkbox"]');const lt=document.querySelector('[data-testid="loss-theft-authorisation-checkbox"]');if(a&&a.checked&&lt&&!lt.checked)lt.click()})()`);
   assert.match(await browser.evaluate(`document.getElementById('checkout-step-guidance-03')?.textContent??''`),/full name as a signature/i,'Accepting the terms leaves only the signature instruction');
   assert.doesNotMatch(await browser.evaluate(`document.getElementById('checkout-step-guidance-03')?.textContent??''`),/agreement to the rental terms/i,'Accepted terms are no longer reported as missing');
   for(const width of [320,390,1280]){

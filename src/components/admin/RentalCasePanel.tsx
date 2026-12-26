@@ -1,4 +1,6 @@
 "use client";
+import { CaseEvidencePackDownload } from "./CaseEvidencePackDownload";
+import { MediationControls } from "./MediationControls";
 
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
@@ -14,7 +16,7 @@ const CASE_TYPES = [
 type CaseType = typeof CASE_TYPES[number][0];
 
 export function RentalCasePanel({ token, bookingId }: { token: string; bookingId: string }) {
-  return <RentalCaseForm key={JSON.stringify([token, bookingId])} token={token} bookingId={bookingId}/>;
+  return <><RentalCaseForm key={JSON.stringify([token, bookingId])} token={token} bookingId={bookingId}/><CaseEvidencePackDownload token={token} bookingId={bookingId}/><MediationControls token={token} bookingId={bookingId}/></>;
 }
 
 function RentalCaseForm({ token, bookingId }: { token: string; bookingId: string }) {

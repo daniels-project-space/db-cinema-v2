@@ -467,7 +467,7 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  let checkoutAttempt=0;
  const pendingArgsFor=(customerEmail,lineItems)=>{
   const equipmentValue=lineItems.reduce((sum,itemLine)=>sum+((tables.get('listings')??[]).find(item=>item._id===itemLine.listingId)?.depositAmount??0)*itemLine.qty,0);
-  return {customerEmail,customerName:'Fixture Renter',agreementName:'Fixture Renter',phone:'+447700900123',billingAddress:'Fixture address, London',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',deliveryFee:0,lineItems,subtotal:1,depositAmount:0,depositHoldAmount:0,total:1,expectedTotalDue:1,currency:'GBP',securityPolicyVersion:activeSecurityPolicy,savedCardLimit:security.cardLimitForPolicy(activeSecurityPolicy,equipmentValue),agreementDocs:activeAgreementDocs,agreementRequestId:`verification-cap-attempt-${String(++checkoutAttempt).padStart(4,'0')}`,securityHoldConsent:true,laterChargeConsent:true};
+  return {customerEmail,customerName:'Fixture Renter',agreementName:'Fixture Renter',phone:'+447700900123',billingAddress:'Fixture address, London',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',deliveryFee:0,lineItems,subtotal:1,depositAmount:0,depositHoldAmount:0,total:1,expectedTotalDue:1,currency:'GBP',securityPolicyVersion:activeSecurityPolicy,savedCardLimit:security.cardLimitForPolicy(activeSecurityPolicy,equipmentValue),agreementDocs:activeAgreementDocs,agreementRequestId:`verification-cap-attempt-${String(++checkoutAttempt).padStart(4,'0')}`,securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true};
  };
  const pendingArgs=pendingArgsFor('atomic-cap@qa.invalid',[line(capItem)]);
  const previousPhotoPolicy=process.env.CHECKOUT_PROFILE_PHOTO_REQUIRED;

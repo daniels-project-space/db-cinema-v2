@@ -1,4 +1,6 @@
 "use client";
+import { CaseEvidencePackDownload } from "@/components/admin/CaseEvidencePackDownload";
+import { PayerLinkButton } from "@/components/account/PayerLinkButton";
 import { firstDialablePhone, isCheckoutPhone, phoneDialTarget } from "../../../shared/checkoutPhone";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery, usePaginatedQuery } from "convex/react";
@@ -113,7 +115,7 @@ function AccountPayments({token,rentals,preferredBookingId}:{token:string;rental
         {!selectedBookingId && <option value="" disabled>Choose a rental</option>}
         {rentals.map(r=>{const option=rentalPickerLabel(r);return <option key={r.id} value={r.id} title={option.fullLabel}>{option.label}</option>})}
       </select></label>
-      {selectedBookingId ? <SavedCardCharges key={selectedBookingId} token={token} bookingId={selectedBookingId} admin/> :
+      {selectedBookingId ? <><SavedCardCharges key={selectedBookingId} token={token} bookingId={selectedBookingId} admin/><CaseEvidencePackDownload token={token} bookingId={selectedBookingId}/></> :
         requestedBookingId ? <p className={styles.empty} role="status">That rental is outside this account’s loaded history. Choose a listed rental.</p> : null}
     </>}
   </section>;
@@ -1260,6 +1262,7 @@ export function AccountAdmin({
                       {detail.rentals.map(rental => {const option=rentalPickerLabel(rental);return <option key={rental.id} value={rental.id} title={option.fullLabel}>{option.label}</option>})}
                     </select></label>}
                     <RentalExtensionPanel key={`extension-${managedRental.id}`} token={token} bookingId={managedRental.id} admin compact />
+                    {managedRental.status === "pending_payment" && <PayerLinkButton token={token} bookingId={managedRental.id} admin />}
                     <RentalOrderTools key={managedRental.id} token={token} bookingId={managedRental.id} showBookingContext={conversationRental?.id !== managedRental.id} showBookingImages showHandoverDetails showSavedCardTools={false} showPriceTools compactControls
                       equipmentEnquiry={equipmentEnquiry?.accountId === selected.id && equipmentEnquiry.bookingId === managedRental.id ? equipmentEnquiry : undefined} />
                   </section> : <p className={styles.empty}>No rentals linked to this account.</p>}
