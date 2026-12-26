@@ -44,7 +44,7 @@ function Spinner() {
 }
 
 /** 1-tap preset shoot kits resolved live against bookable catalogue listings. */
-export function ShootBundles({ className = "" }: { className?: string }) {
+export function ShootBundles({ className = "", onAdded }: { className?: string; onAdded?: () => void }) {
   const cart = useCart();
   const router = useRouter();
   const root = useRef<HTMLElement>(null);
@@ -123,7 +123,8 @@ export function ShootBundles({ className = "" }: { className?: string }) {
       if (fresh.length && !await cart.addManyAsync(fresh.map(({ slot: _slot, ...item }: any) => item))) throw new Error("Couldn’t add this kit. Check your basket.");
       try { sessionStorage.setItem(SHOOT_KIT_NOTICE_KEY, JSON.stringify({ name: data.bundle.name, added: fresh.map((l: any) => l.slot), skipped: data.skipped ?? [], already, start: window.start, end: window.end })); } catch {}
       setAdded(id);
-      router.push("/cart");
+      if (onAdded) onAdded();
+      else router.push("/cart");
     } catch (e) {
       setError({ id, message: e instanceof Error ? e.message : "Couldn’t build this kit right now." });
     } finally {

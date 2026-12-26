@@ -139,7 +139,7 @@ check("cart renders the kit check directly above the checkout button", /<CartMis
   check("kit-check previews every preset in one read (bundle=all)", /bundleId === "all"/.test(route) && /SHOOT_BUNDLES\.map\(\(b\) => bundlePayload/.test(route));
   check("shoot kit cards show real set photos, live daily price and stock", /bundle=all/.test(ui) && /<SmartImage/.test(ui) && /\/day/.test(ui) && /In stock/.test(ui) && /Load kit into basket/.test(ui));
 }
-check("home + /gear render the shoot kits", /<ShootBundles \/>/.test(fs.readFileSync(path.join(root, "src/app/page.tsx"), "utf8")) && /<ShootBundles \/>/.test(fs.readFileSync(path.join(root, "src/app/gear/GearCatalogueClient.tsx"), "utf8")));
+check("home + /gear render the shoot kits", /<ShootBundles \/>/.test(fs.readFileSync(path.join(root, "src/app/page.tsx"), "utf8")) && /<ShootBundles(?: onAdded=\{cart\.open\})? \/>/.test(fs.readFileSync(path.join(root, "src/app/gear/GearCatalogueClient.tsx"), "utf8")));
 check("FX3 detail renders compatible add-ons", /<CompatibleAddOns /.test(fs.readFileSync(path.join(root, "src/app/gear/[slug]/GearDetailClient.tsx"), "utf8")));
 
 if (process.env.DBC_CATALOGUE_JSON) {

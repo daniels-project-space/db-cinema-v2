@@ -2,7 +2,7 @@
 import { SmartImage } from "@/components/SmartImage";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useCheckoutStatus, CheckoutPauseNotice, CancellationProtectionSummary } from "./CheckoutStatus";
 import { useCart } from "./CartProvider";
 import { IconX, IconArrowRight } from "@/components/icons";
@@ -30,6 +30,21 @@ export function CartDrawer() {
   const paymentSession = useBoundCheckoutPayment(items, membership, promo, isOpen && hydrated ? checkoutScope : null);
   const unavailableListing = (item: typeof items[number], index: number) => item.marketingOnly === true || unavailableListingIndices.includes(index);
   const hasUnavailableListings = items.some(unavailableListing);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButton.current?.focus({ preventScroll: true });
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") closeRef.current(); };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      opener?.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+  const canProceed = !paymentSession && checkoutAvailable && !hasUnavailableListings && !!quote && !error;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-50 overflow-clip">
@@ -43,20 +58,26 @@ export function CartDrawer() {
       />
       {/* panel */}
       <aside
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cart-drawer-title"
+        data-testid="cart-drawer"
+        data-state={isOpen ? "open" : "closed"}
         aria-hidden={!isOpen}
         inert={!isOpen}
-        className={`absolute right-0 top-0 flex h-dvh w-full max-w-md flex-col border-l border-white/10 bg-charcoal-900/95 backdrop-blur-xl transition-transform duration-500 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)] ${
+        className={`absolute right-0 top-0 flex h-dvh w-full max-w-md flex-col border-l border-accent-400/15 bg-charcoal-900/95 backdrop-blur-xl transition-transform duration-500 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)] ${
           isOpen ? "pointer-events-auto translate-x-0" : "translate-x-full"
         }`}
       >
         <div className="flex items-center justify-between border-b border-white/5 px-5 py-4">
-          <h2 className="font-display text-lg font-bold text-white/90">
+          <h2 id="cart-drawer-title" className="font-display text-lg font-bold text-white/90">
             Your kit{" "}
             <span className="font-mono text-sm font-normal text-accent-400">
               ({items.length})
             </span>
           </h2>
           <button
+            ref={closeButton}
             onClick={close}
             className="flex h-8 w-8 items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/5 hover:text-white"
             aria-label="Close"
@@ -186,14 +207,27 @@ export function CartDrawer() {
               </div>
             )}
             {!paymentSession && !checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading || retryingPausedQuote} retry={checkout.retry ?? (quotePaused ? retryQuote : undefined)} quotePaused={quotePaused} />}
-            <Link
-              href={paymentSession ? `/checkout/success?session_id=${encodeURIComponent(paymentSession)}` : "/cart"}
-              onClick={close}
-              className="btn-primary mt-4 w-full py-3"
-            >
-              {paymentSession ? "Check existing payment" : hasUnavailableListings ? "See available alternatives" : "Review kit"}
-              <IconArrowRight className="h-4 w-4" />
-            </Link>
+            {canProceed ? (
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <Link href="/cart" onClick={close} data-testid="drawer-view-basket" className="flex min-h-11 items-center justify-center rounded-full border border-white/15 bg-white/[0.04] px-3 text-sm font-semibold text-white/85 transition hover:border-accent-400/40 hover:text-white">
+                  View Basket
+                </Link>
+                <Link href="/checkout" onClick={close} data-testid="drawer-checkout" className="btn-primary w-full py-3">
+                  Proceed to Checkout
+                  <IconArrowRight className="h-4 w-4" />
+                </Link>
+              </div>
+            ) : (
+              <Link
+                href={paymentSession ? `/checkout/success?session_id=${encodeURIComponent(paymentSession)}` : "/cart"}
+                onClick={close}
+                data-testid="drawer-view-basket"
+                className="btn-primary mt-4 w-full py-3"
+              >
+                {paymentSession ? "Check existing payment" : hasUnavailableListings ? "See available alternatives" : "View Basket"}
+                <IconArrowRight className="h-4 w-4" />
+              </Link>
+            )}
             <div className="mt-3 flex justify-center">
               <button
                 type="button"
