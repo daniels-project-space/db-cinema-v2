@@ -23,6 +23,10 @@ function secureShareKey() {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
+function londonToday() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+}
+
 function dayStart(value: string) {
   return Date.parse(`${value}T00:00:00.000Z`);
 }
@@ -46,6 +50,7 @@ export function AdminCheckoutBasket({
   const [cursor, setCursor] = useState<string | null>(null);
   const [cursorHistory, setCursorHistory] = useState<Array<string | null>>([]);
   const [selected, setSelected] = useState<ListingChoice[]>([]);
+  const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [delivery, setDelivery] = useState<"chat" | "email" | "both">("chat");
@@ -90,6 +95,7 @@ export function AdminCheckoutBasket({
     setSelected(current => current.some(item => item._id === listing._id)
       ? current.filter(item => item._id !== listing._id)
       : [...current, listing]);
+    setQuantities(current => { const next = { ...current }; delete next[listing._id]; return next; });
     clearShareAttempt();
   }
 
@@ -127,6 +133,7 @@ export function AdminCheckoutBasket({
         delivery,
         lines: selected.map(item => ({
           listingId: item._id,
+          ...((quantities[item._id] ?? 1) > 1 ? { qty: quantities[item._id] } : {}),
           ...(hasBothDates ? { start: dayStart(startDate), end: dayStart(endDate) } : {}),
         })),
       });
@@ -140,6 +147,7 @@ export function AdminCheckoutBasket({
       } else {
         setOpen(false);
         setSelected([]);
+        setQuantities({});
         setStartDate("");
         setEndDate("");
         shareKeyRef.current = null;
@@ -215,7 +223,7 @@ export function AdminCheckoutBasket({
                   const selectable = choice.bookable && !choice.displayOnly;
                   return <article key={choice._id} className={`flex items-center gap-3 rounded-2xl border p-2.5 transition ${included ? "border-accent-200/30 bg-accent-200/[.06]" : "border-white/[.08] bg-black/15"}`}>
                     <SmartImage fit="cover" src={choice.heroImage} fallbackSources={choice.imageSources} alt="" className="h-14 w-16 shrink-0 rounded-xl bg-white/[.035]" />
-                    <div className="min-w-0 flex-1"><h3 className="line-clamp-2 text-xs leading-snug text-white/85">{choice.title}</h3>{!selectable && <p className="mt-1 text-[10px] text-white/35">Not bookable</p>}</div>
+                    <div className="min-w-0 flex-1"><p className="line-clamp-2 text-xs leading-snug text-white/85">{choice.title}</p>{!selectable && <p className="mt-1 text-[10px] text-white/35">Not bookable</p>}</div>
                     <button type="button" aria-label={`${included ? "Remove" : "Add"} ${choice.title} ${included ? "from" : "to"} the kit`} disabled={!selectable || locked} onClick={() => toggleListing(choice)} className="shrink-0 rounded-full border border-white/12 px-3 py-1.5 text-[11px] text-white/75 transition hover:border-accent-100/30 hover:bg-accent-100/[.08] disabled:cursor-not-allowed disabled:opacity-35">{included ? "Remove" : "Add"}</button>
                   </article>;
                 }) : <p className="rounded-xl border border-white/10 p-4 text-xs text-white/45">No matching listings.</p>}
@@ -223,20 +231,22 @@ export function AdminCheckoutBasket({
             {listings && (cursorHistory.length > 0 || !listings.isDone) && <div className="mt-3 flex items-center justify-between gap-3 text-[10px] text-white/40"><button type="button" aria-label="Previous catalogue page" onClick={previousPage} disabled={!cursorHistory.length} className="rounded-lg border border-white/10 px-3 py-2 disabled:opacity-35">← Previous</button><span>Page {cursorHistory.length + 1}</span><button type="button" aria-label="Next catalogue page" onClick={nextPage} disabled={listings.isDone} className="rounded-lg border border-white/10 px-3 py-2 disabled:opacity-35">Next →</button></div>}
           </section>
           <section className="min-w-0 rounded-2xl border border-white/10 bg-white/[.025] p-4">
-            <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-white/90">Renter’s kit</h3><span className="rounded-full border border-white/10 px-2 py-1 text-[10px] text-white/45">{selected.length} item{selected.length === 1 ? "" : "s"}</span></div>
+            <div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold text-white/90">Renter’s kit</p><span className="rounded-full border border-white/10 px-2 py-1 text-[10px] text-white/45">{selected.reduce((sum, item) => sum + (quantities[item._id] ?? 1), 0)} item{selected.reduce((sum, item) => sum + (quantities[item._id] ?? 1), 0) === 1 ? "" : "s"}</span></div>
             {selected.length ? <div className="mt-3 space-y-2">{selected.map(item => <div key={item._id} className="flex items-center gap-2 rounded-xl border border-white/[.07] bg-black/15 p-2">
               <SmartImage fit="cover" src={item.heroImage} fallbackSources={item.imageSources} alt="" className="h-10 w-12 shrink-0 rounded-lg bg-white/[.03]" />
               <p className="min-w-0 flex-1 line-clamp-2 text-[11px] leading-snug text-white/70">{item.title}</p>
+              <select aria-label={"Quantity of " + item.title} value={quantities[item._id] ?? 1} disabled={locked} onChange={event => { const qty = Number(event.target.value); setQuantities(current => ({ ...current, [item._id]: qty })); clearShareAttempt(); }} className="shrink-0 rounded-lg border border-white/10 bg-[#151515] px-1.5 py-1 text-[11px] text-white/80 [color-scheme:dark]">{Array.from({ length: 10 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}×</option>)}</select>
               <button type="button" disabled={locked} onClick={() => toggleListing(item)} aria-label={`Remove ${item.title}`} className="px-1 text-white/40 hover:text-white">×</button>
             </div>)}</div> : <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-xs text-white/40">Add listings from the catalogue.</p>}
             <div className="mt-4 border-t border-white/10 pt-4">
               <p className="text-xs font-medium text-white/75">Dates <span className="font-normal text-white/35">· optional</span></p>
               <div className="mt-2 grid grid-cols-2 gap-2">
-                <label className="text-[10px] text-white/45">First day<input type="date" aria-label="Kit start date" value={startDate} disabled={locked} max={endDate || undefined} onChange={event => { setStartDate(event.target.value); clearShareAttempt(); }} className="input mt-1 w-full text-xs" /></label>
-                <label className="text-[10px] text-white/45">Last day<input type="date" aria-label="Kit return date" value={endDate} disabled={locked} min={startDate || undefined} onChange={event => { setEndDate(event.target.value); clearShareAttempt(); }} className="input mt-1 w-full text-xs" /></label>
+                <label className="text-[10px] text-white/45">First day<input type="date" aria-label="Kit start date" value={startDate} disabled={locked} min={londonToday()} max={endDate || undefined} onChange={event => { setStartDate(event.target.value); clearShareAttempt(); }} className="input mt-1 w-full text-xs" /></label>
+                <label className="text-[10px] text-white/45">Last day<input type="date" aria-label="Kit return date" value={endDate} disabled={locked} min={startDate || londonToday()} onChange={event => { setEndDate(event.target.value); clearShareAttempt(); }} className="input mt-1 w-full text-xs" /></label>
               </div>
               {!!startDate !== !!endDate && <p role="alert" className="mt-2 text-[10px] text-amber-200">Choose both dates, or leave both blank.</p>}
               {invalidDates && <p role="alert" className="mt-2 text-[10px] text-amber-200">Return must be on or after the first day.</p>}
+              {!!startDate && startDate < londonToday() && <p role="alert" className="mt-2 text-[10px] text-amber-200">The first day is in the past. Choose today or later.</p>}
               <p className="mt-2 text-[10px] leading-relaxed text-white/35">Exact times, delivery and payment are completed at checkout. The kit link does not reserve stock.</p>
             </div>
             <fieldset className="mt-4 space-y-2" disabled={locked}>
@@ -244,7 +254,7 @@ export function AdminCheckoutBasket({
               {([["chat", "Chat"], ["email", "Email"], ["both", "Both"]] as const).map(([value, label]) => <label key={value} className="flex cursor-pointer items-center gap-2 text-xs text-white/65"><input type="radio" name="checkout-cart-delivery" value={value} checked={delivery === value} onChange={() => setDelivery(value)} className="accent-[#d8ad82]" />{label}</label>)}
             </fieldset>
             {error && !locked && <p role="alert" className="mt-3 text-xs text-rose-200">{error}</p>}
-            <button type="button" data-testid="admin-send-checkout-cart" onClick={() => void sendBasket()} disabled={busy || !selected.length || invalidDates || (!!startDate !== !!endDate)} className="btn-primary mt-4 w-full py-2.5 text-xs disabled:opacity-45">{busy ? "Preparing…" : delivery === "chat" ? "Send in chat" : delivery === "email" ? "Email checkout link" : "Send to chat + email"}</button>
+            <button type="button" data-testid="admin-send-checkout-cart" onClick={() => void sendBasket()} disabled={busy || !selected.length || invalidDates || (!!startDate !== !!endDate) || (!!startDate && startDate < londonToday())} className="btn-primary mt-4 w-full py-2.5 text-xs disabled:opacity-45">{busy ? "Preparing…" : delivery === "chat" ? "Send in chat" : delivery === "email" ? "Email checkout link" : "Send to chat + email"}</button>
           </section>
         </div>}
       </section>
