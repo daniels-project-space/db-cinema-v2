@@ -34,6 +34,7 @@ function WaitlistForm({ listingId, start, end }: { listingId: string; start: num
 function ScopedWaitlistForm({ listingId, start, end }: { listingId: string; start: number; end: number }) {
   const account = useAccount();
   const addWait = useMutation(api.waitlist.add);
+  const joinDemand = useMutation(api.waitlistEntries.join);
   const [email, setEmail] = useState(account.me?.email ?? "");
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -49,7 +50,7 @@ function ScopedWaitlistForm({ listingId, start, end }: { listingId: string; star
     setBusy(true);
     setErr(null);
     try {
-      const request = addWait({ email: recipient, token: account.me ? account.token ?? undefined : undefined, listingId: listingId as any, start, end }).then(result => {
+      const request = Promise.all([addWait({ email: recipient, token: account.me ? account.token ?? undefined : undefined, listingId: listingId as any, start, end }), joinDemand({ email: recipient, token: account.me ? account.token ?? undefined : undefined, itemId: listingId as any, startDate: start, endDate: end })]).then(([result]) => result).then(result => {
         if (result?.ok !== true) throw new Error("Availability alert acknowledgement missing.");
       });
       void request.then(() => {
@@ -73,7 +74,7 @@ function ScopedWaitlistForm({ listingId, start, end }: { listingId: string; star
     );
   return (
     <div className="mt-3 rounded-lg bg-white/[0.03] p-3">
-      <div className="text-center text-xs text-white/55">Booked out — get an email if it frees up:</div>
+      <div className="text-center text-xs text-white/55">Notify me if these dates open up</div>
       <form className="mt-2 flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); void go(); }}>
         <input
           value={account.me?.email ?? email}
@@ -91,7 +92,7 @@ function ScopedWaitlistForm({ listingId, start, end }: { listingId: string; star
           disabled={!valid || busy || account.loading}
           className="min-h-11 shrink-0 rounded-full bg-accent-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-600 disabled:opacity-50"
         >
-          {busy ? "Setting alert…" : "Notify me"}
+          {busy ? "Setting alert…" : "Notify me if these dates open up"}
         </button>
       </form>
       {err && <p role="alert" className="mt-2 text-xs text-rose-300">{err}</p>}

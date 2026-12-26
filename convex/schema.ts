@@ -841,6 +841,14 @@ export default defineSchema({
     returnStatementEmailAmbiguous: v.optional(v.boolean()),
     returnStatementEmailUnknownAt: v.optional(v.number()),
     returnStatementEmailedAt: v.optional(v.number()),
+    productionBilling: v.optional(v.object({
+      companyName: v.string(),
+      billingAddress: v.string(),
+      poNumber: v.string(),
+      vatNumber: v.optional(v.string()),
+      accountsEmail: v.optional(v.string()),
+    })),
+    pickupReminder24hSentAt: v.optional(v.number()),
   })
     .index("by_customer", ["customerId"])
     .index("by_chat_updated",["chatUpdatedAt"])
@@ -1177,6 +1185,17 @@ export default defineSchema({
     freeAccessoryMonth: v.optional(v.string()),
     freeAccessoryUsed: v.optional(v.number()),
     stripeSubscriptionId: v.optional(v.string()),
+    defaultProductionBilling: v.optional(v.object({
+      companyName: v.string(),
+      billingAddress: v.string(),
+      poNumber: v.string(),
+      vatNumber: v.optional(v.string()),
+      accountsEmail: v.optional(v.string()),
+    })),
+    renterRole: v.optional(v.union(v.literal("student"), v.literal("professional"), v.literal("creator"))),
+    workType: v.optional(v.string()),
+    heardAboutUs: v.optional(v.string()),
+    onboardingCompletedAt: v.optional(v.number()),
     createdAt: v.number(),
   }).index("by_email", ["email"]).index("by_normalized_email", ["normalizedEmail"]).index("by_google_id", ["googleId"]).index("by_person_restricted", ["renterPersonKey", "blockedAt"]).index("by_person_restriction_class", ["renterPersonKey", "restrictionClass", "blockedAt"]).index("by_referral_code",["referralCode"]).index("by_subscription", ["stripeSubscriptionId"]).index("by_avatar", ["avatarStorageId"]).index("by_owned_avatar", ["avatarOwnedStorageId"]).index("by_rental_verification_expiry", ["rentalVerification.expiresAt"]).index("by_rental_verification_approved", ["rentalVerification.verifiedAt"]).index("by_private_portrait_consent", ["privateVerificationPortraitConsentVersion"]),
 
@@ -2279,4 +2298,30 @@ export default defineSchema({
     status: v.union(v.literal("processing"), v.literal("done"), v.literal("failed")),
     attempts: v.number(), receivedAt: v.number(), updatedAt: v.number(),
   }).index("by_event", ["eventId"]),
+
+  waitlistEntries: defineTable({
+    itemId: v.optional(v.id("listings")),
+    slug: v.string(),
+    itemTitle: v.string(),
+    startDate: v.number(),
+    endDate: v.number(),
+    email: v.string(),
+    userId: v.optional(v.id("accounts")),
+    status: v.union(v.literal("waiting"), v.literal("notified"), v.literal("expired")),
+    createdAt: v.number(),
+    notifiedAt: v.optional(v.number()),
+  }).index("by_status", ["status"]).index("by_email", ["email"]).index("by_slug", ["slug"]),
+
+  savedShootKits: defineTable({
+    userId: v.id("accounts"),
+    name: v.string(),
+    items: v.array(v.object({
+      slug: v.optional(v.string()),
+      itemId: v.optional(v.id("listings")),
+      quantity: v.number(),
+    })),
+    shareToken: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]).index("by_share", ["shareToken"]),
 });

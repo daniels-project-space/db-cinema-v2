@@ -12,6 +12,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { GearLoopBanner } from "@/components/GearLoopBanner";
 import { CartPlanning } from "@/components/plans/CartPlanning";
 import { CartQuoteActions } from "@/components/cart/CartQuoteActions";
+import { SaveShootKitButton, SharedKitLoader } from "@/components/plans/SavedShootKits";
 import { KitCompatibility } from "@/components/cart/KitCompatibility";
 import { CartMismatchWarnings, ShootKitAddedNotice } from "@/components/cart/CartMismatchWarnings";
 import { useCart } from "@/components/cart/CartProvider";
@@ -367,7 +368,9 @@ export default function CartPage() {
             <div className="mt-8">
               <KitCompatibility />
             </div>
+            <SharedKitLoader />
             <CartPlanning />
+            <SaveShootKitButton />
 
             {first && (
               <Recommendations

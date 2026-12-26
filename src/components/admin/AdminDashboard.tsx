@@ -12,6 +12,7 @@ import styles from "./AdminDashboard.module.css";
 import { formatGbp } from "@/lib/pricing";
 import { summarizeRentalKitPhotos } from "@/lib/rentalKit";
 import { combineOperationalCalendarRentals } from "@/lib/rentalCalendar";
+import { WaitlistDemandAdmin } from "@/components/admin/WaitlistDemandAdmin";
 
 const receiptMonth = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
 const receiptMonthYear = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
@@ -224,5 +225,6 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
     </section>
     {demand?.authorized && <section className={styles.panel} aria-label="Equipment demand summary"><header><h2>Equipment demand · 30 days</h2><button onClick={onReports}>Detailed demand →</button></header><p className={styles.panelNote}>{demand.total} recorded cart additions and interest registrations{demand.partial && ' · some earlier activity is outside the sample'}</p><div className={styles.demandRows}>{demand.top.slice(0,5).map(row=><article key={row.listingId??row.title}><SmartImage fit="contain" src={row.heroImage} fallbackSources={row.imageSources} alt={row.title} className={styles.demandImage}/><div><strong>{row.title}</strong><small>{row.cartAdds} cart additions · {row.interestRequests} interest registrations · {row.units} units</small><meter min={0} max={Math.max(1,...demand.top.map(item=>item.adds))} value={row.adds} aria-label={`${row.title} demand`}/></div><b>{row.adds}</b></article>)}</div>{!demand.top.length&&<p className={styles.empty}>No equipment demand recorded yet.</p>}</section>}
     <div className={styles.tools}><button onClick={onMessages}>Messages · {unread} unread</button>{onReviewQueue && <button onClick={onReviewQueue}>Review queue{alerts > 0 ? ` · ${alerts >= 30 ? "30+" : alerts} to review` : ""}</button>}</div>
+    <WaitlistDemandAdmin token={token} />
   </section>;
 }

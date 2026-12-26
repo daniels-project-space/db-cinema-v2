@@ -49,6 +49,7 @@ import { DELIVERY_SCOPE_NOTE } from "../../../shared/deliveryScope";
 import { formatGbp, type Protection } from "@/lib/pricing";
 import { browserCheckoutStorage, checkoutPaymentItems, readCheckoutDraft, saveCheckoutDraft, type CheckoutDraft } from "@/lib/checkoutDraft";
 import { checkoutBillingAddress } from "@/lib/billingAddress";
+import { ProductionBillingFields } from "@/components/checkout/ProductionBillingFields";
 import { billingAddressHasStreetOrLocality, isCheckoutBillingPostcode } from "../../../shared/checkoutBillingPostcode";
 import { isFreshCheckoutDeliveryQuote } from "@/lib/checkoutDeliveryFreshness";
 import { CartItemTimes } from "@/components/cart/CartItemTimes";
@@ -1546,6 +1547,7 @@ export default function CheckoutPage() {
                   {billingPostcodeError && <p id="co-billing-postcode-error" className="mt-1 text-xs text-amber-200">{billingPostcodeError}</p>}
                   </div>
                   <p data-testid="checkout-billing-help" className="mt-2 text-xs leading-relaxed text-white/70">Used for billing checks and to estimate delivery options.</p>
+                  <div className="mt-4"><ProductionBillingFields /></div>
                   </fieldset>
                   {detailsDeliveryPreview && quoting && <p role="status" className="mt-2 text-xs text-white/65">Checking delivery prices…</p>}
                   {detailsDeliveryPreview && checkout.enabled && displayedDeliveryQuote?.key === estimateKey && !displayedDeliveryQuote.ok && (

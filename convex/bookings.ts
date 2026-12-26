@@ -3319,6 +3319,7 @@ export const invoiceData = query({
       supplierAddress: undefined,
       pickupDetailsVisible,
       billingAddress: handoverDetailsVisible ? b.billingAddress??b.address??verifiedAccountContact?.address??null : null,
+      productionBilling: b.productionBilling ?? null,
       customerPhone: handoverDetailsVisible ? invoiceCustomerPhone : null,
       address: handoverDetailsVisible && b.fulfilment === "delivery" ? b.address ?? null : null,
       // The issued rental lines and original paid total are immutable, but the
@@ -3340,6 +3341,7 @@ export const invoiceData = query({
       assessmentPayments,
       assessmentClaims,
       billingAddress:handoverDetailsVisible ? b.billingAddress??b.address??verifiedAccountContact?.address??null : null,
+      productionBilling: b.productionBilling ?? null,
       rentalRefunds: invoiceRefunds,
       cancellationRefund:b.refundAmount??0,accountCreditIssued:issuedEvent?issuedEvent.amountPence/100:issuedCredit?.amount??0,accountCreditBonus:(issuedEvent?.bonusPence??0)/100,
       number: `DBC-${String(b._id).slice(-8).toUpperCase()}`,
@@ -5372,6 +5374,7 @@ export const _finalizeCancellation = fencedInternalMutation({
     }
     await releaseReferral(ctx,b);
     const cancelledAt = Date.now();
+    await ctx.scheduler.runAfter(0, internal.waitlistEntries.notifyAvailable, {});
     await ctx.db.patch(bookingId, {
       status: "cancelled",
       cancelledAt,

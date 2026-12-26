@@ -565,6 +565,14 @@ function RentalConversationContent({
     : null);
   const [history, setHistory] = useState<any[]>([]);
   const [text, setText] = useState("");
+  const adjustSlotPrefilled = useRef(false);
+  useEffect(() => {
+    if (adjustSlotPrefilled.current) return;
+    adjustSlotPrefilled.current = true;
+    if (new URLSearchParams(window.location.search).get("adjustSlot") === "1") {
+      setText((prev) => (prev ? prev : "Hi, I'm running late / I'd like to adjust my pickup slot: "));
+    }
+  }, []);
   const [rentalEmailNotice, setRentalEmailNotice] = useState<{ state: "sent" | "uncertain" | "busy" | "duplicate" | "retryable" | "unavailable" | "recipient_changed"; email: string; scope: string; emailThreadId?: string; matchedPriorAttempt?: boolean; replyId?: string; providerId?: string } | null>(null);
   const [renterRequestOpen, setRenterRequestOpen] = useState(false);
   const [requestPortalRoot, setRequestPortalRoot] = useState<HTMLElement | null>(null);
@@ -2698,6 +2706,7 @@ function RentalConversationContent({
                       : undefined}>
                     <ChatMessageText text={m.text} allowAdminNavigation={admin && !m.confirmationSuperseded} />
                   </BookingConfirmationMessageCard>}
+                  {m.sender === "system" && m.meta?.kind === "pickup_reminder_24h" && <div className="rounded-2xl border border-white/10 bg-white/[0.025] p-3 text-sm text-white/80" data-testid="pickup-reminder-24h-card"><p className="whitespace-pre-line">{m.text}</p>{!admin && <button type="button" className="mt-3 rounded-full border border-amber-300/40 px-3 py-1.5 text-xs text-amber-100" onClick={() => focusComposer()}>Running late / adjust slot</button>}</div>}
                   {reminderCard && <RentalChatReminderCard kind={m.meta.reminderKind} text={m.text} handover={m.meta.reminderHandover} dueAt={m.meta.reminderDueAt} sentAt={m.at} historical={m.reminderNeedsChecking} serverNow={messageClock} onReply={admin ? undefined : focusComposer} checklistStorageId={!admin && bookingId ? JSON.stringify([bookingId, String(m._id), m.meta.reminderDueAt ?? m.at]) : undefined}>
                     <ChatMessageText text={m.text} />
                   </RentalChatReminderCard>}

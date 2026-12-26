@@ -7,6 +7,7 @@ import { useAction } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
+import { PostBookingExtras } from "@/components/checkout/PostBookingExtras";
 import { useCart } from "@/components/cart/CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
 import { VerificationProgress } from "@/components/rentals/VerificationProgress";
@@ -492,7 +493,7 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
 
   return <><div ref={paymentResultRegion} tabIndex={-1} role="region" aria-label="Rental verification">
     <VerificationProgress bookingId={bookingId} checkoutSessionId={sessionId} presentation="page" />
-  </div><div className="px-6 pb-12"><WhatHappensNext bookingId={bookingId} checkoutSessionId={sessionId} /></div>{cleanupNotice}</>;
+  </div><div className="px-6 pb-12"><WhatHappensNext bookingId={bookingId} checkoutSessionId={sessionId} /><PostBookingExtras bookingId={bookingId} checkoutSessionId={sessionId} /></div>{cleanupNotice}</>;
 }
 
 function Msg({

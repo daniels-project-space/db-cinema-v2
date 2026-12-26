@@ -1360,6 +1360,11 @@ export function BotBubble() {
                     composerRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
                     composerRef.current?.focus();
                   }} />
+                  : m.sender === "system" && m.meta?.kind === "pickup_reminder_24h"
+                  ? <div className="max-w-[24rem] rounded-2xl border border-white/10 bg-white/[0.025] p-3 text-sm text-white/80" data-testid="pickup-reminder-24h-card">
+                      <p className="whitespace-pre-line">{m.content}</p>
+                      <button type="button" className="mt-3 rounded-full border border-amber-300/40 px-3 py-1.5 text-xs text-amber-100" onClick={() => composerRef.current?.focus()}>Running late / adjust slot</button>
+                    </div>
                   : <ChatBubble
                     role={m.role}
                     text={m.content}
