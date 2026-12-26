@@ -5,7 +5,6 @@ import { quote } from "@/lib/pricing";
 import { rateLimit } from "@/lib/ratelimit";
 import { addDaysIso, isCalendarDate, londonDateIso } from "@/lib/dates";
 import { rentalPricingDays } from "../../../../shared/rentalDuration";
-import { RENTAL_TIME_SLOTS } from "../../../../shared/rentalWindow";
 import { compatibleAddOns, resolveShootBundle, SHOOT_BUNDLES, type ShootBundleId } from "../../../../shared/gearCompatibility";
 
 export const maxDuration = 30;
@@ -33,12 +32,13 @@ function line(card: any, window: { start: string; end: string; days: number }) {
   };
 }
 
-/** Date-only stock read over the widest pickup/return slots; null when stock can't be confirmed yet. */
+/** Date-only stock read over any valid pickup/return slot pair; null when stock can't be confirmed yet. */
 async function stockOk(c: ConvexHttpClient, cards: any[], window: { start: string; end: string }): Promise<(boolean | null)[]> {
   if (!cards.length) return [];
-  const pickupTime = RENTAL_TIME_SLOTS[0], returnTime = RENTAL_TIME_SLOTS[RENTAL_TIME_SLOTS.length - 1];
+  // Date-only: the shared availability engine treats the range as bookable when
+  // any 09:00-22:00 pickup/return pair fits, including evening-only windows.
   const res: any = await c.query(api.availability.forCartLines, { items: cards.map((card) => ({
-    listingId: card._id, start: dayMs(window.start), end: dayMs(window.end), pickupTime, returnTime, qty: 1,
+    listingId: card._id, start: dayMs(window.start), end: dayMs(window.end), qty: 1,
   })) });
   return cards.map((_, index) => res?.lines?.[index]?.ok ?? null);
 }

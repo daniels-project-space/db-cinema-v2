@@ -480,7 +480,7 @@ export function BookingPanel({
               <span data-testid="booking-minimum-status" className="text-amber-200">Select the minimum rental length to continue.</span>
             ) : candidateState === "available" ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-emerald-300">
-                <IconCheck className="h-3 w-3" /> Available for these dates
+                <IconCheck className="h-3 w-3" /> {(fit?.lines.at(-1) as { partial?: boolean } | undefined)?.partial ? "Available at selected times" : "Available for these dates"}
               </span>
             ) : candidateState === "unavailable" ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-rec-500/10 px-3 py-1 text-red-300">

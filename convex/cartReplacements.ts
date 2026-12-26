@@ -1,3 +1,4 @@
+import { explicitUnavailableDates } from "../shared/listingDateBlocks";
 import { stockRequestFields, validateCartStockItems } from "./lib/stockRequest";
 import { query } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
@@ -19,7 +20,7 @@ import { blockedSet, bookableBasketStockWindow, createAvailabilityReadCache, has
 
 function unconfirmedDateBlockUnits(listings: unknown[]) {
   return new Set(listings.flatMap(listing =>
-    isPubliclyBookable(listing) && blockedSet(listing.unavailableDates ?? []).unknown
+    isPubliclyBookable(listing) && blockedSet(explicitUnavailableDates(listing.unavailableDates ?? [])).unknown
       ? listing.components.map(component => String(component.inventoryUnitId)) : []));
 }
 

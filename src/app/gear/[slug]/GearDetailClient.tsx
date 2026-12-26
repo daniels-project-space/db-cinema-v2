@@ -22,9 +22,13 @@ import { SmartImage } from "@/components/SmartImage";
 import { daysInclusive } from "@/components/booking/Calendar";
 import { IconCheck, IconChevronLeft, IconChevronRight } from "@/components/icons";
 
+import { isHyggloRentedMarker } from "../../../../shared/listingDateBlocks";
+
 function expandUnavailable(raw: string[]): Set<string> {
   const set = new Set<string>();
-  for (const e of raw) {
+  // Hygglo RENTED markers describe one Hygglo listing, not free physical
+  // stock; the live calendar stock check decides those days.
+  for (const e of raw.filter(entry => !isHyggloRentedMarker(entry))) {
     if (/^\d{4}-\d{2}-\d{2}/.test(e)) {
       set.add(e.slice(0, 10));
       continue;

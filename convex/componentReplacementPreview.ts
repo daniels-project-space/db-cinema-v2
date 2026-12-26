@@ -1,3 +1,4 @@
+import { explicitUnavailableDates } from "../shared/listingDateBlocks";
 import { internalQuery, query } from "./_generated/server";
 import { v } from "convex/values";
 import { checkAdminToken } from "./adminAuth";
@@ -86,7 +87,7 @@ export async function resolveReplacementStock(ctx: any, args: any, excludeBookin
     const originalName = rule.declaredMissingOriginal?.label ?? sourceUnits.find(({ weight }: any) => weight.masterItemId === rule.originalMasterItemId)?.unit.name;
     const replacementName = sourceUnits.find(({ weight }: any) => weight.masterItemId === rule.replacementMasterItemId)?.unit.name;
     if (typeof originalName !== "string" || !originalName.trim() || typeof replacementName !== "string" || !replacementName.trim()) throw Error("The component names need review.");
-    const blocked = blockedSet(listing.unavailableDates ?? []);
+    const blocked = blockedSet(explicitUnavailableDates(listing.unavailableDates ?? []));
     if (blocked.unknown) throw new ReservationEvidenceError(`${listing.title} availability is unconfirmed and needs reconciliation before booking`);
     let kitStockAvailable = !dayRange(args.start, args.end).some(day => blocked.has(day));
     let basketStockAvailable = kitStockAvailable;
@@ -163,7 +164,7 @@ export const basketPreview = query({
     const overlappingRetained = retained.filter(entry => mayShareStockWindow(source, entry.item, precise));
     if (overlappingRetained.some(entry => hasUnknownBasketInventory(entry.listing))) return { status: "refresh_required" as const, reason: "retained_mapping" as const, options: [] };
     const retainedUnconfirmedUnits = new Set(overlappingRetained.flatMap(({ listing }) =>
-      isPubliclyBookable(listing) && blockedSet(listing.unavailableDates ?? []).unknown
+      isPubliclyBookable(listing) && blockedSet(explicitUnavailableDates(listing.unavailableDates ?? [])).unknown
         ? listing.components.map(component => String(component.inventoryUnitId)) : []));
     const bookableRetained = await retainedStockWithoutImpossibleQuantities(ctx, overlappingRetained.flatMap(({ item, listing }) =>
       isPubliclyBookable(listing) && bookableBasketStockWindow(listing, item, precise) ? [{ item, listing, quantity: item.qty ?? 1 }] : []),

@@ -10,6 +10,7 @@ import { v } from "convex/values";
 import { reservationOccupancy, ReservationEvidenceError } from "./lib/reservationOccupancy";
 import { inventoryCapacity, retiredWithKnownCapacity } from "./lib/inventoryCapacity";
 import { hasUnknownBasketInventory, isPubliclyBookable } from "./lib/bookability";
+import { explicitUnavailableDates } from "../shared/listingDateBlocks";
 
 const DAY = 86400000;
 
@@ -72,7 +73,7 @@ function meetsBasketMinimum(item: RentalWindowInput, minimumDays = 1) {
  * and overlapping unknown mappings are checked separately by the caller. */
 export function bookableBasketStockWindow(listing: unknown, item: RentalWindowInput, precision: boolean) {
   if (!isPubliclyBookable(listing)) return null;
-  const blocked = blockedSet(listing.unavailableDates ?? []);
+  const blocked = blockedSet(explicitUnavailableDates(listing.unavailableDates ?? []));
   if (dayRange(item.start, item.end).some(day => blocked.has(day))) return null;
   const window = basketStockWindow(item, precision);
   return window && meetsBasketMinimum(item, listing.minimumRentalDays) ? window : null;
@@ -131,7 +132,7 @@ type UnconfirmedDemand = { start: number; end: number; units?: Set<string> };
 
 function unconfirmedBasketDemand(listing: unknown, window: { start: number; end: number }): UnconfirmedDemand | null {
   if (hasUnknownBasketInventory(listing)) return window;
-  if (!isPubliclyBookable(listing) || !blockedSet(listing.unavailableDates ?? []).unknown) return null;
+  if (!isPubliclyBookable(listing) || !blockedSet(explicitUnavailableDates(listing.unavailableDates ?? [])).unknown) return null;
   return { ...window, units: new Set(listing.components.map(component => String(component.inventoryUnitId))) };
 }
 
@@ -223,6 +224,24 @@ async function unitReservations(ctx: any, unitId: any, lo: number, hi: number, e
   return overlappingIntervals(intervals.filter((row): row is Iv => !!row), lo, hi, true);
 }
 
+/** A request with neither pickup nor return chosen is a date-only request: the
+ * renter has not chosen handover clocks yet. A request with one chosen clock keeps
+ * the existing window semantics, which already honour that clock. With precise stock windows its
+ * availability is "some 09:00-22:00 pickup/return pair fits", the same rule
+ * the calendar and time-slot queries use. Judging it on the midnight-to-
+ * midnight window lets the 60-minute turnaround around a neighbouring booking
+ * spill past midnight and falsely block a day that still has valid slots. */
+function isDateOnlyRequest(item: { pickupTime?: string | null; returnTime?: string | null }) {
+  return !item.pickupTime && !item.returnTime;
+}
+
+type SlotStock = { available: number; partial: boolean; pickupSlots: string[]; returnSlots: string[] };
+
+function slotStock(bands: CapacityBand[], request: RentalWindowInput, pickupAfter: number, minimumRentalDays: number | undefined): SlotStock {
+  const slots = rentalSlots(bands, { start: request.start, end: request.end, pickupTime: request.pickupTime || undefined, returnTime: request.returnTime || undefined }, { pickupAfter, minimumRentalDays });
+  return { available: slots.available, partial: slots.available > 0 && slots.hasStockConflict, pickupSlots: slots.pickup, returnSlots: slots.return };
+}
+
 /** Quantity-aware availability for one listing over [start,end]. The optional
  * exclusion is only for rendering the availability of an existing rental
  * against other reservations; normal storefront checks include every booking. */
@@ -255,7 +274,7 @@ export async function listingAvailability(
   if (!excludeBookingId && (!hasFuturePickup(start, end, Date.now(), pickupTime, returnTime) ||
       !meetsBasketMinimum({ start, end, pickupTime, returnTime }, l.minimumRentalDays)))
     return { available: 0, owned: 0 };
-  const blocks = blockedSet(l.unavailableDates ?? []);
+  const blocks = blockedSet(explicitUnavailableDates(l.unavailableDates ?? []));
   if (blocks.unknown) return { available: 0, owned: 0, stockStatus: "refresh_required" as const };
   if (dayRange(start, end).some(day => blocks.has(day)))
     return { available: 0, owned: 0, blocked: true };
@@ -270,19 +289,33 @@ export async function listingAvailability(
   const capacities = await readComponentCapacities(ctx, requirements, cache);
   if (capacities.some(({ capacity, quantity }) => capacity !== null && capacity < quantity))
     return { available: 0, owned: 0 };
+  const flexible = precision && isDateOnlyRequest(requested);
+  const span = flexible ? stockWindow({ start, end }, false) : window;
+  let bands: CapacityBand[] | null = null;
   for (const { id: unitId, quantity: qty, capacity: ownedQ } of capacities) {
     if (ownedQ === null) return { available: 0, owned: 0, stockStatus: "refresh_required" as const };
     owned = Math.min(owned, Math.floor(ownedQ / qty));
     let ivs: Iv[];
     try {
-      ivs = await unitReservations(ctx, unitId, window.start, window.end, excludeBookingId, cache);
+      ivs = await unitReservations(ctx, unitId, span.start, span.end, excludeBookingId, cache);
     } catch {
       return { available: 0, owned: 0, stockStatus: "refresh_required" as const };
+    }
+    if (flexible) {
+      const next = capacityBands(ivs, ownedQ, qty, span.start, span.end);
+      bands = bands === null ? next : intersectCapacity(bands, next);
+      continue;
     }
     const free = Math.max(0, ownedQ - peak(ivs));
     minAvail = Math.min(minAvail, Math.floor(free / qty));
   }
-  return { available: minAvail === Infinity ? 0 : minAvail, owned: owned === Infinity ? 0 : owned };
+  const ownedCount = owned === Infinity ? 0 : owned;
+  if (flexible) {
+    // An existing rental rendered against other reservations may already be in the past.
+    const slots = slotStock(bands ?? [], requested, excludeBookingId ? -Infinity : Date.now(), l.minimumRentalDays);
+    return { available: slots.available, owned: ownedCount, ...(slots.partial ? { partial: true } : {}) };
+  }
+  return { available: minAvail === Infinity ? 0 : minAvail, owned: ownedCount };
 }
 
 export const forListing = query({
@@ -326,7 +359,7 @@ async function cartAvailability(ctx: any, items: any[]) {
       const l = await ctx.db.get(it.listingId);
       const unconfirmed = unconfirmedBasketDemand(l, windows[index]);
       if (unconfirmed) unknownDemand.push(unconfirmed);
-      const blocks = blockedSet(l?.unavailableDates ?? []);
+      const blocks = blockedSet(explicitUnavailableDates(l?.unavailableDates ?? []));
       if (isPubliclyBookable(l) && blocks.unknown && requestedWindows[index]) {
         unconfirmedBlocks.add(index);
         continue;
@@ -362,12 +395,12 @@ async function cartAvailability(ctx: any, items: any[]) {
     // Build shared basket demand once, but evaluate it within each requested
     // period. A shortage for another hire must not mark an unrelated date as
     // unavailable, even when both listings use the same physical pool.
-    const cartIvs: Record<string, Iv[]> = {};
+    const cartIvs: Record<string, Array<Iv & { lineIndex: number }>> = {};
     for (const uid of unitIds) {
       cartIvs[uid] = [];
       for (const ln of viableLines)
         for (const c of ln.comps)
-          if (c.inventoryUnitId === uid) cartIvs[uid].push({ start: ln.start, end: ln.end, qty: c.qty*ln.qty,endExclusive:true });
+          if (c.inventoryUnitId === uid) cartIvs[uid].push({ start: ln.start, end: ln.end, qty: c.qty*ln.qty,endExclusive:true, lineIndex: ln.index });
     }
 
     // per-listing result
@@ -378,7 +411,7 @@ async function cartAvailability(ctx: any, items: any[]) {
       else groups.set(ln.listingId, [ln]);
     }
     const result: Record<string, { available: number; demanded: number; ok: boolean | null; stockStatus?: "refresh_required" }> = {};
-    const perLine: { available: number; demanded: number; ok: boolean | null; stockStatus?: "refresh_required" }[] = items.map((item, index) => ({ available: 0, demanded: item.qty ?? 1, ok: false }));
+    const perLine: { available: number; demanded: number; ok: boolean | null; stockStatus?: "refresh_required"; partial?: boolean }[] = items.map((item, index) => ({ available: 0, demanded: item.qty ?? 1, ok: false }));
     for (const ln of viableLines) {
       if (ln.comps.some(component => owned[component.inventoryUnitId] === undefined) ||
           unknownDemand.some(demand => overlapsDemand(demand, ln, ln.comps.map(component => component.inventoryUnitId)))) {
@@ -386,6 +419,25 @@ async function cartAvailability(ctx: any, items: any[]) {
         continue;
       }
       try {
+        const request = items[ln.index];
+        if (precision && isDateOnlyRequest(request)) {
+          // Date-only line: bookable when some 09:00-22:00 pickup/return pair
+          // fits alongside reservations and the other basket lines.
+          const span = stockWindow({ start: request.start, end: request.end }, false);
+          const listing = await ctx.db.get(request.listingId);
+          let bands: CapacityBand[] | null = null;
+          let fits = true;
+          for (const { inventoryUnitId, qty } of ln.comps) {
+            const reservations = await unitReservations(ctx, inventoryUnitId, span.start, span.end, undefined, cache);
+            const others = cartIvs[inventoryUnitId].filter(iv => iv.lineIndex !== ln.index);
+            const next = capacityBands([...reservations, ...others], owned[inventoryUnitId], qty * ln.qty, span.start, span.end);
+            bands = bands === null ? next : intersectCapacity(bands, next);
+          }
+          const slots = slotStock(bands ?? [], request, now, listing?.minimumRentalDays);
+          fits = slots.available >= 1;
+          perLine[ln.index] = { available: slots.available, demanded: ln.qty, ok: fits, ...(slots.partial ? { partial: true } : {}) };
+          continue;
+        }
         const byComponent = await Promise.all(ln.comps.map(async ({inventoryUnitId, qty}) => {
           const reservations = await unitReservations(ctx, inventoryUnitId, ln.start, ln.end, undefined, cache);
           const capacity = owned[inventoryUnitId];
@@ -558,7 +610,7 @@ export const nextAvailableForCart = query({
       const invalidTimeOrder = !requestedWindow;
       const window = { ...(requestedWindow ?? stockWindow({ start: request.start, end: request.end }, false)), qty: 1 };
       const futurePickup = hasFuturePickup(request.start, request.end, now, request.pickupTime, request.returnTime);
-      const blockedDates = blockedSet(listing?.unavailableDates ?? []);
+      const blockedDates = blockedSet(explicitUnavailableDates(listing?.unavailableDates ?? []));
       const blockedNow = inventoryValid && dayRange(request.start, request.end).some((day) => blockedDates.has(day));
       return { request, index, listing, requirements, window, invalidTimeOrder, futurePickup, blockedNow, blockedDates, inventoryValid };
     });
@@ -689,7 +741,9 @@ export const nextAvailableForCart = query({
       const currentWindowAvailable = line.request.start >= today && !line.blockedNow && !line.invalidTimeOrder && !overlapsUnknown(line.window) &&
         line.futurePickup &&
         rentalPricingDays(line.request.start, line.request.end, line.request.pickupTime, line.request.returnTime) >= minimumDays &&
-        windowCapacity(bands ?? [], line.window.start, line.window.end) > 0;
+        (precision && isDateOnlyRequest(line.request)
+          ? firstAvailableRentalPair(bands ?? [], line.request.start, line.request.end, now, precision, minimumDays, line.request, relevantUnknown).pair !== null
+          : windowCapacity(bands ?? [], line.window.start, line.window.end) > 0);
       if (currentWindowAvailable) {
         result.set(lineIndex, { lineIndex, currentlyAvailable: true, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS });
         continue;
@@ -799,7 +853,7 @@ export const forCalendar = query({
         .filter(component => String(component.inventoryUnitId) === uid)
         .map(component => ({ ...window, qty: component.qty * quantity })));
     }
-    const blocks=blockedSet(listing?.unavailableDates??[]),result:Record<string,{ok:boolean;available:number;partial?:boolean;pickupSlots?:string[];returnSlots?:string[];precision?:boolean;stockStatus?:"refresh_required"}>={};
+    const blocks=blockedSet(explicitUnavailableDates(listing?.unavailableDates??[])),result:Record<string,{ok:boolean;available:number;partial?:boolean;pickupSlots?:string[];returnSlots?:string[];precision?:boolean;stockStatus?:"refresh_required"}>={};
     if (valid(listing) && blocks.unknown) return refreshRequired();
     const pickupAfter = Date.now();
     const hasDatedStockIssue = (start: number, end: number) => {
@@ -867,7 +921,7 @@ export const forTimeSlots=query({
     const empty={precision,pickupSlots:[] as string[],returnSlots:[] as string[],available:0,pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>,stockStatus:"fresh" as const};
     if (!await hasFreshSharedStock(ctx)) return { ...empty, stockStatus: "refresh_required" as const };
     if (!isPubliclyBookable(listing)) return empty;
-    const blocks = blockedSet(listing.unavailableDates ?? []);
+    const blocks = blockedSet(explicitUnavailableDates(listing.unavailableDates ?? []));
     if (blocks.unknown) return { ...empty, stockStatus: "refresh_required" as const };
     if (dayRange(start, end).some(day => blocks.has(day))) return empty;
     const requirements=new Map<string,number>();
@@ -947,7 +1001,7 @@ export const forCheckoutTimeSlots=query({
   for (const [index, item] of items.entries()) {
     const listing = records.get(String(item.listingId)) ?? await ctx.db.get(item.listingId);
     records.set(String(item.listingId), listing);
-    const blocks = blockedSet(listing?.unavailableDates ?? []);
+    const blocks = blockedSet(explicitUnavailableDates(listing?.unavailableDates ?? []));
     if (isPubliclyBookable(listing) && blocks.unknown) return { ...empty, stockStatus: "refresh_required" as const };
     if (!isPubliclyBookable(listing) ||
         dayRange(item.start, item.end).some(day => blocks.has(day)) ||
