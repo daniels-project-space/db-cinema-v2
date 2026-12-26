@@ -119,6 +119,19 @@ export function closedDayNoticeText(days: readonly string[], override = ""): str
   return `${lead} ${override || "You can still book these dates, but collection and return won't happen on a closed day. The team will confirm handover times with you."}`;
 }
 
+/** Pickup or return that lands on a configured closed day, as a friendly notice ("" when both days are open). */
+export function handoverClosedNotice(start: string | null | undefined, end: string | null | undefined, stored: HolidayHoursStored | null | undefined, now: Date = new Date()): string {
+  const config = resolveHolidayHours(stored, now);
+  const days = [...new Set([start, end].filter((day): day is string => !!day && config.closedDates.includes(day)))].sort();
+  return closedDayNoticeText(days, config.checkoutNotice);
+}
+
+/** Upcoming closed days for an AI prompt fact, or null when none are configured. */
+export function upcomingClosedDatesFact(stored: HolidayHoursStored | null | undefined, today: string, now: Date = new Date()): string | null {
+  const days = resolveHolidayHours(stored, now).closedDates.filter((day) => day >= today).slice(0, 31);
+  return days.length ? `CLOSED DAYS (live holiday hours): no pickups or returns on ${days.map(dayLabel).join(", ")}. Booking across these dates is allowed, but never offer or confirm a pickup or return on a closed day.` : null;
+}
+
 /** Gaffer/voice hours facts: the configured banner text while it is visible, otherwise null. */
 export function gafferHolidayHours(stored: HolidayHoursStored | null | undefined, now: Date = new Date()): string | null {
   const config = resolveHolidayHours(stored, now);

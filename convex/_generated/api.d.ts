@@ -52,7 +52,6 @@ import type * as adminNotifications from "../adminNotifications.js";
 import type * as adminPushDelivery from "../adminPushDelivery.js";
 import type * as adminSessionIssuerV2 from "../adminSessionIssuerV2.js";
 import type * as adminSessionsV2 from "../adminSessionsV2.js";
-import type * as admin_republish from "../admin_republish.js";
 import type * as analytics from "../analytics.js";
 import type * as availability from "../availability.js";
 import type * as bookingStockClaims from "../bookingStockClaims.js";
@@ -459,7 +458,6 @@ declare const fullApi: ApiFromModules<{
   adminPushDelivery: typeof adminPushDelivery;
   adminSessionIssuerV2: typeof adminSessionIssuerV2;
   adminSessionsV2: typeof adminSessionsV2;
-  admin_republish: typeof admin_republish;
   analytics: typeof analytics;
   availability: typeof availability;
   bookingStockClaims: typeof bookingStockClaims;

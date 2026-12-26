@@ -27,6 +27,8 @@ function load(file) {
     './availability': { peak: () => 0 },
     './lib/swapStockFence': { assertSwapStockReconciled: async () => {}, assertActiveItemSwapReady: async () => {}, expireUnacceptedItemSwap: async () => null },
     './lib/rmv2SyncQueue': { queueRmv2Sync: async () => {} },
+    // rmv2SyncQueue reads the Manager projection; this loader has no module cache for that cycle.
+    '../rmv2_sync': { loadBookingProjection: async () => { throw Error('projection not loaded in this test'); } },
     './lib/adminPush': { queueOwnerNotification: async (_ctx, notice) => { reviewNotices.push(notice); } },
     './lib/rentalEmailQueue': { queueRentalEmail: async (...args) => { rentalEmailCalls.push(args); return 'test-email-delivery'; } },
     './lib/rentalExposure': { assertRenterExposure: async () => ({}), renterExposure: async () => ({}), replacementValues: async () => ({}), attachRenterPerson: async () => {} },

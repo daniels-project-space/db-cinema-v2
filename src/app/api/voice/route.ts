@@ -1,7 +1,8 @@
 import { savedCardChargeLimit } from "../../../../shared/rentalSecurity";
 import { asksWhetherDbCinemaSetsUpEquipment, DELIVERY_SCOPE_NOTE } from "../../../../shared/deliveryScope";
 import { NO_HOURS_USED, safeOpeningHours } from "../../../../shared/gafferHours";
-import { gafferHolidayHours, resolveHolidayHours } from "@/lib/holidayHours";
+import { gafferHolidayHours, handoverClosedNotice, resolveHolidayHours } from "@/lib/holidayHours";
+import { OPENING_HOURS_RANGE } from "../../../../shared/londonTime";
 import { combineQuotedCartLines } from "../../../../shared/quotedCartLines";
 import { existingRentalEquipmentTarget } from "../../../../shared/gafferBookingContext";
 import { accountAccessDestination } from "../../../../shared/accountAccess";
@@ -156,7 +157,7 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   const pickupTime = String(args.pickupTime ?? args.pickup_time ?? "") || undefined;
   const returnTime = String(args.returnTime ?? args.return_time ?? "") || undefined;
   if ((pickupTime && !isAllowedReturnTime(pickupTime)) || (returnTime && !isAllowedReturnTime(returnTime)))
-    return say("Please choose pickup and return times between 09:00 and 22:00 London time.", { needs: "times" });
+    return say(`Please choose pickup and return times within ${OPENING_HOURS_RANGE} London time.`, { needs: "times" });
   if (!startDate && (endDate || pickupTime || returnTime))
     return say("What is your pickup date? I need that before I can check the rental period.", { needs: "dates" });
   if (startDate && !args.end && (availabilityOnly || pickupTime || returnTime || Number(args.days) > 1))
@@ -165,6 +166,11 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   if (endDate && startDate && (endDate < startDate || startDate === endDate && pickupTime && returnTime && returnTime <= pickupTime))
     return say("Return must be after pickup. Please confirm the dates and times.", { needs: "times" });
   const timed = !!startDate && !!pickupTime && !!returnTime;
+  // Live holiday hours: never let a quote imply a pickup or return on a closed day.
+  const closedNotice = startDate
+    ? handoverClosedNotice(startDate, endDate, ((await c.query(api.settings.get, {}).catch(() => null)) as any)?.holidayHours)
+    : "";
+  const withClosedNotice = (message: string) => closedNotice ? `${message} ${closedNotice}` : message;
   const first = requests[0];
   const addOnsAllowed = args.allowOptionalAddOns === true && !supplied.some(input => explicitlyNoOptionalAddOns(input?.subject));
   const result = await quoteRentalEnquiry({ ...first, requests, requirementsComplete: args.requirementsComplete !== false,
@@ -214,7 +220,7 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
           : unavailable.length || enquiry.stockVerified
             ? `I couldn't find ${unavailable.length ? unavailable.map(requestName).join(" or ") : "a matching item"} available on ${period}. Would another date work?`
             : `What pickup and return times suit you on ${period}? I need both to check availability.`;
-    return say(message, { needs: "availability", enquiry, items: [] });
+    return say(withClosedNotice(message), { needs: "availability", enquiry, items: [] });
   }
   const confirmationSummary = enquiry.requests.map(request => {
     const name = requestName(request);
@@ -316,7 +322,7 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   else if (!timed) next = "What pickup and return times would suit you?";
   else next = "Would another date or pickup window help?";
   const message = [status, price, combinedPrice, discounted, packing, recommendation, next].filter(Boolean).join(" ");
-  return say(message, { enquiry, items: lines.map(line => ({ title: line.displayTitle ?? line.title, daily: line.perDay })), start: enquiry.start, end: enquiry.end, days: enquiry.days });
+  return say(withClosedNotice(message), { enquiry, items: lines.map(line => ({ title: line.displayTitle ?? line.title, daily: line.perDay })), start: enquiry.start, end: enquiry.end, days: enquiry.days });
 }
 
 /**

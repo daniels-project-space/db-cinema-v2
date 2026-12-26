@@ -15,13 +15,14 @@ import {
 import { canUseGmailTransactional } from "./gmailConnection";
 import { isProtectedPickupPhone, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./lib/pickupLocation";
 import { checkoutProfilePhotoRequired } from "./lib/checkoutPhotoPolicy";
+import { OPENING_HOURS_RANGE } from "../shared/londonTime";
 import { cleanClosedDates, normaliseAutoHide, resolveHolidayHours, type HolidayHoursStored } from "../src/lib/holidayHours";
 import { ASSESSMENT_SECURITY_POLICY_VERSION, CARD_HOLD_SECURITY_POLICY_VERSION, currentRentalSecurityPolicy, isSetupIntentSecurityPolicy, REFUNDABLE_DEPOSIT_POLICY_VERSION } from "../shared/rentalSecurity";
 
 const DEFAULTS = {
   deliveryMarginPct: 10,
   deliveryMaxKm: 30,
-  openingHours: "09:00–22:00, daily",
+  openingHours: `${OPENING_HOURS_RANGE}, daily`,
   acceptingOrders: true,
   googleReviewUrl: "",
   businessAddress: TRAFALGAR_PICKUP_ADDRESS,

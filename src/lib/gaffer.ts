@@ -2,7 +2,7 @@ import { convexClient, type ConvexCaller } from "@/server/convexCaller";
 import { asksContextualEquipmentSetup, asksWhetherDbCinemaSetsUpEquipment, enforceDeliveryScope } from "../../shared/deliveryScope";
 import { NO_HOURS_USED, safeOpeningHours } from "../../shared/gafferHours";
 import { customerMemoryPromptFact, type CustomerMemoryFacts } from "../../shared/customerMemory";
-import { gafferHolidayHours, resolveHolidayHours } from "./holidayHours";
+import { gafferHolidayHours, resolveHolidayHours, upcomingClosedDatesFact } from "./holidayHours";
 import { api } from "@cvx/_generated/api";
 import { z } from "zod";
 import { generateBotObject } from "@/lib/ai";
@@ -1216,6 +1216,8 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
     ctx.hoursGuidance = hoursGuidance;
     ctx.faqFacts = faqsForPolicy(settings).map(faq => faq.q === "What are your opening hours?" ? { ...faq, a: hoursGuidance } : faq);
     ctx.deliveryTimedTripPricing = settings.deliveryTimedTripPricing === true;
+    const closedDaysFact = upcomingClosedDatesFact(settings?.holidayHours, today);
+    if (closedDaysFact) ctx.publicFacts.push(closedDaysFact);
     ctx.publicFacts.push(`CURRENT OPENING HOURS: ${hoursGuidance} Delivery is offered within ${settings.deliveryMaxKm} km; the customer's address, delivery cost and slot must be checked before confirmation.`);
     ctx.publicFacts.push(`CHECKOUT: ${settings.rentalCheckoutEnabled ? "Online checkout is enabled; a quote does not reserve equipment or confirm a booking." : "Online rental payment is currently paused. Help prepare the kit and answer questions, but do not promise an immediately confirmed online booking."}`);
   } catch { /* Keep the verified public location; never guess live business settings. */ }
