@@ -1,15 +1,16 @@
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { MEMBERSHIP_TERMS_VERSION, PREVIOUS_MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
-import { notFound } from "next/navigation";
 import { membershipBenefitDisclosure } from "../../../../shared/membershipTermsDisclosure";
 import {currentLegalVersion} from "@/lib/currentLegalVersion";
 import {ASSESSMENT_DEPOSIT_LEGAL_VERSION,CANCELLATION_PROTECTION_LEGAL_VERSION,CARD_HOLD_LEGAL_VERSION,IMMEDIATE_CLAIM_LEGAL_VERSION} from "@/lib/legal";
 import { publicPageMetadata } from "@/lib/pageMetadata";
 export const metadata = publicPageMetadata("/legal/membership", "Membership terms", "Read DB Cinema Rentals membership terms, including monthly plans, rental credit, weekend deals, delivery benefits and cancellation.");
-export default async function MembershipTerms({ searchParams }: { searchParams: Promise<{ version?: string | string[] }> }) {
- const requestedVersion = (await searchParams).version ?? MEMBERSHIP_TERMS_VERSION;
- if (requestedVersion !== MEMBERSHIP_TERMS_VERSION && requestedVersion !== PREVIOUS_MEMBERSHIP_TERMS_VERSION) notFound();
+export const dynamic = "force-static";
+const VERSIONS = [MEMBERSHIP_TERMS_VERSION, PREVIOUS_MEMBERSHIP_TERMS_VERSION];
+/** Links carry ?version=. A static page shows the current wording and swaps to the previous accepted wording on request. */
+const VERSION_SCRIPT = `(()=>{var v=new URLSearchParams(location.search).get("version");var b=[].slice.call(document.querySelectorAll("[data-membership-terms]"));if(!b.some(function(e){return e.getAttribute("data-membership-terms")===v}))return;b.forEach(function(e){e.hidden=e.getAttribute("data-membership-terms")!==v})})()`;
+export default async function MembershipTerms() {
  const activeLegalVersion=await currentLegalVersion();
  const setupIntentPolicy=activeLegalVersion===IMMEDIATE_CLAIM_LEGAL_VERSION;
  const cardHoldPolicy=activeLegalVersion===CARD_HOLD_LEGAL_VERSION;
@@ -28,7 +29,8 @@ export default async function MembershipTerms({ searchParams }: { searchParams: 
   ["Consumer rights", "For a new online membership you may have a statutory 14-day cancellation right. Contact DB Cinema Rentals through your account conversation to exercise it. Where you explicitly request immediate services, any lawful proportionate charge for services actually supplied will be explained; nothing in these terms removes your statutory rights. Unused promotional credits associated with a refunded or reversed membership payment may be removed. If refunded membership credit has already been spent, that credit balance may be offset against future earned membership credit; it is not an automatic card charge. We will not automatically charge your card merely because earned credit has already been spent."],
   ["Film Fund", "Pro and Studio include the application fee for one qualifying project entry, subject to the separate Film Fund rules and eligibility at submission. Starter entries cost £15 and nonmember entries cost £30, once per project, with no multiple ticket purchases. An included entry is not automatic submission of a project, a guaranteed award, or a lottery entry. The fund is Coming soon: no applications or entry payments are accepted until an announced round opens."],
  ];
- const disclosedSections=membershipBenefitDisclosure(sections,requestedVersion);
+ const disclose=(version:string)=>{
+ const disclosedSections=membershipBenefitDisclosure(sections,version).map(section=>[...section]);
  if(assessment){
   for(const section of disclosedSections){
    if(section[0]==="Rental security")section[1]="For new rentals under the assessment policy, the refundable deposit is £20 below £1,000 equipment replacement value, £50 from £1,000 to below £4,000 and £100 at £4,000 or more. A £0 waiver is available only below £4,000 after the same account completes a previous rental with every item recorded in good condition, no damage or late-fee claim and settled security, and has either an active subscription after its first successful recurring payment or the final Encore level. First rentals, free trials, subscription alone and verification alone never qualify. No separate card hold is placed. Existing rentals keep their accepted terms.";
@@ -44,5 +46,7 @@ export default async function MembershipTerms({ searchParams }: { searchParams: 
    if(section[0]==="Rental security")section[1]="New rentals take no cash security deposit and place no card hold. Stripe saves the card for limited future claims; saving it does not reserve funds or guarantee later bank approval. The combined ceiling is £50 below £1,000 equipment replacement value, £100 from £1,000 to below £4,000, and £200 at £4,000. Above £4,000, it rises continuously by £100 for each additional £1,000, proportionally to the penny. DB may choose whether and how much to claim, but only for a supported amount actually due and within this ceiling. Before one saved-card attempt, we send a final itemised invoice describing the late fee or damage/loss and repair or replacement calculation with supporting evidence. Nothing is charged automatically after a clean, on-time return. You may query or dispute an assessment; insurance and excess remain separate. Membership or a free trial does not create claim permission; each rental requires its own accepted agreement.";
   }
  }
- return <><SiteHeader/><main className="mx-auto max-w-3xl px-6 py-14"><Link href="/membership" className="text-sm text-accent-300">← Membership</Link><h1 className="mt-6 font-display text-4xl text-white">Membership terms</h1><p className="mt-3 text-xs text-white/40">{requestedVersion} · effective on acceptance</p><div className="mt-10 space-y-8">{disclosedSections.map(([title,text])=><section key={title}><h2 className="text-lg font-medium text-white">{title}</h2><p className="mt-2 text-sm leading-7 text-white/60">{text}</p></section>)}</div></main></>;
+ return disclosedSections;
+ };
+ return <><SiteHeader/><main className="mx-auto max-w-3xl px-6 py-14"><Link href="/membership" className="text-sm text-accent-300">← Membership</Link><h1 className="mt-6 font-display text-4xl text-white">Membership terms</h1>{VERSIONS.map((version,index)=><div key={version} data-membership-terms={version} hidden={index>0} suppressHydrationWarning><p className="mt-3 text-xs text-white/40">{version} · effective on acceptance</p><div className="mt-10 space-y-8">{disclose(version).map(([title,text])=><section key={title}><h2 className="text-lg font-medium text-white">{title}</h2><p className="mt-2 text-sm leading-7 text-white/60">{text}</p></section>)}</div></div>)}</main><script dangerouslySetInnerHTML={{__html:VERSION_SCRIPT}}/></>;
 }

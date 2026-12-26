@@ -13,6 +13,7 @@ import { LivePriceAmount } from "@/components/LivePriceAmount";
 import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { trackGenerateLead } from "@/lib/analytics";
+import { trackMetaLead } from "@/lib/metaPixel";
 import { displayListingTitle } from "../../shared/verifiedRentalCopy";
 
 export type GearListing = {
@@ -76,6 +77,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
       price: pricing.daily,
       quantity: 1,
     });
+    trackMetaLead("gear-card-interest");
   }
 
   async function toggleFav(e: React.MouseEvent) {

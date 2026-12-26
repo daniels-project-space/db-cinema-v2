@@ -23,6 +23,8 @@ const dependencies = {
   "@/lib/discovery": discovery,
   "@/lib/site": { SITE_URL: "https://example.invalid" },
   "@/../shared/rentalProductJsonLd": { rentalProductJsonLd: () => null },
+  "@/lib/pageMetadata": { DEFAULT_OG_IMAGE: { url: "/db-cinema-cover.png" } },
+  "@/lib/seoTitles": require("./lib/rentalTestHarness.cjs").load("src/lib/seoTitles.ts"),
   "./GearDetailClient": { __esModule: true, default: "GearDetailClient" },
   "next/navigation": { notFound() { throw Error("NOT_FOUND"); } },
   "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },

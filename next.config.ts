@@ -8,6 +8,8 @@ const { securityHeaders, privateResponseHeaders, privateHeaderPaths } = createRe
   privateHeaderPaths: string[];
 };
 
+const { legacyRedirects } = createRequire(import.meta.url)("./shared/legacyRedirects.cjs") as { legacyRedirects: Record<string, string> };
+
 function commitSha() {
   const fromEnv = process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA;
   if (fromEnv) return fromEnv;
@@ -42,6 +44,7 @@ const nextConfig: NextConfig = {
         destination: "/how-it-works",
         permanent: true,
       },
+      ...Object.entries(legacyRedirects).map(([source, destination]) => ({ source, destination, statusCode: 301 as const })),
     ];
   },
 };

@@ -6,6 +6,7 @@
  * to Convex HTTP actions.
  */
 import { isIP } from "node:net";
+import { legacyRedirect } from "./shared/legacyRedirects.cjs";
 import { cloudflareIngressHeader, cloudflareIngressMode, cloudflarePublicHostHeader, makeCloudflareIngressProof } from "./src/lib/cloudflareIngressProof";
 
 interface ProductionEnv {
@@ -49,6 +50,8 @@ export default {
     if (url.hostname === "www.dbcinemarentals.com") {
       return Response.redirect(`https://dbcinemarentals.com${url.pathname}${url.search}`, 301);
     }
+    const moved = legacyRedirect(url.pathname);
+    if (moved) return Response.redirect(new URL(moved + url.search, url.origin).toString(), 301);
     if (env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
       const asset = await env.ASSETS.fetch(request);
       if (asset.status !== 404) return tagged(asset, "cloudflare-static");

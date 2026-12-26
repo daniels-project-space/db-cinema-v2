@@ -31,7 +31,7 @@ const version = shared.MEMBERSHIP_TERMS_VERSION;
   assert.equal(originalSections[0][1], 'Weekend and delivery benefits begin after the first booking is confirmed.',
     'disclosure never mutates the historical source');
   assert(termsPage.includes('Weekend and delivery benefits begin after the first booking is confirmed.'));
-  assert(termsPage.includes('requestedVersion !== PREVIOUS_MEMBERSHIP_TERMS_VERSION'), 'previous accepted version remains accessible');
+  assert(termsPage.includes('const VERSIONS = [MEMBERSHIP_TERMS_VERSION, PREVIOUS_MEMBERSHIP_TERMS_VERSION];'), 'previous accepted version remains accessible on the static page');
   assert(shared.TIERS.every(t => !t.perks.some(perk => perk.includes('deposit waived'))), 'membership plans must not promise a waiver without checking this rental');
   assert(!shared.BENEFITS.some(benefit => /deposit waived|card hold/i.test(benefit.label)), 'the membership comparison must not repeat rental-security terms as plan benefits');
   assert(!require('node:fs').readFileSync('src/components/MembershipHero.tsx','utf8').includes('A separate card hold still protects the gear.'));

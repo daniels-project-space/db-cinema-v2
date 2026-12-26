@@ -63,6 +63,7 @@
     "submit:indexnow": "node scripts/submit-indexnow.cjs",
     "test:invoice-snapshot": "node scripts/test-invoice-snapshot.cjs",
     "test:holiday-hours": "node scripts/test-holiday-hours.cjs",
+    "test:seo-pixel": "node scripts/test-seo-and-meta-pixel.cjs",
     "build:cloudflare": "DBC_CF_STATIC=1 next build && node scripts/cf-static-harvest.cjs && CF_ASSETS_DIR=cloudflare-assets node scripts/test-static-live-prices.cjs && CF_ASSETS_DIR=cloudflare-assets node scripts/test-cf-shell-assets.cjs",
     "test:cloudflare-ingress": "node scripts/test-cloudflare-ingress.cjs",
     "test:cloudflare-worker": "node scripts/test-cloudflare-worker-local.cjs",

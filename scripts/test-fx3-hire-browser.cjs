@@ -27,7 +27,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const second=await renderCategory(props('sony-fx3-body'));assert(second.includes('Second camera'));assert(!second.includes('Next camera listings'));
  assert(first.includes('Choose the<br/><em>right kit.</em>'));assert(first.includes('href="/guides/camera-hire-london-guide"'));
  assert(first.includes('CameraHirePage_offerGridTwo'), 'Two camera offers use a balanced two-column grid');assert(first.includes('CAMERA KIT'), 'Listings without photos use the custom aperture artwork');
- assert.equal((await category.generateMetadata(props())).title,'Camera Hire & Rental London');
+ assert.equal((await category.generateMetadata(props())).title,'Camera Hire London | Cinema Camera Rental');
  assert.equal((await category.generateMetadata(props('sony-fx3-body'))).alternates.canonical,'/hire/camera-hire-london');
 
  const emptyEnd=await category.generateMetadata(props('empty-end'));assert.equal(emptyEnd.alternates.canonical,'/hire/camera-hire-london');assert.equal(emptyEnd.robots,undefined);
@@ -37,7 +37,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
  const lensProps={params:Promise.resolve({category:'lens-hire-london'}),searchParams:Promise.resolve({})};
  const lensHtml=(await renderCategory(lensProps)).replace(/<!--.*?-->/g,'');
- assert.equal((await category.generateMetadata(lensProps)).title,'Lens Hire & Rental London');
+ assert.equal((await category.generateMetadata(lensProps)).title,'Lens Hire London | Camera Lens Rental');
  assert(lensHtml.includes('Compare lens rental options'));assert(lensHtml.includes('Fixture E Lens'));assert(lensHtml.includes('£25 per day'));assert(lensHtml.includes('Lens · Cap'));assert(lensHtml.includes('Listed lens mount: E'));assert(lensHtml.includes('href="/gear/lens-fixture"'));assert(lensHtml.includes('Choosing a lens for your shoot'));assert(lensHtml.includes('href="/guides/choosing-camera-lenses"'));assert(!lensHtml.includes('Sony FX3 Body'));
  globalThis.fixtureHireReadFails=true;
  try {

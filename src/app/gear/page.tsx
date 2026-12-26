@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { DEFAULT_OG_IMAGE } from "@/lib/pageMetadata";
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import {HIRE_CATEGORIES} from "@/lib/hireCategories";
@@ -7,7 +8,7 @@ import {CatalogRevisionGuard} from "@/components/CatalogRevisionGuard";
 import GearCatalogueClient from "./GearCatalogueClient";
 export const dynamic = "force-static";
 export const metadata: Metadata = {
-  title: "Camera & Film Equipment Hire London — Browse the Catalogue",
+  title: "Camera & Film Equipment Hire London",
   description:
     "Browse cinema cameras, lenses, lighting, audio and drones for hire in London. Sony, RED, ARRI, Blackmagic and more — daily, 3-day & weekly rates, delivered or collect in central London.",
   alternates: { canonical: "/gear" },
@@ -15,6 +16,7 @@ export const metadata: Metadata = {
     title: "Camera & Film Equipment Hire London — Db Cinema Rentals",
     description:
       "Cinema cameras, lenses, lighting, audio and drones for hire across London. Daily rates, delivered.",
+    images: [DEFAULT_OG_IMAGE],
   },
 };
 
