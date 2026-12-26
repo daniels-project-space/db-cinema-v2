@@ -16,6 +16,7 @@ import { api } from "@cvx/_generated/api";
 import { GearCard, type GearListing } from "@/components/GearCard";
 import { HireProfessionals } from "@/components/HireProfessionals";
 import { SiteHeader } from "@/components/SiteHeader";
+import { ShootBundles } from "@/components/ShootBundles";
 import { Reveal } from "@/components/Reveal";
 import { firstPartySessionId, trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { COMPLETE_SEARCH_FILTERED, COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS } from "../../../shared/analyticsTraffic";
@@ -273,6 +274,8 @@ function GearPageInner() {
             loading={assemblyInventory === undefined}
           />}
         </div>
+
+        <div className="order-5 mt-8 min-w-0 px-2 lg:order-2 lg:mb-10 lg:mt-6 sm:px-4 xl:px-6"><ShootBundles /></div>
 
         {/* hire professionals — crew for hire, booked through us (shows on every
             category so it's there when a category is clicked from the home page; hidden only on search) */}

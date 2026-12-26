@@ -12,6 +12,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { GearLoopBanner } from "@/components/GearLoopBanner";
 import { CartPlanning } from "@/components/plans/CartPlanning";
 import { KitCompatibility } from "@/components/cart/KitCompatibility";
+import { CartMismatchWarnings, ShootKitAddedNotice } from "@/components/cart/CartMismatchWarnings";
 import { useCart } from "@/components/cart/CartProvider";
 import { usePromo } from "@/components/cart/usePromo";
 import { Recommendations } from "@/components/Recommendations";
@@ -129,6 +130,7 @@ export default function CartPage() {
         mobileTight
       />
       <main className={`section-window mx-auto max-w-5xl px-6 ${items.length ? "pb-28 pt-8 sm:pb-12" : "pb-10 pt-4 sm:pb-12 sm:pt-8"}`}>
+        <ShootKitAddedNotice />
         {items.length === 0 ? (
           <div className="mt-4 text-center sm:mt-8">
             <div className="hud-label">Empty slate</div>
@@ -315,6 +317,7 @@ export default function CartPage() {
                   {hasUnavailableListings && <p className="text-[11px] leading-relaxed text-amber-100/70">{retryQuote ? "Check the updated basket price to continue." : "Choose a replacement or remove unavailable gear to continue."}</p>}
                 </div>
 
+                <CartMismatchWarnings />
                 <div ref={checkoutActionRef} className="mt-5">
                   {checkoutControl(paymentSession || checkoutAvailable && !blocked ? "btn-primary w-full py-3" : "w-full rounded-full py-3 font-medium")}
                   {!paymentSession && !checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading || retryingPausedQuote} retry={checkout.retry ?? (quotePaused ? retryQuote : undefined)} quotePaused={quotePaused} />}

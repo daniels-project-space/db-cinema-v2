@@ -15,6 +15,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { BookingPanel } from "@/components/booking/BookingPanel";
 import { GearDetailAlternatives } from "@/components/booking/GearDetailAlternatives";
 import {RentalContentsList} from "@/components/booking/RentalContentsList";
+import { CompatibleAddOns } from "@/components/booking/CompatibleAddOns";
 import { Recommendations } from "@/components/Recommendations";
 import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { SmartImage } from "@/components/SmartImage";
@@ -374,6 +375,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
             </p>
 
             {listing.description ? <RentalContentsList listing={listing}/> : null}
+            <CompatibleAddOns slug={listing.slug} title={listing.title} start={start} end={end} onChooseDates={jumpToBookingPanel} />
             {Array.isArray(k.features) && k.features.length > 0 && (
               <ul className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {k.features.slice(0, 6).map((f: string, i: number) => (

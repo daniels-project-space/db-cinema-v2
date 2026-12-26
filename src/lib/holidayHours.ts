@@ -4,6 +4,8 @@ export const HOLIDAY_HOURS_TEXT =
   "Holiday hours: collect by 22 Dec. Closed 23–27 Dec, back from 28 Dec. Closed 1 Jan.";
 
 /** Hidden from this London wall-clock moment onwards: 00:00 on 2 January 2027. */
+/** London dates the shop is closed, matching HOLIDAY_HOURS_TEXT. Used to avoid suggesting them as defaults. */
+export const HOLIDAY_CLOSED_DATES: readonly string[] = ["2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2027-01-01"];
 export const HOLIDAY_HOURS_HIDDEN_FROM = "2027-01-02T00:00:00";
 
 const LONDON = "Europe/London";

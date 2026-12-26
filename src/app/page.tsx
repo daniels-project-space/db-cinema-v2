@@ -17,6 +17,7 @@ import { Marquee } from "@/components/Marquee";
 import { ViewfinderHUD } from "@/components/ViewfinderHUD";
 import type { GearListing } from "@/components/GearCard";
 import { HomeGearSearch } from "@/components/HomeGearSearch";
+import { ShootBundles } from "@/components/ShootBundles";
 import { HomeCategoryGrid } from "@/components/HomeCategoryGrid";
 import { BadgeTruck, BadgeSquare, BadgeShield, BadgeClock } from "@/components/AnimatedIcons";
 import { HowItWorksSteps } from "@/components/HowItWorksSteps";
@@ -201,6 +202,10 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
         <div className="mx-auto max-w-7xl">
           <HomeGearSearch categories={categories} />
         </div>
+      </section>
+
+      <section className="section-window px-4 pb-6 sm:px-6 sm:pb-10" aria-label="Preset shoot kits">
+        <div className="mx-auto max-w-7xl"><ShootBundles /></div>
       </section>
 
       {/* ──────────── the instrument — scroll-scrubbed deconstruction ──────────── */}

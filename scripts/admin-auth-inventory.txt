@@ -105,6 +105,8 @@ call src/app/api/email/inbound/route.ts:emailInbox.recordResendDeliveryEvent
 call src/app/api/email/inbound/route.ts:emailInbox.resolveReplyKey
 call src/app/api/email/inbound/route.ts:emailInbox.sendAssistantReply
 call src/app/api/email/inbound/route.ts:followUp.resolveInbound
+call src/app/api/kit-check/route.ts:availability.forCartLines
+call src/app/api/kit-check/route.ts:catalog.listListings
 call src/app/api/voice/lead/route.ts:voice.lead
 call src/app/api/voice/route.ts:catalog.getListingBySlug
 call src/app/api/voice/route.ts:followUp.sendVoice
@@ -3574,6 +3576,8 @@ export src/app/api/invoice/[id]/route.ts:GET
 export src/app/api/invoice/[id]/route.ts:POST
 export src/app/api/invoice/[id]/route.ts:dynamic
 export src/app/api/invoice/[id]/route.ts:runtime
+export src/app/api/kit-check/route.ts:GET
+export src/app/api/kit-check/route.ts:maxDuration
 export src/app/api/swml/inbound/route.ts:GET
 export src/app/api/swml/inbound/route.ts:POST
 export src/app/api/swml/inbound/route.ts:dynamic
@@ -3600,6 +3604,7 @@ route src/app/api/credits/statement/route.ts
 route src/app/api/email/inbound/route.ts
 route src/app/api/internal/gaffer-rental-planner/route.ts
 route src/app/api/invoice/[id]/route.ts
+route src/app/api/kit-check/route.ts
 route src/app/api/swml/inbound/route.ts
 route src/app/api/voice/lead/route.ts
 route src/app/api/voice/route.ts

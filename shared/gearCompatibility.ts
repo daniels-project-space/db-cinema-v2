@@ -107,3 +107,233 @@ export function gearCompatibilityFacts(texts: string[], limit = 10): string[] {
   for (const topic of TOPICS) if (topic.pattern.test(all)) facts.push(topic.fact);
   return [...new Set(facts)].slice(0, limit);
 }
+
+// ---------------------------------------------------------------------------
+// Basket kit check, compatible add-ons and preset shoot bundles.
+// Pure and title-based so the cart can run it instantly; listing data always
+// comes from the live catalogue passed in, never from this file.
+// ---------------------------------------------------------------------------
+export type GearRole = "body" | "lens" | "adapter" | "media" | "battery" | "audio" | "light" | "gimbal" | "other";
+export type MediaFormat = "CFexpress Type A" | "CFexpress Type B" | "CFast" | "SD";
+
+const PACK = /^\s*\d+\s*[x×]\s*/i;
+const ACTION_CAM = /\bgo\s*pro\b|\bhero\s*\d+\b|\bosmo\s+action\b|\binsta360\b|\baction\s+cam/i;
+const isPack = (title: string) => PACK.test(title);
+
+export function gearRole(title: string): GearRole {
+  const full = String(title ?? "");
+  const head = full.split("|")[0];
+  const role = classifyRole(head);
+  return role === "other" && head !== full ? classifyRole(full) : role;
+}
+
+function classifyRole(t: string): GearRole {
+  if (!detectBodies(t).length && !/\badapter/i.test(t) && /\blens(?:es)?\b/i.test(t) && /\b\d{1,3}(?:\s*[-–]\s*\d{1,3})?\s?mm\b/i.test(t) && !/\bfilters?\b|\bvnd\b/i.test(t.split("|")[0])) return "lens";
+  if (/\bfilters?\b|\bvnd\b|\bsoftbox|\bsoft\s+box|\breflector\b|\bmodifier\b/i.test(t)) return "other";
+  if (/\b(?:lens|mount)\s+adapters?\b|\b(?:PL|EF|RF|FE|E|L|MFT)[\s-]*(?:mount\s*)?to[\s-]*(?:PL|EF|RF|FE|E|L|MFT)\b[^|]*\badapter|\bmetabones\b|\bmc[\s-]?11\b|\bspeed\s*booster\b/i.test(t)) return "adapter";
+  if (detectBodies(t).length) return "body";
+  if (/\bmonitor\b|\batomos\b|\bhollyland\b|\bshoulder\s+rig\b/i.test(t)) return "other";
+  if (/\bmic(?:rophone)?s?\b|\blav(?:alier)?s?\b|\brecorder\b|\bzoom\s+h\d\b|\bwireless\s+(?:pro|go)\b|\bshotgun\b|\bmke\s*\d+/i.test(t)) return "audio";
+  if (/\b(?:digital\s+)?cinema\s+camera\b|\bbmpcc\s*\d|\bblackmagic\b[^|]*\bcamera\b/i.test(t)) return "body";
+  if (/\bcf\s*express\b|\bsd\s*card\b|\bv90\b|\bmemory\s*card\b|\bcfast\b/i.test(t)) return "media";
+  if (/\bbatter(?:y|ies)\b|\bnp[\s-]?fz100\b/i.test(t)) return "battery";
+  if (/\bgimbal\b|\bronin\b/i.test(t)) return "gimbal";
+  if (/\blens(?:es)?\b|\b\d{1,3}(?:\s*[-–]\s*\d{1,3})?\s?mm\b[^|]*\b[ft]\s?\/?\d/i.test(t)) return "lens";
+  if (!/\bsmoke|\bhazer|\bfog|\bspeedlight|\bflash\b/i.test(t) && /\bvideo\s+light|\bstudio\s+light|\blight\s+panel|\btube\s+lights?\b|\bpavotube\b|\bforza\b|\bled\b[^|]*\blights?\b/i.test(t)) return "light";
+  if (/\bcamera\b/i.test(t) && !/\btripod\b|\brig\b|\bcage\b/i.test(t.split("|")[0])) return "body";
+  return "other";
+}
+
+/** Lens mount from a listing title, with conservative fallbacks for terse titles. */
+export function lensMountOf(title: string): Mount | null {
+  const t = String(title ?? "");
+  return detectLensMount(t)
+    ?? (/\bPL\b/.test(t) ? "PL" : /\bRF\b/.test(t) ? "Canon RF" : /\bEF\b/.test(t) ? "Canon EF" : /\bsony\b/i.test(t) ? "Sony E" : null);
+}
+
+const MOUNT_TOKEN: Record<string, Mount> = { pl: "PL", ef: "Canon EF", rf: "Canon RF", e: "Sony E", fe: "Sony E", l: "L-Mount", mft: "Micro Four Thirds" };
+export function adapterPair(title: string): { from: Mount; to: Mount } | null {
+  const t = String(title ?? "");
+  const m = t.match(/\b(PL|EF|RF|FE|E|L|MFT)[\s-]*(?:mount\s*)?to[\s-]*(PL|EF|RF|FE|E|L|MFT)\b/i);
+  if (m) return { from: MOUNT_TOKEN[m[1].toLowerCase()], to: MOUNT_TOKEN[m[2].toLowerCase()] };
+  if (/\bmetabones\b|\bmc[\s-]?11\b/i.test(t)) return { from: "Canon EF", to: "Sony E" };
+  if (/\bef[\s-]?eos\s*r\b/i.test(t)) return { from: "Canon EF", to: "Canon RF" };
+  return null;
+}
+
+export function mediaFormatOf(title: string): MediaFormat | null {
+  const t = String(title ?? "");
+  if (/\bcf\s*express\b[^|]*?\btype\s*a\b/i.test(t)) return "CFexpress Type A";
+  if (/\bcf\s*express\b[^|]*?\btype\s*b\b/i.test(t)) return "CFexpress Type B";
+  if (/\bcfast\b/i.test(t)) return "CFast";
+  if (/\bmicro\s*sd\b/i.test(t)) return null;
+  if (/\bsd\b|\bsdxc\b|\bv90\b/i.test(t)) return "SD";
+  return null;
+}
+
+const MEDIA_FORMATS: MediaFormat[] = ["CFexpress Type A", "CFexpress Type B", "CFast", "SD"];
+export function acceptedMedia(media: string): MediaFormat[] {
+  const allowed = media.split(";").filter((part) => !/^\s*not\b/i.test(part)).join(" ");
+  return MEDIA_FORMATS.filter((format) => format === "SD" ? /\bSD\b/.test(allowed) : new RegExp(format.replace(/ /g, "\\s*"), "i").test(allowed));
+}
+
+const bodyIncludesLens = (title: string) => /\bkit\b|\b\d{2,3}(?:\s*[-–]\s*\d{2,3})?\s?mm\b|\bwith\s+lens/i.test(title);
+const short = (title: string, n = 42) => { const t = String(title ?? "").split("|")[0].trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
+const mountShort: Record<Mount, string> = { "Sony E": "E", "Canon RF": "RF", "Canon EF": "EF", PL: "PL", "Micro Four Thirds": "MFT", "L-Mount": "L", "Nikon Z": "Z" };
+
+export type CartCompatWarning = { level: "mismatch" | "tip"; dimension: "mount" | "adapter" | "media" | "lens"; text: string };
+
+/**
+ * Obvious basket mismatches a renter should see before checkout. "mismatch" means the
+ * parts physically cannot work together; "tip" is a gentle reminder that never blocks.
+ */
+export function cartCompatibilityWarnings(items: { title: string }[]): CartCompatWarning[] {
+  const rows = items.filter((item) => item && typeof item.title === "string").map((item) => ({ title: item.title, role: gearRole(item.title) }));
+  const bodies = rows.filter((row) => row.role === "body").map((row) => ({ title: row.title, spec: detectBodies(row.title)[0] ?? null, action: ACTION_CAM.test(row.title) }));
+  const known = bodies.filter((body) => body.spec);
+  const adapters = rows.filter((row) => row.role === "adapter").map((row) => adapterPair(row.title)).filter(Boolean) as { from: Mount; to: Mount }[];
+  const lenses = rows.filter((row) => row.role === "lens");
+  const out: CartCompatWarning[] = [];
+  const seen = new Set<string>();
+  const push = (warning: CartCompatWarning) => { if (!seen.has(warning.text)) { seen.add(warning.text); out.push(warning); } };
+
+  if (known.length) for (const lens of lenses) {
+    const mount = lensMountOf(lens.title);
+    if (!mount) continue;
+    const fits = known.map((body) => ({ body, fit: mountCompatibility(mount, body.spec!.mount).fit }));
+    if (fits.some((f) => f.fit === "native")) continue;
+    const adaptable = fits.filter((f) => f.fit === "adapter");
+    if (adaptable.length) {
+      if (adaptable.some((f) => adapters.some((a) => a.from === mount && a.to === f.body.spec!.mount))) continue;
+      const body = adaptable[0].body.spec!;
+      push({ level: "tip", dimension: "adapter", text: `${short(lens.title)} is ${mount} mount. To use it on your ${body.label} you need ${mountShort[mount] === "PL" ? "a" : "an"} ${mountShort[mount]}-to-${mountShort[body.mount]} adapter. Add one unless your lens kit or your own bag already has it.` });
+      continue;
+    }
+    const body = fits[0].body.spec!;
+    push({ level: "mismatch", dimension: "mount", text: `${short(lens.title)} is ${mount} mount and cannot be mounted on your ${body.label} (${body.mount} mount), even with an adapter. Choose a ${body.mount} lens instead.` });
+  }
+
+  if (known.length) for (const card of rows.filter((row) => row.role === "media")) {
+    const format = mediaFormatOf(card.title);
+    if (!format) continue;
+    if (known.some((body) => acceptedMedia(body.spec!.media).includes(format))) continue;
+    const body = known[0].spec!;
+    push({ level: "mismatch", dimension: "media", text: `${short(card.title)} is a ${format} card, which does not fit the ${body.label}. It takes ${acceptedMedia(body.media).join(" or ")}.` });
+  }
+
+  const needsLens = bodies.filter((body) => !body.action && !bodyIncludesLens(body.title));
+  if (needsLens.length && !lenses.length && bodies.every((body) => !bodyIncludesLens(body.title) || body.action)) {
+    const spec = needsLens.find((body) => body.spec)?.spec;
+    push({ level: "tip", dimension: "lens", text: `No lens in your basket yet. Check what's included on your ${spec ? spec.label : short(needsLens[0].title, 32)} listing${spec ? `, or add a ${spec.mount} lens` : ""} if you aren't bringing your own.` });
+  }
+  return out.sort((a, b) => (a.level === b.level ? 0 : a.level === "mismatch" ? -1 : 1));
+}
+
+export type CatalogueCandidate = { _id: string; slug?: string; title: string; bookable?: boolean; marketingOnly?: boolean; displayOnly?: boolean; demandScore?: number; pricing?: unknown; minimumRentalDays?: number };
+
+/** Only listings a renter can actually book right now. */
+export function bookableCandidate(card: CatalogueCandidate | null | undefined): boolean {
+  return !!card && card.bookable === true && card.marketingOnly !== true && card.displayOnly !== true && !!card.pricing && typeof card._id === "string";
+}
+
+const titleKey = (title: string) => String(title).toLowerCase().split("|")[0].replace(/[^a-z0-9]+/g, "");
+function rankUnique<T extends CatalogueCandidate>(cards: T[]): T[] {
+  const best = new Map<string, T>();
+  for (const card of cards) {
+    const key = titleKey(card.title);
+    const prev = best.get(key);
+    if (!prev || (card.demandScore ?? 0) > (prev.demandScore ?? 0)) best.set(key, card);
+  }
+  return [...best.values()].sort((a, b) => (b.demandScore ?? 0) - (a.demandScore ?? 0) || a.title.localeCompare(b.title));
+}
+
+export type AddOnSuggestion<T> = { card: T; role: GearRole; reason: string };
+const WIRELESS_AUDIO = (title: string) => gearRole(title) === "audio" && /\bwireless\b|\bdji\s+mic\b|\blav/i.test(title) && !/\bjbl\b|\bhandheld\b/i.test(title);
+
+/** Bookable add-ons that genuinely work with a camera body listing. Empty for non-bodies. */
+export function compatibleAddOns<T extends CatalogueCandidate>(baseTitle: string, candidates: T[], limit = 8): AddOnSuggestion<T>[] {
+  const body = gearRole(baseTitle) === "body" ? detectBodies(baseTitle)[0] : undefined;
+  if (!body) return [];
+  const pool = candidates.filter((card) => bookableCandidate(card) && titleKey(card.title) !== titleKey(baseTitle) && !isPack(card.title));
+  const media = acceptedMedia(body.media);
+  const battery = body.battery.match(/\b[A-Z]{2,3}-[A-Z0-9]+\b/)?.[0] ?? null;
+  const pick = (filter: (card: T) => boolean, max: number, reason: (card: T) => string, role: GearRole) =>
+    rankUnique(pool.filter(filter)).slice(0, max).map((card) => ({ card, role, reason: reason(card) }));
+  const focal = (title: string) => (title.match(/\b(\d{1,3}(?:\s*[-–]\s*\d{1,3})?)\s?mm\b/i)?.[1] ?? title).replace(/\s|–/g, (ch) => ch === "–" ? "-" : "");
+  const lenses = rankUnique(pool.filter((c) => gearRole(c.title) === "lens" && lensMountOf(c.title) === body.mount))
+    .filter((card, index, list) => list.findIndex((other) => focal(other.title) === focal(card.title)) === index)
+    .slice(0, 2).map((card) => ({ card, role: "lens" as GearRole, reason: `Native ${body.mount} mount` }));
+  const out = [
+    ...lenses,
+    ...pick((c) => gearRole(c.title) === "media" && !!mediaFormatOf(c.title) && media.includes(mediaFormatOf(c.title)!), 2, (c) => `${mediaFormatOf(c.title)} fits the ${body.label}`, "media"),
+    ...(battery ? pick((c) => gearRole(c.title) === "battery" && c.title.toUpperCase().replace(/\s+/g, "").includes(battery.replace(/-/g, "")) || gearRole(c.title) === "battery" && c.title.toUpperCase().includes(battery), 1, () => `Spare ${battery}`, "battery") : []),
+    ...pick((c) => WIRELESS_AUDIO(c.title), 2, () => `Plugs into the ${body.label}'s mic input`, "audio"),
+  ];
+  return out.slice(0, limit);
+}
+
+export type ShootBundleId = "wedding-2cam" | "interview" | "run-and-gun-fx3" | "audio-podcast";
+type BundleSlot = { label: string; qty?: number; pack?: (title: string) => boolean; match: (title: string) => boolean };
+const fx3 = (t: string) => gearRole(t) === "body" && /\bfx\s*3\b/i.test(t) && !isPack(t);
+const sonyZoom = (range: RegExp) => (t: string) => gearRole(t) === "lens" && lensMountOf(t) === "Sony E" && range.test(t) && !isPack(t);
+const z2470 = sonyZoom(/\b24\s*[-–]?\s*70(?!\d)/);
+const z70200 = sonyZoom(/\b70\s*[-–]?\s*200(?!\d)/);
+const lav = (t: string) => WIRELESS_AUDIO(t) && !isPack(t);
+export const SHOOT_BUNDLES: { id: ShootBundleId; name: string; blurb: string; slots: BundleSlot[] }[] = [
+  { id: "wedding-2cam", name: "Wedding 2-Cam", blurb: "Two FX3 bodies, ceremony and candid zooms, wireless lavs for vows.", slots: [
+    { label: "2 × Sony FX3", qty: 2, pack: (t) => /^\s*2\s*[x×]\s*sony\b/i.test(t) && /\bfx\s*3\b/i.test(t) && gearRole(t) === "body", match: fx3 },
+    { label: "24-70mm f/2.8 zoom", match: z2470 },
+    { label: "70-200mm telephoto", match: z70200 },
+    { label: "Wireless lav mics", match: lav },
+  ] },
+  { id: "interview", name: "Interview Kit", blurb: "FX3, 24-70mm, wireless lavs and a key light for sit-downs.", slots: [
+    { label: "Sony FX3", match: fx3 },
+    { label: "24-70mm f/2.8 zoom", match: z2470 },
+    { label: "Wireless lav mics", match: lav },
+    { label: "Key light", match: (t) => gearRole(t) === "light" && !isPack(t) },
+  ] },
+  { id: "run-and-gun-fx3", name: "Run-and-Gun FX3", blurb: "FX3 on a gimbal with a 24-70mm and wireless audio.", slots: [
+    { label: "Sony FX3", match: fx3 },
+    { label: "24-70mm f/2.8 zoom", match: z2470 },
+    { label: "Gimbal", match: (t) => gearRole(t) === "gimbal" && !isPack(t) },
+    { label: "Wireless mics", match: lav },
+  ] },
+  { id: "audio-podcast", name: "Audio / Podcast", blurb: "Wireless lavs, a 32-bit field recorder and a shotgun mic.", slots: [
+    { label: "Wireless lav mics", match: (t) => WIRELESS_AUDIO(t) },
+    { label: "Field recorder", match: (t) => gearRole(t) === "audio" && /\bzoom\s+h\d\b|\bfield\s+recorder\b/i.test(t) && !/\bshotgun\b|\bmke/i.test(t) },
+    { label: "Shotgun mic", match: (t) => gearRole(t) === "audio" && /\bshotgun\b|\bmke\s*\d+|\bvideomic\b/i.test(t) },
+  ] },
+];
+
+export type BundleSlotOptions<T> = { label: string; qty: number; options: T[][] };
+/**
+ * Ranked bookable choices for every slot of a preset. Each option is the set of
+ * listings that fills the slot (a 2× pack, or two separate single listings).
+ */
+export function shootBundleOptions<T extends CatalogueCandidate>(id: ShootBundleId, candidates: T[]): BundleSlotOptions<T>[] {
+  const bundle = SHOOT_BUNDLES.find((b) => b.id === id);
+  if (!bundle) return [];
+  const pool = candidates.filter(bookableCandidate);
+  return bundle.slots.map((slot) => {
+    const qty = slot.qty ?? 1;
+    const packs = slot.pack ? rankUnique(pool.filter((c) => slot.pack!(c.title))).map((c) => [c]) : [];
+    const singles = pool.filter((c) => slot.match(c.title)).sort((a, b) => (b.demandScore ?? 0) - (a.demandScore ?? 0) || a.title.localeCompare(b.title));
+    const unique = qty === 1 ? rankUnique(singles).map((c) => [c]) : [];
+    const groups: T[][] = [];
+    if (qty > 1) for (let i = 0; i + qty <= singles.length && groups.length < 4; i += qty) groups.push(singles.slice(i, i + qty));
+    return { label: slot.label, qty, options: [...packs, ...unique, ...groups] };
+  });
+}
+
+/** First choice per slot, never reusing a listing across slots. */
+export function resolveShootBundle<T extends CatalogueCandidate>(id: ShootBundleId, candidates: T[], isAvailable: (card: T) => boolean = () => true): { lines: { slot: string; card: T }[]; skipped: string[] } {
+  const used = new Set<string>();
+  const lines: { slot: string; card: T }[] = [];
+  const skipped: string[] = [];
+  for (const slot of shootBundleOptions(id, candidates)) {
+    const choice = slot.options.find((set) => set.every((card) => !used.has(card._id) && isAvailable(card)));
+    if (!choice) { skipped.push(slot.label); continue; }
+    for (const card of choice) { used.add(card._id); lines.push({ slot: slot.label, card }); }
+  }
+  return { lines, skipped };
+}
