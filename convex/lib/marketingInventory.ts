@@ -1,7 +1,10 @@
 /** Explicit marketing-only models from rental-manager's pricing-catalog.ts and
  * marketing-redirects.ts; verified against RMv2 items:listActive 2026-10-06.
  * hygglo_products.isMarketingOnly also marks owned kits, so cannot be used here.
- * The now-owned DZOFilm Vespid set supersedes its historical marketing redirect.
+ * Owner inventory decisions (26 Dec 2026): DB Cinema owns the 5-lens DZOFilm
+ * Vespid set (16/25/50/75/125mm); the 100mm single is retired. The "70-200 f4 G"
+ * listing stays marketing-only (the owned lens is the 70-200 f/2.8 GM). A Manager
+ * marketing tag still wins over these automatic rules (isMarketingOnly).
  * Storefront selection is deliberately independent of checkout eligibility.
  */
 import { displayListingTitle } from "../../shared/verifiedRentalCopy";
@@ -31,6 +34,9 @@ const redirects: { match: RegExp; types: string[]; alternative: RegExp }[] = [
   { match: /\bcanon\s*rf\s*24[ -]?70/i, types: ["lens"], alternative: /\bcanon\s*ef\s*24[ -]?105/i },
   { match: /\bsmallhd\s*cine\s*7\b/i, types: ["monitor"], alternative: /\batomos\s*ninja\b/i },
   { match: /\bxdj[ -]?rx2\b/i, types: ["dj-deck"], alternative: /\brx3\b/i },
+  // Imported lens titles often derive as "camera-body"; anchor on the primary product.
+  { match: /^(?:dzo\s*film\s*|dzofilm\s*|dzo\s*)*vespid\s*(?:prime\s*)?100\s*mm\b/i, types: ["lens", "camera-body"], alternative: /\bvespid\b.*\b(?:5|five|set|kit)\b/i },
+  { match: /^(?:sony\s*)?(?:fe\s*)?70\s*-?\s*200\s*(?:mm)?\b(?:(?!\bgm\b|g\s*master|2[.,]8).){0,40}\bf\s*\/?\s*4(?![.,]\d)/i, types: ["lens", "camera-body"], alternative: /\b70\s*-?\s*200\b.*\b(?:gm|g\s*master)\b/i },
 ];
 export function marketingRedirect(listing: { title: string; itemType?: string | null }) {
   if (!listing.title) return undefined;

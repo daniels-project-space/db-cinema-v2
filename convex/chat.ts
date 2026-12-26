@@ -1,5 +1,6 @@
 import { rentalsForAccount } from "./lib/rentalAccount";
 import { gafferHolidayHours, holidayStoredFromRow, resolveHolidayHours } from "../src/lib/holidayHours";
+import { OPENING_HOURS_RANGE } from "../shared/londonTime";
 import { assertChatSendNotAbandoned, validateChatSendAttempt, markChatSendAttemptSent, checkChatIdempotencyRollout } from "./lib/chatSendFence";
 import { cancellationCreditIssue } from "./lib/cancellationCreditIssue";
 import { confirmedRentalRefundPence } from "./lib/rentalPaymentPlan";
@@ -145,7 +146,7 @@ function gafferListingFacts(listing:any) {
 function gafferSiteFacts(settings:any, booking:any, sourceAllowed:boolean, pickupBlocked:boolean) {
   const handoverReady = booking && sourceAllowed && renterHandoverDetailsReady(booking);
   const canDisclose = handoverReady && !pickupBlocked && rentalUsesTrafalgarMeetingPoint(booking);
-  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,handoverPhone:handoverReady && !pickupBlocked ? LEO_SUPPORT_PHONE : null,hours:settings?.openingHours || "09:00–22:00, daily",hoursVerified:typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours:gafferHolidayHours(holidayStoredFromRow(settings)), expectedHolidayHours:resolveHolidayHours(holidayStoredFromRow(settings)).bannerText};
+  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,handoverPhone:handoverReady && !pickupBlocked ? LEO_SUPPORT_PHONE : null,hours:settings?.openingHours || `${OPENING_HOURS_RANGE}, daily`,hoursVerified:typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours:gafferHolidayHours(holidayStoredFromRow(settings)), expectedHolidayHours:resolveHolidayHours(holidayStoredFromRow(settings)).bannerText};
 }
 
 async function gafferBookingListingFacts(ctx:any, booking:any) {

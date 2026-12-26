@@ -779,6 +779,8 @@ export default defineSchema({
     rmv2SyncError: v.optional(v.string()), rmv2SyncDeliveredAt: v.optional(v.number()),
     rmv2SyncLeaseUntil: v.optional(v.number()),
     rmv2SyncLeaseGeneration: v.optional(v.number()),
+    // SHA-256 of the Manager projection at the last queued revision (unchanged rentals keep their revision).
+    rmv2ProjectionFingerprint: v.optional(v.string()),
     rmv2RevenueEvidencePending: v.optional(v.boolean()),
     lateFeeAmount: v.optional(v.number()),
     lateFeeWaivedAmount: v.optional(v.number()),

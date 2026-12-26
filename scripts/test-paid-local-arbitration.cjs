@@ -39,7 +39,7 @@ const hold=b=>(tables.get('reservations')??[]).find(row=>row.bookingId===b._id);
  const unconfirmed=booking('unconfirmed-claim');Object.assign(unconfirmed,{status:'pending_verification',checkoutPaidAt:Date.now(),
   checkoutLocalStockStatus:'allocated_local',rmv2SyncStatus:'pending',rmv2SyncError:'paid_pending_stock_claim_unconfirmed',rmv2Revision:4});
  const retryingFeed=await sync.forRmv2SyncPage.handler(ctx,{token:process.env.ADMIN_TOKEN,paginationOpts:{cursor:null,numItems:100}});
- assert(!retryingFeed.bookings.some(row=>row.id===unconfirmed._id),'A retrying, unconfirmed shared-stock claim cannot enter the ordinary mirror');
+ assert(retryingFeed.bookings.some(row=>row.id===unconfirmed._id&&row.status==='pending_verification'),'A retrying, unconfirmed shared-stock claim is still mirrored in full so Manager shows and counts the paid rental');
  assert(retryingFeed.stockReviewFinancial.some(row=>row.id===unconfirmed._id),'Its money-only observation remains visible during the retry');
  await delivery.record.handler(ctx,{bookingId:second._id,revision:1,generation:lease.generation,ok:true});assert.equal(second.rmv2SyncStatus,'attention');assert.equal(second.rmv2DeliveredRevision,undefined);
  assert.equal((await bookings.confirm.handler(ctx,{bookingId:second._id,paymentIntentId:second.stripePaymentIntentId})).awaitingInventoryReview,true);

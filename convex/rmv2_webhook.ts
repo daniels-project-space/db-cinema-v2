@@ -59,6 +59,15 @@ export const pushStockReviewFinancial = internalAction({
   },
 });
 
+/** Manager's own answer to a paid claim, kept short and plain for rmv2SyncError. */
+export function managerClaimStatus(status: string, claim: { operation?: string; bookingId?: string; outcome?: string; holdsStock?: boolean } | null): string {
+  const raw = status === "confirmed"
+    ? claim?.operation !== "acquirePaidBooking" ? `unexpected_operation_${claim?.operation ?? "none"}`
+      : claim.outcome ? `${claim.outcome}${claim.holdsStock === undefined ? "" : claim.holdsStock ? "_holds_stock" : "_no_stock"}` : "no_outcome"
+    : status;
+  return raw.replace(/[^a-z0-9_]+/gi, "_").slice(0, 60) || "unknown";
+}
+
 export const push = internalAction({
   args: { bookingId: v.id("bookings") },
   handler: async (
@@ -92,6 +101,30 @@ export const push = internalAction({
     // mirroring the pending_review row: RM availability intentionally ignores
     // pending-review reservations, so reversing this order creates a gap if
     // the mirror succeeds but the following claim request is delayed or lost.
+    const postBooking = () => fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-dbcinema-sync-token": secret,
+      },
+      body: JSON.stringify({ booking }),
+      signal: AbortSignal.timeout(20000),
+    });
+    // The shared-stock claim and the calendar mirror are separate facts. A
+    // claim Manager did not confirm must not hide a paid rental from Manager's
+    // calendar and availability, so mirror it anyway; the failed claim is
+    // still recorded below and retried.
+    async function mirrorUnclaimedPaidBooking() {
+      try {
+        const current = await ctx.runQuery(internal.rmv2_sync.forRmv2SyncOne, { bookingId, deliveryLease: { revision, generation } });
+        if (!current || (current.revision ?? 0) !== revision || current.status !== booking!.status) return;
+        const resp = await postBooking();
+        if (!resp.ok) console.error(`[rmv2_webhook] paid rental mirror rejected (${resp.status}) for booking ${bookingId}`);
+      } catch (error) {
+        console.error(`[rmv2_webhook] paid rental mirror failed for booking ${bookingId}:`, error instanceof Error ? error.message : error);
+      }
+    }
+
     const paidPendingVerification = isPaidPendingVerificationBooking(booking);
     const stockNeedsReview = (booking as typeof booking & {stockReconciliation?:string}).stockReconciliation === "needs_review";
     if (!stockNeedsReview && ((booking as typeof booking & {paidPendingTimestampInvalid?:boolean}).paidPendingTimestampInvalid || paidPendingVerificationTimestampInvalid(booking))) return result(false, "paid_pending_timestamp_invalid");
@@ -119,15 +152,20 @@ export const push = internalAction({
           ...(sessionId ? { checkoutSessionId: sessionId } : {}),
           verificationState: "pending", paymentEvidence: evidence, items,
         } } });
-        if (acquired.status === "capacity_conflict") return result(false, "paid_pending_stock_capacity_conflict");
+        if (acquired.status === "capacity_conflict") {
+          await mirrorUnclaimedPaidBooking();
+          return result(false, "paid_pending_stock_capacity_conflict");
+        }
         const paidClaim = acquired.status === "confirmed" ? acquired.result as {
           operation?: string; bookingId?: string; outcome?: string; holdsStock?: boolean;
         } : null;
         const claimHoldsStock = paidClaim?.outcome === "execution_started" && paidClaim.holdsStock === true;
         const reservationTookOver = paidClaim?.outcome === "converted" && paidClaim.holdsStock === false;
         if (acquired.status !== "confirmed" || paidClaim?.operation !== "acquirePaidBooking" ||
-            paidClaim.bookingId !== String(booking.id) || !(claimHoldsStock || reservationTookOver))
-          return result(false, "paid_pending_stock_claim_unconfirmed");
+            paidClaim.bookingId !== String(booking.id) || !(claimHoldsStock || reservationTookOver)) {
+          await mirrorUnclaimedPaidBooking();
+          return result(false, `paid_pending_stock_claim_unconfirmed:${managerClaimStatus(acquired.status, paidClaim)}`);
+        }
         paidPendingStockAcknowledgement = {
           bookingId: booking.id,
           bookingRevision: revision,
@@ -144,15 +182,7 @@ export const push = internalAction({
         }
       }
 
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-dbcinema-sync-token": secret,
-        },
-        body: JSON.stringify({ booking }),
-        signal: AbortSignal.timeout(20000),
-      });
+      const resp = await postBooking();
       if (!resp.ok) {
         console.error(
           `[rmv2_webhook] push rejected (${resp.status}) for booking ${bookingId}; fallback poll will reconcile`,

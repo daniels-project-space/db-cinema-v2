@@ -506,7 +506,11 @@ export const forRmv2SyncPage = query({
         // allocation, stock claim, or acknowledgement of the blocked mirror.
         const fact = await stockReviewFinancialProjection(ctx, booking);
         if (fact) stockReviewFinancial.push(fact);
-        continue;
+        // A paid Didit-pending rental with a valid local allocation is still
+        // sold stock: send it in full so Manager shows and counts it while the
+        // shared-stock claim retries. Only an unresolved local allocation stays
+        // money-only.
+        if (!isPaidPendingVerificationBooking(booking)) continue;
       }
       if (!paidPendingVerificationTimestampInvalid(booking)) bookings.push(await loadBookingProjection(ctx, booking));
     }

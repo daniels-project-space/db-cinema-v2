@@ -2,7 +2,7 @@ import { query, internalQuery } from "./_generated/server";
 import { mutation, internalMutation } from "./fencedMutations";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
-import { queueRmv2Sync, resolveRmv2SyncIncidentNotifications, rmv2SyncIncidentNotifications, type Rmv2SyncIncidentStage } from "./lib/rmv2SyncQueue";
+import { queueRmv2Sync, rmv2ProjectionFingerprint, resolveRmv2SyncIncidentNotifications, rmv2SyncIncidentNotifications, type Rmv2SyncIncidentStage } from "./lib/rmv2SyncQueue";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { accountForRental, belongsToRentalAccount } from "./lib/rentalAccount";
 import { postRentalMessage } from "./lib/rentalChat";
@@ -10,7 +10,7 @@ import { internal } from "./_generated/api";
 import { swapConfirmationReady } from "../shared/swapConfirmationReadiness";
 import { rentalItemDateFingerprint } from "./lib/rentalEmailQueue";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
-import { bookingVerificationProvenance, isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid, renterRentalActionReady } from "../shared/renterRentalActionGate";
+import { bookingVerificationProvenance, isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid, renterRentalActionReady, rmv2SyncErrorCode } from "../shared/renterRentalActionGate";
 import { queuePaidRentalConfirmation } from "./lib/paidRentalConfirmation";
 import { openStockQuarantine, stockQuarantineEnabled } from "./lib/sharedStockQuarantine";
 import { bookingStockLines, rentalWindow } from "../shared/rentalWindow";
@@ -69,7 +69,9 @@ function rmv2FailureSummary(reason: string) {
     paid_pending_stock_capacity_conflict: "Cause: Rental Manager reported a stock capacity conflict.",
     stock_reconciliation_needs_review: "Cause: Website and Rental Manager stock records need reconciliation.",
   };
-  return summaries[reason] ?? "Cause: Rental Manager did not confirm the rental update.";
+  const code = rmv2SyncErrorCode(reason);
+  const managerStatus = reason.slice(code.length + 1);
+  return `${summaries[code] ?? "Cause: Rental Manager did not confirm the rental update."}${managerStatus ? ` Rental Manager status: ${managerStatus}.` : ""}`;
 }
 
 function mergeRmv2IncidentBody(existingBodies: Array<string | undefined>, alertBody: string, status?: string) {
@@ -119,7 +121,7 @@ function overduePaidStockReview(booking: any): "website_allocation" | "manager_c
   if (booking.rmv2SyncStatus !== "attention" || !Number.isSafeInteger(booking.checkoutPaidAt) || booking.checkoutPaidAt <= 0 ||
       booking.checkoutPaidAt > Date.now() || booking.status !== "pending_verification") return;
   const localReview = localStockReviewRequired(booking);
-  if (!localReview && booking.rmv2SyncError !== "paid_pending_stock_claim_unconfirmed") return;
+  if (!localReview && rmv2SyncErrorCode(booking.rmv2SyncError) !== "paid_pending_stock_claim_unconfirmed") return;
   try {
     const lines = bookingStockLines(booking);
     if (!lines.length || lines.some(line => !line.returnTime) || lines.some(line => rentalWindow(line).end > Date.now())) return;
@@ -251,6 +253,14 @@ export const record = internalMutation({ args: { bookingId: v.id("bookings"), re
     const account = await accountForRental(ctx, booking);
     for (const { alert, stage } of alerts) await upsertRmv2SyncIncidentAlert(ctx, booking, incidentGeneration, account, alert, stage);
   }
+} });
+/** queueRmv2Sync skipped a bump because the projection looked unchanged. A
+ * caller may still change the rental later in the same transaction; re-check
+ * after commit and queue a real revision only if the projection moved. */
+export const requeueIfProjectionChanged = internalMutation({ args: { bookingId: v.id("bookings"), revision: v.number(), fingerprint: v.string() }, handler: async (ctx, args) => {
+  const booking = await ctx.db.get(args.bookingId);
+  if (!booking || (booking.rmv2Revision ?? 0) !== args.revision || booking.rmv2ProjectionFingerprint !== args.fingerprint) return;
+  if (await rmv2ProjectionFingerprint(ctx, booking) !== args.fingerprint) await queueRmv2Sync(ctx, args.bookingId, false);
 } });
 export const status = query({ args: { token: v.string(), bookingId: v.id("bookings"), readAttempt: v.optional(v.number()) }, handler: async (ctx, args) => {
   if (!checkAdminToken(args.token)) throw Error("unauthorized");

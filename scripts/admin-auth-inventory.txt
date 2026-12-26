@@ -1018,8 +1018,6 @@ export convex/adminSessionsV2.ts:cleanupExpired
 export convex/adminSessionsV2.ts:consumeLoginAttempt
 export convex/adminSessionsV2.ts:createSession
 export convex/adminSessionsV2.ts:revoke
-export convex/admin_republish.ts:republish
-export convex/admin_republish.ts:status
 export convex/analytics.ts:adminSummary
 export convex/analytics.ts:cartDemand
 export convex/analytics.ts:dashboardPanels
@@ -1962,6 +1960,8 @@ export convex/lib/boundedReservationRead.ts:noteReservationScanLimit
 export convex/lib/boundedReservationRead.ts:reservationScanBudget
 export convex/lib/boundedReservationRead.ts:reservationScanExceeded
 export convex/lib/boundedResponseText.ts:boundedResponseText
+export convex/lib/cameraModel.ts:camModel
+export convex/lib/cameraModel.ts:cameraModelMismatch
 export convex/lib/cancellationCheckoutCreditIntegrity.ts:assertCancellationCheckoutCreditIntegrity
 export convex/lib/cancellationCreditIssue.ts:cancellationCreditIssue
 export convex/lib/cancellationFields.ts:cancellationReceipt
@@ -2558,6 +2558,7 @@ export convex/lib/rmv2SyncQueue.ts:isCanonicalRmv2SyncIncidentNotification
 export convex/lib/rmv2SyncQueue.ts:isRmv2SyncProgressNotice
 export convex/lib/rmv2SyncQueue.ts:queueRmv2Sync
 export convex/lib/rmv2SyncQueue.ts:resolveRmv2SyncIncidentNotifications
+export convex/lib/rmv2SyncQueue.ts:rmv2ProjectionFingerprint
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentEventKeys
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentGeneration
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentNotifications
@@ -3307,6 +3308,7 @@ export convex/rmv2Delivery.ts:claim
 export convex/rmv2Delivery.ts:due
 export convex/rmv2Delivery.ts:internalStatus
 export convex/rmv2Delivery.ts:record
+export convex/rmv2Delivery.ts:requeueIfProjectionChanged
 export convex/rmv2Delivery.ts:retry
 export convex/rmv2Delivery.ts:status
 export convex/rmv2RevenueHistory.ts:historyPage
@@ -3318,6 +3320,7 @@ export convex/rmv2_sync.ts:forRmv2SyncOne
 export convex/rmv2_sync.ts:forRmv2SyncPage
 export convex/rmv2_sync.ts:loadBookingProjection
 export convex/rmv2_sync.ts:mapBookingForSync
+export convex/rmv2_webhook.ts:managerClaimStatus
 export convex/rmv2_webhook.ts:push
 export convex/rmv2_webhook.ts:pushStockReviewFinancial
 export convex/rmv2_webhook.ts:retryDue
