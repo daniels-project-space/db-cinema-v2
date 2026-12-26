@@ -373,6 +373,21 @@ export const listingsByIds = query({
   },
 });
 
+/** Self-healing basket: saved IDs may be malformed, deleted, hidden or from another
+ *  deployment. Never throws, so a stale line cannot crash checkout. */
+export const resolveCartListings = query({
+  args: { listingIds: v.array(v.string()) },
+  handler: async (ctx, { listingIds }) => {
+    const validIds: string[] = [], droppedIds: string[] = [];
+    for (const rawId of [...new Set(listingIds)].slice(0, 100)) {
+      const id = ctx.db.normalizeId("listings", rawId);
+      const listing = id ? await ctx.db.get(id) : null;
+      (listing && publicVisible(listing) ? validIds : droppedIds).push(rawId);
+    }
+    return { validIds, droppedIds };
+  },
+});
+
 export const getListingBySlug = query({
   args: { slug: v.string(), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { slug }) => {

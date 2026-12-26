@@ -1,3 +1,4 @@
+import { renterError } from "../shared/renterErrors";
 import { calendarStockRequest, stockRequest, stockRequestFields, validateCalendarStockRequest, validateCartStockItems } from "./lib/stockRequest";
 import { stockTimePrecision, stockWindow, capacityBands, intersectCapacity, windowCapacity, rentalSlots, type CapacityBand } from "./lib/stockWindows";
 import { hasFreshSharedStock } from "./lib/shared_stock_sync";
@@ -258,7 +259,7 @@ export async function listingAvailability(
   cache?: AvailabilityReadCache,
 ) {
   const requested = { start, end, pickupTime, returnTime };
-  if (!validStockClock(pickupTime) || !validStockClock(returnTime)) throw Error("Invalid rental time");
+  if (!validStockClock(pickupTime) || !validStockClock(returnTime)) throw renterError("RENTAL_TIME_INVALID", undefined, "Invalid rental time");
   if (!basketStockWindow(requested, false)) return { available: 0, owned: 0 };
   const stockFresh = cache
     ? await (cache.sharedStockFresh ??= hasFreshSharedStock(ctx))
@@ -574,11 +575,11 @@ export const nextAvailableForCart = query({
   handler: async (ctx, { items, lineIndices }) => {
     if (items.length > 100 || lineIndices.length > items.length || lineIndices.some((index) =>
       !Number.isSafeInteger(index) || index < 0 || index >= items.length
-    ) || new Set(lineIndices).size !== lineIndices.length) throw Error("Invalid next availability request");
+    ) || new Set(lineIndices).size !== lineIndices.length) throw renterError("BASKET_INVALID", undefined, "Invalid next availability request");
     if (!lineIndices.length) return [];
     for (const item of items) {
       stockWindow({start:item.start,end:item.end},false);
-      if (!Number.isSafeInteger(item.qty ?? 1) || (item.qty ?? 1) < 1 || (item.qty ?? 1) > 100) throw Error("Invalid next availability rental dates or quantity");
+      if (!Number.isSafeInteger(item.qty ?? 1) || (item.qty ?? 1) < 1 || (item.qty ?? 1) > 100) throw renterError("BASKET_INVALID", undefined, "Invalid next availability rental dates or quantity");
     }
     if (!await hasFreshSharedStock(ctx)) return lineIndices.map(lineIndex => ({
       lineIndex,
@@ -911,10 +912,10 @@ export const forTimeSlots=query({
   // The client hour invalidates subscribed results. The actual cutoff uses the server clock.
   args:{...stockRequestFields,items:v.array(stockRequest),pickupClockHour:v.optional(v.number()),readAttempt:v.optional(v.number())},
   handler:async(ctx,{listingId,start,end,pickupTime,returnTime,qty=1,items})=>{
-    if(items.length>100||!Number.isSafeInteger(qty)||qty<1||qty>100)throw Error("Invalid time availability request");
+    if(items.length>100||!Number.isSafeInteger(qty)||qty<1||qty>100)throw renterError("BASKET_INVALID", undefined, "Invalid time availability request");
     for(const item of items){
       stockWindow({start:item.start,end:item.end},false);
-      if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid cart quantity");
+      if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw renterError("BASKET_INVALID", undefined, "Invalid cart quantity");
     }
     const precision=await stockTimePrecision(ctx),window=stockWindow({start,end},false);
     const listing=await ctx.db.get(listingId);
@@ -978,7 +979,7 @@ export const forCheckoutTimeSlots=query({
  handler:async(ctx,{items,pickupTime,returnTime})=>{
   const empty={pickupSlots:[] as string[],returnSlots:[] as string[],pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>,unavailableLineIndices:[] as number[],stockStatus:"fresh" as const};
   if(!items.length)return empty;
-  if(items.length>100)throw Error("Invalid basket time request");
+  if(items.length>100)throw renterError("BASKET_INVALID", undefined, "Invalid basket time request");
   // Every pickup/return pair reuses the same London clocks for each date.
   const clockInstants=new Map<string,number>();
   const instant=(date:number,time:string)=>{
@@ -990,7 +991,7 @@ export const forCheckoutTimeSlots=query({
   const full=[];
   for(const item of items){
    full.push(stockWindow({start:item.start,end:item.end},false,instant));
-   if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid cart quantity");
+   if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw renterError("BASKET_INVALID", undefined, "Invalid cart quantity");
   }
   if(!await hasFreshSharedStock(ctx))return {...empty,stockStatus:"refresh_required" as const};
   const precision=await stockTimePrecision(ctx),records=new Map<string,any>();

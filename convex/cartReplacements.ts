@@ -1,3 +1,4 @@
+import { renterError } from "../shared/renterErrors";
 import { explicitUnavailableDates } from "../shared/listingDateBlocks";
 import { stockRequestFields, validateCartStockItems } from "./lib/stockRequest";
 import { query } from "./_generated/server";
@@ -133,14 +134,14 @@ function coversReplacement(
 }
 
 const validateBasket = (items: {key:string;start:number;end:number;qty?:number}[]) => {
-  if (new Set(items.map(item => item.key)).size !== items.length) throw Error("Basket items need unique keys.");
+  if (new Set(items.map(item => item.key)).size !== items.length) throw renterError("BASKET_INVALID", undefined, "Basket items need unique keys.");
   validateCartStockItems(items);
 };
 
 export const sets = query({
   args: { items: v.array(v.object({key:v.string(),...stockRequestFields})), sourceKey: v.string(), limit: v.optional(v.number()) },
   handler: async (ctx, { items, sourceKey, limit = 2 }) => {
-    if (items.length > 100 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw Error("Invalid replacement request");
+    if (items.length > 100 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw renterError("BASKET_INVALID", undefined, "Invalid replacement request");
     validateBasket(items);
     if (!await hasFreshSharedStock(ctx)) return { status: "refresh_required" as const };
     const source = items.find(i => i.key === sourceKey);
@@ -292,9 +293,9 @@ export const sets = query({
 export const forCart = query({
   args: { items: v.array(v.object({key:v.string(),...stockRequestFields})), limit: v.optional(v.number()) },
   handler: async (ctx, { items, limit = 2 }) => {
-    if (!Number.isFinite(limit)) throw Error("Invalid replacement limit");
+    if (!Number.isFinite(limit)) throw renterError("BASKET_INVALID", undefined, "Invalid replacement limit");
     limit = Math.max(2, Math.min(100, Math.floor(limit)));
-    if (items.length > 100) throw Error("Basket is too large");
+    if (items.length > 100) throw renterError("BASKET_INVALID", undefined, "Basket is too large");
     validateBasket(items);
     if (!await hasFreshSharedStock(ctx)) return { status: "refresh_required" as const, results: {} as Record<string, { listingId: string; slug: string; title: string; included:string[];verifiedComponentContents:string[];heroImage: string | null; imageSources: string[]; days: number; perDay: number; total: number; deposit: number }[]> };
     const now = Date.now();

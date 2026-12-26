@@ -415,7 +415,7 @@ export default function CheckoutPage() {
   const { data: commonTimeSlots, failed: sharedSlotQueryFailed } = useOptionalConvexQuery(
     api.availability.forCheckoutTimeSlots,
     RENTAL_DRAFT_RELEASE_READY && items.length ? {
-      items: items.map(item => ({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1})),
+      items: items.map(item => ({listingId:item.listingId as Id<"listings">,start:ms(item.start),end:ms(item.end),qty:1})),
       pickupClockHour: basketPickupClockHour,
       pickupTime: retainedSharedPickup,
       returnTime: retainedSharedReturn,
@@ -435,7 +435,7 @@ export default function CheckoutPage() {
     try {
       if (!sharedSlotReadFailed) {
         await withCheckoutReadDeadline(refreshSharedSlotStock({
-          items: items.map(item => ({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1})),
+          items: items.map(item => ({listingId:item.listingId as Id<"listings">,start:ms(item.start),end:ms(item.end),qty:1})),
         }));
       }
     } catch {
@@ -703,7 +703,7 @@ export default function CheckoutPage() {
   })), timedDeliveryPricing), [items, timedDeliveryPricing]);
   const selectedComponentIndex = componentSelection ? items.findIndex(item => item.key === componentSelection.key) : -1;
   const deliveryReplacementItems = componentSelection ? items.map((item, index) => ({
-    listingId: item.listingId as any, start: ms(item.start), end: ms(item.end),
+    listingId: item.listingId as Id<"listings">, start: ms(item.start), end: ms(item.end),
     pickupTime: item.pickupTime, returnTime: item.returnTime,
     ...(index === selectedComponentIndex ? { componentReplacementOptionId: componentSelection.optionId } : {}),
   })) : null;
@@ -777,7 +777,7 @@ export default function CheckoutPage() {
   }, [draftReady, hydrated, detailsDone, fulfilmentDone]);
   const priceArgs = {
     items: items.map((i) => ({
-      listingId: i.listingId as any, title: i.title, start: ms(i.start), end: ms(i.end),
+      listingId: i.listingId as Id<"listings">, title: i.title, start: ms(i.start), end: ms(i.end),
       qty: 1, total: i.total, deposit: i.deposit, offerType: i.offerType,pickupTime:i.pickupTime,returnTime:i.returnTime,
     })),
     token: account.token && account.me ? account.token : undefined,

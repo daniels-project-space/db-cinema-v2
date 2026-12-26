@@ -1,3 +1,4 @@
+import { renterError } from "../shared/renterErrors";
 import { validPairedProjection } from "./lib/pairedStockProjection";
 import { calendarStockRequest, stockRequest, validateCalendarStockRequest, validateCartStockItems } from "./lib/stockRequest";
 import { action, internalAction, internalMutation, internalQuery, mutation } from "./_generated/server";
@@ -839,7 +840,7 @@ function cartStockUnavailable() {
 export const refreshCartStock = action({
   args:{items:v.array(stockRequest)},
   handler:async(ctx,{items}):Promise<{checkedAt:number;availability:Record<string,{available:number;demanded:number;ok:boolean}>;lines:Array<{available:number;demanded:number;ok:boolean}>}>=>{
-    try { validateCartStockItems(items, false); } catch { throw Error("Invalid basket stock request"); }
+    try { validateCartStockItems(items, false); } catch { throw renterError("BASKET_INVALID", undefined, "Invalid basket stock request"); }
     try {
       const { checkedAt, projection } = await refreshCartStockProjection(ctx, items);
       const availability=projection.grouped;
@@ -863,9 +864,9 @@ export const refreshCartStock = action({
 export const refreshCartDurationStock = action({
   args: { items: v.array(stockRequest), lineIndex: v.number() },
   handler: async (ctx, { items, lineIndex }): Promise<{ checkedAt: number; available: boolean; otherUnconfirmedIndices: number[] }> => {
-    try { validateCartStockItems(items, false); } catch { throw Error("Invalid basket stock request"); }
+    try { validateCartStockItems(items, false); } catch { throw renterError("BASKET_INVALID", undefined, "Invalid basket stock request"); }
     if (!Number.isSafeInteger(lineIndex) || lineIndex < 0 || lineIndex >= items.length)
-      throw Error("Invalid basket stock line");
+      throw renterError("BASKET_INVALID", undefined, "Invalid basket stock line");
     try {
       const { checkedAt, projection } = await refreshCartStockProjection(ctx, items);
       const selected = projection.lines[lineIndex];

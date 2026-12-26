@@ -20,6 +20,7 @@ import { AccountAdmin } from "@/components/admin/AccountAdmin";
 import { MarketingListingsAdmin } from "@/components/admin/MarketingListingsAdmin";
 import { HolidayHoursAdmin } from "@/components/admin/HolidayHoursAdmin";
 import { CatalogAdmin } from "@/components/admin/CatalogAdmin";
+import { ClientErrorsPanel } from "@/components/admin/ClientErrorsPanel";
 import { ownerRentalWorkspaceUrl, parseOwnerConversationUrl, parseOwnerRentalWorkspaceUrl, type RentalWorkspaceAction } from "../../../shared/ownerConversationRoute";
 import { ManagementShell } from "@/components/management/ManagementShell";
 import { AdminInvoiceLibrary } from "@/components/management/AdminInvoiceLibrary";
@@ -385,6 +386,7 @@ export default function AdminPage() {
             <NotificationSettings token={token} />
             <HolidayHoursAdmin token={token} />
             <CatalogAdmin token={token} />
+            <ClientErrorsPanel token={token} />
             <MarketingListingsAdmin token={token} />
             <AdminSettings token={token} />
             {[

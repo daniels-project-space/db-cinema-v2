@@ -310,6 +310,7 @@ call src/components/admin/CatalogAdmin.tsx:catalogAdmin.list
 call src/components/admin/CatalogAdmin.tsx:catalogAdmin.updateListing
 call src/components/admin/CatalogAdmin.tsx:catalogAdmin.updateUnit
 call src/components/admin/CatalogAdmin.tsx:marketingAdmin.saveThroughManager
+call src/components/admin/ClientErrorsPanel.tsx:clientErrors.recent
 call src/components/admin/CustomerConversations.tsx:unifiedContact.adminChatPresence
 call src/components/admin/CustomerConversations.tsx:unifiedContact.adminCustomerConversations
 call src/components/admin/CustomerInvite.tsx:accountCodes.request
@@ -482,6 +483,7 @@ call src/components/cart/CartItemTimes.tsx:checkout.priceQuote
 call src/components/cart/CartItemTimes.tsx:sync.refreshCartDurationStock
 call src/components/cart/CartProvider.tsx:analytics.track
 call src/components/cart/CartProvider.tsx:catalog.listingsByIds
+call src/components/cart/CartProvider.tsx:catalog.resolveCartListings
 call src/components/cart/CartProvider.tsx:checkout.priceQuote
 call src/components/cart/CartProvider.tsx:checkoutRecovery.mine
 call src/components/cart/CartProvider.tsx:checkoutRecovery.sync
@@ -1264,6 +1266,7 @@ export convex/catalog.ts:listingsByIds
 export convex/catalog.ts:publicRevision
 export convex/catalog.ts:recommendations
 export convex/catalog.ts:repriceLines
+export convex/catalog.ts:resolveCartListings
 export convex/catalog.ts:searchHomeGear
 export convex/catalogAdmin.ts:list
 export convex/catalogAdmin.ts:updateListing
@@ -1434,6 +1437,8 @@ export convex/checkoutRecovery.ts:syncGuest
 export convex/checkoutRecoveryMail.ts:processDue
 export convex/checkoutRecoveryMail.ts:recoverGuestConfirmations
 export convex/checkoutRecoveryMail.ts:sendGuestConfirmation
+export convex/clientErrors.ts:recent
+export convex/clientErrors.ts:report
 export convex/collective.ts:adminList
 export convex/collective.ts:applicantUploadUrl
 export convex/collective.ts:apply
@@ -1491,6 +1496,7 @@ export convex/deliveryInvoice.ts:retryReceiptEmail
 export convex/deliveryInvoice.ts:selectedDeliveryEmailReview
 export convex/deliveryInvoice.ts:selectedDeliveryInvoices
 export convex/deliveryInvoice.ts:staffDeliveryInvoiceData
+export convex/depositHoldAlerts.ts:record
 export convex/didit.ts:adminResubmissionOptions
 export convex/didit.ts:adminReview
 export convex/didit.ts:adminVerificationLink
@@ -3410,6 +3416,9 @@ export convex/stockRecoveryPreflight.ts:listOpen
 export convex/stockRecoveryPreflight.ts:prepareFinalRelease
 export convex/stockRecoveryPreflight.ts:reserveFirstImport
 export convex/stripeDisputes.ts:record
+export convex/stripeWebhookEvents.ts:STRIPE_EVENT_LEASE_MS
+export convex/stripeWebhookEvents.ts:claim
+export convex/stripeWebhookEvents.ts:finish
 export convex/swapStockAudit.ts:backfill
 export convex/swapStockAudit.ts:claim
 export convex/swapStockAudit.ts:conflicts

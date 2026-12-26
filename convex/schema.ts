@@ -2240,4 +2240,16 @@ export default defineSchema({
     attempts:v.number(),nextAttemptAt:v.number(),leaseUntil:v.optional(v.number()),sentAt:v.optional(v.number()),
     recipient:v.optional(v.string()),subject:v.optional(v.string()),html:v.optional(v.string()),lastError:v.optional(v.string()),
   }).index("by_event",["eventKey"]).index("by_charge",["chargeId","createdAt"]).index("by_status_due",["status","nextAttemptAt"]),
+  // Renter-side crashes from error boundaries and window listeners (scrubbed, no PII).
+  client_errors: defineTable({
+    fingerprint: v.string(), source: v.string(), route: v.string(), message: v.string(),
+    stack: v.optional(v.string()), userAgent: v.optional(v.string()), digest: v.optional(v.string()),
+    count: v.number(), firstSeenAt: v.number(), lastSeenAt: v.number(),
+  }).index("by_fingerprint", ["fingerprint"]).index("by_last_seen", ["lastSeenAt"]),
+  // Stripe webhook event-ID ledger: processed events are acknowledged without re-running effects.
+  stripe_webhook_events: defineTable({
+    eventId: v.string(), type: v.string(),
+    status: v.union(v.literal("processing"), v.literal("done"), v.literal("failed")),
+    attempts: v.number(), receivedAt: v.number(), updatedAt: v.number(),
+  }).index("by_event", ["eventId"]),
 });

@@ -1,4 +1,5 @@
 "use node";
+import { renterError } from "../shared/renterErrors";
 import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { returnedRefundBalance } from "./lib/failedRefundBalance";
 import { observeReturnRefunds, returnRefundObservationSnapshot } from "./lib/returnRefundObservation";
@@ -268,20 +269,20 @@ export const priceQuote = action({
 export const deliveryBenefitPreview = action({
   args:{...priceQuoteArgs,previewProof:v.string()},
   handler:async(ctx,args)=>{
-    if (!args.token || !process.env.DELIVERY_PREVIEW_SECRET || process.env.DELIVERY_PREVIEW_SECRET.length<32) throw Error("Delivery preview unavailable.");
+    if (!args.token || !process.env.DELIVERY_PREVIEW_SECRET || process.env.DELIVERY_PREVIEW_SECRET.length<32) throw renterError("DELIVERY_PREVIEW_UNAVAILABLE", undefined, "Delivery preview unavailable.");
     const account=await ctx.runQuery(internal.accounts._byToken,{token:args.token});
-    if (!account || !(await ctx.runMutation((internal as any).delivery.allowBenefitPreview,{token:args.token}))) throw Error("Delivery preview unavailable.");
+    if (!account || !(await ctx.runMutation((internal as any).delivery.allowBenefitPreview,{token:args.token}))) throw renterError("DELIVERY_PREVIEW_UNAVAILABLE", undefined, "Delivery preview unavailable.");
     assertRentalBasketTrialAllowed(args.selectedMembership?.intro, false);
     const postcode=normalizeDeliveryPostcode(args.deliveryPostcode??"");
     const scheduled = normalizeCheckoutRentalTimes(args);
     const groups=groupDeliveryItems(scheduled.items.map(item=>({...item,listingId:String(item.listingId)})), args.deliveryPricingVersion === TIMED_DELIVERY_PRICING_VERSION);
     const proof=await verifyDeliveryPreviewProof(process.env.DELIVERY_PREVIEW_SECRET,args.previewProof,{postcode,groups},Date.now());
-    if (!proof) throw Error("Delivery preview expired. Refresh it before continuing.");
+    if (!proof) throw renterError("DELIVERY_PREVIEW_UNAVAILABLE", "Delivery preview expired. Refresh it before continuing.");
     const input={...args,items:args.items.map(item=>({...item,title:item.title??"Rental item",total:item.total??0,deposit:item.deposit??0})),fulfilment:"delivery" as const,deliveryPostcode:postcode,deliveryFee:undefined,customer:{email:args.customerEmail}};
     const oneWay=await calculateRentalPrice(ctx,{...input,deliveryLegs:"one_way"},proof);
     const roundTrip=await calculateRentalPrice(ctx,{...input,deliveryLegs:"round_trip"},proof);
     const currentAccount=await ctx.runQuery(internal.accounts._byToken,{token:args.token});
-    if (!currentAccount || JSON.stringify(account)!==JSON.stringify(currentAccount) || JSON.stringify(account)!==JSON.stringify(oneWay.acct) || JSON.stringify(account)!==JSON.stringify(roundTrip.acct)) throw Error("Membership changed. Refresh your delivery estimate.");
+    if (!currentAccount || JSON.stringify(account)!==JSON.stringify(currentAccount) || JSON.stringify(account)!==JSON.stringify(oneWay.acct) || JSON.stringify(account)!==JSON.stringify(roundTrip.acct)) throw renterError("DELIVERY_PREVIEW_UNAVAILABLE", "Membership changed. Refresh your delivery estimate.");
     return {oneWay:oneWay.deliveryFee,roundTrip:roundTrip.deliveryFee};
   },
 });
@@ -341,34 +342,34 @@ export const start = action({
   },
   handler: async (ctx, input): Promise<{ url: string; sessionId: string } | { bookingId: string; alreadyPaid: true; sessionId: string }> => {
     assertCheckoutLineLimit(input.items);
-    if (input.items.length === 0) throw new Error("empty cart");
+    if (input.items.length === 0) throw renterError("BASKET_INVALID", "Your basket is empty. Add an item before checking out.", "empty cart");
     assertCheckoutLineShape(input.items);
     const a = { ...input, customer: { ...input.customer } };
     const basketCutover=process.env.GUEST_BASKET_CHECKOUT_ENABLED==="true";
-    if(basketCutover&&!a.basketLease||!basketCutover&&a.basketLease)throw Error("Basket checkout is unavailable. Refresh and try again.");
-    if(basketCutover&&!a.token&&a.selectedMembership)throw Error("Sign in and accept membership terms before selecting a plan.");
+    if(basketCutover&&!a.basketLease||!basketCutover&&a.basketLease)throw renterError("BASKET_CHECKOUT_UNAVAILABLE", "Basket checkout is unavailable. Refresh and try again.");
+    if(basketCutover&&!a.token&&a.selectedMembership)throw renterError("SIGN_IN_REQUIRED", "Sign in and accept membership terms before selecting a plan.");
     let leasedBasket:{capability:string;leaseId:string}|undefined;
     if(a.basketLease){
       if(a.token){
-        if(a.basketLease.capability!=="")throw Error("Account checkout cannot use a guest basket.");
+        if(a.basketLease.capability!=="")throw renterError("BASKET_CHECKOUT_UNAVAILABLE", undefined, "Account checkout cannot use a guest basket.");
         const capability=await ctx.runQuery((internal as any).accountBasketSnapshot.resolveOwner,{token:a.token});
         leasedBasket={capability,leaseId:a.basketLease.leaseId};
       }else{
         const secret=process.env.GUEST_BASKET_SIGNING_SECRET;
-        if(!secret||secret.length<32)throw Error("Basket checkout is unavailable.");
+        if(!secret||secret.length<32)throw renterError("BASKET_CHECKOUT_UNAVAILABLE", "Basket checkout is unavailable.");
         const verified=await verifyGuestBasketCapability(secret,a.basketLease.capability,Date.now());
-        if(!verified)throw Error("Basket capability unavailable or expired.");
+        if(!verified)throw renterError("BASKET_CHECKOUT_UNAVAILABLE", undefined, "Basket capability unavailable or expired.");
         leasedBasket={capability:verified.nonce,leaseId:a.basketLease.leaseId};
       }
-      if(a.replacementQuote)throw Error("This replacement requires a fresh basket checkout.");
+      if(a.replacementQuote)throw renterError("REPLACEMENT_UNAVAILABLE", "This replacement requires a fresh basket checkout.");
     }
     const legacyPhone = !isCheckoutPhone(a.customer.phone);
     if (!isPhoneLike(a.customer.phone) || (legacyPhone && (!a.agreement?.requestId || !/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId))))
-      throw new Error("Enter a valid phone number for your rental.");
+      throw renterError("CHECKOUT_DETAILS_INVALID", "Enter a valid phone number for your rental.");
     a.customer.phone = a.customer.phone.trim();
     const checkoutIdentity = () => {
       const { billingPostcode: _billingPostcode, ...fingerprintCustomer } = a.customer;
-      if (a.checkoutPhotoCapability && !/^[A-Za-z0-9_-]{43}$/.test(a.checkoutPhotoCapability)) throw Error("Your profile photo needs to be uploaded again.");
+      if (a.checkoutPhotoCapability && !/^[A-Za-z0-9_-]{43}$/.test(a.checkoutPhotoCapability)) throw renterError("CHECKOUT_DETAILS_INVALID", "Your profile photo needs to be uploaded again.");
       const checkoutPhotoCapabilityHash = a.checkoutPhotoCapability ? createHash("sha256").update(a.checkoutPhotoCapability).digest("hex") : undefined;
       const checkoutInputFingerprint=createHash("sha256").update(agreementRequestFingerprint({...a,basketLease:undefined,customer:fingerprintCustomer,token:undefined,checkoutPhotoCapability:undefined,checkoutPhotoCapabilityHash})).digest("hex");
       return {checkoutInputFingerprint,checkoutPhotoCapabilityHash};
@@ -376,7 +377,7 @@ export const start = action({
     if (a.replacementQuote && (process.env.COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT !== "true" ||
         process.env.COMPONENT_REPLACEMENT_BOOKING_EXPERIMENT !== "true" ||
         !/^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? ""))) {
-      if (legacyPhone) throw new Error("Enter a valid phone number for your rental.");
+      if (legacyPhone) throw renterError("CHECKOUT_DETAILS_INVALID", "Enter a valid phone number for your rental.");
       await ctx.runAction((internal as any).componentReplacementQuote.checkoutPricing, {
         quoteId: a.replacementQuote.quoteId,
         ...(a.token ? { token: a.token } : {}),
@@ -384,7 +385,7 @@ export const start = action({
         requestId: a.agreement?.requestId ?? "",
         input: a,
       });
-      throw new Error("Component substitutions are not available at checkout.");
+      throw renterError("REPLACEMENT_UNAVAILABLE", "Component substitutions are not available at checkout.");
     }
     if (process.env.RENTAL_CHECKOUT_ENABLED !== "true")
       throw new ConvexError({code:"CHECKOUT_PAUSED",message:RENTAL_CHECKOUT_PAUSED_MESSAGE});
@@ -433,10 +434,10 @@ export const start = action({
     const cardHoldPolicy=isCardHoldSecurityPolicy(checkoutSecurityPolicyVersion);
     const setupIntentPolicy=isSetupIntentSecurityPolicy(checkoutSecurityPolicyVersion);
     if (!a.agreement || !a.agreement.name.trim() || !a.agreement.securityHoldConsent || (!cardHoldPolicy && !a.agreement.laterChargeConsent))
-      throw new Error("Please sign the rental agreement to continue.");
+      throw renterError("AGREEMENT_REQUIRED", "Please sign the rental agreement to continue.");
     if (a.customer.billingAddress.trim().length < 10 || (a.customer.name ?? "").trim().length < 3)
-      throw new Error("Enter your full name and billing address for the rental statement.");
-    if (!a.agreement?.requestId||!/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId)) throw Error("Review and sign this booking before paying.");
+      throw renterError("CHECKOUT_DETAILS_INVALID", "Enter your full name and billing address for the rental statement.");
+    if (!a.agreement?.requestId||!/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId)) throw renterError("AGREEMENT_REQUIRED", "Review and sign this booking before paying.");
 
     let currentAgreementAccepted = true;
     try {
@@ -447,7 +448,7 @@ export const start = action({
     const {checkoutInputFingerprint,checkoutPhotoCapabilityHash}=checkoutIdentity();
     const priorAttempt=await ctx.runQuery(internal.bookings.checkoutAttempt,{requestId:a.agreement.requestId,checkoutInputFingerprint,...(leasedBasket?{basketLease:leasedBasket}:{})});
     if (legacyPhone && (!priorAttempt || (!priorAttempt.sessionId && (!priorAttempt.membershipCheckoutId || !priorAttempt.fingerprintMatches))))
-      throw new Error("Enter a valid phone number for your rental.");
+      throw renterError("CHECKOUT_DETAILS_INVALID", "Enter a valid phone number for your rental.");
     const retireMembershipCheckout = async (sb:Stripe,bookingId:any,session:Stripe.Checkout.Session,requiresFreshAcceptance:boolean,timingMessage?:string) => {
       const expired=await expireUnpaidCheckout(ctx,sb,bookingId,session);
       if(expired.paidSession){
@@ -551,9 +552,9 @@ export const start = action({
       const postcode = a.customer.billingPostcode?.trim() ?? "";
       if (!isCheckoutBillingPostcode(postcode) || !billingAddressContainsPostcode(a.customer.billingAddress, postcode) ||
           (normalizeDeliveryPostcode(postcode) && deliveryAddressHasConflictingPostcode(a.customer.billingAddress, postcode)))
-        throw Error("Enter the billing postcode shown in your billing address.");
+        throw renterError("CHECKOUT_DETAILS_INVALID", "Enter the billing postcode shown in your billing address.");
       if (!billingAddressHasStreetOrLocality(a.customer.billingAddress, postcode))
-        throw Error("Enter your full billing address, including the street or locality.");
+        throw renterError("CHECKOUT_DETAILS_INVALID", "Enter your full billing address, including the street or locality.");
     }
 
     await assertDiditCheckoutCapacity(
@@ -658,7 +659,7 @@ export const start = action({
 
     normalizeCheckoutRentalTimes(input);
     if (!validAccountEmail(a.customer.email.trim()))
-      throw new Error("Enter a valid email address for your rental confirmation.");
+      throw renterError("CHECKOUT_DETAILS_INVALID", "Enter a valid email address for your rental confirmation.");
 
     if (a.selectedMembership)
       assertRentalBasketTrialAllowed(a.selectedMembership.intro, !!existingMembershipCheckout);
@@ -1396,7 +1397,21 @@ async function recoverPickupCard(ctx:any,session:Stripe.Checkout.Session){const 
 /** A separate manual-capture PaymentIntent is required for an actual card hold.
  * Checkout saves the card for off-session use, then this attempts the hold immediately.
  * Issuer authentication is still possible; the success page handles that in the same flow. */
+/** Every post-payment hold path ends here, so a failed hold always reaches the owner. */
 async function authorizeHold(ctx: any, session: Stripe.Checkout.Session): Promise<{ status: string; clientSecret?: string }> {
+  const hold = await placeSecurityHold(ctx, session);
+  if (hold.status === "failed") await alertSecurityHoldFailure(ctx, session, "hold_failed");
+  return hold;
+}
+
+async function alertSecurityHoldFailure(ctx: any, session: Stripe.Checkout.Session, reason: string) {
+  const bookingId = session.metadata?.bookingId;
+  if (!bookingId) return;
+  try { await ctx.runMutation(internal.depositHoldAlerts.record, { bookingId, reason }); }
+  catch (error) { console.error("Security hold failure alert could not be queued", bookingId, error); }
+}
+
+async function placeSecurityHold(ctx: any, session: Stripe.Checkout.Session): Promise<{ status: string; clientSecret?: string }> {
   const bookingId = session.metadata?.bookingId;
   if (!bookingId || !checkoutCompleted(session)) return { status: "not_applicable" };
   const rental:any=await ctx.runQuery(internal.savedCardState.context,{bookingId:bookingId as any});
@@ -2923,7 +2938,7 @@ async function reconcilePaidOriginalCheckout(ctx: ActionCtx, bookingId: Id<"book
     return "needs_review";
   }
   try { await authorizeHold(ctx, session); }
-  catch (error) { console.error("Card hold authorization failed during reconciliation", error); }
+  catch (error) { console.error("Card hold authorization failed during reconciliation", error); await alertSecurityHoldFailure(ctx, session, "reconciliation_error"); }
   return result.awaitingVerification ? "pending" : "confirmed";
 }
 
@@ -3121,6 +3136,31 @@ export const stripeWebhook = internalAction({
     } catch {
       return false; // bad signature
     }
+    const claim = await claimStripeEvent(ctx, event);
+    if (claim === "duplicate") return true;
+    if (claim === "in_flight") return false;
+    let ok = false;
+    try { ok = await processStripeEvent(ctx, event); return ok; }
+    finally { await finishStripeEvent(ctx, event.id, ok); }
+  },
+});
+
+/** Ledger failures never drop a signed event; the branch-level guards still dedupe. */
+const stripeEventId = (id: unknown): id is string => typeof id === "string" && /^evt_[A-Za-z0-9_]{1,200}$/.test(id);
+
+async function claimStripeEvent(ctx: ActionCtx, event: Stripe.Event) {
+  if (!stripeEventId(event.id)) return "process" as const;
+  try { return await ctx.runMutation(internal.stripeWebhookEvents.claim, { eventId: event.id, type: event.type }); }
+  catch (error) { console.error("Stripe event ledger unavailable", event.id, error); return "process" as const; }
+}
+
+async function finishStripeEvent(ctx: ActionCtx, eventId: string, ok: boolean) {
+  if (!stripeEventId(eventId)) return;
+  try { await ctx.runMutation(internal.stripeWebhookEvents.finish, { eventId, ok }); }
+  catch (error) { console.error("Stripe event ledger could not record outcome", eventId, error); }
+}
+
+async function processStripeEvent(ctx: ActionCtx, event: Stripe.Event): Promise<boolean> {
     if (event.type === "charge.dispute.created" || event.type === "charge.dispute.updated" || event.type === "charge.dispute.closed" ||
         event.type === "charge.dispute.funds_withdrawn" || event.type === "charge.dispute.funds_reinstated") {
       const dispute = event.data.object as Stripe.Dispute;
@@ -3346,8 +3386,7 @@ export const stripeWebhook = internalAction({
       }
     }
     return true;
-  },
-});
+}
 
 /** Safety net for membership perks: reconcile every subscriber's membershipActive/tier against the
  *  REAL Stripe subscription so perks lapse with billing even when the Stripe webhook isn't configured.

@@ -22,6 +22,8 @@ import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { GoogleAnalytics } from "@/components/GoogleAnalytics";
 import { CookieConsent } from "@/components/CookieConsent";
 import { BotBubble } from "@/components/BotBubble";
+import { WidgetErrorBoundary } from "@/components/WidgetErrorBoundary";
+import { ClientErrorReporter } from "@/components/ClientErrorReporter";
 import { FormSevenPrewarm } from "@/components/FormSevenPrewarm";
 import { HomeApertureTransitionProvider } from "@/components/HomeApertureTransition";
 import { CONTACT_EMAIL, SITE_URL } from "@/lib/site";
@@ -128,6 +130,7 @@ export default function RootLayout({
       </head>
       <body className="font-sans antialiased bg-charcoal-950 text-white/90">
         <a href="#main-content" className="skip-link">Skip to content</a>
+        <ClientErrorReporter />
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(orgJsonLd) }} />
         {/* apply the saved accent before first paint (no flash) */}
         <script
@@ -160,9 +163,9 @@ export default function RootLayout({
                   </HomeApertureTransitionProvider>
                   <CartDrawer />
                   <CartToast />
-                  <BotBubble />
+                  <WidgetErrorBoundary name="BotBubble"><BotBubble /></WidgetErrorBoundary>
                   <GuestChatAutoConvert />
-                  <GafferDock />
+                  <WidgetErrorBoundary name="GafferDock"><GafferDock /></WidgetErrorBoundary>
                   <MicPermission />
                   <FormSevenPrewarm />
                 </GafferSessionProvider>

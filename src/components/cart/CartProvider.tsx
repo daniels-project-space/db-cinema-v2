@@ -39,6 +39,7 @@ import { assertCheckoutPricingSnapshot, checkoutBasketFingerprint, checkoutPayme
 import { createCartMutationQueue } from "@/lib/cartMutationQueue";
 import { assertCartMutationCurrent, createAuthoritativeCartMutations } from "@/lib/authoritativeCartMutations";
 import { hydrateVersionedBasket } from "@/lib/hydrateVersionedBasket";
+import { CART_LISTING_CHECK_TIMEOUT_MS, cartRemovalMessage } from "@/lib/cartListingRepair";
 import { ensureVersionedBasketSession, existingVersionedBasketCapability } from "@/lib/versionedBasketSession";
 import { readLegacyBasketState, runLegacyFencedBasketOperation } from "@/lib/guestBasketLegacyFence";
 import { BasketOperationUncertain } from "@/lib/guestBasketLegacyFence";
@@ -1070,6 +1071,34 @@ export function CartProvider({ children }: { children: ReactNode }) {
     ? displayedItems.reduce((total, item) => total + item.deposit, 0) : null;
   const depositTotal = rawDepositTotal !== null && Number.isFinite(rawDepositTotal) && Number.isSafeInteger(Math.round(rawDepositTotal * 100)) ? rawDepositTotal : null;
 
+  // Self-healing basket: lines whose listing was deleted, hidden or belongs to another
+  // deployment are dropped before checkout ever sends them to a v.id("listings") validator.
+  const cartListingKey = [...new Set(items.map(item => item.listingId))].sort().slice(0, 100).join(",");
+  const cartResolutionQueries = useMemo((): RequestForQueries => hydrated && cartListingKey
+    ? { cartListings: { query: api.catalog.resolveCartListings, args: { listingIds: cartListingKey.split(",") } } }
+    : {}, [hydrated, cartListingKey]);
+  const { cartListings: cartResolutionResult } = useQueries(cartResolutionQueries);
+  const cartResolutionFailed = cartResolutionResult instanceof Error;
+  const cartResolution = cartResolutionFailed ? undefined : cartResolutionResult as FunctionReturnType<typeof api.catalog.resolveCartListings> | undefined;
+  const [cartListingsChecked, setCartListingsChecked] = useState(false);
+  const [cartRemovalNotice, setCartRemovalNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!hydrated || cartListingsChecked) return;
+    if (!cartListingKey || cartResolution !== undefined || cartResolutionFailed) { setCartListingsChecked(true); return; }
+    // A slow lookup must not hold the basket hostage; checkout's server checks still apply.
+    const timer = setTimeout(() => setCartListingsChecked(true), CART_LISTING_CHECK_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [hydrated, cartListingsChecked, cartListingKey, cartResolution, cartResolutionFailed]);
+  const droppedListingIds = useMemo(() => new Set(Array.isArray(cartResolution?.droppedIds) ? cartResolution.droppedIds : []), [cartResolution]);
+  const handledCartResolution = useRef<unknown>(null);
+  useEffect(() => {
+    if (!cartResolution || handledCartResolution.current === cartResolution) return;
+    handledCartResolution.current = cartResolution;
+    const keys = latestItems.current.filter(item => droppedListingIds.has(item.listingId)).map(item => item.key);
+    if (keys.length) removeManyAsync(keys).then(() => setCartRemovalNotice(cartRemovalMessage(keys.length)), () => {});
+  }, [cartResolution, droppedListingIds, removeManyAsync]);
+  const cartItems = cartListingsChecked ? displayedItems.filter(item => !droppedListingIds.has(item.listingId)) : [];
+
   return (
     <Ctx.Provider
       value={{
@@ -1080,14 +1109,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
         basketRecoveryEnabled: AUTHORITATIVE_CART_MUTATION_CUTOVER,
         previewBasketRecovery,
         chooseBasketRecovery,
-        hydrated,
+        hydrated: hydrated && cartListingsChecked,
         storageRecoveryWarning,
         acknowledgeStorageRecovery: () => setStorageRecoveryWarning(false),
         checkoutBasketIsCurrent,
         checkoutScope,
         membership,
         setMembership,
-        items: displayedItems,
+        items: cartItems,
         add,
         addAsync,
         addMany,
@@ -1144,6 +1173,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      {cartRemovalNotice && (
+        <div role="status" className="fixed inset-x-4 bottom-4 z-[60] mx-auto flex max-w-md items-start gap-3 rounded-2xl border border-amber-300/30 bg-charcoal-950/95 p-4 text-sm text-amber-100 shadow-xl">
+          <span className="flex-1">{cartRemovalNotice}</span>
+          <button type="button" onClick={() => setCartRemovalNotice(null)} className="shrink-0 underline underline-offset-4 hover:text-amber-50">Dismiss</button>
+        </div>
+      )}
     </Ctx.Provider>
   );
 }
