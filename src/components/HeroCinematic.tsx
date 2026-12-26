@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import Link from "next/link";
 import { GafferCall } from "@/components/GafferCall";
 import { IconArrowRight, IconStar } from "@/components/icons";
+import { REVIEW_SOCIAL } from "../../shared/reviewPrize";
 import { HeroCategoryCounts, HERO_GEAR_CALLOUTS, heroCalloutLabelStyle, type HeroCategory } from "./HeroCategoryCounts";
 
 type Rating = { ratingValue: number; reviewCountLabel: string };
@@ -579,11 +580,12 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
             className="col-span-2 min-h-11 justify-self-center !min-h-11 !px-4 !py-2 !text-xs !font-medium sm:!px-5 sm:!py-2.5 sm:!text-sm lg:!px-8 lg:!py-3 lg:!text-base"
           />
         </div>
+        <div data-testid="hero-review-row" className="mt-1.5 flex items-center justify-center gap-1">
         <Link
           href="/#reviews"
           data-testid="hero-review-link"
           prefetch={false}
-          className="mt-1.5 inline-flex items-center justify-center gap-1.5 px-2 py-0.5 text-[11px] text-white/70 transition-colors hover:text-white"
+          className="inline-flex items-center justify-center gap-1.5 px-2 py-0.5 text-[11px] text-white/70 transition-colors hover:text-white"
           aria-label={`Rated ${rating.ratingValue.toFixed(2)} out of 5 from ${rating.reviewCountLabel} renter reviews; read all reviews`}
         >
           <span className="inline-flex gap-0.5 text-accent-300" aria-hidden="true">
@@ -595,6 +597,21 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
             <span>{rating.reviewCountLabel} renter reviews</span>
           </span>
         </Link>
+        <a
+          href={REVIEW_SOCIAL.url}
+          data-testid="hero-instagram-link"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Follow @${REVIEW_SOCIAL.handle} on Instagram (opens in a new tab)`}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-black/30 text-white/60 backdrop-blur-sm transition-colors hover:border-accent-300/50 hover:text-accent-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-300"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5">
+            <rect x="3" y="3" width="18" height="18" rx="5" />
+            <circle cx="12" cy="12" r="4" />
+            <circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+          </svg>
+        </a>
+        </div>
       </div>
     </>
   );

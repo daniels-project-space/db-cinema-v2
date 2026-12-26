@@ -26,6 +26,7 @@ import { CONTACT_EMAIL, SITE_URL, SITE_NAME, BRANDS, HOURS_WINDOWS } from "@/lib
 import { unstable_cache } from "next/cache";
 import { HomeClosingAperture } from "@/components/HomeClosingAperture";
 import { HyggloProfileTile } from "@/components/HyggloProfileTile";
+import { TrafalgarMapCutout, TrafalgarMapTrigger } from "@/components/TrafalgarMap";
 import { publicContentQuery } from "@/lib/publicContentClient";
 import { legalVersionForPolicy } from "../../shared/legalVersioning";
 
@@ -191,6 +192,11 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
                     {tile.copy}
                   </p>
                 </div>
+                {tile.title === "Based at Trafalgar Square" && (
+                  <TrafalgarMapTrigger>
+                    <span aria-hidden="true" className="absolute bottom-6 right-6 hidden rounded-full border border-white/20 bg-black/65 px-3 py-1 font-mono text-[9px] uppercase tracking-[0.17em] text-white/80 backdrop-blur-sm transition-colors group-hover:border-accent-300/50 group-hover:text-accent-200 sm:inline-flex">View map</span>
+                  </TrafalgarMapTrigger>
+                )}
               </article>}
             </Reveal>
           ))}
@@ -243,6 +249,8 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
       <FilmFundInvite />
 
       <HyggloProfileTile ratingValue={rating.ratingValue} reviewCountLabel={rating.reviewCountLabel} />
+
+      <TrafalgarMapCutout />
 
       <HomeClosingAperture />
 
