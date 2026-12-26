@@ -29,6 +29,7 @@ const aliases = new Map([
   ["@/components/GearCard", `export function GearCard({listing}){return <article className="spot min-w-0 overflow-hidden rounded-2xl"><img src={listing.heroImage} alt={listing.title} className="aspect-[16/10] w-full object-contain bg-black"/><div className="p-3"><h3 className="break-words text-sm text-white">{listing.title}</h3><p className="mt-2 text-accent-300">£{listing.pricing.daily}/day</p></div></article>}`],
   ["@/components/HireProfessionals", `export function HireProfessionals(){return null}`],
   ["@/components/ShootBundles", `export function ShootBundles(){return null}`],
+  ["@/components/GafferBundleBuilder", `export function GafferBundleBuilder(){return null}`],
   ["@/components/SiteHeader", `export function SiteHeader(){return <header className="flex h-14 items-center border-b border-white/10 bg-black px-4 text-sm text-white">DB CINEMA <span className="ml-4 text-white/55">Gear · How it works</span></header>}`],
   ["@/components/Reveal", `export function Reveal({children}){return <>{children}</>}`],
   ["@/lib/session", `export function getSessionId(){return 'synthetic-mobile-session'}`],
