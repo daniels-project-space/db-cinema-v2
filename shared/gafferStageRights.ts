@@ -96,3 +96,14 @@ export function gafferHandoffRedirect(text: unknown, booking: GafferStageRightsI
   }
   return null;
 }
+
+/** Crisp, spoken-friendly stage rights for Voice Gaffer — same source as the website fact. */
+export function gafferSpokenStageRights(booking: GafferStageRightsInput | null | undefined): string | null {
+  const rights = gafferStageRights(booking);
+  if (!rights) return null;
+  const actions = rights.selfServeActions.slice(0, 3).map(action => action.replace(/\s*\([^)]*\)/g, ""));
+  return `This rental is ${rights.stageLabel}. ${rights.cancellationRight} You can ${actions.join(", or ")}. Only the team can handle ${rights.teamOnly.slice(0, 2).join(" or ")}.`;
+}
+
+/** Phone callers are not authenticated, so they get the general rule plus a safe route to their own rental. */
+export const GAFFER_PUBLIC_STAGE_RIGHTS_SPOKEN = "Refund, reschedule and swap options depend on your rental's stage and its signed terms. Before payment nothing is charged. Once paid, cancellation follows the signed terms for how close it is to pickup, and date changes, swaps and extensions are requested in your rental chat — the team checks stock and confirms before anything changes. I can't open a specific rental on the phone, but I can email you a link to your rental chat, or pass you to the team.";

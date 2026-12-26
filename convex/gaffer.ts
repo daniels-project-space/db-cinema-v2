@@ -18,6 +18,7 @@ import { gafferMembershipReply } from "../shared/gafferMembershipGuidance";
 import { cancellationStatusRecovery } from "../shared/gafferCancellationGuidance";
 import { gearCompatibilityFacts } from "../shared/gearCompatibility";
 import { gafferHandoffRedirect, gafferStageRightsFact } from "../shared/gafferStageRights";
+import { customerMemoryPromptFact } from "../shared/customerMemory";
 import { kitLinkLines, kitLinkReply, renterKitLinkIntent } from "../shared/gafferKitLink";
 import { checkoutCartUrl } from "../shared/checkoutCartUrl";
 import { randomBytes } from "node:crypto";
@@ -1481,6 +1482,8 @@ export const gafferReply = internalAction({
       ...catalogueItems.map((item: any) => String(item?.title ?? "")),
     ]);
     const stageRightsFact = bookingId ? gafferStageRightsFact(b) : null;
+    // Shared customer memory: strictly this account, customer-safe facts only (no support notes).
+    const customerMemory = await ctx.runQuery(internal.customerMemory.profileForAccount, { accountId }).catch(() => null);
     const system = [
       `You are "Gaffer", the warm, concise assistant for Db Cinema Rentals — pro camera, lens & lighting hire in London. You help a customer with their own rental.`,
       ``,
@@ -1502,6 +1505,7 @@ export const gafferReply = internalAction({
       `Opening hours guidance: ${safeOpeningHours(cx)}`,
       `CURRENT GENERAL CUSTOMER FAQ FACTS: ${JSON.stringify(currentFaqFacts(safeOpeningHours(cx)))}. For this renter's own booking, its recorded status and signed policy facts below take precedence over general FAQ wording. Never present a current general policy as the terms of an existing rental unless that rental's recorded policy matches it.`,
       `ACCOUNT MEMBERSHIP FACTS: ${JSON.stringify(cx.membership ?? null)}. An active plan is not by itself proof that rental benefits apply: only say rental perks are currently eligible when rentalBenefitsActive is true. Weekend deals also require weekendDealsActive. The plan's monthly credit is not the current spendable account-credit balance; use the separate accountCredit fact for that. No usage state is provided for a monthly delivery benefit, so don't claim it is unused or applied. Never imply an unconfirmed delivery quote is priced or paid.`,
+      customerMemoryPromptFact(customerMemory),
       gafferPickupDisclosureInstruction(cx.pickupArea, cx.location, b?.fulfilment === "delivery" && b.delivery?.legs === "one_way"),
       b?.laterPickupBlocked ? "The rental is active, but clearance for any remaining collection has not been verified. Direct the renter to the rental's verification page for pickup and the current rental details for returns." : "",
       b?.fulfilment === "delivery" ? `RECORDED DELIVERY DIRECTION: ${gafferDeliveryLegExplanation(b.delivery?.legs)}` : "",
@@ -1579,6 +1583,16 @@ export const gafferReply = internalAction({
       }
     } catch {
       await fallback();return;
+    }
+    if (latestRenter) {
+      const renterText = String(latestRenter.text ?? "");
+      // Scheduled and best-effort: the shared memory write never delays or fails the reply.
+      try {
+        await ctx.scheduler.runAfter(0, internal.customerMemory.recordSignal, {
+          accountId, channel: "rental_chat", text: renterText.slice(0, 4000),
+          ...(handoff ? { supportNote: `Handed to team from rental chat: ${renterText.slice(0, 160)}` } : {}),
+        });
+      } catch { /* memory is optional */ }
     }
     const latestIndex = cx.messages.lastIndexOf(latestRenter);
     const previousMessage = latestIndex > 0 ? cx.messages[latestIndex - 1] : null;

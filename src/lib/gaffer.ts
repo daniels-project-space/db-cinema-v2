@@ -1,6 +1,7 @@
 import { convexClient, type ConvexCaller } from "@/server/convexCaller";
 import { asksContextualEquipmentSetup, asksWhetherDbCinemaSetsUpEquipment, enforceDeliveryScope } from "../../shared/deliveryScope";
 import { NO_HOURS_USED, safeOpeningHours } from "../../shared/gafferHours";
+import { customerMemoryPromptFact, type CustomerMemoryFacts } from "../../shared/customerMemory";
 import { gafferHolidayHours, resolveHolidayHours } from "./holidayHours";
 import { api } from "@cvx/_generated/api";
 import { z } from "zod";
@@ -1148,6 +1149,8 @@ type TrustedEmailRentalContext = {
   customerName?: string;
   membershipContext?: Record<string, unknown> | null;
   booking?: any;
+  /** Server-resolved shared customer memory for the matched account/email only. Never read from the request body. */
+  customerMemory?: CustomerMemoryFacts | null;
 } | null;
 
 /** Camera mounts named anywhere in the conversation (e.g. "FX3" ⇒ E). */
@@ -1204,6 +1207,8 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
     "BOOKING BASICS: Adding equipment to a basket does not reserve stock. Gaffer can show recommendation cards, add selected kit to the basket, and check date availability. Exact pickup and return times are chosen at checkout, not while adding an item. A quote or basket is not a confirmed booking; use the rental status shown in the customer's account as the source of truth. See [how it works](https://dbcinemarentals.com/how-it-works) and [FAQs](https://dbcinemarentals.com/faq).",
     "RENTAL CHANGES: For extensions, check live availability and price first; show available items and alternatives separately, and clearly remind the renter that any item not included remains due at its original return time. A suggestion is not a booking change. Never promise a reschedule, extension, refund, or payment action until the website records it.",
   ];
+  const customerMemoryFact = customerMemoryPromptFact(trustedEmailContext?.customerMemory);
+  if (customerMemoryFact) ctx.publicFacts.push(customerMemoryFact);
   if (ctx.rentalPricingLinked) ctx.publicFacts.push("EXISTING RENTAL PRICING: Catalogue rates are standalone estimates, not prices to add or extend this booking. Member savings for an existing rental must be calculated by its rental-change quote; never apply or promise a fresh weekend allowance from catalogue estimates.");
   try {
     const settings = await c.query(api.settings.get, {});

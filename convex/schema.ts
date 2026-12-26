@@ -6,6 +6,7 @@ import { cancellationReceipt } from "./lib/cancellationFields";
 import { replacementCatalogItems, replacementStockSelection, replacementCustomerOffer } from "./lib/componentReplacementQuoteFields";
 import { renterPushNoticeValidator } from "./lib/renterPushFields";
 import { componentReplacementEvidenceValidator } from "./lib/componentReplacementEvidence";
+import { customerProfileFields } from "./lib/customerMemoryValidator";
 
 const componentAllocation = v.object({ version: v.literal("component-allocation-v1"), id: v.string(), replacementValuePence: v.number(), extensionAdjustmentPence: v.optional(v.array(v.number())), components: v.array(v.object({ inventoryUnitId: v.id("inventory_units"), qty: v.number() })), substitution: v.optional(v.object({originalName:v.string(),replacementName:v.string(),priceAdjustmentPence:v.number(),weightGrams:v.number()})) });
 
@@ -1860,6 +1861,8 @@ export default defineSchema({
     .index("by_message", ["messageId"]).index("by_account", ["accountId"]),
   chat_detail_cards: defineTable({ accountId: v.id("accounts"), bookingId: v.optional(v.id("bookings")), requestId: v.string(), name: v.string(), email: v.string(), phone: v.optional(v.string()), shootDates: v.optional(v.string()), notes: v.optional(v.string()), storageId: v.optional(v.id("_storage")), fileName: v.optional(v.string()), contentType: v.optional(v.string()), size: v.optional(v.number()), createdAt: v.number(), messageId: v.optional(v.id("messages")) })
     .index("by_account", ["accountId"]).index("by_account_request", ["accountId", "requestId"]),
+  /** Shared internal Gaffer customer memory (see convex/customerMemory.ts). */
+  customer_profiles: defineTable(customerProfileFields).index("by_account", ["accountId"]).index("by_email", ["email"]),
   email_threads: defineTable({
     email: v.string(),
     bookingId: v.optional(v.id("bookings")),

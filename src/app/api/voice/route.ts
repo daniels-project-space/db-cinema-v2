@@ -7,6 +7,7 @@ import { existingRentalEquipmentTarget } from "../../../../shared/gafferBookingC
 import { accountAccessDestination } from "../../../../shared/accountAccess";
 import { firstDialablePhone } from "../../../../shared/checkoutPhone";
 import { isVoiceEmail } from "../../../../shared/voiceContact";
+import { GAFFER_PUBLIC_STAGE_RIGHTS_SPOKEN } from "../../../../shared/gafferStageRights";
 import { contentsText } from "../../../../shared/rentalContents";
 import { explicitlyNoOptionalAddOns, gafferQuotePriceBreakdown, minimumRentalBasketLines, minimumRentalCombinedTotal, minimumRentalNextStep, minimumRentalOfferText } from "../../../../shared/gafferEmailQuote";
 import { NextRequest, NextResponse } from "next/server";
@@ -318,6 +319,19 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   return say(message, { enquiry, items: lines.map(line => ({ title: line.displayTitle ?? line.title, daily: line.perDay })), start: enquiry.start, end: enquiry.end, days: enquiry.days });
 }
 
+/**
+ * Shared customer memory for the follow-up email only: the answer is emailed to
+ * this exact address, so its owner's memory never reaches the spoken call.
+ */
+async function voiceFollowUpMemoryContext(c: ConvexHttpClient, secret: string, email: string) {
+  try {
+    const customerMemory = await c.query(api.customerMemory.voiceFollowUpMemory, { secret, email });
+    return customerMemory ? { customerMemory } : undefined;
+  } catch {
+    return undefined; // memory is optional; never block the follow-up email
+  }
+}
+
 export async function POST(req: NextRequest) {
   const secret = process.env.VOICE_WEBHOOK_SECRET;
   if (!secret) return NextResponse.json({ error: "voice tool is not configured" }, { status: 503 });
@@ -450,19 +464,32 @@ export async function POST(req: NextRequest) {
         return say(`${bits.join(", ")}. Anything else I can help with?`);
       }
 
+      /* ── Refund / reschedule / swap rights (parity with Website Gaffer) ─── */
+      // Phone callers are unauthenticated: never read out a specific rental.
+      // Give the same stage-based rule and route them to their own rental chat.
+      case "rental_rights":
+      case "refund_policy":
+      case "reschedule_policy":
+      case "swap_policy":
+        return say(GAFFER_PUBLIC_STAGE_RIGHTS_SPOKEN, { needs: "email_or_handoff" });
+
       /* ── Capture the lead ─────────────────────────────────────────────── */
       case "request_callback":
       case "capture_lead":
       case "take_booking":
       case "log_inquiry":
-      case "report_issue": {
+      case "report_issue":
+      case "send_kit_link":
+      case "send_basket_link":
+      case "handoff_to_team":
+      case "speak_to_human": {
         const nm = String(args.name || "Phone caller").slice(0, 60);
         const phone = firstDialablePhone(args.phone);
         const suppliedEmail = typeof args.email === "string" ? args.email.trim() : "";
         const email = isVoiceEmail(suppliedEmail) ? suppliedEmail : undefined;
         const kind = String(
           args.kind || args.intent ||
-          (name === "take_booking" ? "booking" : name === "report_issue" ? "issue" :
+          (name === "take_booking" || name === "send_kit_link" || name === "send_basket_link" ? "booking" : name === "report_issue" ? "issue" :
             name === "log_inquiry" ? "inquiry" : "callback"),
         ).slice(0, 20);
 
@@ -519,7 +546,7 @@ export async function POST(req: NextRequest) {
               }],
               channel: "email",
               emailSubject: "Follow-up to your phone enquiry",
-            });
+            }, await voiceFollowUpMemoryContext(c, secret, email));
             if (!answer.reply?.trim() || /assistant isn't configured yet/i.test(answer.reply)) {
               throw new Error("Gaffer could not produce a customer-ready reply.");
             }

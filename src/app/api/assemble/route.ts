@@ -16,6 +16,7 @@ import { normalizeEquipmentName, equipmentModelTokens, equipmentModelsMatch } fr
 import { explicitlyNoOptionalAddOns } from "../../../../shared/gafferEmailQuote";
 import { rentalPricingDays } from "../../../../shared/rentalDuration";
 import { createTypeListingLoader } from "@/lib/catalogCandidates";
+import { customerMemoryPromptFact } from "../../../../shared/customerMemory";
 
 export const maxDuration = 60;
 
@@ -239,12 +240,20 @@ export async function POST(req: NextRequest) {
   });
 
   const compatibilityKits = await c.query(api.catalog.compatibilityKits, {}).catch(() => []);
+  // Shared customer memory (signed-in session only): soft planning hints; the brief always wins.
+  const memoryToken = typeof b.token === "string" && b.token ? b.token : null;
+  const customerMemory = memoryToken ? await c.query(api.customerMemory.mine, { token: memoryToken }).catch(() => null) : null;
+  const memoryHint = customerMemory ? `${customerMemoryPromptFact(customerMemory)} Treat it as a soft hint for camera mount and shoot style only when the brief does not say otherwise.\n\n` : "";
+  if (memoryToken) {
+    const brief = [b.shootType, b.note, ...(Array.isArray(b.cameras) ? b.cameras : [])].filter((part: unknown) => typeof part === "string").join(" ").slice(0, 4000);
+    if (brief.trim()) await c.mutation(api.customerMemory.recordMine, { token: memoryToken, channel: "kit_assembly", text: brief }).catch(() => undefined);
+  }
   let design: any = null;
   try {
     const { object } = await generateObject({
       model: botModel() as any,
       schema: SCHEMA,
-      prompt: `You are a senior kit designer at Db Cinema Rentals (London cinema hire). Plan a STAGE-BY-STAGE kit build. Output ordered "stages" using ONLY these keys: ${Object.keys(STAGE).join(", ")}. Put camera before lens when either is needed; audio, DJ and projection builds do not require a camera. Each stage: friendly label, one-line note, and a "recommend" = the IDEAL item for this shoot as a short search phrase (e.g. for wedding lens "70-200mm telephoto", for interview light "Nanlite Forza key light", for music video "anamorphic"). Mark 1-3 stages upsell:true. Add 3-5 short "compatibility" notes. Tailor to budget, crew size, camera count.\n\nSHOOT: ${b.shootType || "general"}. Dates ${start} to ${end}. Budget ~£${b.budget ?? "flexible"}. Cameras: ${b.cameras ?? 1}. Crew: ${b.size || "small"}. Mainly needs: ${(b.categories || []).join(", ") || "a full kit"}. Notes: ${b.note || "none"}. Build out the "mainly needs" categories fully and draw your upsell stages from them.`,
+      prompt: `${memoryHint}You are a senior kit designer at Db Cinema Rentals (London cinema hire). Plan a STAGE-BY-STAGE kit build. Output ordered "stages" using ONLY these keys: ${Object.keys(STAGE).join(", ")}. Put camera before lens when either is needed; audio, DJ and projection builds do not require a camera. Each stage: friendly label, one-line note, and a "recommend" = the IDEAL item for this shoot as a short search phrase (e.g. for wedding lens "70-200mm telephoto", for interview light "Nanlite Forza key light", for music video "anamorphic"). Mark 1-3 stages upsell:true. Add 3-5 short "compatibility" notes. Tailor to budget, crew size, camera count.\n\nSHOOT: ${b.shootType || "general"}. Dates ${start} to ${end}. Budget ~£${b.budget ?? "flexible"}. Cameras: ${b.cameras ?? 1}. Crew: ${b.size || "small"}. Mainly needs: ${(b.categories || []).join(", ") || "a full kit"}. Notes: ${b.note || "none"}. Build out the "mainly needs" categories fully and draw your upsell stages from them.`,
     });
     design = object;
   } catch {

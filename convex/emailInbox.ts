@@ -17,6 +17,7 @@ import { activeEmailHumanRequest } from "./lib/emailHumanRequest";
 import { cartLine } from "./checkoutCartData";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { customerFactsForAccount, recordCustomerSignal } from "./customerMemory";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
 import { assertNoConflictingDirectSend } from "./lib/ownerCrossChannel";
@@ -2103,6 +2104,7 @@ export const claimInbound = mutation({
     if (!claimed || claimed.state !== "processing" || (claimed.leaseUntil ?? 0) <= now) throw new Error("inbound message claim expired");
     const rentalContext = await rentalContextForClaim(ctx, claimed, thread, now);
     await ctx.db.patch(inboundId, { automaticReplyContextEvidence: emailRentalContextEvidence(rentalContext) });
+    const customerMemory = await emailCustomerMemory(ctx, claimed, thread);
     const history = await historyFor(ctx, thread, claimed.bookingId, !!rentalContext?.booking?.handoverDetails, claimed);
     const equipmentTarget = existingRentalEquipmentTarget(history);
     const equipmentBooking = equipmentTarget && rentalContext?.booking &&
@@ -2115,6 +2117,7 @@ export const claimInbound = mutation({
       chatActive: await renterLiveInWebChat(ctx, thread.accountId, claimed.bookingId, now),
       email: thread.email,
       rentalContext,
+      customerMemory,
       ...(equipmentTarget ? { equipmentAddition: equipmentBooking
         ? { bookingId: equipmentBooking._id, reviewAvailable: equipmentBooking.equipmentAdditionReviewAvailable }
         : { bookingId: null, reviewAvailable: false } } : {}),
@@ -2127,6 +2130,20 @@ async function renterLiveInWebChat(ctx: any, accountId: any, bookingId: any, now
   if (!accountId) return false;
   if (renterActiveInChat(await rentalThread(ctx, accountId, bookingId), now)) return true;
   return bookingId !== undefined && renterActiveInChat(await rentalThread(ctx, accountId, undefined), now);
+}
+
+/**
+ * Shared customer memory for Email Gaffer: only when the sender is the thread's
+ * verified renter email for its linked account. Records this message as a
+ * memory signal for that account; unverified senders get no memory either way.
+ */
+async function emailCustomerMemory(ctx: MutationCtx, message: any, thread: any) {
+  const email = typeof message.sender === "string" ? message.sender.trim().toLowerCase() : "";
+  if (!email || !thread.accountId || thread.email?.trim().toLowerCase() !== email || thread.verifiedRenterEmail?.trim().toLowerCase() !== email) return null;
+  const account = await verifiedAccountForEmail(ctx, email);
+  if (!account || account.blockedAt != null || account._id !== thread.accountId) return null;
+  await recordCustomerSignal(ctx, { accountId: account._id }, { channel: "email", text: String(message.text ?? "").slice(0, 4000) });
+  return await customerFactsForAccount(ctx, account._id);
 }
 
 async function rentalContextForClaim(ctx: any, message: any, thread: any, now: number) {
