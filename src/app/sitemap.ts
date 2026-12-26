@@ -7,7 +7,7 @@ import {sitemapXmlUrl} from "@/lib/sitemapXml";
 export const dynamic = "force-static";
 export default async function sitemap():Promise<MetadataRoute.Sitemap>{
  if(process.env.NEXT_PUBLIC_SITE_LIVE!=="true")return [];
- const statics=["","/gear","/rental-stories","/membership","/guides","/faq","/how-it-works","/about","/contact","/film-fund","/join","/assemble","/hire/sony-fx3-hire-london"].map(path=>({url:`${BASE}${path}`}));
+ const statics=["","/gear","/rental-stories","/membership","/guides","/faq","/how-it-works","/about","/contact","/film-fund","/join","/creators","/assemble","/hire/sony-fx3-hire-london"].map(path=>({url:`${BASE}${path}`}));
  const guides=GUIDES.map(g=>({url:`${BASE}/guides/${g.slug}`}));
  const rows=await discoveryListings();
  const categories=HIRE_CATEGORIES.filter(c=>rows.some(r=>r.category===c.category)).map(c=>({url:`${BASE}/hire/${c.slug}`}));

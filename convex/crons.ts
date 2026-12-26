@@ -140,4 +140,7 @@ crons.interval("sync-business-gmail", { minutes: 1 }, internal.gmailSync.sync, {
 // Resend status polling backs up generic inbox messages when outbound-status
 // webhooks are not configured. Booking transactional mail has its own poller.
 crons.interval("generic-email-provider-status", { minutes: 5 }, (internal as any).emailInbox.checkResendDeliveryDue, {});
+// DCW-45 Creators Program: 24h/72h post persistence checks and branded mail.
+crons.interval("creator-post-persistence", { hours: 1 }, internal.creatorChecks.checkPersistence, {});
+crons.interval("creator-mail-dispatch", { minutes: 2 }, internal.creatorMail.processDue, {});
 export default crons;

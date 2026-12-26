@@ -31,6 +31,7 @@ import { tierByKey, TIERS } from "@/lib/membership";
 
 import { AccentPicker } from "@/components/AccentPicker";
 import { CollectiveProfile } from "@/components/account/CollectiveProfile";
+import { CreatorProgramCard } from "@/components/account/CreatorProgramCard";
 import { RenterNotificationBell } from "@/components/account/RenterNotificationBell";
 import { GuestChatHandoff } from "@/components/account/GuestChatHandoff";
 import { RenterOverview } from "@/components/account/RenterOverview";
@@ -896,6 +897,7 @@ function Dashboard() {
           </section>
 
           <CollectiveProfile />
+          <CreatorProgramCard />
         </div>
       )}
     </ManagementShell>

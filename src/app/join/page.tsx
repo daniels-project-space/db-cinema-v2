@@ -51,6 +51,17 @@ export default function JoinPage() {
               />
             </div>
 
+            <Link href="/creators" className="lift spot gradient-border group mt-4 flex flex-col gap-1 rounded-2xl p-6 sm:flex-row sm:items-center sm:justify-between">
+              <span>
+                <span className="hud-label !text-accent-400/80">Share your shoots</span>
+                <span className="mt-2 block font-display text-2xl font-semibold text-white/90 transition-colors group-hover:text-white">Creators Program</span>
+                <span className="mt-1 block text-sm leading-relaxed text-white/50">Post 5 DB Cinema Rentals posts a month and unlock 20% off gear (30% for verified students), plus your own 10% off affiliate link.</span>
+              </span>
+              <span className="mt-3 inline-flex shrink-0 items-center gap-1.5 text-sm text-accent-400 sm:mt-0">
+                Learn more <IconArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+              </span>
+            </Link>
+
             <p className="mt-8 flex items-center gap-2 text-sm text-white/40">
               <IconCheck className="h-4 w-4 text-accent-400" />
               Every application is reviewed by hand — nothing goes live until we approve it.

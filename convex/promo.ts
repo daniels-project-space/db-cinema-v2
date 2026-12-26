@@ -8,6 +8,11 @@ import { GAFFER_PRICE_CODE, gafferDiscount } from "./lib/gafferDiscount";
 import { FIRST_ORDER_VOUCHER_CODE, firstOrderVoucherReason } from "./lib/firstOrderVoucher";
 import { CHECKOUT_RECOVERY_CODE } from "../shared/checkoutRecovery";
 import { recoveryCodeAvailable } from "./lib/recoveryCode";
+import {
+  CREATOR_AFFILIATE_LIMIT_MESSAGE,
+  CREATOR_AFFILIATE_MAX_USES,
+  CREATOR_SELF_USE_MESSAGE,
+} from "../shared/creatorProgram";
 
 /**
  * Validate a promo code against the ELIGIBLE subtotal (non-offer rental lines
@@ -51,7 +56,32 @@ export const validate = query({
       .query("promo_codes")
       .withIndex("by_code", (q) => q.eq("code", norm))
       .first();
-    if (!promo || !promo.active) return { valid: false as const, reason: "unknown code" };
+    if (!promo) return { valid: false as const, reason: "unknown code" };
+    // DCW-45: an exhausted creator code is deactivated, but must still report the 10-use limit.
+    if (promo.source === "creator_affiliate") {
+      const maxUses = promo.maxUses ?? CREATOR_AFFILIATE_MAX_USES;
+      if (promo.status === "exhausted" || (promo.usedCount ?? 0) >= maxUses)
+        return { valid: false as const, reason: CREATOR_AFFILIATE_LIMIT_MESSAGE };
+    }
+    if (!promo.active) return { valid: false as const, reason: "unknown code" };
+    if (promo.source === "creator_affiliate") {
+      const creator: any = promo.creatorUserId ? await ctx.db.get(promo.creatorUserId) : null;
+      const creatorProfile = promo.creatorUserId
+        ? await ctx.db
+            .query("creator_profiles")
+            .withIndex("by_account", (q) => q.eq("accountId", promo.creatorUserId))
+            .first()
+        : null;
+      if (creatorProfile && creatorProfile.status !== "approved")
+        return { valid: false as const, reason: "This creator code is no longer active." };
+      const account = token ? await accountForToken(ctx, token) : null;
+      const normalizedEmail = email?.trim().toLowerCase();
+      if (
+        (account && promo.creatorUserId && account._id === promo.creatorUserId) ||
+        (creator?.email && normalizedEmail && creator.email.trim().toLowerCase() === normalizedEmail)
+      )
+        return { valid: false as const, reason: CREATOR_SELF_USE_MESSAGE };
+    }
     if (norm === FIRST_ORDER_VOUCHER_CODE) {
       const account = token ? await accountForToken(ctx, token) : null;
       if (email && account?.email !== email.trim().toLowerCase()) return { valid: false as const, reason: "Use your signed-in account email." };
@@ -126,21 +156,58 @@ export const adminList = query({
     if (!checkAdminToken(token))
       return { authorized: false as const, items: [] };
     const rows = await ctx.db.query("promo_codes").collect();
-    return {
-      authorized: true as const,
-      items: rows.map((r) => ({
-        _id: r._id,
-        code: r.code,
-        type: r.type,
-        value: r.value,
-        active: r.active,
-        usedCount: r.usedCount,
-        minSubtotal: r.minSubtotal ?? null,
-        firstOrderOnly: r.code === FIRST_ORDER_VOUCHER_CODE || r.firstOrderOnly === true,
-      })),
-    };
+    const items = await Promise.all(
+      rows.map(async (r) => {
+        const isCreator = r.source === "creator_affiliate";
+        const owner = isCreator && r.creatorUserId ? await ctx.db.get(r.creatorUserId) : null;
+        const profile = isCreator && r.creatorUserId
+          ? await ctx.db
+              .query("creator_profiles")
+              .withIndex("by_account", (q) => q.eq("accountId", r.creatorUserId!))
+              .first()
+          : null;
+        const redemptions = isCreator ? await creatorRedemptions(ctx, r.code) : [];
+        let attributedRevenue = 0;
+        if (isCreator) {
+          for (const redemption of redemptions) {
+            if (redemption.state !== "paid" || !redemption.bookingId) continue;
+            const booking: any = await ctx.db.get(redemption.bookingId);
+            if (booking) attributedRevenue += booking.total ?? 0;
+          }
+        }
+        const maxUses = r.maxUses ?? (isCreator ? CREATOR_AFFILIATE_MAX_USES : null);
+        const exhausted = isCreator && (r.status === "exhausted" || (maxUses != null && (r.usedCount ?? 0) >= maxUses));
+        return {
+          _id: r._id,
+          code: r.code,
+          type: r.type,
+          value: r.value,
+          active: r.active,
+          usedCount: r.usedCount,
+          minSubtotal: r.minSubtotal ?? null,
+          firstOrderOnly: r.code === FIRST_ORDER_VOUCHER_CODE || r.firstOrderOnly === true,
+          maxUses,
+          source: r.source ?? null,
+          creatorUserId: r.creatorUserId ?? null,
+          creatorName: owner?.name ?? null,
+          creatorEmail: owner?.email ?? null,
+          creatorHandle: profile?.instagramHandle ?? null,
+          status: isCreator ? (exhausted ? `Exhausted (${r.usedCount}/${maxUses})` : "Active") : null,
+          endedAt: r.endedAt ?? null,
+          redemptions: redemptions.map((x: any) => ({ email: x.email, at: x.at, state: x.state ?? "paid" })),
+          attributedRevenue,
+        };
+      }),
+    );
+    return { authorized: true as const, items };
   },
 });
+
+/** All redemptions for one promo code (creator codes only — small volume). */
+async function creatorRedemptions(ctx: any, code: string) {
+  const rows = await ctx.db.query("promo_redemptions").collect();
+  return rows.filter((r: any) => r.code === code).sort((a: any, b: any) => b.at - a.at);
+}
 
 export const adminCreate = mutation({
   args: {

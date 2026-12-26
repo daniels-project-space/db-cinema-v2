@@ -148,6 +148,7 @@ import { assertCancellationRequestCurrent, rentalCancellationStart, bookingCance
 import { LEGAL_VERSION, REFUNDABLE_DEPOSIT_LEGAL_VERSION, ASSESSMENT_DEPOSIT_LEGAL_VERSION, CANCELLATION_PROTECTION_LEGAL_VERSION, CARD_HOLD_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION, IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "../src/lib/legal";
 import { assertAgreementBeforeRelease, snapshotAgreement, readAgreementSnapshot, agreementRequestFingerprint as fingerprintAgreement } from "../shared/rentalAgreement";
 import { invoiceDeliveryLegs } from "../shared/rentalDeliveryQuote";
+import { markCreatorAffiliatePaid, releaseCreatorAffiliate, reserveCreatorAffiliate } from "./lib/creatorAffiliate";
 
 
 async function checkoutHoldsReadyForClosure(ctx:any, bookingId:any) {
@@ -203,6 +204,8 @@ export const availableCheckoutCredit = internalQuery({
 async function releaseReferral(ctx:any,b:any){
  if(b.referralRedemptionId){const r=await ctx.db.get(b.referralRedemptionId);if(r&&["reserved","paid"].includes(r.state))await ctx.db.patch(r._id,{state:"void"});}
  if(b.referralRewardId){const r=await ctx.db.get(b.referralRewardId);if(r?.state==="available"&&r.reservedBookingId===b._id)await ctx.db.patch(r._id,{reservedBookingId:undefined});}
+ // DCW-45: an unpaid creator affiliate reservation is released with the booking.
+ if(b.promoCode&&b.checkoutPaidAt==null&&b.paidConfirmedAt==null)await releaseCreatorAffiliate(ctx,b);
 }
 
 /** Private lookup for an exact submitted checkout retry. No new booking,
@@ -712,6 +715,7 @@ export const createPending = fencedInternalMutation({
     });
     if (a.basketLease) await bindPendingBookingInTransaction(ctx,{...a.basketLease,bookingId});
     if (a.checkoutPhotoCapabilityHash) await claimCheckoutPhoto(ctx, {capabilityHash:a.checkoutPhotoCapabilityHash,email:customerEmail,bookingId,now:acceptedAt});
+    await reserveCreatorAffiliate(ctx,{code:a.promoCode,email:customerEmail,accountId:a.accountId,bookingId});
     if(friend){const redemptionId=await ctx.db.insert("referral_redemptions",{referrerAccountId:friend.referrerAccountId,friendAccountId:account!._id,bookingId,code:friend.code,discount:a.discount??0,state:"reserved",createdAt:Date.now()});await ctx.db.patch(bookingId,{referralRedemptionId:redemptionId});}
     if(reward)await ctx.db.patch(reward._id,{reservedBookingId:bookingId});
     if (a.membershipCheckoutId) await ctx.db.patch(a.membershipCheckoutId, {bookingId, membershipSignupOfferSaving:a.membershipSignupOfferSaving, initialCreditAppliedPence:Math.round(membershipCreditApplied * 100)});
@@ -1506,13 +1510,19 @@ export const confirm = fencedInternalMutation({
     }
     await resolveVerificationStockReviewAlert(ctx, bookingId);
     // record promo redemption (enforces one-time / once-a-month limits)
+    // DCW-45: a creator affiliate reservation becomes paid (never re-counted).
+    await markCreatorAffiliatePaid(ctx, booking);
     if (booking.promoCode && booking.guestEmail) {
-      await ctx.db.insert("promo_redemptions", {
-        email: booking.guestEmail.trim().toLowerCase(),
-        accountId: booking.accountId,
-        code: booking.promoCode,
-        at: Date.now(),
-      });
+      const creatorReservation = (await ctx.db.query("promo_redemptions").collect()).some(
+        (r:any)=>String(r.code).toLowerCase()===String(booking.promoCode).trim().toLowerCase()&&r.bookingId===bookingId,
+      );
+      if (!creatorReservation)
+        await ctx.db.insert("promo_redemptions", {
+          email: booking.guestEmail.trim().toLowerCase(),
+          accountId: booking.accountId,
+          code: booking.promoCode,
+          at: Date.now(),
+        });
     }
     if(booking.promoCode === FIRST_ORDER_VOUCHER_CODE) {
       const voucher = await ctx.db.query("promo_codes").withIndex("by_code",q=>q.eq("code",FIRST_ORDER_VOUCHER_CODE)).first();

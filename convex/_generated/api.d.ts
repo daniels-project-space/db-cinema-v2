@@ -78,6 +78,11 @@ import type * as componentReplacementPreview from "../componentReplacementPrevie
 import type * as componentReplacementQuote from "../componentReplacementQuote.js";
 import type * as componentReplacementQuoteState from "../componentReplacementQuoteState.js";
 import type * as contact from "../contact.js";
+import type * as creatorChecks from "../creatorChecks.js";
+import type * as creatorMail from "../creatorMail.js";
+import type * as creatorMailState from "../creatorMailState.js";
+import type * as creatorVision from "../creatorVision.js";
+import type * as creators from "../creators.js";
 import type * as credits from "../credits.js";
 import type * as crons from "../crons.js";
 import type * as delivery from "../delivery.js";
@@ -475,6 +480,11 @@ declare const fullApi: ApiFromModules<{
   componentReplacementQuote: typeof componentReplacementQuote;
   componentReplacementQuoteState: typeof componentReplacementQuoteState;
   contact: typeof contact;
+  creatorChecks: typeof creatorChecks;
+  creatorMail: typeof creatorMail;
+  creatorMailState: typeof creatorMailState;
+  creatorVision: typeof creatorVision;
+  creators: typeof creators;
   credits: typeof credits;
   crons: typeof crons;
   delivery: typeof delivery;
