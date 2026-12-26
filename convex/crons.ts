@@ -139,4 +139,7 @@ crons.interval("sync-business-gmail", { minutes: 1 }, internal.gmailSync.sync, {
 crons.interval("generic-email-provider-status", { minutes: 5 }, internal.emailInbox.checkResendDeliveryDue, {});
 crons.interval("waitlist-entries-notify", { hours: 1 }, internal.waitlistEntries.notifyAvailable, {});
 crons.interval("pickup-reminder-24h", { hours: 1 }, internal.pickupReminder24h.sendDue, {});
+// DCW-45 Creators Program: 24h/72h post persistence checks and branded mail.
+crons.interval("creator-post-persistence", { hours: 1 }, internal.creatorChecks.checkPersistence, {});
+crons.interval("creator-mail-dispatch", { minutes: 2 }, internal.creatorMail.processDue, {});
 export default crons;

@@ -3,7 +3,7 @@ import { deliveryDiscountPence } from "./rentalDeliveryQuote";
 
 export const SINGLE_BENEFIT_VERSION = "single-benefit-v1";
 export const CREDIT_FUNDING_VERSION = "credit-funding-v2";
-export type BenefitKind = "none"|"catalog_offer"|"quiet"|"promo"|"weekend"|"delivery"|"loyalty"|"joining"|"earned_credit"|"referral_friend"|"referral_reward";
+export type BenefitKind = "none"|"catalog_offer"|"quiet"|"promo"|"weekend"|"delivery"|"loyalty"|"joining"|"earned_credit"|"referral_friend"|"referral_reward"|"creator";
 export type Benefit = {kind:BenefitKind; savingPence:number; label:string};
 export function eligibleEncorePercent(account:any) {
   const assignedLevel=account?.adminEncoreLevel ?? (account?.loyaltyAdminAssigned===true ? account?.loyaltyLevel : undefined);

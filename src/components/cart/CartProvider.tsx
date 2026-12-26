@@ -719,7 +719,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
     } catch { storageRestoreFailed.current = true; setStorageRecoveryWarning(true); }
     try {
       const referral=new URLSearchParams(window.location.search).get("ref");
-      const restoredPromo = referral&&/^DBC-[A-Z0-9]{14}$/i.test(referral)?referral.toUpperCase():localStorage.getItem(PKEY);
+      // DCW-45: creator affiliate codes are stored lowercase (promo codes are lowercase).
+      const restoredPromo = referral&&/^DBC-[A-Z0-9]{14}$/i.test(referral)
+        ? referral.toUpperCase()
+        : referral&&/^CREATOR-[A-Z0-9-]{1,40}$/i.test(referral)
+          ? referral.toLowerCase()
+          : localStorage.getItem(PKEY);
       latestPromo.current = restoredPromo;
       setPromoState(restoredPromo);
     } catch {}
