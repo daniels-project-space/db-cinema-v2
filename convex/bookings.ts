@@ -7,6 +7,7 @@ import { confirmedPriceAdjustmentInvoiceSummaries } from "./priceAdjustmentInvoi
 import { laterPickupProjection } from "./lib/laterPickupProjection";
 import { laterPickupBlocked } from "../shared/rentalHandover";
 import { diditRenterRetryLimitUntil } from "../shared/diditRenterRetryLimit";
+import { diditAuditOwnerSummary, diditAutoAuditOutcome, diditRetryCapNote } from "../shared/diditAutoAudit";
 import { diditRenterRetryPending } from "../shared/diditRenterRetryPending";
 import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
 import { assertDateStockTransferResolved, hasBlockingRentalOperation } from "./lib/rentalOperationFence";
@@ -4475,6 +4476,7 @@ export const setDiditResult = fencedInternalMutation({
     resubmissionDetailsUnavailable: v.optional(v.boolean()),
     resubmissionFeatures: v.optional(v.array(v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")))),
     resubmissionApprovedFeatures: v.optional(v.array(v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")))),
+    autoAudit: v.optional(v.object({ issues: v.array(v.string()), riskCodes: v.array(v.string()), gated: v.boolean() })),
     reconciliation: v.optional(v.boolean()),
     requireApplied: v.optional(v.boolean()),
     sweepGeneration: v.optional(v.number()),
@@ -4491,7 +4493,7 @@ export const setDiditResult = fencedInternalMutation({
     adminReviewSessionToken: v.optional(v.string()),
     replayFence: v.optional(v.object({ inboxId: v.id("didit_webhook_inbox"), generation: v.number(), sourceEventId: v.string(), sourceEventAt: v.number() })),
   },
-  handler: async (ctx, { bookingId, sessionId, eventId, status: receivedStatus, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks: receivedChecks, providerCheckDiscrepancies: receivedProviderCheckDiscrepancies, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, archiveRefreshEventId, adminReviewSessionToken, replayFence }) => {
+  handler: async (ctx, { bookingId, sessionId, eventId, status: receivedStatus, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks: receivedChecks, providerCheckDiscrepancies: receivedProviderCheckDiscrepancies, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, archiveRefreshEventId, adminReviewSessionToken, replayFence, autoAudit }) => {
     let status = receivedStatus;
     let checks = receivedChecks;
     let providerCheckDiscrepancies = receivedProviderCheckDiscrepancies;
@@ -4762,6 +4764,8 @@ export const setDiditResult = fencedInternalMutation({
       try { await assertRenterExposure(ctx, { ...b, renterPersonKey: personKey ?? b.renterPersonKey }); }
       catch { identityRiskNotice = "The overlapping equipment allocation needs attention against the per-person limit."; }
     }
+    note = diditRetryCapNote(status, note, diditRenterRetryLimitUntil(b) !== null);
+    const autoAuditOutcome = diditAutoAuditOutcome(status, note, autoAudit);
     const previous = b.idVerifyStatus;
     const previousVerificationRevision = b.verificationEvidenceRevision;
     const previousProviderStatus = b.diditProviderStatus;
@@ -4812,6 +4816,8 @@ export const setDiditResult = fencedInternalMutation({
       verificationExpiresAt: verifiedAt != null ? verifiedAt + VERIFICATION_REUSE_DAYS * 86400000 : undefined,
       idVerifiedAt: verifiedAt,
       verificationNote: note?.slice(0, 400),
+      diditAutoAudit: autoAuditOutcome === "none" ? (status === "verified" ? undefined : b.diditAutoAudit)
+        : { sessionId, eventId, outcome: autoAuditOutcome, issues: autoAudit?.issues ?? [], riskCodes: autoAudit?.riskCodes ?? [], at: Date.now() },
       identityRiskNotice: status === "verified" ? identityRiskNotice : undefined,
       ...(manualOverrideIsValid ? {
         diditManualApprovalAt: eventAt,
@@ -4939,7 +4945,7 @@ export const setDiditResult = fencedInternalMutation({
       const approved = status === "verified";
       await queueOwnerNotification(ctx, {eventKey:`didit-status:${bookingId}:${sessionId}:${eventId}`,kind:approved?"verification_update":"verification_failure",...(account?{accountId:account._id}:{}),bookingId,
         title:approved?"Didit verification approved":"Didit verification not approved",
-        body:approved?"Didit approved verification. Document archiving may still be in progress.":"Didit did not approve verification. Open the rental for details."});
+        body:approved?"Didit approved verification. Document archiving may still be in progress.":["Didit did not approve verification.", diditAuditOwnerSummary(autoAuditOutcome, autoAudit), "Open the rental for details."].filter(Boolean).join(" ")});
     }
     // A Didit review can emit more than one event while the case stays in the
     // same manual-review state (for example, when its explanatory note is

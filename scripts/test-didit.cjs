@@ -483,7 +483,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       id_verifications:idRows,poa_verifications:[{status:'Approved'}],decision_trace:{decided_by:'automatic'},
     }}));
     assert.equal(result.status,'rejected');
-    assert.match(result.note,/cannot offer another attempt/i,`${name} must not advertise a dead renter action`);
+    assert.match(result.note,/no more online retries.*book the same rental in their own name.*refund your original booking/i,`${name} must not advertise a dead renter action`);
   }
   await webhook.handler(ctx,signed({...event,event_id:'event-human-decline',status:'Declined',decision:{id_verifications:[{status:'Declined'}],decision_trace:{decided_by:'manual'}}}));
   assert.equal(result.status,'rejected');assert.match(result.note,/cannot offer another attempt/i,'manual Didit declines do not masquerade as renter-retryable failures');

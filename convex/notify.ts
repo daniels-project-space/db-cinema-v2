@@ -19,7 +19,7 @@ import { rentalUsesTrafalgarMeetingPoint } from "../shared/pickupLocation";
 import { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./lib/pickupLocation";
 import { WATERSTONES_MAP_URL } from "./lib/pickupMap";
 import { bookingVerificationExpired, hasVerificationDocumentConcern, VERIFICATION_APPROVAL_EXPIRED_NOTE, VERIFICATION_FRESH_CHECK_NOTE, paidVerificationNoticeOpen, renterVerificationNote, verificationExpired, verificationNoticeBlocked, verificationUploadNoticeClosed, verificationValidUntil } from "../shared/verificationProgress";
-import { customerDiditFailureNote, customerDiditRetryAvailable, diditAddressMismatchNotes, needsDiditSessionRestart } from "../shared/diditFailureReason";
+import { customerDiditFailureNote, customerDiditRetryAvailable, DIDIT_VERIFICATION_FALLBACK, diditAddressMismatchNotes, needsDiditSessionRestart } from "../shared/diditFailureReason";
 import { renterRentalActionReady } from "./lib/renterRentalActionGate";
 import { hasValidPaidCheckoutTimestamp, hasValidPaidConfirmationTimestamp } from "../shared/renterRentalActionGate";
 import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
@@ -222,7 +222,8 @@ export const verificationEmail = internalAction({
         ? `Didit returned an approval, but its latest record is missing a confirmed result for ${joinLabels(unconfirmed)}. Your rental stays pending while we reconcile the provider record. You do not need to upload again unless the verification page asks you to.`
         : `${reviewReason} No action is needed now. We’ll contact you if Didit requests a new document.`,button:"View verification status"},
       rejected:{title:"Your verification needs attention",body:declineNeedsTeam
-        ? notApproved.length
+        ? b.verificationNote === DIDIT_VERIFICATION_FALLBACK ? DIDIT_VERIFICATION_FALLBACK
+        : notApproved.length
           ? `Didit did not approve your ${joinLabels(notApproved)}. Message our team in your rental conversation for help.`
           : customerDiditFailureNote(b.verificationNote) || "Didit did not approve your verification. Message our team in your rental conversation for help."
         : `${customerDiditFailureNote(b.verificationNote)} Open the verification page to retry the requested steps. ${documentTips}`,

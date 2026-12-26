@@ -1,7 +1,8 @@
 "use node";
 
 import { verificationChecks, verificationCanStart, verificationSessionCanOpen, diditCreationSnapshot, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, verificationExpired, verificationWindowClosed, verificationDeadlineAt, diditApprovalWithinVerificationWindow, validDiditEventTimestamp, validDiditDecisionTimestamp, hasValidVerificationLateOverride, verificationNoticeBlocked } from "../shared/verificationProgress";
-import { DIDIT_GENERIC_RESUBMISSION_NOTE, diditExpiredDocumentNote, isDiditDocumentExpiredNote, DIDIT_RETRY_UNAVAILABLE, diditAddressMismatchNotes, diditFailureReason, diditSessionRestartNote, hasDiditAddressMismatch } from "../shared/diditFailureReason";
+import { diditAuditSignals, diditAutoAuditOutcome, type DiditAuditSignals } from "../shared/diditAutoAudit";
+import { DIDIT_VERIFICATION_FALLBACK, DIDIT_GENERIC_RESUBMISSION_NOTE, diditExpiredDocumentNote, isDiditDocumentExpiredNote, DIDIT_RETRY_UNAVAILABLE, diditAddressMismatchNotes, diditFailureReason, diditSessionRestartNote, hasDiditAddressMismatch } from "../shared/diditFailureReason";
 import { hasValidPaidCheckoutTimestamp } from "../shared/renterRentalActionGate";
 import { diditRenterRetryPending, DIDIT_RETRY_STATUS_PENDING } from "../shared/diditRenterRetryPending";
 import { PROPOSED_DATE_REVERIFICATION_READY } from "../shared/verificationPickupValidity";
@@ -337,7 +338,10 @@ function renterActionableResubmissionNodes(report: any, expiredDocumentsOnly = f
 function renterDeclineRetry(report: any) {
   const reason = diditFailureReason(report);
   const nodes = reason === DIDIT_RETRY_UNAVAILABLE ? null : renterActionableResubmissionNodes(report);
-  return { note: nodes?.length ? reason : DIDIT_RETRY_UNAVAILABLE, nodes, reviewRequired: reason === DIDIT_RETRY_UNAVAILABLE };
+  // A clean automatic decline Didit cannot reopen gets the fallback options;
+  // risk-gated and manual declines stay with the team.
+  const note = nodes?.length ? reason : reason === DIDIT_RETRY_UNAVAILABLE ? DIDIT_RETRY_UNAVAILABLE : DIDIT_VERIFICATION_FALLBACK;
+  return { note, nodes, reviewRequired: reason === DIDIT_RETRY_UNAVAILABLE };
 }
 
 function validatedResubmissionNodes(preview: any, report: any, expectedEmail: string, requestedNodes: Array<{ node_id: string; feature: string }>) {
@@ -516,6 +520,7 @@ export const inspectForAdminGaffer = internalAction({
     decision?: string;
     checks?: { feature: string; status: string }[];
     addressMismatch?: boolean;
+    audit?: DiditAuditSignals & { outcome: string };
     checkedAt?: number;
   }> => {
     if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled")
@@ -549,7 +554,10 @@ export const inspectForAdminGaffer = internalAction({
         statuses.has(row?.status) ? row.status : "Unknown"))];
       if (observed.length) checks.push({ feature, status: observed.join(", ") });
     }
-    return { state: "recorded", decision, checks, addressMismatch: hasDiditAddressMismatch(report), checkedAt: Date.now() };
+    const mapped = mapDecision(report.status, report);
+    const signals = diditAuditSignals(report.status, report);
+    const audit = { ...signals, outcome: mapped ? diditAutoAuditOutcome(mapped.status, mapped.note, signals) : "none" };
+    return { state: "recorded", decision, checks, addressMismatch: hasDiditAddressMismatch(report), audit, checkedAt: Date.now() };
   },
 });
 
@@ -1944,6 +1952,7 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   resubmissionDetailsUnavailable?: boolean;
   resubmissionFeatures?: (keyof ReturnType<typeof verificationChecks>)[];
   resubmissionApprovedFeatures?: (keyof ReturnType<typeof verificationChecks>)[];
+  autoAudit?: DiditAuditSignals;
 } | null {
   let status: "processing" | "manual_review" | "verified" | "requires_input" | "rejected";
   let poaPostcodes: string[] = [];
@@ -2031,6 +2040,7 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
     ...(decisionAt !== undefined ? { decisionAt } : {}),
     ...(personKey ? { personKey } : {}),
     ...(documentExpiresAt ? { documentExpiresAt } : {}),
+    ...(["requires_input", "rejected", "manual_review"].includes(status) ? { autoAudit: diditAuditSignals(rawStatus, decision) } : {}),
   };
 }
 

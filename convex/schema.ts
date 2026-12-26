@@ -648,6 +648,7 @@ export default defineSchema({
     diditReviewClaim: v.optional(v.object({ requestId: v.string(), sessionId: v.string(), decision: v.string(), startedAt: v.number(), outcomeUnknown: v.optional(v.boolean()), auditMarker: v.optional(v.string()) })),
     diditRetryWindowAt: v.optional(v.number()),
     diditRetryAttempts: v.optional(v.number()),
+    diditAutoAudit: v.optional(v.object({ sessionId: v.string(), eventId: v.string(), outcome: v.string(), issues: v.array(v.string()), riskCodes: v.array(v.string()), at: v.number() })),
     diditReconciledAt: v.optional(v.number()),
     diditProgressReadAt: v.optional(v.number()),
     diditReadGeneration: v.optional(v.number()),
