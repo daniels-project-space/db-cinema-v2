@@ -12,7 +12,7 @@ import { useBasketPrice } from "./useBasketPrice";
 import { CartItemDates } from "./CartItemDates";
 import { CartThirdDayOffer, type AppliedDuration } from "./CartThirdDayOffer";
 import { BasketRecoveryConsent } from "./BasketRecoveryConsent";
-import { rentalTitle } from "@/lib/rentalPresentation";
+import { displayTitle } from "../../../shared/displayTitle";
 import { useAsyncCartAction } from "./useAsyncCartAction";
 import { BasketVersionRecovery } from "./BasketVersionRecovery";
 import { GuestBasketTransfer } from "./GuestBasketTransfer";
@@ -98,7 +98,7 @@ export function CartDrawer() {
                   }
                 >
                   <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-charcoal-800">
-                    <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={rentalTitle(it.title)} className="h-full w-full" />
+                    <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={displayTitle(it.title)} className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <Link
@@ -106,7 +106,7 @@ export function CartDrawer() {
                       onClick={close}
                       className="line-clamp-1 text-sm text-white/80 transition-colors hover:text-white"
                     >
-                      {rentalTitle(it.title)}
+                      {displayTitle(it.title)}
                     </Link>
                     <div className="mt-0.5 font-mono text-[11px] text-white/40">
                       {it.start} → {it.end} · {it.days}d

@@ -10,7 +10,7 @@ import { useHolidayHours } from "@/lib/useHolidayHours";
 import { SHOOT_KIT_NOTICE_KEY } from "@/lib/shootKitNotice";
 import { IconArrowRight, IconCheck } from "@/components/icons";
 import { SHOOT_BUNDLES, type ShootBundleId } from "../../shared/gearCompatibility";
-import { displayListingTitle } from "../../shared/verifiedRentalCopy";
+import { displayTitle } from "../../shared/displayTitle";
 
 type KitLine = { slot: string; listingId: string; slug: string; title: string; heroImage: string | null; imageSources?: string[]; perDay: number; total: number; days: number };
 type KitPreview = { bundle: { id: ShootBundleId }; lines: KitLine[]; skipped: string[]; stockChecked: boolean };
@@ -34,7 +34,7 @@ function defaultWindow(first?: { start: string; end: string }, closedDates: read
 const dayLabel = (iso: string, weekday = false) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { ...(weekday ? { weekday: "short" as const } : {}), day: "numeric", month: "short", timeZone: "UTC" });
 const gbp = (n: number) => "£" + (Number.isInteger(n) ? n.toLocaleString("en-GB") : n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 /** Short real model name, e.g. "Sony 24–70mm f/2.8 GM Zoom Lens", from a long marketplace title. */
-const cleanTitle = (title: string) => String(displayListingTitle(title) || title).split(/\s+\|\s+/)[0].trim() || title;
+const cleanTitle = (title: string) => displayTitle(title, title);
 
 function CalendarGlyph({ className = "" }: { className?: string }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className={className} aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3" /><path d="M3.5 10h17M8 3v4M16 3v4" /></svg>;

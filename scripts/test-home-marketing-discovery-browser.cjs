@@ -19,9 +19,9 @@ async function main() {
   const gearSearchSection = homePage.indexOf('aria-label="Find and book rental gear"');
   const proofTilesEnd = homePage.indexOf("</section>", proofTiles);
   const cameraDeconstruct = homePage.indexOf("<CameraDeconstruct />");
-  const featuredGear = homePage.indexOf("<HomeGearSearch categories={categories} featured=");
+  const featuredGear = homePage.indexOf("<ShootBundles />");
   const categoryTiles = homePage.indexOf("<HomeCategoryGrid categories={categories} />");
-  assert(proofTiles >= 0 && proofTilesEnd > proofTiles && proofTilesEnd < gearSearchSection && gearSearchSection < cameraDeconstruct && cameraDeconstruct < featuredGear && featuredGear < categoryTiles, "The general landing search follows the four proof tiles and precedes the camera animation and catalogue sections");
+  assert(proofTiles >= 0 && proofTilesEnd > proofTiles && proofTilesEnd < gearSearchSection && gearSearchSection < cameraDeconstruct && cameraDeconstruct < featuredGear && featuredGear < categoryTiles, "The general landing search follows the four proof tiles and precedes the camera animation, ready-to-shoot kits and catalogue sections");
   assert(homeSearchComponent.includes('aria-label={featured ? "Search featured rental gear" : "Search rental gear"}'), "Homepage search labels distinguish featured gear from the general catalogue");
   assert(fs.readFileSync(path.join(root, "src/app/gear/GearCatalogueClient.tsx"), "utf8").includes('id="ai-item-assembly"'), "The AI kit-builder action has a real destination anchor");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-marketing-search-"));
