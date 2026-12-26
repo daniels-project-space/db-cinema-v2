@@ -152,7 +152,7 @@ async function signedCheckoutAndRefundDateCases() {
       assert.equal(ref, 'cancellationRefundAlerts.observe');
       return refundAlerts.observe.handler(ctx, args);
     },
-    runAction: async ref => assert.ok(['securityCharges.refundWebhook', 'filmFundPayments.reconcileRefund'].includes(ref)),
+    runAction: async ref => assert.ok(['securityCharges.refundWebhook', 'filmFundPayments.reconcileRefund', 'filmFundChallengePayments.reconcileRefund'].includes(ref)),
   };
   const send = async (event, signed = true) => {
     const body = JSON.stringify(event);

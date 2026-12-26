@@ -7,6 +7,7 @@ import { api } from "@cvx/_generated/api";
 import { SiteHeader } from "@/components/SiteHeader";
 import { Reveal } from "@/components/Reveal";
 import { RoleIcon } from "@/components/HireProfessionals";
+import { FilmFundChallengeOnboardingCard } from "@/components/filmFundChallenge/FilmFundChallengeOnboardingCard";
 import { IconCheck, IconArrowRight, IconChevronLeft } from "@/components/icons";
 import {
   COLLECTIVE_ROLES, GEAR_PROVIDER_TERMS, GEAR_SPLIT,
@@ -19,6 +20,7 @@ type Path = "gear-provider" | "professional";
 export default function JoinPage() {
   const [path, setPath] = useState<Path | null>(null);
   const [sent, setSent] = useState(false);
+  const [joinTab, setJoinTab] = useState<"collective" | "affiliate">("collective");
 
   return (
     <>
@@ -34,6 +36,21 @@ export default function JoinPage() {
               Put your gear to work, or get hired on London shoots. Two ways in — pick yours.
             </p>
 
+            <div className="mt-6 flex gap-2" role="tablist" aria-label="Collective or affiliate">
+              <button type="button" role="tab" aria-selected={joinTab === "collective"} onClick={() => setJoinTab("collective")} className={`rounded-full border px-4 py-2 text-sm ${joinTab === "collective" ? "border-accent-300/50 text-white" : "border-white/10 text-white/50"}`}>Collective</button>
+              <button type="button" role="tab" aria-selected={joinTab === "affiliate"} onClick={() => setJoinTab("affiliate")} className={`rounded-full border px-4 py-2 text-sm ${joinTab === "affiliate" ? "border-accent-300/50 text-white" : "border-white/10 text-white/50"}`}>Affiliate</button>
+            </div>
+
+            {joinTab === "affiliate" && (
+              <div className="mt-6 rounded-3xl border border-white/10 p-5">
+                <h2 className="font-display text-2xl text-white">Affiliate</h2>
+                <p className="mt-2 text-sm text-white/60">Share your referral link from your account. Your friend gets £10 off their first rental, and you earn 40% off your next rental after their paid, verified return.</p>
+                <Link href="/account" className="mt-3 inline-flex text-sm text-accent-300 underline">Open your referral section</Link>
+                <FilmFundChallengeOnboardingCard />
+              </div>
+            )}
+
+            {joinTab === "collective" && <>
             <div className="mt-9 grid gap-4 sm:grid-cols-2">
               <ChoiceCard
                 onClick={() => setPath("gear-provider")}
@@ -55,6 +72,8 @@ export default function JoinPage() {
               <IconCheck className="h-4 w-4 text-accent-400" />
               Every application is reviewed by hand — nothing goes live until we approve it.
             </p>
+            <FilmFundChallengeOnboardingCard />
+            </>}
           </div>
         )}
 

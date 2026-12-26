@@ -9,7 +9,7 @@ const f=load('convex/filmFund.ts'),shared=load('shared/filmFund.ts'),{mp4Duratio
  const projectId=await f.saveDraft.handler(ctx,details);assert.equal(await f.saveDraft.handler(ctx,{...details,title:'  Passion   Project  '}),projectId,'normalized title is one project');
  await assert.rejects(f.saveDraft.handler(ctx,{...details,token:'foreign',projectId}),/another account/);
  await assert.rejects(f.saveDraft.handler(ctx,{...details,projectId,title:'Rename'}),/keeps its title/);
- await assert.rejects(f.submit.handler(ctx,{token:'real',projectId,roundSlug:'spring-2027',termsVersion:shared.FILM_FUND_TERMS_VERSION}),/coming soon/);
+ await assert.rejects(f.submit.handler(ctx,{token:'real',projectId,roundSlug:'spring-2027',termsVersion:shared.FILM_FUND_TERMS_VERSION}),/Upload your script/);
  for(const [kind,type] of [['script','application/pdf'],['moodboard','image/png'],['document','application/pdf']]){const storageId=`file-${kind}`;metadata.set(storageId,{size:1024,contentType:type,sha256:kind});await f.attachDocument.handler(ctx,{token:'real',projectId,storageId,kind,name:kind});}
  metadata.set('video',{size:2048,contentType:'video/mp4',sha256:'video'});
  await assert.rejects(f.attachDocument.handler(ctx,{token:'real',projectId,storageId:'video',kind:'video',name:'pitch'}),/duration verification/);
