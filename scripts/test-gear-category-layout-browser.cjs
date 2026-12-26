@@ -68,7 +68,7 @@ async function main() {
     if (req.url === "/style.css") { res.setHeader("content-type", "text/css"); return res.end(css.css); }
     if (req.url === "/arri-deconstruct-poster.jpg") { const bytes = fs.readFileSync(path.join(root, "public/arri-deconstruct-poster.jpg")); res.setHeader("content-type", "image/jpeg"); return res.end(bytes); }
     res.setHeader("content-type", "text/html");
-    res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:#eee}</style></head><body><div id="root"></div><script>window.__query=ref=>ref==='catalog.categories'?${JSON.stringify(categories.map(name => ({ name, count: name === "Packages" ? 3 : 4 })))}:ref==='catalog.bestSellers'?${JSON.stringify(listings)}:ref==='catalog.listListings'?${JSON.stringify(listings)}:[]</script><script src="/bundle.js"></script></body></html>`);
+    res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:#eee}</style></head><body><div id="root"></div><script>window.__query=ref=>ref==='catalog.categories'?${JSON.stringify(categories.map(name => ({ name, count: name === "Packages" ? 3 : 4 })))}:ref==='catalog.bestSellers'?${JSON.stringify(listings)}:ref==='catalog.listListingCards'?${JSON.stringify(listings)}:[]</script><script src="/bundle.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-gear-categories-chrome-"));

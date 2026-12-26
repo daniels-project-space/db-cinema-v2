@@ -16,7 +16,7 @@ async function main() {
   fs.writeFileSync(entry, `import React from "react";import{createRoot}from"react-dom/client";import{HomeApertureTransitionProvider,useHomeApertureTransition}from${JSON.stringify(path.join(root, "src/components/HomeApertureTransition.tsx"))};function Driver(){const{phase,begin,cancel,openNow}=useHomeApertureTransition();const[path,setPath]=React.useState(location.pathname);const[ready,setReady]=React.useState(false);React.useEffect(()=>{window.__go=()=>{history.pushState(null,"","/gear");setPath("/gear")};window.__gearReady=()=>setReady(true)},[]);return <div id="main-content"><button id="start" data-testid="start" onClick={event=>begin(event.currentTarget)}>Open catalogue</button><button data-testid="cancel" onClick={cancel}>Leave aperture</button><button data-testid="shortcut" onClick={event=>openNow(event.currentTarget)}>Open now</button><output data-testid="phase">{phase}</output>{path==="/gear"&&<div id="gear-toolbar" data-catalogue-ready={ready ? "true" : undefined}>Gear catalogue</div>}</div>}createRoot(document.getElementById("root")).render(<HomeApertureTransitionProvider><Driver/></HomeApertureTransitionProvider>);`);
   const modules = {
     "convex/react": "export const useConvex=()=>window.__convex",
-    "@cvx/_generated/api": "export const api={catalog:{categories:'catalog:categories',listListings:'catalog:listListings',bestSellers:'catalog:bestSellers'}}",
+    "@cvx/_generated/api": "export const api={catalog:{categories:'catalog:categories',listListingCards:'catalog:listListingCards',bestSellers:'catalog:bestSellers'}}",
     "next/navigation": `export function useRouter(){return window.__mockRouter}export function usePathname(){return window.location.pathname}`,
     "./HomeApertureArt": `import React from "react";export function HomeApertureArt(){return <svg viewBox="0 0 1 1"/>}`,
     "./HomeClosingAperture.module.css": `export default new Proxy({}, {get:(_target,key)=>String(key)})`,
@@ -93,7 +93,7 @@ async function main() {
     const preload = await browser.evaluate(`(()=>{const link=document.querySelector('link[data-home-gear-preload="poster"]');return{path:window.__prefetches[0],count:document.querySelectorAll('link[data-home-gear-preload="poster"]').length,href:link?.getAttribute('href'),as:link?.as,priority:link?.getAttribute('fetchpriority'),phase:document.querySelector('[data-testid="home-aperture-portal"]')?.dataset.transitionPhase}})()`);
     const warmRequests = [
       ['catalog:categories', {}, 12000],
-      ['catalog:listListings', {}, 12000],
+      ['catalog:listListingCards', {}, 12000],
       ['catalog:bestSellers', { limit: 6 }, 12000],
     ];
     assert.deepEqual(await browser.evaluate("window.__prewarmed"),warmRequests,"Each initial catalogue subscription is started on intent, before pushing the route");

@@ -1,16 +1,15 @@
+import { DAY_MS, DEFAULT_OPENING_HOURS, OPENING_HOURS_RANGE, londonFormatter } from "./londonTime";
 /** Rental dates are UTC-midnight labels, clocks are Europe/London civil time.
  * Reject nonexistent or ambiguous clocks rather than guessing a DST offset. */
-export const STOCK_DAY = 86400000;
+export const STOCK_DAY = DAY_MS;
 /** Pickup/return/delivery windows. Slots are derived from the windows. */
-export const HOURS_WINDOWS: readonly { opens: string; closes: string }[] = [
-  { opens: "09:00", closes: "22:00" },
-];
+export const HOURS_WINDOWS = DEFAULT_OPENING_HOURS;
 /** Used by both the form and the server; all agreed slots use London local time. */
 export function isAllowedReturnTime(time: string) {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(time) && HOURS_WINDOWS.some(w => time >= w.opens && time <= w.closes);
 }
-export const HOURS_LABEL = "09:00–22:00, daily";
-export const HOURS_SENTENCE = "09:00–22:00, every day";
+export const HOURS_LABEL = `${OPENING_HOURS_RANGE}, daily`;
+export const HOURS_SENTENCE = `${OPENING_HOURS_RANGE}, every day`;
 export const RENTAL_TIME_SLOTS = HOURS_WINDOWS.flatMap(({ opens, closes }) => {
   const out: string[] = [];
   for (let h = Number(opens.slice(0, 2)); h <= Number(closes.slice(0, 2)); h++)
@@ -25,7 +24,7 @@ export function rentalTimeOptions(selected?: string | null) {
     : RENTAL_TIME_SLOTS;
 }
 
-const london = new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/London",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+const london = londonFormatter("en-GB", {year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 function parts(at:number) {
  const p=Object.fromEntries(london.formatToParts(new Date(at)).map(x=>[x.type,Number(x.value)]));
  return Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute);

@@ -140,7 +140,7 @@ call src/app/gear/GearCatalogueClient.tsx:analytics.track
 call src/app/gear/GearCatalogueClient.tsx:catalog.bestSellers
 call src/app/gear/GearCatalogueClient.tsx:catalog.byItemType
 call src/app/gear/GearCatalogueClient.tsx:catalog.categories
-call src/app/gear/GearCatalogueClient.tsx:catalog.listListings
+call src/app/gear/GearCatalogueClient.tsx:catalog.listListingCards
 call src/app/gear/GearCatalogueClient.tsx:catalog.listingsByIds
 call src/app/gear/[slug]/GearDetailClient.tsx:catalog.getListingBySlug
 call src/app/gear/[slug]/GearDetailClient.tsx:reviews.stats
@@ -186,7 +186,7 @@ call src/components/HireProfessionals.tsx:operators.list
 call src/components/HireProfessionals.tsx:operators.requestQuote
 call src/components/HomeApertureTransition.tsx:catalog.bestSellers
 call src/components/HomeApertureTransition.tsx:catalog.categories
-call src/components/HomeApertureTransition.tsx:catalog.listListings
+call src/components/HomeApertureTransition.tsx:catalog.listListingCards
 call src/components/HomeGearSearch.tsx:analytics.track
 call src/components/HomeGearSearch.tsx:catalog.bestSellers
 call src/components/HomeGearSearch.tsx:catalog.getListingBySlug
@@ -1261,6 +1261,7 @@ export convex/catalog.ts:featured
 export convex/catalog.ts:getListingBySlug
 export convex/catalog.ts:itemTypes
 export convex/catalog.ts:listForMigration
+export convex/catalog.ts:listListingCards
 export convex/catalog.ts:listListings
 export convex/catalog.ts:listingsByIds
 export convex/catalog.ts:publicRevision

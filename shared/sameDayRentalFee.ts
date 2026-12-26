@@ -1,15 +1,8 @@
-const londonDateFormatter = new Intl.DateTimeFormat("en-GB", {
-  timeZone: "Europe/London",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
+import { toLondonDayKey } from "./londonTime";
 
 export function londonDateKey(timestamp: number): string {
   if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw new Error("Invalid rental date.");
-  const parts = londonDateFormatter.formatToParts(new Date(timestamp));
-  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
+  return toLondonDayKey(timestamp);
 }
 
 export function nextLondonDay(timestamp: number): number {

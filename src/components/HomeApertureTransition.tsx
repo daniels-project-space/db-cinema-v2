@@ -39,7 +39,7 @@ export function HomeApertureTransitionProvider({ children }: { children: React.R
       // The route shell does not start the client-side catalogue subscriptions.
       // Keep these identical to the default GearCatalogueClient queries.
       convex.prewarmQuery({ query: api.catalog.categories, args: {}, extendSubscriptionFor: CATALOGUE_WARM_MS });
-      convex.prewarmQuery({ query: api.catalog.listListings, args: {}, extendSubscriptionFor: CATALOGUE_WARM_MS });
+      convex.prewarmQuery({ query: api.catalog.listListingCards, args: {}, extendSubscriptionFor: CATALOGUE_WARM_MS });
       convex.prewarmQuery({ query: api.catalog.bestSellers, args: { limit: 6 }, extendSubscriptionFor: CATALOGUE_WARM_MS });
     }
     if (!document.head.querySelector('link[data-home-gear-preload="poster"]')) {

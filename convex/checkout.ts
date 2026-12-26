@@ -1,4 +1,5 @@
 "use node";
+import { londonFormatter } from "../shared/londonTime";
 import { renterError } from "../shared/renterErrors";
 import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { returnedRefundBalance } from "./lib/failedRefundBalance";
@@ -75,7 +76,7 @@ import { DELIVERY_QUOTE_CHANGED, RENTAL_PAYMENT_UNAVAILABLE, RENTAL_CONFIRMATION
 import { deliveryLineItemLabel } from "../shared/rentalDeliveryQuote";
 
 const subActive = (status: string) => status === "active" || status === "trialing";
-const deliveryDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
+const deliveryDate = londonFormatter("en-GB", { day: "numeric", month: "short" });
 const deliveryPeriod = (start: number, end: number) => start === end
   ? deliveryDate.format(new Date(start))
   : `${deliveryDate.format(new Date(start))}–${deliveryDate.format(new Date(end))}`;

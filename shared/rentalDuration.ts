@@ -1,4 +1,5 @@
 import { dateLabel, londonRentalInstant, STOCK_DAY } from "./rentalWindow";
+import { diffLabelDays } from "./londonTime";
 
 export function billableRentalDays(elapsedMs: number): number {
   if (!Number.isSafeInteger(elapsedMs) || elapsedMs <= 0) throw new Error("Return must be after pickup");
@@ -14,7 +15,7 @@ export function rentalPricingDays(start: number, end: number, pickupTime?: strin
   const returned = returnTime ? londonRentalInstant(last, returnTime) : null;
   if (pickup !== null && returned !== null) return billableRentalDays(returned - pickup);
   // Date-only previews and legacy baskets keep their prior inclusive-day price.
-  return Math.max(1, Math.round((last - first) / STOCK_DAY) + 1);
+  return Math.max(1, diffLabelDays(first, last) + 1);
 }
 
 export function isRentalDayCount(days: number): boolean {

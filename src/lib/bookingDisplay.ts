@@ -2,6 +2,7 @@
 // Pure/display only; no money is moved here.
 
 import { londonStartOfDay, cancelKind } from "./cancellationPolicy";
+import { countLondonDaysInclusive, diffLondonCalendarDays } from "../../shared/londonTime";
 import { dateLabel, londonRentalInstant, rentalWindow, STOCK_DAY } from "../../shared/rentalWindow";
 import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp } from "../../shared/renterRentalActionGate";
 import type { VerificationBooking } from "../../shared/rentalReadiness";
@@ -182,11 +183,11 @@ export function fmtRange(start: number, end: number) {
 
 // inclusive rental days (Hygglo convention — matches checkout repriceLines)
 export function rentalDays(start: number, end: number) {
-  return Math.max(1, Math.round((end - start) / 86400000) + 1);
+  return countLondonDaysInclusive(start, end);
 }
 
 function dayDelta(target: number, now: number) {
-  return Math.round((londonStartOfDay(target) - londonStartOfDay(now)) / 86400000);
+  return diffLondonCalendarDays(now, target);
 }
 
 export function countdown(start: number, now: number): string {

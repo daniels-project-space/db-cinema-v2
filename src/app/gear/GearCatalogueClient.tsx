@@ -125,7 +125,7 @@ function GearPageInner() {
     : hasDepartmentWords && catalogueSearch.categories.length === 1 ? catalogueSearch.categories[0] : undefined;
   const readAttempt = catalogReadAttempt ? { readAttempt: catalogReadAttempt } : {};
   const { data: filteredListings, failed: filteredReadFailed } =
-    useOptionalConvexQuery(api.catalog.listListings, {
+    useOptionalConvexQuery(api.catalog.listListingCards, {
       category: queryCategory,
       search: catalogueSearch.search || undefined,
       ...readAttempt,

@@ -1,15 +1,12 @@
 /** Shared date helpers — UTC day math on YYYY-MM-DD strings. */
+import { diffLabelDays, toLondonDayKey } from "../../shared/londonTime";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
 export const iso = (y: number, m: number, d: number) => `${y}-${pad(m + 1)}-${pad(d)}`;
 
 export function londonDateIso(at: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(at);
-  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value ?? "";
-  return `${value("year")}-${value("month")}-${value("day")}`;
+  return toLondonDayKey(at);
 }
 
 export function londonCalendarMonth(at: Date = new Date()): Date {
@@ -44,5 +41,5 @@ export function addDaysIso(start: string, n: number): string {
 }
 
 export function daysInclusive(start: string, end: string): number {
-  return Math.max(1, Math.round((dayMs(end) - dayMs(start)) / 86400000) + 1);
+  return Math.max(1, diffLabelDays(dayMs(start), dayMs(end)) + 1);
 }

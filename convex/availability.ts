@@ -12,8 +12,8 @@ import { reservationOccupancy, ReservationEvidenceError } from "./lib/reservatio
 import { inventoryCapacity, retiredWithKnownCapacity } from "./lib/inventoryCapacity";
 import { hasUnknownBasketInventory, isPubliclyBookable } from "./lib/bookability";
 import { explicitUnavailableDates } from "../shared/listingDateBlocks";
+import { DAY_MS as DAY, DEFAULT_PICKUP_TIME, DEFAULT_RETURN_TIME, labelDayKeys, labelToDayKey, londonDayLabel } from "../shared/londonTime";
 
-const DAY = 86400000;
 
 function readableStockCapacity(unit: { active?: boolean; quantityOwned?: number } | null) {
   return retiredWithKnownCapacity(unit) ? 0 : inventoryCapacity(unit);
@@ -81,16 +81,7 @@ export function bookableBasketStockWindow(listing: unknown, item: RentalWindowIn
 }
 
 export function dayRange(startMs: number, endMs: number): string[] {
-  const out: string[] = [];
-  const d = new Date(startMs);
-  d.setUTCHours(0, 0, 0, 0);
-  const end = new Date(endMs);
-  end.setUTCHours(0, 0, 0, 0);
-  while (d <= end) {
-    out.push(d.toISOString().slice(0, 10));
-    d.setUTCDate(d.getUTCDate() + 1);
-  }
-  return out;
+  return labelDayKeys(startMs, endMs);
 }
 
 type BlockedDates = { unknown: boolean; has(day: string): boolean };
@@ -590,7 +581,7 @@ export const nextAvailableForCart = query({
     }));
 
     const now = Date.now();
-    const today = new Date(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date(now)) + "T00:00:00.000Z").getTime();
+    const today = londonDayLabel(now);
     const precision = await stockTimePrecision(ctx);
     const listingRecords = new Map<string, any>();
     for (const item of items) {
@@ -624,8 +615,8 @@ export const nextAvailableForCart = query({
       const firstStart = Math.max(line.request.start, today);
       const lastStart = firstStart + (NEXT_AVAILABLE_DAYS - 1) * DAY;
       const duration = Math.max(line.request.end - line.request.start, (minimumDays - 1) * DAY);
-      const firstWindow = stockWindow({ start: firstStart, end: firstStart + duration, pickupTime: "09:00", returnTime: "22:00" }, precision);
-      const lastWindow = stockWindow({ start: lastStart, end: lastStart + duration, pickupTime: "09:00", returnTime: "22:00" }, precision);
+      const firstWindow = stockWindow({ start: firstStart, end: firstStart + duration, pickupTime: DEFAULT_PICKUP_TIME, returnTime: DEFAULT_RETURN_TIME }, precision);
+      const lastWindow = stockWindow({ start: lastStart, end: lastStart + duration, pickupTime: DEFAULT_PICKUP_TIME, returnTime: DEFAULT_RETURN_TIME }, precision);
       const includeCurrent = line.request.start >= today;
       plans.set(index, {
         firstStart,
@@ -781,7 +772,7 @@ export const forCalendar = query({
   handler: async (ctx, {listingId, monthStart, rangeStart, items,pickupTime,returnTime}) => {
     const days = validateCalendarStockRequest({monthStart, rangeStart, items});
     const refreshRequired = () => Object.fromEntries(Array.from({length: days}, (_, index) => {
-      const key = new Date(monthStart + index * DAY).toISOString().slice(0, 10);
+      const key = labelToDayKey(monthStart + index * DAY);
       return [key, { ok: false, available: 0, stockStatus: "refresh_required" as const }];
     }));
     if (!await hasFreshSharedStock(ctx)) return refreshRequired();
@@ -817,7 +808,7 @@ export const forCalendar = query({
     const capacities = await readComponentCapacities(ctx, requirements, cache);
     if (capacities.some(({ capacity, quantity }) => capacity !== null && capacity < quantity))
       return Object.fromEntries(Array.from({ length: days }, (_, index) => [
-        new Date(monthStart + index * DAY).toISOString().slice(0, 10), { ok: false, available: 0 },
+        labelToDayKey(monthStart + index * DAY), { ok: false, available: 0 },
       ]));
 
     const stockItems = await retainedStockWithoutImpossibleQuantities(ctx, retainedStock, cache);
@@ -868,7 +859,7 @@ export const forCalendar = query({
       let bands:CapacityBand[]|null=null;
       for(const [uid,qty] of requirements){const next=capacityBands([...occupied[uid],...cart[uid]],owned[uid],qty,from,until);bands=bands===null?next:intersectCapacity(bands,next);}
       for(let n=0;n<days;n++){
-        const day = monthStart + n * DAY, key = new Date(day).toISOString().slice(0,10);
+        const day = monthStart + n * DAY, key = labelToDayKey(day);
         const start = Math.min(day, rangeStart ?? day), end = Math.max(day, rangeStart ?? day);
         const minimumRentalDays = rangeStart !== undefined ? listing?.minimumRentalDays : undefined;
         const selectable = valid(listing) && end-start<=365*DAY && !dayRange(start,end).some(day=>blocks.has(day));
@@ -882,7 +873,7 @@ export const forCalendar = query({
       return result;
     }
     for(let n=0;n<days;n++){
-      const day = monthStart + n * DAY, key = new Date(day).toISOString().slice(0,10);
+      const day = monthStart + n * DAY, key = labelToDayKey(day);
       let available=0,ok=false;
       const start = Math.min(day, rangeStart ?? day), end = Math.max(day, rangeStart ?? day);
       // An all-day stock source still cannot make an elapsed pickup bookable.

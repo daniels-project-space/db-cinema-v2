@@ -1,4 +1,5 @@
 import { londonRentalInstant } from "../../shared/rentalWindow";
+import { diffLondonCalendarDays, londonDayLabel } from "../../shared/londonTime";
 
 /** One policy for the cancellation action, account UI, and signed agreement. */
 export const CANCELLATION_FULL_REFUND_DAYS = 14;
@@ -91,17 +92,11 @@ export function assertCancellationRequestCurrent(booking: CancellationBooking, r
 }
 
 export function londonStartOfDay(ms: number): number {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(new Date(ms));
-  const year = Number(parts.find((part) => part.type === "year")!.value);
-  const month = Number(parts.find((part) => part.type === "month")!.value);
-  const day = Number(parts.find((part) => part.type === "day")!.value);
-  return Date.UTC(year, month - 1, day);
+  return londonDayLabel(ms);
 }
 
 export function cancelKind(start: number, now: number, fullRefundDays = CANCELLATION_FULL_REFUND_DAYS): "full_refund" | "store_credit" {
-  const days = Math.round((londonStartOfDay(start) - londonStartOfDay(now)) / 86400000);
+  const days = diffLondonCalendarDays(now, start);
   return days >= fullRefundDays ? "full_refund" : "store_credit";
 }
 
@@ -140,11 +135,11 @@ export function bookingCancelKind(booking: CancellationBooking, now: number) {
     catch { throw new CancellationTimingUnavailableError("Cancellation timing is unavailable. Check the scheduled pickup time before proceeding."); }
     const untilPickup=pickupInstant-now;
     if(isLessThan48HoursCancellationVersion(cancellationVersion)?untilPickup<48*60*60*1000:untilPickup<=48*60*60*1000)return "no_refund" as const;
-    const days=Math.round((londonStartOfDay(start)-londonStartOfDay(now))/86400000);
+    const days=diffLondonCalendarDays(now, start);
     return (isInclusiveSevenDayCancellationVersion(cancellationVersion)?days>=7:days>7)?"full_refund" as const:"store_credit" as const;
   }
   if(booking.agreementDocs?.some(d=>d.kind==="cancellation"&&SEVEN_DAY_CANCELLATION_VERSIONS.includes(d.version))){
-    const days=Math.round((londonStartOfDay(rentalCancellationStart(booking))-londonStartOfDay(now))/86400000);
+    const days=diffLondonCalendarDays(now, rentalCancellationStart(booking));
     return days>7?"full_refund" as const:"store_credit" as const;
   }
   return cancelKind(rentalCancellationStart(booking), now, fullRefundDays);

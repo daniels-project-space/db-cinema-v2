@@ -11,8 +11,6 @@ import { CartToast } from "@/components/cart/CartToast";
 import { AccountProvider } from "@/components/account/AccountProvider";
 import { GafferSessionProvider } from "@/components/gaffer/GafferSession";
 import { GafferFocusProvider } from "@/components/gaffer/GafferFocus";
-import { MicPermission } from "@/components/gaffer/MicPermission";
-import { GafferDock } from "@/components/gaffer/GafferDock";
 import { Footer } from "@/components/Footer";
 import { AmbientBackground } from "@/components/AmbientBackground";
 import { CursorGlow } from "@/components/CursorGlow";
@@ -21,8 +19,7 @@ import { ScrollProgress } from "@/components/ScrollProgress";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { GoogleAnalytics } from "@/components/GoogleAnalytics";
 import { CookieConsent } from "@/components/CookieConsent";
-import { BotBubble } from "@/components/BotBubble";
-import { WidgetErrorBoundary } from "@/components/WidgetErrorBoundary";
+import { DeferredSiteWidgets } from "@/components/DeferredSiteWidgets";
 import { ClientErrorReporter } from "@/components/ClientErrorReporter";
 import { FormSevenPrewarm } from "@/components/FormSevenPrewarm";
 import { HomeApertureTransitionProvider } from "@/components/HomeApertureTransition";
@@ -163,10 +160,8 @@ export default function RootLayout({
                   </HomeApertureTransitionProvider>
                   <CartDrawer />
                   <CartToast />
-                  <WidgetErrorBoundary name="BotBubble"><BotBubble /></WidgetErrorBoundary>
                   <GuestChatAutoConvert />
-                  <WidgetErrorBoundary name="GafferDock"><GafferDock /></WidgetErrorBoundary>
-                  <MicPermission />
+                  <DeferredSiteWidgets />
                   <FormSevenPrewarm />
                 </GafferSessionProvider>
               </GafferFocusProvider>
