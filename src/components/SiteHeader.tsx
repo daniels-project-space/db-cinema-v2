@@ -25,9 +25,13 @@ import { RENTER_PROFILE_DESTINATIONS, SITE_NAVIGATION, type SiteNavigationItem }
 // Membership / How it works move into the profile dropdown(s) instead.
 const NAV: readonly SiteNavigationItem[] = SITE_NAVIGATION;
 
-const DESKTOP_NAV = NAV.filter(
-  (n) => n.href !== "/membership" && n.href !== "/how-it-works" && n.href !== "/about" && n.href !== "/join"
-);
+// Desktop row is essentials only: the search pill carries "All gear", so the
+// Gear link would be a duplicate. Everything else stays in the menu sheet.
+const KITS_HREF = "/gear?cat=Packages";
+const DESKTOP_NAV: readonly SiteNavigationItem[] = [
+  { href: KITS_HREF, label: "Kits" },
+  { href: "/contact", label: "Contact" },
+];
 
 export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode } = {}) {
   const { count, open } = useCart();
@@ -58,46 +62,8 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
    * rest of the bar.
    */
   const [hover, setHover] = useState<null | "db" | "f7">(null);
-  /**
-   * The lockup introduces itself once, on arrival.
-   *
-   * Nothing on the bar suggests the coin opens into anything, so the words play
-   * themselves in a second after landing, hold long enough to be read, and
-   * withdraw behind the 7. It drives the same `data-open` attribute the hover
-   * does, so it is literally the same animation rather than a second one kept
-   * in sync by hand — and hovering during or after it behaves exactly as before.
-   */
-  const [intro, setIntro] = useState(false);
-  /**
-   * Separate from `intro` because it has to outlive it.
-   *
-   * This is what selects the slow timing, and the withdrawal needs it just as
-   * much as the entrance — dropping it at the same moment `intro` flips would
-   * snap the words away at hover speed after easing them in.
-   */
-  const [introSlow, setIntroSlow] = useState(false);
   const { spinning, shining } = useSpinAndShine();
 
-  useEffect(() => {
-    // An unprompted animation is the first thing this preference is asking us
-    // not to do. The hover reveal stays available either way.
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    /**
-     * The hold starts once the words have actually arrived, not when they start
-     * moving. At this speed the reveal takes ~1.4s and the tail waits another
-     * 0.35s behind it, so closing two seconds after the *trigger* would leave
-     * barely half a second of stillness to read them in.
-     */
-    const REVEAL_MS = 800 + 180;
-    const HOLD_MS = 2000;
-    const timers = [
-      setTimeout(() => { setIntroSlow(true); setIntro(true); }, 1000),
-      setTimeout(() => setIntro(false), 1000 + REVEAL_MS + HOLD_MS),
-      // only once the withdrawal has finished does the timing go back to hover's
-      setTimeout(() => setIntroSlow(false), 1000 + REVEAL_MS * 2 + HOLD_MS + 200),
-    ];
-    return () => timers.forEach(clearTimeout);
-  }, []);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 12);
@@ -278,10 +244,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
                 words are clickable rather than only the coin. */}
             <button
               className="f7-lockup max-lg:hidden!"
-              data-open={hover === "f7" || intro}
-              // Hovering hands control back immediately — a pointer should never
-              // wait on the intro's leisurely timing.
-              data-intro={introSlow && hover !== "f7" ? "true" : undefined}
+              data-open={hover === "f7"}
               onClick={() => setSignatureOpen(true)}
               onMouseEnter={() => setHover("f7")}
               onMouseLeave={() => setHover(null)}
@@ -319,7 +282,8 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
             </span>
           </div>
 
-          <nav className="flex shrink-0 items-center gap-2 text-sm sm:gap-2.5">
+          <nav className="flex min-w-0 shrink-0 items-center gap-1.5 text-sm sm:gap-2.5">
+            <HeaderGearSearch />
             {/* sits hard against the account slot rather than drifting toward
                 the middle of the bar */}
             <div
@@ -332,13 +296,13 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
                   <Fragment key={n.href}>
                     <Link
                       href={n.href}
-                      className={`nav-link px-1 py-2 text-[15px] font-medium transition-colors ${n.href === "/#reviews" ? "hidden lg:inline-flex" : ""} ${
+                      className={`nav-link px-1 py-2 text-[15px] font-medium transition-colors ${
                         active ? "active text-white" : "text-white/55 hover:text-white"
                       }`}
                     >
                       {n.label}
                     </Link>
-                    {!mobile && !compactHeader && n.href === "/gear" && <CheckoutResumeControl placement="desktop-nav" />}
+                    {!mobile && !compactHeader && n.href === KITS_HREF && <CheckoutResumeControl placement="desktop-nav" />}
                   </Fragment>
                 );
               })}
@@ -471,7 +435,6 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
               {messageBadge}
             </Link>{me&&account.token&&<CreditEnergyBar key={me._id} token={account.token} accountId={me._id} compact/>}</div>
 
-            <HeaderGearSearch />
 
             <button
               onClick={open}

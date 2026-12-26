@@ -147,14 +147,6 @@ export default function CartPage() {
           <>
             <CartStockNotice needsTimes={stock.needsTimes} missingItems={stock.missingTimeItems} invalidTimeOrder={stock.invalidTimeOrder} ready={stock.ready} checking={stock.checking} error={stock.error} hasUnavailableListings={hasUnavailableListings} alternativesHref={replacementGroups.length ? `#basket-alternatives-${items.indexOf(replacementGroups[0])}` : undefined} onRetry={()=>void stock.recheck()}/>
             <div className="flex flex-col gap-6 sm:block">
-            {!hasUnavailableListings && <div className="order-2 sm:order-none"><CheckoutMembership
-              compact
-              loading={loading}
-              suggestions={recommendations}
-              appliedSavings={quote ?? undefined}
-              selected={membership}
-              onChange={setMembership}
-            /></div>}
             <div className="contents min-w-0 gap-8 sm:mt-8 sm:grid lg:grid-cols-[minmax(0,1fr)_330px]">
               <div className="order-1 flex min-w-0 flex-col gap-3 sm:order-none">
                 {items.map((it, idx) => {
@@ -234,9 +226,10 @@ export default function CartPage() {
                 })}
               </div>
 
-              <ClosedDayNotice ranges={items} className="order-3 sm:order-none" />
               <aside data-testid="basket-summary" className="order-3 sm:order-none ticket spot gradient-border h-fit rounded-2xl p-4 sm:p-5 lg:sticky! lg:top-24">
                 <div className="hud-label !text-accent-400/90">Summary</div>
+                {first && items.every(line => line.start === first.start && line.end === first.end) && <p data-testid="basket-summary-dates" className="mt-2 text-sm text-white/70">{dateRangeLabel(first.start, first.end)} · {first.days} {first.days === 1 ? "day" : "days"}</p>}
+                <ClosedDayNotice ranges={items} className="mt-3" />
 
                 {/* promo */}
                 {!hasUnavailableListings && <div className="mt-4">
@@ -338,6 +331,12 @@ export default function CartPage() {
                   {checkoutControl(paymentSession || checkoutAvailable && !blocked ? "btn-primary w-full py-3" : "w-full rounded-full py-3 font-medium")}
                   {!paymentSession && !checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading || retryingPausedQuote} retry={checkout.retry ?? (quotePaused ? retryQuote : undefined)} quotePaused={quotePaused} />}
                 </div>
+                <CartQuoteActions
+                  items={items}
+                  lineTotals={items.map((item, index) => quote?.items[index]?.total ?? item.total)}
+                  subtotal={quote?.subtotal ?? subtotal}
+                  inline
+                />
                 <p className="mt-3 flex items-center justify-center gap-1.5 text-center font-mono text-[10px] uppercase tracking-[0.15em] text-white/25">
                   <IconLock className="h-3 w-3" /> Secured by Stripe
                 </p>
@@ -355,13 +354,16 @@ export default function CartPage() {
                 </div>
               </aside>
             </div>
+            {!hasUnavailableListings && <div className="order-2 sm:order-none sm:mt-8"><CheckoutMembership
+              compact
+              loading={loading}
+              suggestions={recommendations}
+              appliedSavings={quote ?? undefined}
+              selected={membership}
+              onChange={setMembership}
+            /></div>}
             </div>
 
-            <CartQuoteActions
-              items={items}
-              lineTotals={items.map((item, index) => quote?.items[index]?.total ?? item.total)}
-              subtotal={quote?.subtotal ?? subtotal}
-            />
             <div className="mt-8">
               <KitCompatibility />
             </div>

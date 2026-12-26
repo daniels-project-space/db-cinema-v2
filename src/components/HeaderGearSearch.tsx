@@ -127,10 +127,14 @@ export function HeaderGearSearch() {
 
   return (
     <>
-      <button ref={trigger} type="button" onClick={() => setOpen(true)} aria-label="Search gear" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-white/70 sm:h-11 sm:w-11 transition hover:border-accent-400/40 hover:text-white">
-        <IconSearch className="h-4 w-4" />
-      </button>
+      <div data-testid="header-search-pill" className="flex h-11 min-w-0 shrink-0 items-center gap-0.5 rounded-full border border-white/10 bg-white/[0.04] p-1 transition-colors hover:border-accent-400/40">
+        <button ref={trigger} type="button" onClick={() => setOpen(true)} aria-label="Search gear" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined}
+          className="flex h-9 min-w-9 items-center justify-center gap-2 rounded-full px-2 text-white/70 transition-colors hover:text-white lg:w-40 lg:justify-start lg:px-3">
+          <IconSearch className="h-4 w-4 shrink-0" />
+          <span aria-hidden className="hidden text-sm text-white/45 lg:inline">Search gear…</span>
+        </button>
+        <Link href="/gear" data-testid="header-all-gear" className="flex h-9 shrink-0 items-center whitespace-nowrap rounded-full bg-white/[0.07] px-2.5 text-xs font-medium text-white/85 transition-colors hover:bg-accent-400 hover:text-black sm:px-3 sm:text-[13px]">All gear</Link>
+      </div>
       {panel && createPortal(panel, document.body)}
     </>
   );

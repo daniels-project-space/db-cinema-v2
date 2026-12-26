@@ -13,7 +13,7 @@ import { withActionDeadline } from "@/lib/withActionDeadline";
 type CopyState = { kind: "idle" | "working" | "copied" } | { kind: "manual"; url: string } | { kind: "error"; message: string };
 
 /** Copy the live basket as a /cart/quote link, or save it as a branded PDF estimate. */
-export function CartQuoteActions({ items, lineTotals, subtotal }: { items: CartItem[]; lineTotals: number[]; subtotal: number }) {
+export function CartQuoteActions({ items, lineTotals, subtotal, inline = false }: { items: CartItem[]; lineTotals: number[]; subtotal: number; inline?: boolean }) {
   const createLink = useMutation(api.checkoutCartData.createLink);
   const [copy, setCopy] = useState<CopyState>({ kind: "idle" });
   const saved = useRef(new Map<string, string>());
@@ -77,7 +77,7 @@ export function CartQuoteActions({ items, lineTotals, subtotal }: { items: CartI
 
   if (!items.length) return null;
   return (
-    <section aria-label="Share or save this quote" data-testid="cart-quote-actions" className="mt-6 rounded-2xl border border-accent-400/15 bg-[#0b0b0d]/80 p-4 sm:p-5">
+    <section aria-label="Share or save this quote" data-testid="cart-quote-actions" className={inline ? "mt-4 border-t border-white/[0.07] pt-4" : "mt-6 rounded-2xl border border-accent-400/15 bg-[#0b0b0d]/80 p-4 sm:p-5"}>
       <div className="flex flex-wrap items-center gap-2 sm:gap-3">
         <div className="mr-auto min-w-0">
           <h2 className="text-sm font-medium text-white/90">Share this kit</h2>

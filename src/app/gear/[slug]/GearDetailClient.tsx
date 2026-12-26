@@ -386,7 +386,9 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
             {listing.description ? <RentalContentsList listing={listing}/> : null}
             <CompatibleAddOns slug={listing.slug} title={listing.title} start={start} end={end} onChooseDates={jumpToBookingPanel} />
             {Array.isArray(k.features) && k.features.length > 0 && (
-              <ul className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <details data-testid="gear-specs-accordion" className="group mt-6 rounded-2xl border border-white/[0.07] bg-white/[0.025]">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/70 [&::-webkit-details-marker]:hidden"><span>Key specs</span><span aria-hidden="true" className="shrink-0 text-accent-300 transition-transform group-open:rotate-180">⌄</span></summary>
+              <ul className="grid grid-cols-1 gap-2.5 border-t border-white/[0.07] px-4 pb-4 pt-3 sm:grid-cols-2">
                 {k.features.slice(0, 6).map((f: string, i: number) => (
                   <li
                     key={i}
@@ -399,10 +401,13 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                   </li>
                 ))}
               </ul>
+              </details>
             )}
 
             {!!(k.bestFor?.length || k.tips?.length || k.limits?.length) && (
-              <div className="spot mt-6 space-y-5 rounded-2xl p-5 text-sm">
+              <details data-testid="gear-tips-accordion" className="group mt-3 rounded-2xl border border-white/[0.07] bg-white/[0.025]">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/70 [&::-webkit-details-marker]:hidden"><span>Best for, tips &amp; good to know</span><span aria-hidden="true" className="shrink-0 text-accent-300 transition-transform group-open:rotate-180">⌄</span></summary>
+              <div className="space-y-5 border-t border-white/[0.07] px-4 pb-4 pt-3 text-sm">
                 {k.bestFor?.length > 0 && (
                   <div>
                     <div className="hud-label">Best for</div>
@@ -438,7 +443,15 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                   </div>
                 )}
               </div>
+              </details>
             )}
+            <details data-testid="gear-rental-rules-accordion" className="group mt-3 rounded-2xl border border-white/[0.07] bg-white/[0.025]">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/70 [&::-webkit-details-marker]:hidden"><span>Rental terms, ID check &amp; security</span><span aria-hidden="true" className="shrink-0 text-accent-300 transition-transform group-open:rotate-180">⌄</span></summary>
+              <div className="space-y-2 border-t border-white/[0.07] px-4 pb-4 pt-3 text-sm text-white/60">
+                <p>ID verification, rental security, cancellation and damage terms are shown in full at checkout, before you pay.</p>
+                <p><Link href="/how-it-works" className="text-accent-300 underline underline-offset-4 hover:text-white">How renting works</Link></p>
+              </div>
+            </details>
           </div>
 
           <div
