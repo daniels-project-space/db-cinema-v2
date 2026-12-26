@@ -1,3 +1,4 @@
+import { GuestChatAutoConvert } from "@/components/account/GuestChatHandoff";
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import { siteFontClassName, siteFontPreloads } from "@/lib/siteFonts";
@@ -160,6 +161,7 @@ export default function RootLayout({
                   <CartDrawer />
                   <CartToast />
                   <BotBubble />
+                  <GuestChatAutoConvert />
                   <GafferDock />
                   <MicPermission />
                   <FormSevenPrewarm />

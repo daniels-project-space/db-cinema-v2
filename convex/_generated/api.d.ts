@@ -235,6 +235,8 @@ import type * as lib_rentalBenefitAccount from "../lib/rentalBenefitAccount.js";
 import type * as lib_rentalBillingLines from "../lib/rentalBillingLines.js";
 import type * as lib_rentalCashTiming from "../lib/rentalCashTiming.js";
 import type * as lib_rentalChat from "../lib/rentalChat.js";
+import type * as lib_unifiedContact from "../lib/unifiedContact.js";
+import type * as unifiedContact from "../unifiedContact.js";
 import type * as lib_rentalCheckoutReadiness from "../lib/rentalCheckoutReadiness.js";
 import type * as lib_rentalContextEmail from "../lib/rentalContextEmail.js";
 import type * as lib_rentalControlsSnapshot from "../lib/rentalControlsSnapshot.js";
@@ -632,6 +634,7 @@ declare const fullApi: ApiFromModules<{
   "lib/rentalBillingLines": typeof lib_rentalBillingLines;
   "lib/rentalCashTiming": typeof lib_rentalCashTiming;
   "lib/rentalChat": typeof lib_rentalChat;
+  "lib/unifiedContact": typeof lib_unifiedContact;
   "lib/rentalCheckoutReadiness": typeof lib_rentalCheckoutReadiness;
   "lib/rentalContextEmail": typeof lib_rentalContextEmail;
   "lib/rentalControlsSnapshot": typeof lib_rentalControlsSnapshot;
@@ -791,6 +794,7 @@ declare const fullApi: ApiFromModules<{
   verificationRetentionReview: typeof verificationRetentionReview;
   verificationReuseClaimState: typeof verificationReuseClaimState;
   verificationReuseClaims: typeof verificationReuseClaims;
+  unifiedContact: typeof unifiedContact;
   voice: typeof voice;
   voiceCatalog: typeof voiceCatalog;
   waitlist: typeof waitlist;

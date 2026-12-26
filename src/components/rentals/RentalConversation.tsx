@@ -1,4 +1,6 @@
 "use client";
+import { useChatPresence } from "@/components/chat/useChatPresence";
+import { RenterChatPresencePill } from "@/components/admin/CustomerConversations";
 import { firstDialablePhone, phoneDialTarget } from "../../../shared/checkoutPhone";
 import { emailDeliveryStatusLabel, ownerReplyFailureTitle, RESEND_DELIVERY_STATUSES, type ResendDeliveryStatus } from "../../../shared/emailDeliveryStatus";
 import { ChatAttachmentPreview } from "./ChatAttachmentPreview";
@@ -815,6 +817,7 @@ function RentalConversationContent({
   const [separateSend, setSeparateSend] = useState<{ scope: string; context: string; text: string; channel: "chat" | "email"; id: string; forceRepeat: boolean; rentalEmail?: string; requestCardChoice?: string } | null>(null);
   const locallyConfirmedSend = useRef<string | null>(null);
   const scopeKey = JSON.stringify([token, admin, bookingId ?? null, accountId ?? null]);
+  useChatPresence(admin ? null : token, bookingId ?? null, true);
   const recentEmailNotice = rentalEmailNotice?.scope === scopeKey ? rentalEmailNotice : null;
   const [directReceiptReadAttempt, setDirectReceiptReadAttempt] = useState(0);
   const directReceiptArgs = admin && accountId && recentEmailNotice?.replyId
@@ -3022,6 +3025,7 @@ function RentalConversationContent({
             setUninsertedGafferRequest(null);
           }}>Insert equipment request</button>
         </div>}
+        {admin && accountId && <RenterChatPresencePill token={token} accountId={accountId} bookingId={bookingId ?? undefined} />}
         <form
           onSubmit={(e) => {
             e.preventDefault();

@@ -52,7 +52,7 @@ assert.match(JSON.stringify(LEGAL_ARCHIVE["2026-12-08"]?.privacy), /dbcinemarent
   assert.equal(record.routedTo, "contact-form");
   const thread = [...docs.values()].find(row => row.email === "renter@example.invalid" && row.replyKey);
   assert.ok(thread, "contact form appears in the new email inbox immediately, before Gaffer finishes");
-  assert.equal(thread.subject, "Website contact: Renter Name");
+  assert.equal(thread.subject, "DB Cinema Rentals · Renter Name");
   assert.equal(thread.unreadOwner, 1);
   const inbound = [...docs.values()].find(row => row.providerId === `contact-form:${contactId}`);
   assert.equal(inbound.threadId, thread._id);

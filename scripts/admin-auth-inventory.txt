@@ -306,6 +306,8 @@ call src/components/admin/AdminGaffer.tsx:deliveryInvoice.retryReceiptEmail
 call src/components/admin/AdminInsights.tsx:analytics.cartDemand
 call src/components/admin/AdminInsights.tsx:analytics.insights
 call src/components/admin/AdminInsights.tsx:analytics.verifiedCashPage
+call src/components/admin/CustomerConversations.tsx:unifiedContact.adminChatPresence
+call src/components/admin/CustomerConversations.tsx:unifiedContact.adminCustomerConversations
 call src/components/admin/CustomerInvite.tsx:accountCodes.request
 call src/components/admin/DepositRefundStatus.tsx:bookings.depositSettlementStatus
 call src/components/admin/DepositRefundStatus.tsx:checkout.refreshDepositRefund
@@ -492,6 +494,10 @@ call src/components/cart/useCartStockCheck.ts:analytics.track
 call src/components/cart/useCartStockCheck.ts:availability.forCartLines
 call src/components/cart/useCartStockCheck.ts:sync.refreshCartStock
 call src/components/cart/usePromo.ts:promo.validate
+call src/components/chat/ChatCards.tsx:settings.get
+call src/components/chat/ChatCards.tsx:unifiedContact.detailsCardUploadUrl
+call src/components/chat/ChatCards.tsx:unifiedContact.submitDetailsCard
+call src/components/chat/useChatPresence.ts:unifiedContact.markChatActive
 call src/components/checkout/CheckoutAccessoryOffers.tsx:liveRecommendations.checkoutAccessoryOffers
 call src/components/checkout/CheckoutAccessoryOffers.tsx:sync.refreshCartStock
 call src/components/checkout/NextAvailableRentalOptions.tsx:availability.forCartLines
@@ -2595,6 +2601,8 @@ export convex/lib/taxonomy.ts:deriveItemType
 export convex/lib/taxonomy.ts:deriveSpecs
 export convex/lib/taxonomy.ts:isGenuineBundle
 export convex/lib/taxonomy.ts:mountOf
+export convex/lib/unifiedContact.ts:queueChatReplyNudge
+export convex/lib/unifiedContact.ts:reusableGeneralEmailThread
 export convex/lib/unpaidCheckoutCancellation.ts:hasCheckoutPaymentEvidence
 export convex/lib/unpaidCheckoutCancellation.ts:unpaidCheckoutCancellationAvailable
 export convex/lib/verificationArchiveLink.ts:retainVerificationArchiveLink
@@ -3442,6 +3450,17 @@ export convex/sync.ts:storefrontFingerprint
 export convex/sync.ts:suppressByIds
 export convex/sync.ts:syncFromRmv2
 export convex/sync.ts:syncHyggloReservations
+export convex/unifiedContact.ts:adminChatPresence
+export convex/unifiedContact.ts:adminCustomerConversations
+export convex/unifiedContact.ts:adminDetailsCards
+export convex/unifiedContact.ts:chatReplyEmailRouting
+export convex/unifiedContact.ts:chatReplyNudgeDue
+export convex/unifiedContact.ts:chatReplyNudgePayload
+export convex/unifiedContact.ts:detailsCardUploadUrl
+export convex/unifiedContact.ts:finishChatReplyNudge
+export convex/unifiedContact.ts:markChatActive
+export convex/unifiedContact.ts:sendChatReplyNudge
+export convex/unifiedContact.ts:submitDetailsCard
 export convex/verificationArchive.ts:accountDocuments
 export convex/verificationArchive.ts:archiveRetention
 export convex/verificationArchive.ts:assertVerificationArchive

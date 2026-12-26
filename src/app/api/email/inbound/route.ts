@@ -1,3 +1,4 @@
+import { generalConversationSubject } from "../../../../../shared/unifiedConversation";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
@@ -410,7 +411,7 @@ async function processContactFormReply(raw: string) {
     from,
     name,
     to: CONTACT_EMAIL,
-    subject: `Website contact: ${name}`,
+    subject: generalConversationSubject(name),
     text,
     references: [],
   });

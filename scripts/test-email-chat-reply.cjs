@@ -85,6 +85,7 @@ const inbox = load("convex/emailInbox.ts");
     runQuery: async (ref, queryArgs) => {
       const name = String(ref).split(".").at(-1);
       if (name === "getForWorker") return null;
+      if (name === "chatReplyEmailRouting") return { paused: false, includeChatLink: true };
       if (name === "chatOwnerReplyRecipientCurrent") {
         return inbox[name].handler({ db }, queryArgs);
       }
@@ -295,6 +296,7 @@ const inbox = load("convex/emailInbox.ts");
     runQuery: async (ref) => {
       const name = String(ref).split(".").at(-1);
       if (name === "getForWorker") return null;
+      if (name === "chatReplyEmailRouting") return { paused: false, includeChatLink: true };
       if (name === "rentalOwnerEmailRecipientCurrent") return true;
       throw new Error(`Unexpected query: ${String(ref)}`);
     },
@@ -844,7 +846,7 @@ const inbox = load("convex/emailInbox.ts");
   await assert.rejects(() => call("admin-token", definiteArgs), /could not be sent/);
   const definiteOutbox = [...docs.values()].find(row => row.threadId === definiteThread._id && row.direction === "out");
   assert.equal(definiteOutbox.state, "failed", "a definite provider rejection remains safely retryable");
-  assert.equal(sentPayloads[beforeDefinite].text, definiteArgs.text, "new owner replies include a plain-text alternative");
+  assert.ok(sentPayloads[beforeDefinite].text.startsWith(definiteArgs.text) && sentPayloads[beforeDefinite].text.endsWith("Open your conversation: https://dbcinemarentals.com/account?conversation=general#chat"), "new owner replies include a plain-text alternative with the general chat link");
   // Model an older failed delivery that was first sent without a text part.
   delete definiteOutbox.ownerPlainTextVersion;
   assert.deepEqual(await call("admin-token", definiteArgs), { ok: true });

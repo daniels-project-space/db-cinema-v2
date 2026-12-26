@@ -1,3 +1,4 @@
+import { queueChatReplyNudge } from "./lib/unifiedContact";
 import { conversationReplyState } from "./lib/conversationReplyState";
 import { laterPickupBlocked } from "../shared/rentalHandover";
 import { laterPickupProjection, renterHandoverDetails } from "./lib/laterPickupProjection";
@@ -649,6 +650,7 @@ export const sendOwner = mutation({
       clientRequestId: requestId,
     });
     await markChatSendAttemptSent(ctx, attempt, messageId);
+    await queueChatReplyNudge(ctx, { accountId: a._id, bookingId, messageId });
     const t = await rentalThread(ctx, a._id, bookingId);
     if (t && !t.escalated) {
       const message = await ctx.db.get(messageId as Id<"messages">);

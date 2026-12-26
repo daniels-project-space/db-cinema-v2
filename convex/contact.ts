@@ -6,6 +6,8 @@ import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { BUSINESS_CONTACT_EMAIL } from "../shared/businessEmail";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { contactFormEmail, staffRepliedToContact } from "./lib/contactFormEmail";
+import { reusableGeneralEmailThread } from "./lib/unifiedContact";
+import { generalConversationSubject } from "../shared/unifiedConversation";
 
 function makeEmailReplyKey() {
   const bytes = new Uint8Array(12);
@@ -41,8 +43,16 @@ export const submit = mutation({
     if (!flood.allowed) throw new Error("We're getting a lot of messages right now — please try again in a minute.");
     const id = await ctx.db.insert("contact_messages", { name, email, message, clientRequestId: a.requestId, routedTo: "contact-form", handled: false });
     const now = Date.now();
-    const subject = `Website contact: ${name}`;
-    const threadId = await ctx.db.insert("email_threads", {
+    // One general conversation per customer: a repeat enquiry joins their open thread.
+    const existingThread = await reusableGeneralEmailThread(ctx, email);
+    const subject = existingThread?.subject ?? generalConversationSubject(name);
+    if (existingThread) await ctx.db.patch(existingThread._id, {
+      updatedAt: now, lastAt: now, lastDirection: "in", lastText: message.slice(0, 280),
+      unreadOwner: (existingThread.unreadOwner ?? 0) + 1,
+      status: existingThread.status === "closed" ? "open" : existingThread.status,
+      ...(!existingThread.name ? { name } : {}),
+    });
+    const threadId = existingThread?._id ?? await ctx.db.insert("email_threads", {
       email,
       name,
       subject,
@@ -163,7 +173,7 @@ export const openCentralThread = mutation({
     const message = row.message.trim().slice(0, 4000);
     if (!message) throw new Error("This enquiry has no message to move.");
     const now = Date.now();
-    const subject = `Website enquiry: ${name || "Customer"}`;
+    const subject = generalConversationSubject(name || null);
     const threadId = await ctx.db.insert("email_threads", {
       email,
       name: name || undefined,

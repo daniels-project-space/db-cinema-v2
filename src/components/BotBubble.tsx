@@ -18,6 +18,10 @@ import {
   IconArrowRight,
 } from "@/components/icons";
 import { useAccount } from "@/components/account/AccountProvider";
+import { ChatCardShortcuts, DetailsUploadCard, SignupChatCard } from "@/components/chat/ChatCards";
+import { useChatPresence } from "@/components/chat/useChatPresence";
+import { persistGuestHandoff } from "@/components/account/GuestChatHandoff";
+import { suggestedChatCard } from "../../shared/unifiedConversation";
 import { useCart } from "@/components/cart/CartProvider";
 import { createClientRequestId } from "@/lib/clientRequestId";
 import { useChatVisualViewport } from "@/lib/useChatVisualViewport";
@@ -178,6 +182,8 @@ export function BotBubble() {
   const widgetRef = useRef<HTMLDivElement>(null);
   useChatVisualViewport(widgetRef, open, undefined, widgetRef);
   const [rentalBookingId, setRentalBookingId] = useState<string | null>(null);
+  const [chatCard, setChatCard] = useState<"details" | "signup" | null>(null);
+  useChatPresence(account.token, rentalBookingId, open);
   const selectedRental = useRef<string | null>(null);
   const rentalDrafts = useRef(new Map<string | null, string>());
   const conversationGeneration = useRef(0);
@@ -633,6 +639,8 @@ export function BotBubble() {
       try {
         localStorage.setItem("dbc_bot", JSON.stringify(msgs.slice(-24)));
       } catch {}
+      // Ready to become the member conversation the moment they sign up or sign in.
+      if (!busy) persistGuestHandoff(msgs);
     }
   }, [msgs, busy, account.token, onb]);
 
@@ -712,6 +720,8 @@ export function BotBubble() {
   async function send(override?: string) {
     const t = (override ?? text).trim();
     if (!t || busy) return;
+    const suggestedCard = suggestedChatCard(t, !!account.token);
+    if (suggestedCard) setChatCard(suggestedCard);
     const targetRental = rentalBookingId;
     const targetGeneration = conversationGeneration.current;
     const stillCurrent = () => conversationGeneration.current === targetGeneration;
@@ -992,7 +1002,7 @@ export function BotBubble() {
           </header>
           {account.token && (
             <div className="relative z-10 flex min-h-9 flex-wrap items-center justify-between gap-x-2 border-b border-white/[.07] bg-white/[.035] px-3 text-xs sm:px-4">
-              <span className="font-medium text-white/75" role="status">{rentalBookingId ? "Rental chat" : "General support"}</span>
+              <span className="font-medium text-white/75" role="status">{rentalBookingId ? "Rental conversation" : "General conversation"}</span>
               {rentalBookingId && (
                 <button type="button" className="min-h-11 rounded-lg px-1.5 font-semibold text-amber-100 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100" onClick={() => {
                   window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat"));
@@ -1511,6 +1521,8 @@ export function BotBubble() {
               />
             )}
             {busy && <TypingIndicator />}
+            {chatCard === "details" && account.token && <DetailsUploadCard token={account.token} bookingId={rentalBookingId ?? undefined} defaultName={account.me?.name ?? ""} defaultEmail={account.me?.email ?? ""} onClose={() => setChatCard(null)} />}
+            {chatCard === "signup" && !account.token && <SignupChatCard guestMessages={msgs} onClose={() => setChatCard(null)} />}
             {account.token && msgs.some(m => m.sender === "bot" && Array.isArray(m.meta?.catalogueItems)) && <GafferSelectionSummary token={account.token} bookingId={rentalBookingId ?? undefined} />}
             {showCancellationRecovery && <aside data-testid="widget-cancellation-recovery" className="rounded-xl border border-amber-100/20 bg-charcoal-900 px-3 py-2.5 text-xs leading-relaxed text-amber-100">
               <p role="status">{cancellationFailed ? "Couldn’t load your cancellation status." : "Checking your cancellation status…"}</p>
@@ -1561,6 +1573,7 @@ export function BotBubble() {
               </div>
             )}
             {delayedReplyMessageId && !teamHandling && <p role="status" data-testid="gaffer-delayed-reply" className="mb-2 rounded-xl border border-amber-100/20 bg-amber-100/[.055] px-3 py-2 text-xs leading-relaxed text-amber-50/85">Your message is saved. Gaffer is taking longer to reply. You can keep chatting here.</p>}
+            {!account.loading && <ChatCardShortcuts signedIn={!!account.token} active={chatCard} onOpen={card => setChatCard(current => current === card ? null : card)} />}
             <div className="flex items-end gap-2">
               <textarea
                 ref={composerRef}

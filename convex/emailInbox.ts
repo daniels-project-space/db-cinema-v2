@@ -50,6 +50,8 @@ import { laterPickupBlocked } from "../shared/rentalHandover";
 import { redactAccountBearerLinks } from "../shared/redactAccountBearerLinks";
 import { canUseGmailTransactional } from "./gmailConnection";
 import { accountAccessDestination } from "../shared/accountAccess";
+import { reusableGeneralEmailThread } from "./lib/unifiedContact";
+import { chatConversationHref } from "../shared/unifiedConversation";
 import { contactFormEmail } from "./lib/contactFormEmail";
 
 const OWNER_EMAIL = BUSINESS_CONTACT_EMAIL;
@@ -1943,6 +1945,11 @@ export const ingest = mutation({
       const headerMatch = await generalThreadForReplyHeaders(ctx, email, args.inReplyTo, args.references);
       thread = headerMatch.thread;
       if (headerMatch.conflict) quarantineReason = "Email references multiple conversations";
+    }
+    // One general conversation per customer: a fresh email from the same unverified sender
+    // joins their open general (non-rental, unlinked) thread instead of opening a duplicate.
+    if (!thread && !quarantineReason && !args.replyThreadId && !args.disableHeaderThreading && !hasBookingReference && !messageBookingId && !privateReplyThread) {
+      thread = await reusableGeneralEmailThread(ctx, email);
     }
 
     const now = Date.now();
@@ -3853,6 +3860,9 @@ export const sendChatOwnerReply = action({
     if (!await businessEmailReady(ctx)) throw new Error("Business email sending is not configured.");
     const text = args.text.trim().slice(0, 2_000);
     if (!text) throw new Error("Write a reply first.");
+    // Smart routing: while the renter is active in web chat the chat reply already reached them.
+    const routing = await ctx.runQuery(internal.unifiedContact.chatReplyEmailRouting, { chatMessageId: args.chatMessageId });
+    if (routing.paused) throw new ConvexError({ code: "RENTER_ACTIVE_IN_CHAT", message: "They're active in web chat right now, so this email is paused. Your chat reply reaches them instantly." });
     const claim = await ctx.runMutation(internal.emailInbox.reserveChatOwnerReply, { threadId: args.threadId, emailMessageId: args.emailMessageId, chatMessageId: args.chatMessageId, replyId: args.replyId, text, ...(args.forceRepeat ? { forceRepeat: true } : {}), ...(args.separateFromChatRequestId ? { separateFromChatRequestId: args.separateFromChatRequestId } : {}) });
     if (claim.state === "sent") return { ok: true, duplicate: true };
     if (claim.state === "already_sent") return { ok: false, alreadySent: true };
@@ -3875,6 +3885,11 @@ export const sendChatOwnerReply = action({
       conversation.hash = "chat";
       html += `<p><a href="${escapeHtml(conversation.toString())}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">Open rental conversation</a></p>`;
       plainText += `\n\nOpen rental conversation: ${conversation.href}`;
+    } else if (claim.accountId) {
+      // General replies link straight back into the customer's general web chat.
+      const href = chatConversationHref(null);
+      html += `<p><a href="${escapeHtml(href)}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">Open your conversation</a></p>`;
+      plainText += `\n\nOpen your conversation: ${href}`;
     }
     if (!await ctx.runQuery(internal.emailInbox.chatOwnerReplyRecipientCurrent, {
       threadId: args.threadId, outboundId: claim.outboundId, accountId: claim.accountId,
@@ -4181,7 +4196,7 @@ async function dispatchReservedOwnerReply(
       return { ok: false, recipientChanged: true };
     }
     const href = `https://dbcinemarentals.com${accountAccessDestination(rental ? String(rental.bookingId) : undefined, "chat")}`;
-    const label = rental ? "Open rental conversation" : "Open support conversation";
+    const label = rental ? "Open rental conversation" : "Open your conversation";
     html += `<p><a href="${escapeHtml(href)}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">${label}</a></p>`;
     plainText += `\n\n${label}: ${href}`;
   }

@@ -3,35 +3,69 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { withActionDeadline } from "@/lib/withActionDeadline";
+import { usePathname } from "next/navigation";
+import { useAccount } from "@/components/account/AccountProvider";
+import { createClientRequestId } from "@/lib/clientRequestId";
+import { buildGuestTranscript, type GuestMessage } from "../../../shared/unifiedConversation";
 
 export const GUEST_CHAT_HANDOFF_KEY = "dbc_guest_chat_handoff_v1";
-type Handoff = { requestId: string; transcript: string };
+/** A saved guest chat is only carried into an account signed in on this browser within a day. */
+const GUEST_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
+type Handoff = { requestId: string; transcript: string; savedAt?: number };
+const inFlight = new Set<string>();
 
 function readGuestHandoff(): Handoff | null {
   try {
     const saved = JSON.parse(localStorage.getItem(GUEST_CHAT_HANDOFF_KEY) || "null");
     if (typeof saved?.requestId === "string" && /^guest_[a-zA-Z0-9_-]{16,80}$/.test(saved.requestId) &&
       typeof saved.transcript === "string" && saved.transcript.trim() && saved.transcript.length <= 8000) {
-      return { requestId: saved.requestId, transcript: saved.transcript };
+      if (typeof saved.savedAt === "number" && Date.now() - saved.savedAt > GUEST_HANDOFF_TTL_MS) {
+        localStorage.removeItem(GUEST_CHAT_HANDOFF_KEY);
+        return null;
+      }
+      return { requestId: saved.requestId, transcript: saved.transcript, savedAt: saved.savedAt };
     }
   } catch {}
   return null;
+}
+
+/** Keep the latest guest chat ready to move into the renter's account the moment they sign in. */
+export function persistGuestHandoff(messages: GuestMessage[]) {
+  try {
+    if (!messages.some(message => message.role === "user" && message.content?.trim())) return false;
+    const transcript = buildGuestTranscript(messages);
+    const current = readGuestHandoff();
+    if (current?.transcript === transcript) return true;
+    localStorage.setItem(GUEST_CHAT_HANDOFF_KEY, JSON.stringify({ requestId: `guest_${createClientRequestId()}`, transcript, savedAt: Date.now() }));
+    return true;
+  } catch { return false; }
 }
 
 function sameGuestHandoff(first: Handoff | null, second: Handoff) {
   return first?.requestId === second.requestId && first.transcript === second.transcript;
 }
 
+/** Site-wide: converts a saved guest chat as soon as the visitor is signed in (the account page mounts its own). */
+export function GuestChatAutoConvert() {
+  const pathname = usePathname();
+  const account = useAccount();
+  if (pathname === "/account" || !account.token || !account.me?.email) return null;
+  return <GuestChatHandoff token={account.token} email={account.me.email} />;
+}
+
 export function GuestChatHandoff({ token, email }: { token: string; email: string }) {
   return <GuestChatHandoffForAccount key={token} token={token} email={email} />;
 }
 
+/** Signing up or in converts the guest chat into the member's general conversation automatically. */
 function GuestChatHandoffForAccount({ token, email }: { token: string; email: string }) {
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [moved, setMoved] = useState(false);
   const saving = useRef(false);
   const mounted = useRef(false);
+  const autoTried = useRef<string | null>(null);
   const transfer = useMutation(api.chat.importGuestHistory);
   useEffect(() => {
     mounted.current = true;
@@ -47,36 +81,53 @@ function GuestChatHandoffForAccount({ token, email }: { token: string; email: st
       window.removeEventListener("storage", syncHandoff);
     };
   }, [token]);
-  if (!handoff) return null;
-  async function save() {
-    if (!handoff || saving.current) return;
+  useEffect(() => {
+    if (!handoff || autoTried.current === handoff.requestId) return;
+    autoTried.current = handoff.requestId;
+    void save(handoff);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff]);
+  useEffect(() => {
+    if (!moved) return;
+    const timer = setTimeout(() => setMoved(false), 7000);
+    return () => clearTimeout(timer);
+  }, [moved]);
+  async function save(target = handoff) {
+    if (!target || saving.current || inFlight.has(target.requestId)) return;
     saving.current = true;
+    inFlight.add(target.requestId);
     setBusy(true); setError("");
     try {
-      await withActionDeadline(transfer({ token, ...handoff }), "Guest conversation save timed out");
+      await withActionDeadline(transfer({ token, requestId: target.requestId, transcript: target.transcript }), "Guest conversation save timed out");
       if (!mounted.current) return;
       const current = readGuestHandoff();
-      if (current && !sameGuestHandoff(current, handoff)) {
+      if (current && !sameGuestHandoff(current, target)) {
         setHandoff(current);
         return;
       }
       if (current) localStorage.removeItem(GUEST_CHAT_HANDOFF_KEY);
       setHandoff(null);
-      window.dispatchEvent(new Event("dbc:open-renter-notifications"));
+      setMoved(true);
     } catch {
-      if (mounted.current && sameGuestHandoff(readGuestHandoff(), handoff)) {
-        setError("We couldn’t confirm whether the conversation was saved. You can try again safely.");
+      if (mounted.current && sameGuestHandoff(readGuestHandoff(), target)) {
+        setError("We couldn’t confirm your guest chat moved across. You can try again safely.");
       }
     } finally {
+      inFlight.delete(target.requestId);
       saving.current = false;
       if (mounted.current) setBusy(false);
     }
   }
-  return <section aria-label="Save guest conversation" className="fixed bottom-4 right-4 z-[100] max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-[24px] border border-amber-100/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(169,111,49,.18),transparent_50%),linear-gradient(145deg,rgba(43,43,46,.98),rgba(20,21,24,.99))] p-4 text-sm text-white/80 shadow-[inset_0_1px_rgba(255,255,255,.1),0_18px_48px_rgba(0,0,0,.4)] backdrop-blur-xl sm:p-5">
-    <div className="flex items-start gap-3"><span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-amber-100/20 bg-amber-100/[.07] text-amber-100"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4 3v-3.3A2.5 2.5 0 0 1 4 13.5z"/><path d="M8 8h8M8 11h5"/></svg></span><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-amber-100/55">Your conversation</p><strong className="mt-1 block text-base text-white">Save your guest chat?</strong></div></div>
-    <p className="mt-3 leading-relaxed [overflow-wrap:anywhere]">Add a copy to {email}. It will be marked as unverified guest history. You can then enable alerts.</p>
-    <details className="mt-3 rounded-xl border border-white/10 bg-white/[.035] px-3"><summary className="flex min-h-11 cursor-pointer items-center text-xs font-semibold text-amber-100/85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Preview conversation</summary><div role="region" aria-label="Guest conversation preview" tabIndex={0} className="mb-3 max-h-36 overflow-auto whitespace-pre-wrap rounded-lg border-t border-white/10 pt-3 text-xs leading-relaxed text-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 [overflow-wrap:anywhere]">{handoff.transcript}</div></details>
-    <div className="mt-3 flex flex-wrap gap-2"><button type="button" disabled={busy} onClick={() => void save()} className="min-h-11 flex-1 rounded-xl border border-amber-100/20 bg-gradient-to-r from-[#ffda90] to-[#c99452] px-4 py-2 text-sm font-semibold text-[#21170e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-50">{busy ? "Saving…" : "Save and set up alerts"}</button><button type="button" disabled={busy} onClick={() => setHandoff(null)} className="min-h-11 rounded-xl border border-white/10 px-4 py-2 text-xs text-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-50">Not now</button></div>
-    {error && <p role="alert" className="mt-2 text-amber-100">{error}</p>}
+  if (!handoff) return moved ? <p role="status" data-testid="guest-chat-moved" className="fixed bottom-4 left-1/2 z-[100] w-[min(22rem,calc(100vw-2rem))] -translate-x-1/2 rounded-2xl border border-amber-100/25 bg-[linear-gradient(145deg,rgba(43,43,46,.98),rgba(20,21,24,.99))] px-4 py-3 text-sm text-white/85 shadow-[0_18px_48px_rgba(0,0,0,.4)] backdrop-blur-xl">
+    <strong className="block text-amber-100">Your guest chat is saved</strong>
+    It’s now in your conversation with us, so you can pick up right where you left off.
+  </p> : null;
+  if (!error) return null;
+  return <section aria-label="Move guest conversation" className="fixed bottom-4 right-4 z-[100] max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-[24px] border border-amber-100/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(169,111,49,.18),transparent_50%),linear-gradient(145deg,rgba(43,43,46,.98),rgba(20,21,24,.99))] p-4 text-sm text-white/80 shadow-[inset_0_1px_rgba(255,255,255,.1),0_18px_48px_rgba(0,0,0,.4)] backdrop-blur-xl sm:p-5">
+    <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-amber-100/55">Your conversation</p>
+    <strong className="mt-1 block text-base text-white">Finish moving your guest chat</strong>
+    <p className="mt-3 leading-relaxed [overflow-wrap:anywhere]">We’ll add it to {email}’s conversation, marked as guest history.</p>
+    <div className="mt-3 flex flex-wrap gap-2"><button type="button" disabled={busy} onClick={() => void save()} className="min-h-11 flex-1 rounded-xl border border-amber-100/20 bg-gradient-to-r from-[#ffda90] to-[#c99452] px-4 py-2 text-sm font-semibold text-[#21170e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-50">{busy ? "Saving…" : "Try again"}</button><button type="button" disabled={busy} onClick={() => { setHandoff(null); setError(""); }} className="min-h-11 rounded-xl border border-white/10 px-4 py-2 text-xs text-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-50">Not now</button></div>
+    <p role="alert" className="mt-2 text-amber-100">{error}</p>
   </section>;
 }

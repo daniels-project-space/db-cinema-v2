@@ -1739,6 +1739,8 @@ export default defineSchema({
     unreadRenter: v.optional(v.number()),
     ownerReadAt: v.optional(v.number()),
     renterReadAt: v.optional(v.number()),
+    renterActiveAt: v.optional(v.number()), // last heartbeat from an open, visible website chat
+    renterChatNudgedAt: v.optional(v.number()), // last unread-reply email nudge
     ownerReadCreationTime: v.optional(v.number()),
     renterReadCreationTime: v.optional(v.number()),
     lastMessage: v.optional(v.string()),
@@ -1832,6 +1834,10 @@ export default defineSchema({
   // goes out in the reply-to address, and inbound replies are matched back on it
   // so an email answer continues the same conversation instead of arriving as an
   // orphan in the owner's inbox.
+  chat_reply_nudges: defineTable({ accountId: v.id("accounts"), bookingId: v.optional(v.id("bookings")), messageId: v.id("messages"), state: v.union(v.literal("queued"), v.literal("sent"), v.literal("skipped"), v.literal("failed")), createdAt: v.number(), finishedAt: v.optional(v.number()) })
+    .index("by_message", ["messageId"]).index("by_account", ["accountId"]),
+  chat_detail_cards: defineTable({ accountId: v.id("accounts"), bookingId: v.optional(v.id("bookings")), requestId: v.string(), name: v.string(), email: v.string(), phone: v.optional(v.string()), shootDates: v.optional(v.string()), notes: v.optional(v.string()), storageId: v.optional(v.id("_storage")), fileName: v.optional(v.string()), contentType: v.optional(v.string()), size: v.optional(v.number()), createdAt: v.number(), messageId: v.optional(v.id("messages")) })
+    .index("by_account", ["accountId"]).index("by_account_request", ["accountId", "requestId"]),
   email_threads: defineTable({
     email: v.string(),
     bookingId: v.optional(v.id("bookings")),

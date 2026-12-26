@@ -11,6 +11,7 @@ import { StoryPrizeAdmin } from "@/components/admin/StoryPrizeAdmin";
 import { FilmFundAdmin } from "@/components/admin/FilmFundAdmin";
 import { AdminGafferCalls } from "@/components/admin/GafferCalls";
 import { RentalInbox } from "@/components/admin/RentalInbox";
+import { CustomerConversations } from "@/components/admin/CustomerConversations";
 import { AdminRentalCards } from "@/components/admin/RentalCards";
 import { RentalWorkspace } from "@/components/admin/RentalWorkspace";
 import { NotificationSettings } from "@/components/admin/NotificationSettings";
@@ -287,6 +288,13 @@ export default function AdminPage() {
         )}
 
         {tab === "inbox" && <>
+          <CustomerConversations token={token} onOpen={target => {
+            setFocusEmailAddress(null); setEmailNavigation(0); setRequestMessageId(null); setEmailMessageId(null);
+            if (target.kind === "email") { setConversationId(null); setSupportAccountId(null); setEmailThreadId(target.threadId); }
+            else { setEmailThreadId(null); setConversationId(target.bookingId ?? null); setSupportAccountId(target.bookingId ? null : target.accountId); }
+            setConversationNavigation(value => value + 1);
+            requestAnimationFrame(() => document.getElementById("messages")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+          }} />
           {legacyMigrationFailed && <div role="status" data-management-notice className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/15 bg-amber-200/[.04] px-3 py-2 text-xs text-amber-100/75"><span>An older email could not be moved into Messages.</span><button type="button" onClick={() => { attemptedLegacyEnquiries.current.clear(); setLegacyMigrationFailed(false); setLegacyMigrationPass(value => value + 1); }} className="rounded-lg border border-amber-100/20 px-2.5 py-1.5 text-[10px] text-amber-50 hover:bg-amber-100/[.06]">Retry import</button></div>}
           {otherRequests.length > 0 && <details className="group mt-3 rounded-2xl border border-white/[.08] bg-white/[.02] p-3" data-testid="admin-other-requests">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-md text-xs font-medium text-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200"><span>Other requests</span><span className="flex items-center gap-2"><span className="rounded-full bg-white/[.07] px-2 py-0.5 text-[10px] text-white/55">{otherRequests.length}</span><svg aria-hidden="true" viewBox="0 0 16 16" className="h-4 w-4 text-white/55 transition-transform group-open:rotate-180 motion-reduce:transition-none" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m4 6 4 4 4-4"/></svg></span></summary>

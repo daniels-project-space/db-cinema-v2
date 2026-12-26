@@ -1046,7 +1046,7 @@ export function AccountAdmin({
           </div>
           <nav className={styles.threadTabs} aria-label="Customer conversations" aria-description="Scroll horizontally to see every rental">
             <button type="button" data-testid="admin-support-conversation" data-conversation-id={supportConversation?.id ?? ""} aria-pressed={!activeConversation?.bookingId} onClick={() => { if (activeConversation?.bookingId) window.dispatchEvent(new Event("dbc:chat-scope-changing")); setCardClaimShortcut(null); setActiveConversationId(supportConversation?.id ?? null); }}>
-              <span>Account support</span>
+              <span>General conversation</span>
               {supportConversation?.unread ? <span>{supportConversation.unread}</span> : null}
             </button>
             {detail?.conversations.filter(thread => !!thread.bookingId).map(thread => {
@@ -1086,9 +1086,9 @@ export function AccountAdmin({
             onStar={() => void toggleStar()}
             accountId={selected.id}
             bookingId={activeConversation?.bookingId ?? undefined}
-            title={activeRental?.title ?? "Account support"}
+            title={activeRental?.title ?? "General conversation"}
             stage={activeRental?.status ?? "support"}
-            stageLabel={activeRental?.status.replaceAll("_", " ") ?? "Account support"}
+            stageLabel={activeRental?.status.replaceAll("_", " ") ?? "General"}
             bookingSummary={conversationRental ? {
               heading: activeConversation?.bookingId ? "Items in this rental" : "Selected rental",
               items: conversationRentalItems.map(item => ({
