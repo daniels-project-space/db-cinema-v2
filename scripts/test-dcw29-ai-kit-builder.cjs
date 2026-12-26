@@ -111,7 +111,7 @@ const ui = read("src/components/GafferBundleBuilder.tsx");
 check("builder renders a horizontal snap carousel with photos, per-item price and remove", /data-testid="bundle-carousel"/.test(ui) && /overflow-x-auto/.test(ui) && /snap-x/.test(ui) && /<SmartImage src=\{l\.heroImage\}/.test(ui) && /"Remove " \+ cleanTitle/.test(ui) && /type: "remove"/.test(ui) && /bundle-card-price/.test(ui));
 check("builder has a date picker, live total, live checks and 1-tap add to basket", (ui.match(/type="date"/g) || []).length === 2 && /bundleTotals\(state\)/.test(ui) && /checkKit\(asKit\(lines\)\)/.test(ui) && /suggestAddOns\(/.test(ui) && /cart\.addManyAsync\(payload\)/.test(ui) && /basketPayload\(state, cart\.items/.test(ui));
 const gear = read("src/app/gear/GearCatalogueClient.tsx");
-check("/gear mounts the bundle builder between the AI tile and shoot kits", /import \{ GafferBundleBuilder \}/.test(gear) && gear.indexOf("<GafferBundleBuilder />") > gear.indexOf("<AssemblyShowcase") && gear.indexOf("<GafferBundleBuilder />") < gear.indexOf("<ShootBundles />"));
+check("/gear mounts the bundle builder between the AI tile and shoot kits", /import \{ GafferBundleBuilder \}/.test(gear) && gear.indexOf("<GafferBundleBuilder />") > gear.indexOf("<AssemblyShowcase") && gear.indexOf("<GafferBundleBuilder />") < gear.indexOf("<ShootBundles"));
 const css = read("src/components/AssemblyShowcase.module.css");
 const px = (re) => Number((css.match(re) || [])[1]);
 check("AI assembly tile is slimmer (min-height <=172px, padding 18px, scene <=124px)", px(/\.root \{[^}]*?min-height: (\d+)px/) <= 172 && /padding: 18px clamp/.test(css) && px(/\.sceneViewport \{ position: relative; height: (\d+)px/) <= 124 && !/min-height: 224px|height: 150px/.test(css));

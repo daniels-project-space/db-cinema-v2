@@ -92,7 +92,7 @@ check("clean titles are wired across cards, carousels, basket, checkout and list
   assert.match(read("src/app/cart/page.tsx"), /\{displayTitle\(it\.title\)\}/);
   assert.match(read("src/app/cart/page.tsx"), /data-testid="cart-item-title-detail"/);
   assert.match(read("src/components/cart/CartDrawer.tsx"), /\{displayTitle\(it\.title\)\}/);
-  const checkout = read("src/app/checkout/page.tsx");
+  const checkout = read("src/app/checkout/page.tsx") + read("src/components/checkout/CheckoutEquipmentEnquiry.tsx");
   assert(checkout.includes("{displayTitle(line.title)}") && checkout.includes("{displayTitle(pricedItem?.title ?? item.title)}") && !checkout.includes("displayListingTitle("));
   const detail = read("src/app/gear/[slug]/GearDetailClient.tsx");
   assert(detail.includes("{displayTitleParts(listing.title).title}") && detail.includes('data-testid="gear-title-detail"'));
@@ -126,7 +126,7 @@ check("product page and checkout trims keep every required legal, refund and hol
   assert(panel.includes("Exact pickup and return times are chosen at checkout. Discounts and fees are confirmed there too."));
   assert.equal(panel.split("Discounts and fees are confirmed").length - 1, 1, "one checkout cue, not two stacked notes");
   assert(panel.includes("See the rental security terms at checkout before you pay.") && panel.includes("<ClosedDayNotice ranges={[{ start, end }]} />"));
-  const checkout = read("src/app/checkout/page.tsx");
+  const checkout = read("src/app/checkout/page.tsx") + read("src/components/checkout/CheckoutEquipmentEnquiry.tsx");
   assert(checkout.includes("<ClosedDayNotice ranges={items}"), "closed-day holiday notice stays in checkout");
   for (const cue of ["Refundable deposit", "Temporary card hold · not charged", "This checkbox does not authorise later off-session charges.", "The rest of your basket stays in place.", "Replacement suggestions appear under the affected item above."]) assert(checkout.includes(cue), cue);
   assert(!checkout.includes("Your other basket items stay in place."), "the duplicated reassurance is gone");
