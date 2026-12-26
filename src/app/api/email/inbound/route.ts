@@ -5,13 +5,14 @@ import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
 import { handleChat } from "@/lib/gaffer";
 import { CONTACT_EMAIL } from "@/lib/site";
-import { emailAlternativeConsent, emailQuoteCustomerContext, ensureEmailRentalConversationLink, formatGafferEmailReply, hasSpecificModelQuoteMismatch, inboundReplyRoute, isGmailForwardingConfirmation, isHumanHandoffRequested, newTextOnly, plainBody, recipientCandidates, senderFrom } from "@/lib/inboundEmail";
+import { emailCardOptions, emailAlternativeConsent, emailQuoteCustomerContext, ensureEmailRentalConversationLink, formatGafferEmailReply, hasSpecificModelQuoteMismatch, inboundReplyRoute, isGmailForwardingConfirmation, isHumanHandoffRequested, newTextOnly, plainBody, recipientCandidates, senderFrom } from "@/lib/inboundEmail";
 import { minimumRentalBasketLines } from "../../../../../shared/gafferEmailQuote";
 import type { ResendDeliveryStatus } from "../../../../../shared/emailDeliveryStatus";
 import { redactAccountBearerLinks } from "../../../../../shared/redactAccountBearerLinks";
 import { emailHtmlToText } from "../../../../../shared/emailHtmlToText";
 import { accountAccessDestination } from "../../../../../shared/accountAccess";
 import { NO_HOURS_USED } from "../../../../../shared/gafferHours";
+import { accountFunnelUrl, basketQuoteUrl, parseBasketQuoteUrl, undatedBasketLines } from "../../../../../shared/basketLinks";
 
 export const runtime = "nodejs";
 export const maxDuration = 180;
@@ -225,11 +226,26 @@ async function processGafferInboundEmail(message: InboundEmail) {
             ({ listingId: listingId as any, start, end, ...(exactTimes ? { pickupTime, returnTime } : {}) })),
           ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
         });
-        if (prepared?.ok) preparedBasketUrl = `https://dbcinemarentals.com/cart/quote/${shareKey}`;
+        if (prepared?.ok) preparedBasketUrl = basketQuoteUrl(shareKey);
+      }
+    } else if (!addition && !quote && !mismatchedQuote) {
+      // Undated basket: the gear this email recommends, ready for the renter to pick dates in /cart.
+      const lines = undatedBasketLines(emailCardOptions(assistant.cards));
+      if (lines.length) {
+        const shareKey = createHmac("sha256", secret).update(`email-cart:${stored.inboundId}`).digest("base64url");
+        const prepared = await client.mutation(api.emailInbox.prepareQuotedCart, {
+          secret, inboundId: stored.inboundId, shareKey,
+          lines: lines.map(({ listingId, qty }) => ({ listingId: listingId as any, ...(qty ? { qty } : {}) })),
+          ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
+        });
+        if (prepared?.ok) preparedBasketUrl = basketQuoteUrl(shareKey);
       }
     }
+    // Signed-in renters live in web chat already have an account open; everyone else gets a funnel that keeps this basket.
+    const basketShareKey = parseBasketQuoteUrl(preparedBasketUrl);
+    const funnelUrl = basketShareKey && !claim.chatActive ? accountFunnelUrl(basketShareKey, stored.accountId ? "signin" : "signup") : undefined;
     const firstReply = !(claim.history ?? []).some((turn: { role: string }) => turn.role === "assistant");
-    const formattedReply = formatGafferEmailReply(assistant.reply, assistant.cards, assistant.enquiry, preparedBasketUrl, assistant.additionalAnswer, message.name, customerEmailText, alternativesAllowed, alternativeConsent.history, firstReply);
+    const formattedReply = formatGafferEmailReply(assistant.reply, assistant.cards, assistant.enquiry, preparedBasketUrl, assistant.additionalAnswer, message.name, customerEmailText, alternativesAllowed, alternativeConsent.history, firstReply, funnelUrl);
     const trustedBookingId = claim.rentalContext?.booking?._id ? String(claim.rentalContext.booking._id) : undefined;
     const replyText = ensureEmailRentalConversationLink(formattedReply, trustedBookingId);
     const delivered: any = await client.action(api.emailInbox.sendAssistantReply, {

@@ -2,6 +2,8 @@
 import {AccountCreditReceipts} from "@/components/account/AccountCreditReceipts";
 import { REVIEW_PRIZE_GBP } from "../../../shared/reviewPrize";
 import { accountAccessDestination, accountResetDestination, accountAccessTarget } from "../../../shared/accountAccess";
+import { accountFunnelTarget } from "../../../shared/basketLinks";
+import { useAccountFunnelReturn } from "@/lib/postAuthReturn";
 import { accountSignInRecoveryCopy } from "@/lib/accountSignInRecoveryCopy";
 import { withActionDeadline } from "../../lib/withActionDeadline";
 import { renterFacingError } from "../../lib/renterFacingError";
@@ -53,6 +55,7 @@ import { AccountProfileReadRecovery } from "@/components/account/AccountProfileR
 
 export default function AccountPage() {
   const account = useAccount();
+  useAccountFunnelReturn(!!account.me);
   if (account.loading)
     return (
       <>
@@ -94,6 +97,9 @@ function AuthForm() {
   const [resetHref, setResetHref] = useState("/account/setup?purpose=reset");
   useEffect(() => {
     setResetHref(accountResetDestination(window.location.search, window.location.hash));
+  }, []);
+  useEffect(() => {
+    if (accountFunnelTarget(window.location.search).mode === "signup") setMode("signup");
   }, []);
   const termsConsentCurrent = mode !== "signup" || (!!termsVersion && termsAndPrivacyAcknowledged && acceptedTermsVersion === termsVersion);
 
