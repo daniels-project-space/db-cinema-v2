@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleChat } from "@/lib/gaffer";
 import { rateLimit } from "@/lib/ratelimit";
-import { ConvexHttpClient } from "convex/browser";
+import { convexClient } from "@/server/convexCaller";
 import { api } from "@cvx/_generated/api";
 import { signGafferCompletion } from "../../../../shared/gafferCompletionProof";
 
@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
   try {
     let verifiedMessageId:string|undefined;
     if(typeof body?.token==="string"&&typeof body?.renterMessageId==="string"){
-      const client=new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+      const client=convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
       const messages=await client.query(api.chat.myThread,{token:body.token});
       const latest=messages?.at(-1);
       if(!messages||!latest||String(latest._id)!==body.renterMessageId||latest.sender!=="renter")return NextResponse.json({reply:"Your conversation changed. Please try again in Account → Messages.",cards:[],suggestions:[]},{status:409});

@@ -76,7 +76,7 @@ for (const file of ["convex/availability.ts", "src/lib/cancellationPolicy.ts", "
   ok(!/\/\s*86400000|\/\s*STOCK_DAY\)/.test(read(file)), file + " has no hand-rolled /86400000 day count");
 ok(/return Math\.max\(1, diffLabelDays\(first, last\) \+ 1\);/.test(read("shared/rentalDuration.ts")), "date-only pricing days count labels (24h billing of timed rentals is intentionally elapsed-time)");
 ok(!/Europe\/London|"09:00"|"22:00"/.test(read("convex/availability.ts")), "availability has no inline London formatter or hours");
-ok(/const deliveryDate = londonFormatter\("en-GB"/.test(read("convex/checkout.ts")), "checkout uses the cached London formatter");
+ok(/const deliveryDate = londonFormatter\("en-GB"/.test(read("convex/lib/checkoutHelpers.ts")), "checkout uses the cached London formatter (via convex/lib/checkoutHelpers.ts)");
 ok(execSync("git diff HEAD --stat -- shared/rentalPricing.ts", { cwd: root }).toString().trim() === "", "pricing math untouched");
 
 // ---------- P1-B slim /gear card projection ----------

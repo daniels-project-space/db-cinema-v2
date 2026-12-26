@@ -1,4 +1,4 @@
-import type { ConvexHttpClient } from "convex/browser";
+import type { ConvexCaller } from "@/server/convexCaller";
 import { api } from "@cvx/_generated/api";
 
 const LEGACY_CATALOGUE_LIMIT = 500;
@@ -16,7 +16,7 @@ export type TypeListingLoader = (types: string[]) => Promise<any[]>;
  * the bounded public list endpoint and filter locally. Never return a partial
  * list when the legacy endpoint reaches its 500-row cap.
  */
-export function createTypeListingLoader(c: ConvexHttpClient): TypeListingLoader {
+export function createTypeListingLoader(c: ConvexCaller): TypeListingLoader {
   let legacyCatalogue: Promise<any[]> | undefined;
   const loadLegacyCatalogue = () => legacyCatalogue ??= (async () => {
     const rows: any[] = await c.query(api.catalog.listListings, { limit: LEGACY_CATALOGUE_LIMIT + 1 });

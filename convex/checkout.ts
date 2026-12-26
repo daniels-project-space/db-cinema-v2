@@ -1,5 +1,4 @@
 "use node";
-import { londonFormatter } from "../shared/londonTime";
 import { renterError } from "../shared/renterErrors";
 import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { returnedRefundBalance } from "./lib/failedRefundBalance";
@@ -69,17 +68,13 @@ import { resolveMembershipInvoiceSnapshot, type MembershipPriceSnapshot } from "
 import { MEMBERSHIP_TERMS_VERSION,PREVIOUS_MEMBERSHIP_TERMS_VERSION,membershipActiveNow,membershipTierFor } from "../shared/membership";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION, guestMembershipAccountConsentMatchesRentalAgreement } from "../shared/legalVersioning";
 import { assertOwnerReturnClaimToken } from "./lib/ownerReturnClaim";
+import { deliveryPeriod, tierKeyFromSub, checkoutCompleted, checkoutStockRejected, checkoutTermsChanged, membershipCheckoutPending, checkoutOrigin, observedHoldAmounts, cancellationSources, stripeEventId } from "./lib/checkoutHelpers";
+import { metaId, requireMetaId } from "./lib/providerMetadata";
 import { toPence as pence } from "./lib/pricing";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../shared/checkoutQuoteGate";
 
 import { DELIVERY_QUOTE_CHANGED, RENTAL_PAYMENT_UNAVAILABLE, RENTAL_CONFIRMATION_UNAVAILABLE } from "../shared/checkoutQuoteError";
 import { deliveryLineItemLabel } from "../shared/rentalDeliveryQuote";
-
-const subActive = (status: string) => status === "active" || status === "trialing";
-const deliveryDate = londonFormatter("en-GB", { day: "numeric", month: "short" });
-const deliveryPeriod = (start: number, end: number) => start === end
-  ? deliveryDate.format(new Date(start))
-  : `${deliveryDate.format(new Date(start))}–${deliveryDate.format(new Date(end))}`;
 
 type PriceQuoteResult = {
   quoteProof?: string;
@@ -117,19 +112,6 @@ type PriceQuoteResult = {
   combinedTotalDue: number;
   recommendations: {membershipSignupOfferSaving:number;intro:"trial"|"none";membershipCreditApplied:number;tier:string;name:string;monthlyFee:number;monthlyCredit:number;rentalSaving:number;deliverySaving:number;initialFee:number;netSaving:number;depositWaived:boolean}[];
 };
-
-/** Map a Stripe subscription back to one of our tier keys: price lookup_key (dbc_member_<key>,
- *  set by ensurePrice) first, then subscription metadata, then the monthly amount as a fallback. */
-function tierKeyFromSub(sub: Stripe.Subscription): string | undefined {
-  const price = sub.items?.data?.[0]?.price;
-  const lk = price?.lookup_key ?? undefined;
-  if (lk && lk.startsWith("dbc_member_v5_")) return lk.slice("dbc_member_v5_".length);
-  if (lk && lk.startsWith("dbc_member_")) return lk.slice("dbc_member_".length);
-  const meta = sub.metadata?.membershipTier;
-  if (meta) return meta;
-  const amt = price?.unit_amount ?? 0;
-  return amt >= 9900 ? "studio" : amt >= 4900 ? "pro" : amt >= 1900 ? "plus" : undefined;
-}
 
 function stripe(options?: { timeout: number; maxNetworkRetries: number }) {
   const key = process.env.STRIPE_SECRET_KEY;
@@ -1032,10 +1014,6 @@ export const start = action({
   },
 });
 
-function checkoutCompleted(session: Stripe.Checkout.Session) {
-  return checkoutSessionState(session) === "paid";
-}
-
 async function canReleaseOriginalCheckout(sb: Stripe, session: Stripe.Checkout.Session, bookingId: Id<"bookings">) {
   if (session.metadata?.bookingId !== String(bookingId)) return false;
   const paymentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
@@ -1102,14 +1080,6 @@ async function expireUnpaidCheckout(ctx:any,sb:Stripe,bookingId:any,session:Stri
     },
   });
   return {paidSession:result.state==="paid"?result.session:null,expired:result.bookingExpired,session:result.session};
-}
-
-function checkoutStockRejected(message: string, lineIndex?: number) {
-  return new ConvexError({ code: "CHECKOUT_STOCK_REJECTED", freshAcceptanceRequired: true, message, ...(lineIndex !== undefined ? { lineIndex } : {}) });
-}
-
-function checkoutTermsChanged(message: string) {
-  return new ConvexError({ code: "CHECKOUT_TERMS_CHANGED", freshAcceptanceRequired: true, message });
 }
 
 async function assertCardOnlyRentalCheckout(ctx:any,sb:Stripe,bookingId:any,session:Stripe.Checkout.Session) {
@@ -1387,12 +1357,12 @@ export const preparePickupSecurity = internalAction({args:{bookingId:v.id("booki
  try{const session=await stripe().checkout.sessions.retrieve(b.stripeCheckoutSessionId);if(session.metadata?.bookingId!==bookingId||!checkoutCompleted(session))throw Error("Checkout payment is not confirmed.");const customerId=typeof session.customer==="string"?session.customer:session.customer?.id;if(customerId)await ctx.runMutation(internal.pickupSecurity.saveCustomer,{bookingId,sessionId:session.id,customerId});await ctx.runMutation(internal.pickupSecurity.saveCard,{bookingId,sessionId:session.id,...await checkoutSavedCard(session,stripe())});}
  catch(e:any){await ctx.runMutation(internal.pickupSecurity.prepareFailed,{bookingId,retry:["StripeConnectionError","StripeAPIError","StripeRateLimitError"].includes(e?.type)});}
 }});
-async function recoverPickupCard(ctx:any,session:Stripe.Checkout.Session){const bookingId=session.metadata?.pickupCardBookingId;if(!bookingId||!checkoutCompleted(session))return;const b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:bookingId as any});if(!b)return;
+async function recoverPickupCard(ctx:any,session:Stripe.Checkout.Session){const rawBookingId=session.metadata?.pickupCardBookingId;if(!rawBookingId||!checkoutCompleted(session))return;const bookingId=requireMetaId("bookings",rawBookingId);const b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:requireMetaId("bookings", bookingId)});if(!b)return;
  const customerId=typeof session.customer==="string"?session.customer:session.customer?.id;
  if(customerId!==b.securityHoldCustomerId)return;
  if(b.securityHoldRecoveredSessionId===session.id)return bookingId;
  if(b.securityHoldRecoverySessionId!==session.id)return;
- const applied=await ctx.runMutation(internal.pickupSecurity.recoverCard,{bookingId:bookingId as any,sessionId:session.id,...await checkoutSavedCard(session,stripe())});
+ const applied=await ctx.runMutation(internal.pickupSecurity.recoverCard,{bookingId:bookingId,sessionId:session.id,...await checkoutSavedCard(session,stripe())});
  return applied?bookingId:undefined;}
 
 /** A separate manual-capture PaymentIntent is required for an actual card hold.
@@ -1413,20 +1383,21 @@ async function alertSecurityHoldFailure(ctx: any, session: Stripe.Checkout.Sessi
 }
 
 async function placeSecurityHold(ctx: any, session: Stripe.Checkout.Session): Promise<{ status: string; clientSecret?: string }> {
-  const bookingId = session.metadata?.bookingId;
-  if (!bookingId || !checkoutCompleted(session)) return { status: "not_applicable" };
-  const rental:any=await ctx.runQuery(internal.savedCardState.context,{bookingId:bookingId as any});
+  const rawBookingId = session.metadata?.bookingId;
+  if (!rawBookingId || !checkoutCompleted(session)) return { status: "not_applicable" };
+  const bookingId = requireMetaId("bookings", rawBookingId);
+  const rental:any=await ctx.runQuery(internal.savedCardState.context,{bookingId:bookingId});
   if(isSavedCardRental(rental)){
-    await ctx.runAction(internal.checkout.prepareSavedCard,{bookingId:bookingId as any});
-    const saved:any=await ctx.runQuery(internal.savedCardState.context,{bookingId:bookingId as any});
+    await ctx.runAction(internal.checkout.prepareSavedCard,{bookingId:bookingId});
+    const saved:any=await ctx.runQuery(internal.savedCardState.context,{bookingId:bookingId});
     return {status:saved?.savedCardStatus??"needs_setup"};
   }
-  const b: any = await ctx.runQuery(internal.bookings.holdContext, { bookingId: bookingId as any });
+  const b: any = await ctx.runQuery(internal.bookings.holdContext, { bookingId: bookingId });
   if (!b || !b.amount || !["pending_verification", "confirmed", "active"].includes(b.status)) return { status: "not_applicable" };
   const sb = stripe();
   if(isPickupHoldPolicyVersion(b.securityHoldPolicyVersion)){
-    await ctx.runAction(internal.checkout.preparePickupSecurity,{bookingId:bookingId as any});
-    const current:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:bookingId as any});
+    await ctx.runAction(internal.checkout.preparePickupSecurity,{bookingId:bookingId});
+    const current:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:bookingId});
     return {status:current?.depositHoldStatus??"scheduled"};
   }
   let intent: Stripe.PaymentIntent;
@@ -1468,7 +1439,7 @@ async function placeSecurityHold(ctx: any, session: Stripe.Checkout.Session): Pr
     } catch (e: any) {
       const failedIntentId = e?.raw?.payment_intent?.id ?? e?.payment_intent?.id;
       if (!failedIntentId) {
-        await ctx.runMutation(internal.bookings.setHold, { bookingId: bookingId as any, status: "failed" });
+        await ctx.runMutation(internal.bookings.setHold, { bookingId: bookingId, status: "failed" });
         return { status: "failed" };
       }
       intent = await sb.paymentIntents.retrieve(failedIntentId, { expand: ["latest_charge"] });
@@ -1481,7 +1452,7 @@ async function placeSecurityHold(ctx: any, session: Stripe.Checkout.Session): Pr
     : intent.status === "requires_action" ? "requires_action"
     : intent.status === "canceled" ? "released" : "failed";
   await ctx.runMutation(internal.bookings.setHold, {
-    bookingId: bookingId as any, intentId: intent.id, status, expiresAt,
+    bookingId: bookingId, intentId: intent.id, status, expiresAt,
   });
   return { status, clientSecret: status === "requires_action" ? intent.client_secret ?? undefined : undefined };
 }
@@ -1610,7 +1581,7 @@ async function fulfillLegacyAddon(ctx:any,session:Stripe.Checkout.Session){
  if(session.mode!=="payment"||session.payment_status!=="paid"||session.currency!=="gbp"||!session.amount_total)throw Error("Legacy addition payment is not confirmed");
  const paid=await verifiedCheckoutReceipt(stripe(),session),paymentIntentId=paid.paymentIntentId;
  if(!paymentIntentId)throw Error("Legacy addition payment is not confirmed");
- const result=await ctx.runMutation(internal.bookings.attachAddon,{bookingId:m.addonBookingId as any,listingId:m.addonListingId as any,title:m.addonTitle??"Add-on",start:Number(m.addonStart),end:Number(m.addonEnd),total:session.amount_total/100,sessionId:session.id,paymentIntentId});
+ const result=await ctx.runMutation(internal.bookings.attachAddon,{bookingId:requireMetaId("bookings", m.addonBookingId),listingId:requireMetaId("listings", m.addonListingId),title:m.addonTitle??"Add-on",start:Number(m.addonStart),end:Number(m.addonEnd),total:session.amount_total/100,sessionId:session.id,paymentIntentId});
  if(result.closed){if(!result.id)throw Error("This older addition closure needs refund review.");await recoverLegacyAddonRefundReceipt(ctx,result.id);}
  return result;
 }
@@ -1650,10 +1621,6 @@ async function ensurePrice(sb: Stripe, tier: { key: string; name: string; monthl
     lookup_key: lookup,
   });
   return price.id;
-}
-
-function membershipCheckoutPending() {
-  return new ConvexError({ code: "MEMBERSHIP_CHECKOUT_PENDING", message: "Stripe is still resolving this membership checkout. Please do not pay again." });
 }
 
 /** Recover only the standalone attempt belonging to this plan and Stripe customer. */
@@ -1763,13 +1730,6 @@ export const startMembership = action({
   },
 });
 
-function checkoutOrigin(origin: string) {
-  const configured = new URL(process.env.APP_URL ?? "https://dbcinemarentals.com").origin;
-  const requested = new URL(origin).origin;
-  if (requested !== configured && !(/^(sk|rk|rkcs)_test_/.test(process.env.STRIPE_SECRET_KEY??"") && /^https?:\/\/localhost(?::\d+)?$/.test(requested))) throw Error("Invalid checkout origin.");
-  return requested;
-}
-
 export async function syncStripeMembership(ctx: any, sub: Stripe.Subscription, checkoutId?: string, expected?: {accountId: string; customerId: string; subscriptionId: string; membershipSnapshot: string; adminRefreshToken?: string}) {
   const tier = tierKeyFromSub(sub);
   const email = sub.metadata.accountEmail;
@@ -1850,7 +1810,7 @@ export async function grantStripeMembershipInvoice(ctx: any, invoice: Stripe.Inv
   const grant = paidRecurringMembership(invoice, lines, sub);
   if (grant) {
     const alreadyRefundedPence = preRefundedMembershipPence ?? await membershipCreditNotesRefunded(invoice, sub);
-    await ctx.runMutation(internal.membershipBenefits.grantPaidInvoice, { accountId: acct._id, subscriptionId: sub.id, invoiceId: invoice.id, ...(invoice.billing_reason === "subscription_create" && sub.metadata.membershipCheckoutId ? {checkoutId:sub.metadata.membershipCheckoutId as any} : {}), ...(alreadyRefundedPence > 0 ? {initialRefundedPence:alreadyRefundedPence} : {}), ...grant });
+    await ctx.runMutation(internal.membershipBenefits.grantPaidInvoice, { accountId: acct._id, subscriptionId: sub.id, invoiceId: invoice.id, ...(invoice.billing_reason === "subscription_create" && sub.metadata.membershipCheckoutId ? {checkoutId:requireMetaId("membership_checkouts", sub.metadata.membershipCheckoutId)} : {}), ...(alreadyRefundedPence > 0 ? {initialRefundedPence:alreadyRefundedPence} : {}), ...grant });
   }
 }
 
@@ -2222,13 +2182,6 @@ async function submitReturnSavedCardClaims(ctx: any, args: {
   } catch (error: any) {
     return [{kind,amount,status:"needs_attention",message:String(error?.message??"The assessment could not be prepared.").slice(0,240)}];
   }
-}
-function observedHoldAmounts(b: any, hold: Stripe.PaymentIntent | null) {
-  if (!hold || !["requires_capture", "succeeded"].includes(hold.status)) return { available: 0, uncaptured: 0 };
-  const value = hold.status === "requires_capture" ? hold.amount_capturable : hold.amount_received;
-  if (!Number.isSafeInteger(value) || value < 0) throw Error("The provider returned an invalid security balance");
-  const available = Math.min(b.depositHoldAmount ?? 0, value / 100);
-  return { available, uncaptured: hold.status === "requires_capture" ? available : 0 };
 }
 
 type CapturedHoldRefundAllocation={paymentIntentId:string;amountPence:number};
@@ -2672,7 +2625,7 @@ export const finalize = action({
         if (terminal.paid) return await ctx.runAction(internal.activeExchangeCheckout.verifyPaid, { sessionId });
       }
       if (m.rentalAdditionId) {
-        const addition = await ctx.runAction(internal.rentalAdditions.reconcileExpiredCheckout, { id: m.rentalAdditionId as any, sessionId });
+        const addition = await ctx.runAction(internal.rentalAdditions.reconcileExpiredCheckout, { id: requireMetaId("rental_additions", m.rentalAdditionId), sessionId });
         if (addition.result) {
           const result = addition.result;
           return { bookingId: result.bookingId, paid: true, closed: result.closed, holdStatus: result.status, holdClientSecret: result.clientSecret, additionId: m.rentalAdditionId };
@@ -2693,7 +2646,7 @@ export const finalize = action({
       }
       if (m.itemSwapId) return await ctx.runAction(internal.rentalSwapPayments.finalize, { sessionId });
       if (m.rentalDeliveryQuoteId) {
-        const delivery = await ctx.runAction(internal.rentalDelivery.reconcileExpiredCheckout, { id: m.rentalDeliveryQuoteId as any, sessionId });
+        const delivery = await ctx.runAction(internal.rentalDelivery.reconcileExpiredCheckout, { id: requireMetaId("rental_delivery_quotes", m.rentalDeliveryQuoteId), sessionId });
         if (delivery.paid) return { bookingId: delivery.bookingId, paid: true, deliveryStatus: delivery.confirmed ? "confirmed" : "review" };
         return { bookingId: delivery.bookingId, paid: false, expired: delivery.expired };
       }
@@ -2725,11 +2678,11 @@ export const finalize = action({
       return { bookingId, paid: false, expired: true, originalRentalCheckout: !amendment && !!m.bookingId };
     }
     if(m.activeExchangeAttemptId)return await ctx.runAction((internal as any).activeExchangeCheckout.verifyPaid,{sessionId});
-    if(m.pickupCardBookingId){const bookingId=await recoverPickupCard(ctx,session);if(!bookingId)throw Error("This card update is no longer current. Refresh your rental account.");const b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:bookingId as any});return {bookingId,paid,holdStatus:b?.depositHoldStatus??"none",cardSaved:true};}
+    if(m.pickupCardBookingId){const bookingId=await recoverPickupCard(ctx,session);if(!bookingId)throw Error("This card update is no longer current. Refresh your rental account.");const b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:requireMetaId("bookings", bookingId)});return {bookingId,paid,holdStatus:b?.depositHoldStatus??"none",cardSaved:true};}
     if(m.filmFundEntryId){const r=await ctx.runAction(internal.filmFundPayments.fulfill,{sessionId});return {bookingId:null,paid:r.paid};}
     if (m.rentalDeliveryQuoteId) {
       if (paid) {
-        const delivery = await ctx.runAction(internal.rentalDelivery.finalizePaid, { id: m.rentalDeliveryQuoteId as any, sessionId });
+        const delivery = await ctx.runAction(internal.rentalDelivery.finalizePaid, { id: requireMetaId("rental_delivery_quotes", m.rentalDeliveryQuoteId), sessionId });
         const confirmed = delivery?.paid === true && !delivery.review && !!delivery.bookingId;
         return { bookingId: confirmed ? delivery.bookingId : m.bookingId ?? null, paid, deliveryStatus: confirmed ? "confirmed" : "review" };
       }
@@ -2737,9 +2690,9 @@ export const finalize = action({
     }
     if(m.itemSwapId)return await ctx.runAction(internal.rentalSwapPayments.finalize,{sessionId});
 
-    if(paid&&m.rentalAdditionId){const r=await ctx.runAction(internal.rentalAdditions.finalizePaid,{id:m.rentalAdditionId as any,sessionId});return {bookingId:r.bookingId,paid,closed:r.closed,holdStatus:r.status,holdClientSecret:r.clientSecret,additionId:m.rentalAdditionId};}
+    if(paid&&m.rentalAdditionId){const r=await ctx.runAction(internal.rentalAdditions.finalizePaid,{id:requireMetaId("rental_additions", m.rentalAdditionId),sessionId});return {bookingId:r.bookingId,paid,closed:r.closed,holdStatus:r.status,holdClientSecret:r.clientSecret,additionId:m.rentalAdditionId};}
     if (paid && m.pendingAdditionId) {
-      const result = await ctx.runAction(internal.rentalAdditions.finalizePaid, { id: m.pendingAdditionId as any, sessionId });
+      const result = await ctx.runAction(internal.rentalAdditions.finalizePaid, { id: requireMetaId("rental_additions", m.pendingAdditionId), sessionId });
       if (result.closed || result.status !== "draft_applied") {
         return { bookingId: result.bookingId, paid, closed: result.closed, holdStatus: result.status, holdClientSecret: result.clientSecret, additionId: m.pendingAdditionId };
       }
@@ -2779,7 +2732,7 @@ export const finalize = action({
       try {
         confirmation = await confirmPaidBookingWithLiveStock(
           ctx,
-          bookingId as any,
+          requireMetaId("bookings", bookingId),
           session,
         );
       } catch (error) {
@@ -2790,7 +2743,7 @@ export const finalize = action({
         const savedCardReview = errorCode === "SAVED_CARD_SETUP_UNAVAILABLE" && !m.pendingAdditionId;
         if (savedCardReview || errorCode === "STOCK_SYNC_UNAVAILABLE" || errorCode === "STOCK_CHECK_UNAVAILABLE") {
           try {
-            const pending = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId: bookingId as any });
+            const pending = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId: requireMetaId("bookings", bookingId) });
             if (pending?.status === "pending_verification" && pending.verificationProvider === "didit" &&
                 pending.stripeCheckoutSessionId === sessionId && typeof pending.checkoutPaidAt === "number" &&
                 Number.isSafeInteger(pending.checkoutPaidAt) && pending.checkoutPaidAt > 0 &&
@@ -2818,7 +2771,7 @@ export const finalize = action({
       if (confirmation.awaitingDateCorrection) return { bookingId, paid, verificationPending: true, dateCorrectionRequired: true, originalRentalCheckout: !m.pendingAdditionId };
       if (confirmation.dateStockTransferPending) return { bookingId, paid, verificationPending: true, dateStockTransferPending: true, originalRentalCheckout: !m.pendingAdditionId };
       if (confirmation.awaitingInventoryReview) {
-        if (!confirmation.localStockReview) await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId: bookingId as any, attempt: 1 });
+        if (!confirmation.localStockReview) await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId: requireMetaId("bookings", bookingId), attempt: 1 });
         return { bookingId, paid, inventoryReview: true, originalRentalCheckout: !m.pendingAdditionId };
       }
       if (!confirmation.already) await ctx.runMutation(api.analytics.track, { type: "purchase" });
@@ -2854,7 +2807,7 @@ export const confirmAfterVerification = internalAction({
     }
     let confirmation: any;
     try {
-      confirmation = await confirmPaidBookingWithLiveStock(ctx, bookingId as any, session);
+      confirmation = await confirmPaidBookingWithLiveStock(ctx, requireMetaId("bookings", bookingId), session);
     } catch (error) { console.error("Paid Didit booking confirmation failed", bookingId, error); await retry(); return; }
     if (confirmation.closed) {
       if (confirmation.duplicatePayment) await refundDuplicateCheckout(ctx,session);
@@ -3146,9 +3099,6 @@ export const stripeWebhook = internalAction({
   },
 });
 
-/** Ledger failures never drop a signed event; the branch-level guards still dedupe. */
-const stripeEventId = (id: unknown): id is string => typeof id === "string" && /^evt_[A-Za-z0-9_]{1,200}$/.test(id);
-
 async function claimStripeEvent(ctx: ActionCtx, event: Stripe.Event) {
   if (!stripeEventId(event.id)) return "process" as const;
   try { return await ctx.runMutation(internal.stripeWebhookEvents.claim, { eventId: event.id, type: event.type }); }
@@ -3195,7 +3145,7 @@ async function processStripeEvent(ctx: ActionCtx, event: Stripe.Event): Promise<
       if(m.activeExchangeAttemptId){if(checkoutCompleted(s))await ctx.runAction((internal as any).activeExchangeCheckout.verifyPaid,{sessionId:s.id});return true;}
       if(m.pickupCardBookingId){await recoverPickupCard(ctx,await stripe().checkout.sessions.retrieve(s.id));return true;}
       if(m.filmFundEntryId){await ctx.runAction(internal.filmFundPayments.fulfill,{sessionId:s.id});return true;}
-      if(m.rentalDeliveryQuoteId){if(checkoutCompleted(s))await ctx.runAction(internal.rentalDelivery.finalizePaid,{id:m.rentalDeliveryQuoteId as any,sessionId:s.id});return true;}
+      if(m.rentalDeliveryQuoteId){if(checkoutCompleted(s))await ctx.runAction(internal.rentalDelivery.finalizePaid,{id:requireMetaId("rental_delivery_quotes", m.rentalDeliveryQuoteId),sessionId:s.id});return true;}
       if(m.itemSwapId){if(checkoutCompleted(s))await ctx.runAction(internal.rentalSwapPayments.finalize,{sessionId:s.id});return true;}
       if (m.membershipTier && !m.bookingId) {
         const client = stripe();
@@ -3209,14 +3159,14 @@ async function processStripeEvent(ctx: ActionCtx, event: Stripe.Event): Promise<
       const pi = await checkoutPaymentIntent(s);
       if (m.membershipTier) await fulfillMembershipForBooking(ctx, s);
       if (checkoutCompleted(s)) {
-        if(m.rentalAdditionId){await ctx.runAction(internal.rentalAdditions.finalizePaid,{id:m.rentalAdditionId as any,sessionId:s.id});return true;}
-        if(m.pendingAdditionId){const r=await ctx.runAction(internal.rentalAdditions.finalizePaid,{id:m.pendingAdditionId as any,sessionId:s.id});if(r.closed||r.status!=="draft_applied")return true;}
+        if(m.rentalAdditionId){await ctx.runAction(internal.rentalAdditions.finalizePaid,{id:requireMetaId("rental_additions", m.rentalAdditionId),sessionId:s.id});return true;}
+        if(m.pendingAdditionId){const r=await ctx.runAction(internal.rentalAdditions.finalizePaid,{id:requireMetaId("rental_additions", m.pendingAdditionId),sessionId:s.id});if(r.closed||r.status!=="draft_applied")return true;}
         if (m.bookingId) {
-          const confirmation = await confirmPaidBookingWithLiveStock(ctx, m.bookingId as any, s);
+          const confirmation = await confirmPaidBookingWithLiveStock(ctx, requireMetaId("bookings", m.bookingId), s);
           if (confirmation.closed) {if(confirmation.duplicatePayment)await refundDuplicateCheckout(ctx,s);return true;}
           if (confirmation.awaitingDateCorrection || confirmation.dateStockTransferPending || confirmation.awaitingCreditReview || confirmation.awaitingExposureReview) return true;
           if (confirmation.awaitingInventoryReview) {
-            await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId: m.bookingId as any, attempt: 1 });
+            await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId: requireMetaId("bookings", m.bookingId), attempt: 1 });
             return true;
           }
           try { await authorizeHold(ctx, s); }
@@ -3235,14 +3185,14 @@ async function processStripeEvent(ctx: ActionCtx, event: Stripe.Event): Promise<
       if(s.metadata?.activeExchangeAttemptId){await ctx.runAction((internal as any).activeExchangeCheckout.verifyTerminal,{sessionId:s.id,reason:event.type==="checkout.session.expired"?"expired":"failed"});return true;}
       if(s.metadata?.itemSwapId){
         if(event.type==="checkout.session.async_payment_failed"&&typeof s.amount_total==="number"&&typeof s.currency==="string"){
-          const recorded=await ctx.runMutation(internal.rentalSwapState.asyncPaymentFailed,{id:s.metadata.itemSwapId as any,sessionId:s.id,amountPence:s.amount_total,currency:s.currency});
-          if(recorded?.recorded)await ctx.runAction(internal.rentalSwapPayments.reconcileAsyncPaymentFailure,{id:s.metadata.itemSwapId as any});
+          const recorded=await ctx.runMutation(internal.rentalSwapState.asyncPaymentFailed,{id:requireMetaId("rental_item_swaps", s.metadata.itemSwapId),sessionId:s.id,amountPence:s.amount_total,currency:s.currency});
+          if(recorded?.recorded)await ctx.runAction(internal.rentalSwapPayments.reconcileAsyncPaymentFailure,{id:requireMetaId("rental_item_swaps", s.metadata.itemSwapId)});
         }
         return true;
       }
       if (s.metadata?.rentalDeliveryQuoteId) {
-        if (event.type === "checkout.session.expired") await ctx.runAction(internal.rentalDelivery.expire, { id: s.metadata.rentalDeliveryQuoteId as any, sessionId: s.id });
-        else await ctx.runAction(internal.rentalDelivery.markFailed, { id: s.metadata.rentalDeliveryQuoteId as any, sessionId: s.id });
+        if (event.type === "checkout.session.expired") await ctx.runAction(internal.rentalDelivery.expire, { id: requireMetaId("rental_delivery_quotes", s.metadata.rentalDeliveryQuoteId), sessionId: s.id });
+        else await ctx.runAction(internal.rentalDelivery.markFailed, { id: requireMetaId("rental_delivery_quotes", s.metadata.rentalDeliveryQuoteId), sessionId: s.id });
         return true;
       }
       if (s.metadata?.bookingId) {
@@ -3257,7 +3207,7 @@ async function processStripeEvent(ctx: ActionCtx, event: Stripe.Event): Promise<
         // sessions. A failed async payment is not an expired session.
         if (expectedStatus === "expired") await releasePairedExpiredCheckout(ctx, s.metadata.bookingId, current);
         await ctx.runMutation(internal.bookings.expireUnpaidPending, {
-          bookingId: s.metadata.bookingId as any,
+          bookingId: requireMetaId("bookings", s.metadata.bookingId),
           sessionId: current.id,
           sessionStatus: expectedStatus,
           paymentStatus: "unpaid",
@@ -3268,17 +3218,17 @@ async function processStripeEvent(ctx: ActionCtx, event: Stripe.Event): Promise<
     if (["payment_intent.amount_capturable_updated","payment_intent.payment_failed","payment_intent.canceled"].includes(event.type)) {
       const intent=event.data.object as Stripe.PaymentIntent;
       if(intent.metadata?.purpose==="pickup_security_hold"&&intent.metadata.bookingId){
-        await ctx.runAction(internal.holdRenewal.reconcilePickupWebhook,{bookingId:intent.metadata.bookingId as any,intentId:intent.id});
+        await ctx.runAction(internal.holdRenewal.reconcilePickupWebhook,{bookingId:requireMetaId("bookings", intent.metadata.bookingId),intentId:intent.id});
       }
       if(intent.metadata?.purpose==="security_hold_renewal"&&intent.metadata.bookingId){
-        await ctx.runAction(internal.holdRenewal.reconcileRenewalWebhook,{bookingId:intent.metadata.bookingId as any,intentId:intent.id});
+        await ctx.runAction(internal.holdRenewal.reconcileRenewalWebhook,{bookingId:requireMetaId("bookings", intent.metadata.bookingId),intentId:intent.id});
       }
     }
     if (["payment_intent.amount_capturable_updated", "payment_intent.requires_action", "payment_intent.processing", "payment_intent.payment_failed", "payment_intent.canceled", "payment_intent.succeeded"].includes(event.type)) {
       const intent = event.data.object as Stripe.PaymentIntent;
       if (intent.metadata?.purpose === "refundable_security_hold" && intent.metadata.bookingId) {
         await ctx.runAction(internal.checkout.reconcileSecurityHoldWebhook, {
-          bookingId: intent.metadata.bookingId as any,
+          bookingId: requireMetaId("bookings", intent.metadata.bookingId),
           intentId: intent.id,
         });
       }
@@ -3540,10 +3490,6 @@ async function assertCustomerCheckoutUnpaid(bookingId: Id<"bookings">, booking: 
   if (current.id !== sessionId || checkoutSessionState(current) !== "expired_unpaid" ||
       !await canReleaseOriginalCheckout(sb, current, bookingId))
     throw Error(`Checkout payment changed while cancelling. ${review}`);
-}
-
-function cancellationSources(b: any, originalIntentId: string | null) {
- return b.paymentSources?.length ? b.paymentSources : originalIntentId ? [{paymentIntentId:originalIntentId,securityPence:pence(b.depositAmount)}] : [];
 }
 
 async function remainingCancellationPayment(payment: Stripe.PaymentIntent, maxPaidPence?: number, protectSecurityAllocation = false, rentalOnlyRefunds: Array<{paymentIntentId:string;refundId:string;amountPence:number}> = []) {
@@ -4014,21 +3960,21 @@ export const recoverDepositReturn=internalAction({args:{bookingId:v.id("bookings
  if(attempt>=2)await ctx.runMutation(internal.bookings.alertDepositRecovery,{bookingId});
 }});
 export const reconcileDepositRefund=internalAction({args:{refundId:v.string(),readOnly:v.optional(v.literal(true)),expectedBookingId:v.optional(v.id("bookings")),expectedCapturedHold:v.optional(v.boolean())},handler:async(ctx,{refundId,readOnly,expectedBookingId,expectedCapturedHold}):Promise<any>=>{
- const refund=await stripe().refunds.retrieve(refundId),bookingId=refund.metadata?.dbc_deposit_return_booking;if(!bookingId)return {ignored:true};
+ const refund=await stripe().refunds.retrieve(refundId),bookingId=metaId("bookings",refund.metadata?.dbc_deposit_return_booking);if(!bookingId)return {ignored:true};
  const holdReturn=refund.metadata?.dbc_deposit_return_type==="captured_hold";
  if(expectedBookingId!==undefined&&(bookingId!==expectedBookingId||holdReturn!==expectedCapturedHold))return {ignored:true};
- const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:bookingId as any,includeControlsSnapshot:true});if(!b||!b.returnDecision||(!holdReturn&&!hasCashDepositPolicy(b.securityPolicyVersion)&&!b.returnDecision.legacyRefundTracked))return {ignored:true};
+ const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:bookingId,includeControlsSnapshot:true});if(!b||!b.returnDecision||(!holdReturn&&!hasCashDepositPolicy(b.securityPolicyVersion)&&!b.returnDecision.legacyRefundTracked))return {ignored:true};
  const pi=typeof refund.payment_intent==="string"?refund.payment_intent:refund.payment_intent?.id;
  const receipts:RefundReceipt[]=holdReturn?(b.depositHoldReturnReceipts??[]):(b.depositReturnReceipts??[]);
  const receipt=receipts.find((r:RefundReceipt)=>r.paymentIntentId===pi);
  if(!receipt||(receipt.stripeRefundId&&receipt.stripeRefundId!==refund.id)||receipt.attemptKey!==(refund.metadata?.dbc_deposit_return_attempt||undefined))return {ignored:true};
  if(refund.currency!=="gbp"||refund.amount!==receipt.amountPence||refund.metadata?.dbc_deposit_return_source!==pi||refund.metadata?.dbc_deposit_return_pence!==String(receipt.amountPence)||holdReturn&&refund.metadata?.dbc_deposit_return_type!=="captured_hold")throw Error("Deposit refund provider receipt mismatch.");
  const updated:RefundReceipt={...receipt,stripeRefundId:refund.id,status:refund.status==="succeeded"?"succeeded":refund.status==="failed"||refund.status==="canceled"?"failed":"pending"};
- const recorded=await ctx.runMutation(holdReturn?internal.bookings.recordDepositHoldReturnReceipt:internal.bookings.recordDepositReturnReceipt,{bookingId:bookingId as any,receipt:updated,...(updated.status==="failed"?{providerFailureObserved:true as const}:{})});
+ const recorded=await ctx.runMutation(holdReturn?internal.bookings.recordDepositHoldReturnReceipt:internal.bookings.recordDepositReturnReceipt,{bookingId:bookingId,receipt:updated,...(updated.status==="failed"?{providerFailureObserved:true as const}:{})});
  if(recorded.status==="failed")return {needsReview:true};
  if(readOnly)return {ok:true,status:recorded.status};
- const fresh:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:bookingId as any,includeControlsSnapshot:true});
- if(holdReturn){const capturedForDamagePence=Math.round((fresh?.depositHoldCapturedForDamage??(fresh?.returnDecision?.capturedHoldDamagePence??0)/100)*100);return ctx.runMutation(internal.bookings.finalizeDepositHoldReturn,{bookingId:bookingId as any,capturedForDamagePence});}
+ const fresh:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:bookingId,includeControlsSnapshot:true});
+ if(holdReturn){const capturedForDamagePence=Math.round((fresh?.depositHoldCapturedForDamage??(fresh?.returnDecision?.capturedHoldDamagePence??0)/100)*100);return ctx.runMutation(internal.bookings.finalizeDepositHoldReturn,{bookingId:bookingId,capturedForDamagePence});}
  // Resolve only the saved operator decision; this action never makes a new retention choice.
  try{return await resumeDepositDecision(ctx,bookingId,fresh);}catch(e){if(e instanceof RefundReviewRequired||e instanceof ConvexError&&(e.data as any)?.code==="DEPOSIT_REFUND_REVIEW")return {needsReview:true};throw e;}
 }});
@@ -4122,7 +4068,7 @@ export const resumeRentalRefund=action({args:{token:v.string(),refundId:v.id("re
 export const reconcileRentalRefund=internalAction({args:{refundId:v.string()},handler:async(ctx,{refundId}):Promise<any>=>{
   const refund=await stripe().refunds.retrieve(refundId),id=refund.metadata?.rentalRefundId;
   if(!id)return {ignored:true};
-  const r:any=await ctx.runQuery(internal.rentalOperations.refundJob,{id:id as any});
+  const r:any=await ctx.runQuery(internal.rentalOperations.refundJob,{id:requireMetaId("rental_refunds", id)});
   if(!r)return {ignored:true};
   const pi=typeof refund.payment_intent==="string"?refund.payment_intent:refund.payment_intent?.id;
   const attemptKey=refund.metadata?.rentalRefundAttempt||undefined;
@@ -4140,7 +4086,7 @@ export const reconcileRentalRefund=internalAction({args:{refundId:v.string()},ha
     if(recorded?.needsReview)return recorded;
     const part:any=await ctx.runMutation(internal.rentalOperations.recordRefundPart,{id:r._id,paymentIntentId:pi,stripeRefundId:refund.id,status,attemptKey});
     if(part?.status==="succeeded"&&r.requestId?.startsWith("swap-"))
-      await ctx.scheduler.runAfter(0,internal.rentalSwapPayments.reconcileRefundWebhook,{id:r.requestId.slice("swap-".length) as any});
+      await ctx.scheduler.runAfter(0,internal.rentalSwapPayments.reconcileRefundWebhook,{id:requireMetaId("rental_item_swaps", r.requestId.slice("swap-".length))});
     return part;
   }
   return recordLegacyRentalRefund(ctx,r,refund);

@@ -1,4 +1,4 @@
-import { ConvexHttpClient } from "convex/browser";
+import { convexClient } from "@/server/convexCaller";
 import { api } from "@cvx/_generated/api";
 import { cloudflareIngressMode, verifiedCloudflareClientIp } from "@/lib/cloudflareIngressProof";
 
@@ -25,7 +25,7 @@ export async function rateLimit(
   try {
     const url = process.env.NEXT_PUBLIC_CONVEX_URL;
     if (!url) return unavailable;
-    const c = new ConvexHttpClient(url);
+    const c = convexClient(url);
     const r: any = await c.mutation(api.rateLimit.hit, {
       key: `${bucket}:${clientIp(req)}`,
       limit,

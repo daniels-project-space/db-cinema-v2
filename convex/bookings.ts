@@ -121,6 +121,9 @@ import {
 import { mutation as fencedMutation, internalMutation as fencedInternalMutation } from "./fencedMutations";
 import { assertNoHandoverClosureAllowsRentalTransition, noHandoverClosureBlocksRentalTransition } from "./lib/noHandoverClosureFence";
 import { internal } from "./_generated/api";
+import { bookingPatchForWrite } from "./lib/bookingPatch";
+import { diditProviderResultFingerprint, lateDiditApprovalEventKey } from "./lib/diditResultFingerprint";
+import { matchesCheckoutSuccess } from "./lib/checkoutSuccessEvidence";
 import type { Doc, Id } from "./_generated/dataModel";
 import { ConvexError, v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
@@ -1133,20 +1136,6 @@ export const retryReplacementStockTiming = internalMutation({
 });
 
 const checkoutSuccessFields = { paymentIntentId: v.string(), amountPence: v.number(), succeededAt: v.number() };
-
-function matchesCheckoutSuccess(
-  booking: Doc<"bookings"> | null,
-  evidence: {paymentIntentId: string; amountPence: number; succeededAt: number},
-): booking is Doc<"bookings"> {
-  return !!booking && Number.isSafeInteger(evidence.amountPence) && evidence.amountPence > 0 &&
-    (booking.currency ?? "GBP").toLowerCase() === "gbp" &&
-    booking.checkoutExpectedAmountPence === evidence.amountPence &&
-    (!booking.stripePaymentIntentId || booking.stripePaymentIntentId === evidence.paymentIntentId) &&
-    (booking.checkoutPaymentStatus === undefined || booking.checkoutPaymentStatus === "paid") &&
-    (booking.checkoutPaymentAmountPence === undefined || booking.checkoutPaymentAmountPence === evidence.amountPence) &&
-    Number.isSafeInteger(evidence.succeededAt) && evidence.succeededAt % 1000 === 0 &&
-    evidence.succeededAt >= Math.floor(booking._creationTime / 1000) * 1000 && evidence.succeededAt <= Date.now() + 60_000;
-}
 
 export const stripeCheckoutSuccessTarget = internalQuery({
   args: { bookingId: v.string(), ...checkoutSuccessFields },
@@ -4379,36 +4368,6 @@ export const continueDiditReviewAlertCleanup = internalMutation({
   handler: async (ctx, { bookingId, through, expectedRevision }) => resolveDiditReviewAlerts(ctx, bookingId, through, expectedRevision),
 });
 
-function diditDiscrepancyKey(rows: { feature: string; state: string }[] | undefined) {
-  return JSON.stringify([...(rows ?? [])].map(row => [row.feature, row.state]).sort());
-}
-
-/** Provider result fields, without the sweep's fresh event id or reconcile clock. */
-function diditProviderResultFingerprint(parts: {
-  status: string;
-  providerStatus: string | null;
-  checks: { identity?: string; selfie?: string; address?: string } | null;
-  discrepancies: { feature: string; state: string }[] | undefined;
-  note: string | null;
-  documentExpiresAt: number | null;
-  decisionAt: number | null;
-  verifiedAt: number | null;
-  expiresAt: number | null;
-  approvedAt: number | null;
-  personKey: string | null;
-  manualApproval: boolean;
-}) {
-  const checks = parts.checks
-    ? { identity: parts.checks.identity ?? null, selfie: parts.checks.selfie ?? null, address: parts.checks.address ?? null }
-    : null;
-  return JSON.stringify({
-    status: parts.status, providerStatus: parts.providerStatus, checks,
-    discrepancies: diditDiscrepancyKey(parts.discrepancies), note: parts.note,
-    documentExpiresAt: parts.documentExpiresAt, decisionAt: parts.decisionAt, verifiedAt: parts.verifiedAt,
-    expiresAt: parts.expiresAt, approvedAt: parts.approvedAt, personKey: parts.personKey, manualApproval: parts.manualApproval,
-  });
-}
-
 /**
  * Hourly sweeps re-read Didit with a new event id. When nothing in the provider
  * result changed, setDiditResult was still loading the archive and every
@@ -4990,13 +4949,6 @@ export const setDiditResult = fencedInternalMutation({
   },
 });
 
-function lateDiditApprovalEventKey(bookingId: string, sessionId: string, decisionAt: number | null) {
-  const decisionIdentity = typeof decisionAt === "number" && Number.isSafeInteger(decisionAt) && decisionAt > 0
-    ? `approved-${decisionAt}`
-    : "approved-final";
-  return `didit-late-approval:${bookingId}:${sessionId}:${decisionIdentity}`;
-}
-
 async function markAccountVerified(ctx: any, bookingId: any) {
   const b = await ctx.db.get(bookingId);
   if (!b?.accountId) return;
@@ -5574,46 +5526,6 @@ async function applyStoredVerificationReuse(ctx: any, booking: any, source: any,
     await queueRentalEmail(ctx, booking._id, "verification", { verificationStatus: "verified" });
     await queueRmv2Sync(ctx, booking._id);
     return true;
-}
-
-const rmv2ConsumedBookingFields = new Set([
-  "status", "checkoutPaidAt", "paidConfirmedAt", "stripePaymentIntentId", "stripeCheckoutSessionId",
-  "checkoutPaymentStatus", "checkoutPaymentAmountPence", "idVerifyStatus", "verificationProvider",
-  "verificationChecks", "verificationUpdatedAt", "depositHoldAmount", "depositHoldExpiresAt",
-  "depositHoldStatus", "securityPolicyVersion", "savedCardStatus", "securityHoldPolicyVersion",
-  "droneLicenceStatus", "fulfilment", "deliveryLegs", "address", "pickupTime", "returnTime",
-  "subtotal", "discount", "deliveryFee", "depositAmount", "total", "currency", "lineItems",
-  "guestName", "guestEmail", "customerId", "agreementSnapshot", "idVerifiedAt", "verificationExpiresAt",
-  "idVerificationSource", "diditProviderPendingRevision", "diditConfirmedUndatedApproval", "diditSessionId",
-  "verificationReusedFrom", "verificationReusedSourceSessionId", "verificationLateBlockedProviderStatus",
-  "verificationLateBlockedAt", "verificationLateApprovalBlocked", "noHandoverClosureFence", "checkoutLocalStockStatus",
-]);
-
-function canonicalStoredValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalStoredValue);
-  if (value && typeof value === "object")
-    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalStoredValue((value as Record<string, unknown>)[key])]));
-  return value;
-}
-
-function sameStoredValue(current: unknown, next: unknown) {
-  if (Object.is(current, next)) return true;
-  if (typeof current !== "object" || typeof next !== "object" || current == null || next == null) return false;
-  return JSON.stringify(canonicalStoredValue(current)) === JSON.stringify(canonicalStoredValue(next));
-}
-
-/** Keep Didit fences, but do not refresh verificationUpdatedAt or queue Rental Manager unless a consumed field changed. */
-function bookingPatchForWrite(booking: any, patch: Record<string, unknown>) {
-  const next = { ...patch };
-  if ("verificationUpdatedAt" in next) {
-    const rest = { ...next };
-    delete rest.verificationUpdatedAt;
-    if (!Object.keys(rest).some(key => rmv2ConsumedBookingFields.has(key) && !sameStoredValue(booking?.[key], rest[key])))
-      delete next.verificationUpdatedAt;
-  }
-  const changed: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(next)) if (!sameStoredValue(booking?.[key], value)) changed[key] = value;
-  return { changed, feedsRmv2: Object.keys(changed).some(key => rmv2ConsumedBookingFields.has(key)) };
 }
 
 async function preserveReusableVerification(ctx: any, booking: any, event: { eventId: string; eventAt: number }) {

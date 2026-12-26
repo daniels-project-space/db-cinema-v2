@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ConvexHttpClient } from "convex/browser";
+import { convexClient, type ConvexCaller } from "@/server/convexCaller";
 import { api } from "@cvx/_generated/api";
 import { quote } from "@/lib/pricing";
 import { rateLimit } from "@/lib/ratelimit";
@@ -33,7 +33,7 @@ function line(card: any, window: { start: string; end: string; days: number }) {
 }
 
 /** Date-only stock read over any valid pickup/return slot pair; null when stock can't be confirmed yet. */
-async function stockOk(c: ConvexHttpClient, cards: any[], window: { start: string; end: string }): Promise<(boolean | null)[]> {
+async function stockOk(c: ConvexCaller, cards: any[], window: { start: string; end: string }): Promise<(boolean | null)[]> {
   if (!cards.length) return [];
   // Date-only: the shared availability engine treats the range as bookable when
   // any 09:00-22:00 pickup/return pair fits, including evening-only windows.
@@ -55,7 +55,7 @@ export async function GET(req: NextRequest) {
   if (bundleId && bundleId !== "all" && !SHOOT_BUNDLES.some((b) => b.id === bundleId)) return fail("Unknown shoot kit.", 404);
   if (bundleId && !window) return fail("Choose rental dates first.", 400);
 
-  const c = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+  const c = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
   let catalogue: any[];
   try {
     catalogue = await c.query(api.catalog.listListings, { limit: CATALOGUE_LIMIT + 1 });
@@ -95,7 +95,7 @@ export async function GET(req: NextRequest) {
 }
 
 /** One preset resolved against bookable listings, swapping out lines that are out of stock for the window. */
-async function bundlePayload(c: ConvexHttpClient, catalogue: any[], bundleId: ShootBundleId, win: { start: string; end: string; days: number }) {
+async function bundlePayload(c: ConvexCaller, catalogue: any[], bundleId: ShootBundleId, win: { start: string; end: string; days: number }) {
   const eligible = (card: any) => (card.minimumRentalDays ?? 1) <= win.days;
   let resolved = resolveShootBundle(bundleId, catalogue, eligible);
   let stockChecked = false;

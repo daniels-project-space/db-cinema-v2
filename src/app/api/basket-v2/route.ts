@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { ConvexHttpClient } from "convex/browser";
+import { convexClient } from "@/server/convexCaller";
 import { makeFunctionReference } from "convex/server";
 import { cloudflareIngressMode, cloudflareRequestHost, verifiedCloudflareClientIp } from "@/lib/cloudflareIngressProof";
 import { BASKET_GATEWAY_BODY_LIMIT } from "../../../../shared/basketGatewayBody";
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid request" }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
   const clientKey = createHmac("sha256", identitySecret).update(ip).digest("hex");
-  const client = new ConvexHttpClient(convexUrl);
+  const client = convexClient(convexUrl);
   try {
     let result;
     if (body && typeof body === "object" && !Array.isArray(body) && body.type === "issue" && Object.keys(body).length === 1) {

@@ -125,7 +125,6 @@ call src/app/checkout/page.tsx:checkout.start
 call src/app/checkout/page.tsx:delivery.quote
 call src/app/checkout/page.tsx:delivery.quoteReplacement
 call src/app/checkout/page.tsx:rentalRequests.checkoutOverlap
-call src/app/checkout/page.tsx:rentalRequests.requestAdditionReview
 call src/app/checkout/page.tsx:sync.refreshCartStock
 call src/app/checkout/success/page.tsx:bookings.verificationProgress
 call src/app/checkout/success/page.tsx:checkout.finalize
@@ -508,6 +507,7 @@ call src/components/chat/ChatCards.tsx:unifiedContact.submitDetailsCard
 call src/components/chat/useChatPresence.ts:unifiedContact.markChatActive
 call src/components/checkout/CheckoutAccessoryOffers.tsx:liveRecommendations.checkoutAccessoryOffers
 call src/components/checkout/CheckoutAccessoryOffers.tsx:sync.refreshCartStock
+call src/components/checkout/CheckoutEquipmentEnquiry.tsx:rentalRequests.requestAdditionReview
 call src/components/checkout/NextAvailableRentalOptions.tsx:availability.forCartLines
 call src/components/checkout/NextAvailableRentalOptions.tsx:availability.nextAvailableForCart
 call src/components/checkout/NextAvailableRentalOptions.tsx:checkout.priceQuote
@@ -1018,8 +1018,6 @@ export convex/adminSessionsV2.ts:cleanupExpired
 export convex/adminSessionsV2.ts:consumeLoginAttempt
 export convex/adminSessionsV2.ts:createSession
 export convex/adminSessionsV2.ts:revoke
-export convex/admin_republish.ts:republish
-export convex/admin_republish.ts:status
 export convex/analytics.ts:adminSummary
 export convex/analytics.ts:cartDemand
 export convex/analytics.ts:dashboardPanels
@@ -1946,6 +1944,10 @@ export convex/lib/bookingLineIdentity.ts:identifyExistingBookingLines
 export convex/lib/bookingLineIdentity.ts:identifyNewBookingLines
 export convex/lib/bookingLineIdentity.ts:reservedBookingLineIdentities
 export convex/lib/bookingLineIdentity.ts:withNewBookingLineIdentity
+export convex/lib/bookingPatch.ts:bookingPatchForWrite
+export convex/lib/bookingPatch.ts:canonicalStoredValue
+export convex/lib/bookingPatch.ts:rmv2ConsumedBookingFields
+export convex/lib/bookingPatch.ts:sameStoredValue
 export convex/lib/bookingStockClaim.ts:bookingClaimItems
 export convex/lib/bookingStockClaim.ts:bookingReadyForStockClaim
 export convex/lib/bookingStockClaim.ts:hasStockCheckoutPaymentEvidence
@@ -2016,6 +2018,16 @@ export convex/lib/checkoutCredit.ts:isFoldedDraftCreditReservation
 export convex/lib/checkoutCredit.ts:isGbpCredit
 export convex/lib/checkoutCredit.ts:reconcileReleasedCredit
 export convex/lib/checkoutCredit.ts:settleCheckoutCreditOnce
+export convex/lib/checkoutHelpers.ts:cancellationSources
+export convex/lib/checkoutHelpers.ts:checkoutCompleted
+export convex/lib/checkoutHelpers.ts:checkoutOrigin
+export convex/lib/checkoutHelpers.ts:checkoutStockRejected
+export convex/lib/checkoutHelpers.ts:checkoutTermsChanged
+export convex/lib/checkoutHelpers.ts:deliveryPeriod
+export convex/lib/checkoutHelpers.ts:membershipCheckoutPending
+export convex/lib/checkoutHelpers.ts:observedHoldAmounts
+export convex/lib/checkoutHelpers.ts:stripeEventId
+export convex/lib/checkoutHelpers.ts:tierKeyFromSub
 export convex/lib/checkoutPhoto.ts:claimCheckoutPhoto
 export convex/lib/checkoutPhotoPolicy.ts:checkoutProfilePhotoRequired
 export convex/lib/checkoutPhotoRetention.ts:checkoutPhotoRetentionDeadline
@@ -2034,6 +2046,7 @@ export convex/lib/checkoutStockReviewAlert.ts:checkoutStockReviewEventKey
 export convex/lib/checkoutStockReviewAlert.ts:resolveCheckoutStockReviewAlert
 export convex/lib/checkoutStockReviewAlert.ts:resolveVerificationStockReviewAlert
 export convex/lib/checkoutStockReviewAlert.ts:verificationStockReviewEventKey
+export convex/lib/checkoutSuccessEvidence.ts:matchesCheckoutSuccess
 export convex/lib/cleanCompletedRental.ts:checkoutCreditFullyCoversDue
 export convex/lib/cleanCompletedRental.ts:cleanCompletedRental
 export convex/lib/cleanCompletedRental.ts:expectedCheckoutPaymentPence
@@ -2090,6 +2103,9 @@ export convex/lib/diditReconciliationFence.ts:diditFailureIncident
 export convex/lib/diditReconciliationFence.ts:diditFailureState
 export convex/lib/diditReconciliationFence.ts:diditSnapshotRevision
 export convex/lib/diditReconciliationFence.ts:matchesDiditFailureSnapshot
+export convex/lib/diditResultFingerprint.ts:diditDiscrepancyKey
+export convex/lib/diditResultFingerprint.ts:diditProviderResultFingerprint
+export convex/lib/diditResultFingerprint.ts:lateDiditApprovalEventKey
 export convex/lib/diditRollout.ts:guestVerificationReuseEnabled
 export convex/lib/diditRollout.ts:readDiditConfiguration
 export convex/lib/diditWebhookBody.ts:DIDIT_WEBHOOK_MAX_BYTES
@@ -2293,6 +2309,9 @@ export convex/lib/privateStorage.ts:deletePrivateFile
 export convex/lib/profileVerification.ts:revokeChangedProfileVerification
 export convex/lib/projectItemHandover.ts:projectItemHandover
 export convex/lib/projectItemHandover.ts:projectPartialReturnCustody
+export convex/lib/providerMetadata.ts:metaId
+export convex/lib/providerMetadata.ts:normalizeMetaId
+export convex/lib/providerMetadata.ts:requireMetaId
 export convex/lib/publicListingCopy.ts:createPublicListingCopy
 export convex/lib/publicListingCopy.ts:publicListingVisible
 export convex/lib/quickReplyReplacement.ts:assertReplacementSnapshot

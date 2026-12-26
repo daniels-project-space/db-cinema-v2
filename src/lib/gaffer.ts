@@ -1,4 +1,4 @@
-import { ConvexHttpClient } from "convex/browser";
+import { convexClient, type ConvexCaller } from "@/server/convexCaller";
 import { asksContextualEquipmentSetup, asksWhetherDbCinemaSetsUpEquipment, enforceDeliveryScope } from "../../shared/deliveryScope";
 import { NO_HOURS_USED, safeOpeningHours } from "../../shared/gafferHours";
 import { gafferHolidayHours, resolveHolidayHours } from "./holidayHours";
@@ -326,7 +326,7 @@ const CATEGORY_PLURAL: Record<string, string> = {
   slider:"sliders",recorder:"recorders",DJ:"DJ decks",mixer:"mixers",headphones:"headphones",projector:"projectors",accessory:"accessories",
 };
 async function candidatesForType(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   type: string,
   getTypeListings: TypeListingLoader = createTypeListingLoader(c),
 ): Promise<any[]> {
@@ -338,7 +338,7 @@ async function candidatesForType(
   const verifiedMicPacks = recorderListings.filter(listing => ownerVerifiedWirelessMicUnits(listing) > 0);
   return [...new Map([...listings, ...verifiedMicPacks].map(listing => [String(listing._id), listing])).values()];
 }
-async function availabilityForContext(c:ConvexHttpClient,listingId:any,start:string,end:string,ctx:Ctx):Promise<any>{
+async function availabilityForContext(c:ConvexCaller,listingId:any,start:string,end:string,ctx:Ctx):Promise<any>{
   // An inventory result is reused by recommendation ranking, card construction and
   // narration for this one immutable rental window. Avoid issuing a second stock read
   // for the same listing (and keep the count shown in the email/card tied to the rank).
@@ -577,7 +577,7 @@ function setMemberCardPrice(item: any, listing: any, ctx: Ctx, start: string, en
   if (benefit.kind === "loyalty") item.memberPct = ctx.memberPct;
 }
 async function buildCard(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   l: any,
   start: string,
   end: string,
@@ -626,7 +626,7 @@ async function buildCard(
 /** Resolve a free-text item name to the single best real listing, or null. Variant
  * search + genuine-name gate; for a lens, the best by compat with the camera. */
 async function resolveSubjectListing(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   text: string,
   opts: { camMounts?: string[]; itemType?: string } = {},
 ): Promise<any | null> {
@@ -660,7 +660,7 @@ async function resolveSubjectListing(
 /** Find real in-stock alternatives of the same type, ranked by compat + spec similarity
  * + favourites, excluding the subject itself. */
 async function findAlternatives(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   subjectText: string,
   itemType: string,
   ctx: Ctx,
@@ -762,7 +762,7 @@ async function findAlternatives(
  * intent parser returns only one subject, so a second named model would otherwise be
  * invisible to the availability check and the customer-facing cards. */
 async function findNamedMicOptions(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   requestText: string,
   ctx: Ctx,
 ): Promise<{ available: any[]; unavailable: any[]; unverified: any[]; unknown: any[] }> {
@@ -799,7 +799,7 @@ function isMultiLensPackageListing(listing: any): boolean {
 }
 
 async function bestForType(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   itemType: string,
   ctx: Ctx,
   seen: Set<string>,
@@ -890,7 +890,7 @@ const BUCKET_LABEL: Record<string, string> = { standard: "Standard zoom", wide: 
 
 /** A diverse, compatible lens recommendation: the top in-demand native lens from EACH focal
  * category (24-70 + 16-35 + 70-200 + a prime), availability-aware — not just the one flagship. */
-async function recommendLensSpread(c: ConvexHttpClient, ctx: Ctx, seen: Set<string>, max = 5): Promise<any[]> {
+async function recommendLensSpread(c: ConvexCaller, ctx: Ctx, seen: Set<string>, max = 5): Promise<any[]> {
   const r: any[] = await c.query(api.catalog.listListings, { search: "lens" });
   const cam = ctx.camMounts;
   const isMultiSet = (t: string) => /\bultimate\b/i.test(t) || (String(t).match(/\d{2,3}\s*-\s*\d{2,3}/g) || []).length >= 2;
@@ -931,7 +931,7 @@ async function recommendLensSpread(c: ConvexHttpClient, ctx: Ctx, seen: Set<stri
 
 // ── context ──────────────────────────────────────────────────────────────────────
 type Ctx = {
-  c: ConvexHttpClient;
+  c: ConvexCaller;
   memberPct: number;
   memberName: string | null;
   memberAccount: Record<string, any> | null;
@@ -1159,7 +1159,7 @@ function biggerCoverage(a: string | null, b: string | null): string | null {
   return (COVERAGE_RANK[b] ?? 0) > (COVERAGE_RANK[a] ?? 0) ? b : a;
 }
 
-async function camMountsFromText(c: ConvexHttpClient, text: string): Promise<{ mounts: string[]; coverage: string | null }> {
+async function camMountsFromText(c: ConvexCaller, text: string): Promise<{ mounts: string[]; coverage: string | null }> {
   if (!text || !text.trim()) return { mounts: [], coverage: null };
   const explicit = (text.toLowerCase().match(/\b(e|ef|rf|pl|mft|l|x)[\s-]?mount\b/g) || []).map((m) => m.replace(/[\s-]?mount/, "").toUpperCase());
   const toksList = (text.toLowerCase().match(/[a-z][a-z0-9]{1,}[a-z0-9]/g) || []).filter((t) => /\d/.test(t) || /(komodo|raptor|alexa|amira|burano|venice|ursa)/.test(t));
@@ -1189,7 +1189,7 @@ async function camMountsFromText(c: ConvexHttpClient, text: string): Promise<{ m
 }
 
 async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalContext): Promise<Ctx> {
-  const c = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+  const c = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
   const today = londonDateIso();
   const ctx: Ctx = {
     c, memberPct: 0, memberName: null, memberAccount: null, favorites: [], favTitles: [], activeBooking: null,
@@ -3262,7 +3262,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
     let current = false;
     if (body?.channel !== "rental-planner" && typeof body?.token === "string" && observedRental.ids.every(Boolean)) {
       try {
-        const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+        const client = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
         const me = await client.query(api.accounts.me, { token: body.token });
         const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
         const scoped = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined) as any[];
@@ -3281,7 +3281,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   let currentAddonBookings: any[] = [];
   if (body?.channel !== "email" && body?.channel !== "rental-planner" && typeof body?.token === "string" && generated.cards.some((card: any) => card?.item?.addonBookingId)) {
     try {
-      const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+      const client = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
       const me = await client.query(api.accounts.me, { token: body.token });
       const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
       currentAddonBookings = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined) as any[];
@@ -3302,7 +3302,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   if (witnessedHours === null) return { ...result, hoursEvidence: NO_HOURS_USED };
   let current = safeOpeningHours({ hoursVerified: false, holidayHours: null });
   try {
-    const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+    const client = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
     const settings = await client.query(api.settings.get, {});
     current = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: gafferHolidayHours(settings?.holidayHours), expectedHolidayHours: resolveHolidayHours(settings?.holidayHours).bannerText });
   } catch { /* An unavailable recheck cannot confirm previously available hours. */ }
@@ -3321,7 +3321,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
       if (body?.channel === "email" && trustedEmailContext?.booking && observed && String(trustedEmailContext.booking._id) === observed.id && safeRecordedPickup(trustedEmailContext.booking) === observed.time) verifiedTime = observed.time;
       if (body?.channel !== "email" && body?.channel !== "rental-planner" && typeof body?.token === "string" && observed) {
         try {
-          const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+          const client = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
           const me = await client.query(api.accounts.me, { token: body.token });
           const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
           const focused = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined);
