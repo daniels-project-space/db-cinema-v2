@@ -2,6 +2,8 @@
 
 import dynamic from "next/dynamic";
 import { WidgetErrorBoundary } from "@/components/WidgetErrorBoundary";
+// Side effect: capture beforeinstallprompt before the lazy chat loads.
+import "@/lib/pwaInstallPrompt";
 
 // Chat, Gaffer and voice are client-only and load after hydration, so their
 // code stays out of every route's first-load bundle.

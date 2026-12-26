@@ -93,8 +93,9 @@ assert.match(botBubble, /accountThread\?\.find\(message => message\.notification
 assert.match(botBubble, /onStreamComplete=\{streamReply \? \(\) => \{\s*if \(m\.id === notificationPromptReplyId\) setStreamedNotificationReplyId\(m\.id!\)/, "the exact answer completion releases the notification invitation");
 assert.match(botBubble, /isChatNotificationOfferReady\(notificationPromptReplyId, streamedNotificationReplyId, streamReply\)/, "the invitation follows the same streaming condition as the answer");
 assert.match(botBubble, /m\.id === notificationPromptReplyId/, "the chat-alert prompt is placed immediately after that answer");
-assert.equal((botBubble.match(/Get replies here\. On iPhone or iPad, add this site to your Home Screen first\./g) ?? []).length, 2, "both storefront invitation paths use short, clear notification setup guidance");
-assert.match(botBubble, /<Link href=\{chatNotificationSetupUrl\(rentalBookingId\)\}[\s\S]*?>Set up chat alerts<\/Link>/, "the chat CTA opens notification setup on the selected conversation");
+const pwaPushCard = fs.readFileSync(path.join(root, "src/components/chat/PwaPushCard.tsx"), "utf8");
+assert.equal((botBubble.match(/<PwaPushCard /g) ?? []).length, 2, "both storefront invitation paths use the shared PWA push card");
+assert.match(pwaPushCard, /<Link href=\{chatNotificationSetupUrl\(rentalBookingId\)\}[\s\S]*?>Set up chat alerts<\/Link>/, "the fallback CTA opens notification setup on the selected conversation");
 assert.doesNotMatch(botBubble, /Tap to enable|>Turn on notifications<\/Link>/, "chat copy does not imply the navigation tap itself enables browser permission");
 const rentalInvitationAction = rentalConversation.match(/function dismissNotificationInvitation\(openSettings: boolean\)\s*\{([\s\S]*?)\n  \}/)?.[1] ?? "";
 assert.match(rentalInvitationAction, /if \(openSettings\)\s*\{\s*window\.dispatchEvent\(new Event\("dbc:open-renter-notifications"\)\);\s*return;/, "the in-chat enable action opens persistent notification settings");
