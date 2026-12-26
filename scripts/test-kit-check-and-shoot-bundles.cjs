@@ -60,6 +60,16 @@ const fixture = [
   card("Nanlite Forza 300 LED Video Light Studio Light Aputure 300D Alternative Stand", { demandScore: 136 }),
   card("Smoke Ninja Pro Hazer Smoke Machine | Handheld Mini Fogger Aputure Nanlite", { demandScore: 400 }),
   card("DJI Ronin Gimbal | RS2 RS 2 RS3 3 Pro RS-3 RS-2 DJI Gimbal Video DJI RS3", { demandScore: 15 }),
+  card("Blackmagic BMPCC6K BMPCC 6K Pro | SSD Digital Cinema Camera Sony Monitor Video", { demandScore: 16 }),
+  card("Blackmagic BMPCC6K BMPCC 6K Pro | Canon Zoom Lenses Digital Cinema Camera Video", { demandScore: 40 }),
+  card("Blackmagic 6K Full Frame Camera | Tripod Mirrorless Camera Sony Video Digital", { demandScore: 35 }),
+  card("DZOFILM DZO Film Vespid 6x Cine Cinema Prime Lens Set Full Frame Camera Video", { demandScore: 9 }),
+  card("PL-to-EF Lens Mount Adapter", { demandScore: 1 }),
+  card("PL to E Mount Lens Adapter | Cinema Lens Sony Camera Converter Lens Converter", { demandScore: 1 }),
+  card("Blackmagic BMPCC6K Pro | Nucleus Nano / 24-105mm Digital Cinema Camera SSD Video", { demandScore: 17 }),
+  card("Tilta Shoulder Rig | Camera Support Mount Camera Rig Monitor Blackmagic", { demandScore: 3 }),
+  card("Atomos Ninja V NinjaV 5 Ninja5 4K Monitor Recorder 1TB SSD Video Camera", { demandScore: 20 }),
+  card("4x Blazar Remus 1.5x Anamorphic Cinema Prime Lens PL Camera Video", { demandScore: 35 }),
   card("Sony 85mm f1.4 GM Lens", { bookable: false, marketingOnly: true, demandScore: 999 }),
   card("Sony 35mm f1.4 GM Lens", { displayOnly: true, demandScore: 998 }),
   card("Sony 50mm f1.2 GM Lens", { pricing: null, demandScore: 997 }),
@@ -80,7 +90,7 @@ check("FX3 audio add-ons exclude handheld PA mics", addOns.some((a) => a.role ==
 check("Non-body listing gets no add-ons", g.compatibleAddOns(GM2470, fixture).length === 0);
 
 // --- Shoot bundles ---
-check("4 preset shoot bundles", g.SHOOT_BUNDLES.length === 4 && ["wedding-2cam", "interview", "run-and-gun-fx3", "audio-podcast"].every((i) => g.SHOOT_BUNDLES.some((b) => b.id === i)));
+check("6 preset shoot bundles", g.SHOOT_BUNDLES.length === 6 && ["wedding-2cam", "interview", "run-and-gun-fx3", "audio-podcast", "ultimate-cinema", "anamorphic-cinema"].every((i) => g.SHOOT_BUNDLES.some((b) => b.id === i)));
 const validLine = (l) => l && typeof l.slot === "string" && byId.get(l.card._id) === l.card && g.bookableCandidate(l.card);
 for (const bundle of g.SHOOT_BUNDLES) {
   const r = g.resolveShootBundle(bundle.id, fixture);
@@ -92,9 +102,28 @@ const wedding = g.resolveShootBundle("wedding-2cam", fixture);
 check("Wedding 2-Cam prefers the real 2x FX3 listing", /^2x Sony FX3/.test(wedding.lines[0].card.title));
 check("Wedding 2-Cam falls back to two separate FX3 listings", (() => { const r = g.resolveShootBundle("wedding-2cam", fixture.filter((c) => !/^2x/.test(c.title))); const cams = r.lines.filter((l) => l.slot === "2 × Sony FX3"); return cams.length === 2 && cams[0].card._id !== cams[1].card._id; })());
 check("Interview key light is a real light, never the hazer", /Forza/.test(g.resolveShootBundle("interview", fixture).lines.find((l) => l.slot === "Key light").card.title));
-check("Run-and-Gun 24-70mm is native Sony E", g.lensMountOf(g.resolveShootBundle("run-and-gun-fx3", fixture).lines.find((l) => /24-70/.test(l.slot)).card.title) === "Sony E");
+const cinema = g.resolveShootBundle("run-and-gun-fx3", fixture);
+check("Cinema Set resolves BMPCC 6K Pro body (not a lens-included or Full Frame listing) + Vespid primes + PL-to-EF adapter", /BMPCC 6K Pro [|] SSD/.test(cinema.lines.find((l) => l.slot === "BMPCC 6K cinema body")?.card.title ?? "") && /vespid/i.test(cinema.lines.find((l) => /Vespid/.test(l.slot))?.card.title ?? "") && /^PL-to-EF/.test(cinema.lines.find((l) => /adapter/.test(l.slot))?.card.title ?? ""), JSON.stringify(cinema.lines.map((l) => l.card.title)));
+check("Cinema Set loads with zero cart compatibility warnings", g.cartCompatibilityWarnings(cinema.lines.map((l) => l.card)).length === 0, JSON.stringify(g.cartCompatibilityWarnings(cinema.lines.map((l) => l.card))));
+check("Cinema Set never picks a marketing-only Vespid listing", g.resolveShootBundle("run-and-gun-fx3", fixture.map((c) => /vespid/i.test(c.title) ? { ...c, marketingOnly: true, bookable: false } : c)).skipped.includes("DZOFilm Vespid cine primes"));
+const boom = g.resolveShootBundle("audio-podcast", fixture);
+check("Boom Mic & Lavs resolves the Sennheiser boom kit (pole + recorder) and wireless lavs", /MKE\s*600/i.test(boom.lines.find((l) => /Boom/.test(l.slot))?.card.title ?? "") && boom.lines.some((l) => /Wireless lav/.test(l.slot)) && boom.lines.length === 2, JSON.stringify(boom.lines.map((l) => l.card.title)));
+const ultimate = g.resolveShootBundle("ultimate-cinema", fixture);
+check("Ultimate Cinematography Set resolves BMPCC 6K Pro + Nucleus follow focus package, shoulder rig and Atomos monitor", /Nucleus/.test(ultimate.lines.find((l) => /follow focus/.test(l.slot))?.card.title ?? "") && /Shoulder Rig/.test(ultimate.lines.find((l) => /shoulder/.test(l.slot))?.card.title ?? "") && /Ninja/.test(ultimate.lines.find((l) => /monitor/.test(l.slot))?.card.title ?? ""), JSON.stringify(ultimate.lines.map((l) => l.card.title)));
+const anamorphic = g.resolveShootBundle("anamorphic-cinema", fixture);
+check("Anamorphic Cinema Set resolves BMPCC 6K Pro + Blazar Remus anamorphic primes + PL-to-EF adapter", /BMPCC 6K Pro [|] SSD/.test(anamorphic.lines.find((l) => l.slot === "BMPCC 6K cinema body")?.card.title ?? "") && /blazar remus/i.test(anamorphic.lines.find((l) => /anamorphic/.test(l.slot))?.card.title ?? "") && /^PL-to-EF/.test(anamorphic.lines.find((l) => /adapter/.test(l.slot))?.card.title ?? ""), JSON.stringify(anamorphic.lines.map((l) => l.card.title)));
+check("PL lens on BMPCC 6K without adapter -> adapter tip, with PL-to-EF adapter -> no warning", (() => { const body = "Blackmagic BMPCC6K BMPCC 6K Pro | SSD Digital Cinema Camera Sony Monitor Video"; const lens = "4x Blazar Remus 1.5x Anamorphic Cinema Prime Lens PL Camera Video"; const tip = W(body, lens); return tip.length === 1 && tip[0].level === "tip" && tip[0].dimension === "adapter" && /PL-to-EF adapter/.test(tip[0].text) && W(body, lens, "PL-to-EF Lens Mount Adapter").length === 0; })());
+for (const bundle of g.SHOOT_BUNDLES) {
+  const r = g.resolveShootBundle(bundle.id, fixture);
+  check(bundle.name + ": resolved kit raises zero cart compatibility warnings", g.cartCompatibilityWarnings(r.lines.map((l) => l.card)).length === 0, JSON.stringify(g.cartCompatibilityWarnings(r.lines.map((l) => l.card))));
+}
+{
+  const ui = fs.readFileSync(path.join(root, "src/components/ShootBundles.tsx"), "utf8");
+  check("shoot kits render as a horizontal snap carousel with desktop arrows and dots", /data-testid="shoot-kits-carousel"/.test(ui) && /snap-x snap-mandatory/.test(ui) && !/xl:grid-cols-4/.test(ui) && /shoot-kits-arrows/.test(ui) && /shoot-kits-dots/.test(ui) && /scrollBy/.test(ui));
+}
+check("Kit names reflect the variety swap", g.SHOOT_BUNDLES.find((b) => b.id === "run-and-gun-fx3").name === "Cinema Set · BMPCC + Vespid" && g.SHOOT_BUNDLES.find((b) => b.id === "audio-podcast").name === "Boom Mic & Lavs");
 check("Unavailable piece is swapped for the next bookable option", (() => { const top = g.resolveShootBundle("interview", fixture).lines.find((l) => /24-70/.test(l.slot)).card; const r = g.resolveShootBundle("interview", fixture, (c) => c._id !== top._id); const next = r.lines.find((l) => /24-70/.test(l.slot)); return next && next.card._id !== top._id && g.bookableCandidate(next.card); })());
-check("Slot with no stock is reported as skipped, not invented", (() => { const r = g.resolveShootBundle("run-and-gun-fx3", fixture, (c) => !/gimbal|ronin/i.test(c.title)); return r.skipped.includes("Gimbal") && !r.lines.some((l) => /ronin/i.test(l.card.title)); })());
+check("Slot with no stock is reported as skipped, not invented", (() => { const r = g.resolveShootBundle("run-and-gun-fx3", fixture, (c) => !/adapter/i.test(c.title)); return r.skipped.includes("PL-to-EF lens adapter") && !r.lines.some((l) => /adapter/i.test(l.card.title)); })());
 check("Empty catalogue -> all slots skipped", g.resolveShootBundle("audio-podcast", []).lines.length === 0);
 
 // --- Route + UI wiring produce valid cart lines ---

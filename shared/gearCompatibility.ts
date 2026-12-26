@@ -44,6 +44,7 @@ export function mountCompatibility(lens: Mount, body: Mount): { fit: "native" | 
     "Canon EF>Micro Four Thirds": "needs an EF-to-MFT adapter or speed booster",
     "Canon EF>L-Mount": "needs an EF-to-L adapter (e.g. Sigma MC-21)",
     "PL>Sony E": "needs a PL-to-E adapter; manual focus only",
+    "PL>Canon EF": "needs a PL-to-EF adapter; manual focus only",
     "PL>Canon RF": "needs a PL-to-RF adapter; manual focus only",
     "PL>L-Mount": "needs a PL-to-L adapter; manual focus only",
     "PL>Micro Four Thirds": "needs a PL-to-MFT adapter; manual focus only",
@@ -272,13 +273,22 @@ export function compatibleAddOns<T extends CatalogueCandidate>(baseTitle: string
   return out.slice(0, limit);
 }
 
-export type ShootBundleId = "wedding-2cam" | "interview" | "run-and-gun-fx3" | "audio-podcast";
+export type ShootBundleId = "wedding-2cam" | "interview" | "run-and-gun-fx3" | "audio-podcast" | "ultimate-cinema" | "anamorphic-cinema";
 type BundleSlot = { label: string; qty?: number; pack?: (title: string) => boolean; match: (title: string) => boolean };
 const fx3 = (t: string) => gearRole(t) === "body" && /\bfx\s*3\b/i.test(t) && !isPack(t);
 const sonyZoom = (range: RegExp) => (t: string) => gearRole(t) === "lens" && lensMountOf(t) === "Sony E" && range.test(t) && !isPack(t);
 const z2470 = sonyZoom(/\b24\s*[-–]?\s*70(?!\d)/);
 const z70200 = sonyZoom(/\b70\s*[-–]?\s*200(?!\d)/);
 const lav = (t: string) => WIRELESS_AUDIO(t) && !isPack(t);
+// BMPCC 6K Pro is the EF-mount body, so the PL-to-EF adapter fits it (the "6K Full Frame" bodies are L-mount).
+const bmpccBody = (t: string) => gearRole(t) === "body" && /\bbmpcc\s*6k\s*pro\b/i.test(t) && !/\bfull\s+frame\b|\bpyxis\b|\bvespid\b|\bblazar\b|\bremus\b|\bzoom\b|\blens(?:es)?\b|\b\d{2,3}\s*-\s*\d{2,3}\s*mm\b/i.test(t) && !isPack(t);
+const vespid = (t: string) => gearRole(t) === "lens" && /\bvespid\b/i.test(t) && !detectBodies(t).length;
+const plToEf = (t: string) => gearRole(t) === "adapter" && adapterPair(t)?.from === "PL" && adapterPair(t)?.to === "Canon EF";
+const nucleusPro = (t: string) => gearRole(t) === "body" && /\bbmpcc\s*6k\s*pro\b/i.test(t) && /\bnucleus\b/i.test(t) && !isPack(t);
+const monitor = (t: string) => /\batomos\b|\bmonitor\s+recorder\b/i.test(t) && /\bninja\b|\bmonitor\b/i.test(t) && !/\btransmitter\b|\bwireless\b|\bstream/i.test(t) && !isPack(t);
+const shoulderRig = (t: string) => /\bshoulder\s+rig\b/i.test(t) && !isPack(t);
+const anamorphicSet = (t: string) => gearRole(t) === "lens" && /\banamorphic\b/i.test(t) && /\bblazar\b|\bremus\b/i.test(t);
+const boomKit = (t: string) => gearRole(t) === "audio" && /\bboom\b|\bmke\s*600\b/i.test(t) && !/\bc[\s-]?stand\b|\bboom\s+arm\b/i.test(t) && !isPack(t);
 export const SHOOT_BUNDLES: { id: ShootBundleId; name: string; blurb: string; slots: BundleSlot[] }[] = [
   { id: "wedding-2cam", name: "Wedding 2-Cam", blurb: "Two FX3 bodies, ceremony and candid zooms, wireless lavs for vows.", slots: [
     { label: "2 × Sony FX3", qty: 2, pack: (t) => /^\s*2\s*[x×]\s*sony\b/i.test(t) && /\bfx\s*3\b/i.test(t) && gearRole(t) === "body", match: fx3 },
@@ -292,16 +302,24 @@ export const SHOOT_BUNDLES: { id: ShootBundleId; name: string; blurb: string; sl
     { label: "Wireless lav mics", match: lav },
     { label: "Key light", match: (t) => gearRole(t) === "light" && !isPack(t) },
   ] },
-  { id: "run-and-gun-fx3", name: "Run-and-Gun FX3", blurb: "FX3 on a gimbal with a 24-70mm and wireless audio.", slots: [
-    { label: "Sony FX3", match: fx3 },
-    { label: "24-70mm f/2.8 zoom", match: z2470 },
-    { label: "Gimbal", match: (t) => gearRole(t) === "gimbal" && !isPack(t) },
-    { label: "Wireless mics", match: lav },
+  { id: "run-and-gun-fx3", name: "Cinema Set · BMPCC + Vespid", blurb: "BMPCC 6K cinema body with DZOFilm Vespid cine primes and the PL adapter they need.", slots: [
+    { label: "BMPCC 6K cinema body", match: bmpccBody },
+    { label: "DZOFilm Vespid cine primes", match: vespid },
+    { label: "PL-to-EF lens adapter", match: plToEf },
   ] },
-  { id: "audio-podcast", name: "Audio / Podcast", blurb: "Wireless lavs, a 32-bit field recorder and a shotgun mic.", slots: [
-    { label: "Wireless lav mics", match: (t) => WIRELESS_AUDIO(t) },
-    { label: "Field recorder", match: (t) => gearRole(t) === "audio" && /\bzoom\s+h\d\b|\bfield\s+recorder\b/i.test(t) && !/\bshotgun\b|\bmke/i.test(t) },
-    { label: "Shotgun mic", match: (t) => gearRole(t) === "audio" && /\bshotgun\b|\bmke\s*\d+|\bvideomic\b/i.test(t) },
+  { id: "audio-podcast", name: "Boom Mic & Lavs", blurb: "Sennheiser boom mic with boom pole and recorder, plus wireless lavs.", slots: [
+    { label: "Boom mic, pole & recorder", match: boomKit },
+    { label: "Wireless lav mics", match: lav },
+  ] },
+  { id: "ultimate-cinema", name: "Ultimate Cinematography Set", blurb: "BMPCC 6K Pro with follow focus, lens, cage, shoulder rig and monitor.", slots: [
+    { label: "BMPCC 6K Pro + follow focus & lens", match: nucleusPro },
+    { label: "Tilta shoulder rig", match: shoulderRig },
+    { label: "Atomos monitor recorder", match: monitor },
+  ] },
+  { id: "anamorphic-cinema", name: "Anamorphic Cinema Set", blurb: "BMPCC 6K Pro with Blazar Remus 1.5x anamorphic primes and a PL-to-EF adapter.", slots: [
+    { label: "BMPCC 6K cinema body", match: bmpccBody },
+    { label: "Blazar Remus anamorphic primes", match: anamorphicSet },
+    { label: "PL-to-EF lens adapter", match: plToEf },
   ] },
 ];
 
