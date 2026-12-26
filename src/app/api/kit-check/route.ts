@@ -5,7 +5,9 @@ import { quote } from "@/lib/pricing";
 import { rateLimit } from "@/lib/ratelimit";
 import { addDaysIso, isCalendarDate, londonDateIso } from "@/lib/dates";
 import { rentalPricingDays } from "../../../../shared/rentalDuration";
-import { compatibleAddOns, resolveShootBundle, SHOOT_BUNDLES, type ShootBundleId } from "../../../../shared/gearCompatibility";
+import { bookableCandidate, compatibleAddOns, resolveShootBundle, SHOOT_BUNDLES, type ShootBundleId } from "../../../../shared/gearCompatibility";
+import { addOnPool, kitContents } from "../../../../shared/kitCompatibility";
+import { parseBundlePrompt, withCameraCount } from "../../../../shared/gafferBundleBuilder";
 
 export const maxDuration = 30;
 const CATALOGUE_LIMIT = 500;
@@ -28,7 +30,7 @@ function line(card: any, window: { start: string; end: string; days: number }) {
     listingId: card._id, slug: card.slug, title: card.title, heroImage: card.heroImage ?? null, imageSources: card.imageSources,
     start: window.start, end: window.end, days: window.days,
     perDay: Math.round(q.total / window.days * 100) / 100, total: q.total, deposit: card.depositAmount ?? 0,
-    minimumRentalDays: card.minimumRentalDays ?? 1, marketingOnly: false,
+    minimumRentalDays: card.minimumRentalDays ?? 1, marketingOnly: false, contents: kitContents(card),
   };
 }
 
@@ -51,7 +53,8 @@ export async function GET(req: NextRequest) {
   if (window === "invalid") return fail("Choose valid future rental dates.", 400);
   const slug = params.get("slug");
   const bundleId = params.get("bundle") as ShootBundleId | "all" | null;
-  if (!slug && !bundleId) return fail("Missing listing or shoot kit.", 400);
+  const prompt = (params.get("prompt") ?? "").trim().slice(0, 300);
+  if (!slug && !bundleId && !prompt) return fail("Missing listing or shoot kit.", 400);
   if (bundleId && bundleId !== "all" && !SHOOT_BUNDLES.some((b) => b.id === bundleId)) return fail("Unknown shoot kit.", 404);
   if (bundleId && !window) return fail("Choose rental dates first.", 400);
 
@@ -62,6 +65,20 @@ export async function GET(req: NextRequest) {
     if (!Array.isArray(catalogue) || catalogue.length > CATALOGUE_LIMIT) throw new Error("catalogue too large");
   } catch {
     return fail("Could not read the current catalogue.", 503);
+  }
+
+  if (prompt) {
+    // 1-prompt Gaffer Bundle Builder: deterministic shoot type, camera count and dates from the sentence.
+    const today = londonDateIso();
+    const parsed = parseBundlePrompt(prompt, today);
+    let win = window;
+    if (!win) {
+      const start = parsed.start && parsed.start >= today && parsed.start <= addDaysIso(today, 730) ? parsed.start : addDaysIso(today, 1);
+      const end = parsed.end && parsed.end >= start ? parsed.end : start;
+      win = { start, end, days: rentalPricingDays(dayMs(start), dayMs(end)) };
+    }
+    const kit = await bundlePayload(c, catalogue, parsed.bundleId, win, { cameras: parsed.cameras, pool: true });
+    return NextResponse.json({ ...kit, parsed, window: win }, { headers: { "cache-control": "private, max-age=30" } });
   }
 
   if (slug) {
@@ -95,26 +112,40 @@ export async function GET(req: NextRequest) {
 }
 
 /** One preset resolved against bookable listings, swapping out lines that are out of stock for the window. */
-async function bundlePayload(c: ConvexHttpClient, catalogue: any[], bundleId: ShootBundleId, win: { start: string; end: string; days: number }) {
+async function bundlePayload(c: ConvexHttpClient, catalogue: any[], bundleId: ShootBundleId, win: { start: string; end: string; days: number }, opts: { cameras?: number; pool?: boolean } = {}) {
   const eligible = (card: any) => (card.minimumRentalDays ?? 1) <= win.days;
-  let resolved = resolveShootBundle(bundleId, catalogue, eligible);
+  const resolve = (available: (card: any) => boolean) => {
+    const r = resolveShootBundle(bundleId, catalogue, available);
+    return { lines: withCameraCount(r.lines, catalogue, opts.cameras ?? 1, (card) => bookableCandidate(card) && available(card)), skipped: r.skipped };
+  };
+  let resolved = resolve(eligible);
   let stockChecked = false;
   try {
     const ok = await stockOk(c, resolved.lines.map((l) => l.card), win);
     const failed = new Set(resolved.lines.filter((_, i) => ok[i] === false).map((l) => l.card._id));
     stockChecked = ok.every((value) => value !== null);
     if (failed.size) {
-      resolved = resolveShootBundle(bundleId, catalogue, (card) => eligible(card) && !failed.has(card._id));
+      resolved = resolve((card) => eligible(card) && !failed.has(card._id));
       const recheck = await stockOk(c, resolved.lines.map((l) => l.card), win);
       const stillFailed = new Set(resolved.lines.filter((_, i) => recheck[i] === false).map((l) => l.slot));
       resolved = { lines: resolved.lines.filter((l) => !stillFailed.has(l.slot)), skipped: [...resolved.skipped, ...stillFailed] };
     }
   } catch { /* stock is rechecked live in the basket before checkout */ }
   const bundle = SHOOT_BUNDLES.find((b) => b.id === bundleId)!;
+  let pool: any[] = [];
+  if (opts.pool) {
+    // Compatible add-ons for any need the kit could develop when the renter removes items; each checked alone.
+    pool = addOnPool(resolved.lines.map((l) => l.card), catalogue).filter(eligible).slice(0, 10);
+    try {
+      const ok = (await Promise.all(pool.map((card) => stockOk(c, [card], win)))).map((r) => r[0]);
+      pool = pool.filter((_, i) => ok[i] !== false);
+    } catch { /* the basket rechecks live stock */ }
+  }
   return {
     bundle: { id: bundle.id, name: bundle.name },
     lines: resolved.lines.map((l) => ({ slot: l.slot, ...line(l.card, win) })),
     skipped: [...new Set(resolved.skipped)],
     stockChecked,
+    ...(opts.pool ? { pool: pool.map((card) => ({ slot: "Add-on", ...line(card, win), demandScore: card.demandScore ?? 0, bookable: true })) } : {}),
   };
 }
