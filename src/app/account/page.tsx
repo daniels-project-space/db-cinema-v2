@@ -36,6 +36,7 @@ import { CollectiveProfile } from "@/components/account/CollectiveProfile";
 import { RenterNotificationBell } from "@/components/account/RenterNotificationBell";
 import { GuestChatHandoff } from "@/components/account/GuestChatHandoff";
 import { RenterOverview } from "@/components/account/RenterOverview";
+import { RebookLastKit } from "@/components/account/RebookLastKit";
 import { RentalCalendar } from "@/components/account/RentalCalendar";
 import { AvatarUpload } from "@/components/account/AvatarUpload";
 import { ManagementProfileMenuTrigger, ManagementShell } from "@/components/management/ManagementShell";
@@ -787,10 +788,10 @@ function Dashboard() {
           Saved favourites
         </a>
         <RentalHistory key={JSON.stringify([account.token, tab])} token={account.token!} mode={tab}>
-          {(bookings, loading) => <RenterOverview bookings={bookings} token={account.token!}
+          {(bookings, loading) => <><RebookLastKit bookings={bookings} /><RenterOverview bookings={bookings} token={account.token!}
             historyLoading={loading} unreadMessages={unreadMessages}
             onOpenChat={openRentalChat}
-            onOpenCalendar={()=>navigateToTab("calendar")}/>}
+            onOpenCalendar={()=>navigateToTab("calendar")}/></>}
         </RentalHistory>
         <Favourites />
         <Link href="/rental-stories" className="mt-5 inline-flex items-center gap-2 text-xs text-amber-200/80">Your set story could win £{REVIEW_PRIZE_GBP} · enter &amp; track →</Link>
