@@ -17,6 +17,7 @@ import { SignatureProductionsOverlay } from "@/components/SignatureProductionsOv
 import { FormSevenCoin, FormSevenMobileTrigger, useSpinAndShine } from "@/components/FormSevenBadge";
 import { CheckoutResumeControl } from "@/components/CheckoutResumeControl";
 import { CheckoutHeader } from "@/components/CheckoutHeader";
+import { HeaderGearSearch } from "@/components/HeaderGearSearch";
 import { RENTER_PROFILE_DESTINATIONS, SITE_NAVIGATION, type SiteNavigationItem } from "@/lib/siteNavigation";
 
 // Full set — everything lives here for the mobile sheet (its own scrollable
@@ -469,6 +470,8 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
               {me ? <AccountFrame tier={memberTier?.key}><ChatAvatar sender="renter" photo={avatar} name={me.name || me.email} className="!h-7 !w-7" /></AccountFrame> : <IconUser className="h-4 w-4 text-white/70" />}
               {messageBadge}
             </Link>{me&&account.token&&<CreditEnergyBar key={me._id} token={account.token} accountId={me._id} compact/>}</div>
+
+            <HeaderGearSearch />
 
             <button
               onClick={open}

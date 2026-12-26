@@ -262,7 +262,7 @@ async function main() {
     }
     await navigateToFreshDocument(`http://127.0.0.1:${server.address().port}/gear?q=sony`);
     for (let attempt=0;attempt<80&&!await browser.evaluate(`(${outcomes})?.length`);attempt++) await wait(50);
-    await browser.evaluate(`(()=>{const input=document.querySelector('[aria-label="Filter by maximum daily rental price"]');const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;setter.call(input,'25');input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await browser.evaluate(`(()=>{const input=document.querySelector('[aria-label="Maximum daily rental price in pounds"]');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,'25');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     for (let attempt=0;attempt<80&&!await browser.evaluate(`(${outcomes})?.some(event=>event.type==='search_filtered_without_results')`);attempt++) await wait(50);
     assert.deepEqual(await browser.evaluate(outcomes),[{type:'search_with_results',path:'sony'},{type:'search_filtered_without_results',path:'sony'}],'A filter that hides all matching gear is distinguished from missing inventory');
     await browser.cmd("Page.removeScriptToEvaluateOnNewDocument",{identifier:analyticsFixture.identifier});

@@ -29,6 +29,7 @@ import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGat
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
 import { useBoundCheckoutPayment } from "@/lib/useBoundCheckoutPayment";
 import { ClosedDayNotice } from "@/components/HolidayHours";
+import { cartLineQuantity } from "../../../shared/cartLineQuantity";
 
 
 export default function CartPage() {
@@ -157,6 +158,7 @@ export default function CartPage() {
               <div className="order-1 flex min-w-0 flex-col gap-3 sm:order-none">
                 {items.map((it, idx) => {
                   const a = stock.lineAvailability?.[idx];
+                  const quantity = cartLineQuantity(items, idx, a);
                   const state = stockDisplayState(a);
                   const listingUnavailable = unavailableListing(it, idx);
                   const unavailable = listingUnavailable || state === "unavailable";
@@ -209,7 +211,17 @@ export default function CartPage() {
                           <IconX className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                      {!listingUnavailable && <div className="col-span-full"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /><button type="button" disabled={cartAction.pending} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} className="mt-2 text-xs text-white/60 hover:text-white">+ Add another of this item</button></div>}
+                      {!listingUnavailable && <div className="col-span-full"><CartItemDates item={it} quoteEnabled={checkoutAvailable} />
+                        <div data-testid="cart-line-quantity" className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-white/45">Qty</span>
+                          <div className="inline-flex items-center rounded-full border border-white/10 bg-white/[0.02]">
+                            <button type="button" disabled={cartAction.pending || !quantity.decreaseKey} onClick={() => { const key = quantity.decreaseKey; if (key) void cartAction.run(() => removeAsync(key)); }} aria-label={`Remove one ${rentalTitle(it.title)}`} className="flex h-9 w-9 items-center justify-center rounded-full text-base text-white/70 hover:text-white disabled:cursor-not-allowed disabled:opacity-35">−</button>
+                            <span aria-live="polite" aria-label={`Quantity ${quantity.qty}`} className="min-w-6 text-center font-mono text-white/85">{quantity.qty}</span>
+                            <button type="button" disabled={cartAction.pending || !quantity.canIncrease} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} title={quantity.note} aria-label={quantity.canIncrease ? `Add another ${rentalTitle(it.title)}` : `${rentalTitle(it.title)}: ${quantity.note}`} className="flex h-9 w-9 items-center justify-center rounded-full text-base text-white/70 hover:text-white disabled:cursor-not-allowed disabled:opacity-35">+</button>
+                          </div>
+                          <span data-testid="cart-line-stock-cap" className="text-[11px] text-white/40">{quantity.note}</span>
+                        </div>
+                      </div>}
                     </div>
                     {replacementLeader?.key === it.key && <div id={replacementTarget} className="scroll-mt-24"><ReplacementSets item={it} onSourceRecovered={() => {
                       void stock.recheck();
