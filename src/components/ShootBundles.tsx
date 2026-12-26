@@ -239,7 +239,7 @@ export function ShootBundles({ className = "", onAdded }: { className?: string; 
       <div className="mt-4 flex items-center justify-center gap-1.5" data-testid="shoot-kits-dots" aria-label="Shoot kit pages">
         {SHOOT_BUNDLES.map((bundle, i) => (
           <button key={bundle.id} type="button" aria-label={"Show " + bundle.name} aria-current={rail.index === i ? "true" : undefined} onClick={() => goToCard(i)}
-            className={"h-1.5 rounded-full transition-all " + (rail.index === i ? "w-6 bg-accent-400" : "w-1.5 bg-white/20 hover:bg-white/40")} />
+            className={"h-1.5 rounded-full transition-[width,background-color,opacity] " + (rail.index === i ? "w-6 bg-accent-400" : "w-1.5 bg-white/20 hover:bg-white/40")} />
         ))}
       </div>
     </section>

@@ -995,7 +995,7 @@ function ActiveReplacementEnquiry({ token, bookingId, items, disabled, embeddedI
     }
   }
   return <form data-testid="active-replacement-form" aria-busy={busy} onSubmit={event => { event.preventDefault(); void send(); }}
-    className="mt-3 min-w-0 space-y-3 rounded-2xl border border-white/10 bg-[linear-gradient(145deg,rgba(42,43,46,.96),rgba(23,24,27,.98))] p-4 shadow-xl">
+    className="mt-3 min-w-0 space-y-3 rounded-2xl border border-white/10 bg-[linear-gradient(145deg,rgba(42,43,46,.96),rgba(23,24,27,.98))] p-4 shadow-raised">
     <h3 id={embeddedInDialog ? "renter-request-dialog-title" : undefined} className="text-sm font-semibold text-white">Replace collected equipment</h3>
     {sent ? <p role="status" className="text-sm text-emerald-100">Request sent. The team will reply in this rental chat.</p> : <>
       {!items.length && !uncertain && <p role="status" className="text-sm text-white/75">No collected equipment is available here. Message the team for help.</p>}

@@ -44,7 +44,7 @@ export function HomeCategoryGrid({ categories }: { categories: Category[] }) {
                       <span className="block truncate font-display text-base font-semibold text-white sm:text-lg">{category.name}</span>
                       <span className="mt-0.5 block font-mono text-xs text-white/45">{category.count} items</span>
                     </span>
-                    <IconArrowRight className="h-4 w-4 shrink-0 text-white/30 transition-all group-hover:translate-x-1 group-hover:text-accent-300" />
+                    <IconArrowRight className="h-4 w-4 shrink-0 text-white/30 transition group-hover:translate-x-1 group-hover:text-accent-300" />
                   </span>
                 </button>
               </Reveal>

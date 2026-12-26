@@ -388,7 +388,6 @@
 }
 .page :global([data-policy-presentation="editorial"] .cancellation-return-meter [role="progressbar"] > span) {
   min-width: 0;
-  transition: width .65s cubic-bezier(.2,.7,.2,1);
 }
 .page :global([data-policy-presentation="editorial"] .cancellation-return-meter [data-testid="cancellation-stage-choice-note"]) {
   min-height: 1.25rem;

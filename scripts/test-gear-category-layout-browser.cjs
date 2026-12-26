@@ -22,6 +22,7 @@ const listings = [{
 }];
 
 const aliases = new Map([
+  ["@/components/cart/CartProvider", `export function useCart(){return {items:[],count:0,open(){},close(){},addAsync:async()=>{}}}`],
   ["@/components/gaffer/GafferFocus", `export function useGafferFocus(){return {suggestedIds:[]}}`],
   ["@/components/icons", `export function IconSearch({className=''}){return <span className={className} aria-hidden="true">⌕</span>}`],
   ["@/components/AssemblyShowcase", `export const assemblyShowcaseListingTypes=[];export function AssemblyShowcase(){return null}`],
@@ -45,7 +46,7 @@ async function main() {
         build.onLoad({ filter: new RegExp("^" + specifier.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&") + "$" ), namespace: "mobile-fixture" }, () => ({ loader: "jsx", resolveDir: root, contents }));
       }
       build.onResolve({ filter: /^convex\/react$/ }, () => ({ path: "convex-react", namespace: "mobile-fixture" }));
-      build.onLoad({ filter: /^convex-react$/, namespace: "mobile-fixture" }, () => ({ loader: "js", contents: `export function useQuery(ref){return window.__query(ref)};export function useQueries(requests){return Object.fromEntries(Object.entries(requests).map(([key,{query,args}])=>{try{return[key,useQuery(query,args)]}catch(error){return[key,error]}}))};export function useMutation(){return async()=>null}` }));
+      build.onLoad({ filter: /^convex-react$/, namespace: "mobile-fixture" }, () => ({ loader: "js", contents: `export function useAction(){return async()=>null};export function useConvex(){return {query:async()=>undefined,mutation:async()=>undefined}};export function useQuery(ref){return window.__query(ref)};export function useQueries(requests){return Object.fromEntries(Object.entries(requests).map(([key,{query,args}])=>{try{return[key,useQuery(query,args)]}catch(error){return[key,error]}}))};export function useMutation(){return async()=>null}` }));
       build.onResolve({ filter: /^@cvx\/_generated\/api$/ }, () => ({ path: "generated-api", namespace: "mobile-fixture" }));
       build.onLoad({ filter: /^generated-api$/, namespace: "mobile-fixture" }, () => ({ loader: "js", contents: `export const api=new Proxy({}, {get:(_,namespace)=>new Proxy({}, {get:(_,name)=>String(namespace)+'.'+String(name)})})` }));
       build.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "navigation", namespace: "mobile-fixture" }));

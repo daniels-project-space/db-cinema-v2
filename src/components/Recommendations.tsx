@@ -371,7 +371,7 @@ export function Recommendations({
               onClick={() => toggle(r._id)}
               disabled={adding}
               aria-pressed={on}
-              className={`group relative flex flex-col overflow-hidden rounded-2xl text-left transition-all ${
+              className={`group relative flex flex-col overflow-hidden rounded-2xl text-left transition ${
                 on ? "spot ring-2 ring-accent-400" : "spot gradient-border"
               }`}
             >

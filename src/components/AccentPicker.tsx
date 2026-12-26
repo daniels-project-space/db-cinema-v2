@@ -60,7 +60,7 @@ export function AccentPicker() {
               active ? "bg-white/[0.05]" : "hover:bg-white/[0.03]"
             }`}>
               <span
-                className={`flex h-9 w-9 items-center justify-center rounded-full transition-all duration-300 ${
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition duration-300 ${
                   active ? "scale-110" : "group-hover:scale-105"
                 }`}
                 style={{

@@ -34,7 +34,7 @@ export async function generateMetadata({
 /** Privacy-friendly, lazy-loaded YouTube embed with an attributed caption. */
 function VideoEmbed({ v }: { v: GuideVideo }) {
   return (
-    <figure className="mt-4 overflow-hidden rounded-2xl border border-white/10 bg-black/40 shadow-2xl shadow-black/40">
+    <figure className="mt-4 overflow-hidden rounded-2xl border border-white/10 bg-black/40 shadow-overlay shadow-black/40">
       <div className="relative aspect-video">
         <iframe
           className="absolute inset-0 h-full w-full"

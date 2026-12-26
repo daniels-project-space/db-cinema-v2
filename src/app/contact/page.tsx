@@ -233,7 +233,7 @@ export default function ContactPage() {
                     updateContactDraft(contactFingerprint(senderAccountId, e.target.value, email, message));
                     setNameTouched(true);
                     setName(e.target.value);
-                  }} placeholder="Jane Doe" autoComplete="name" className="input w-full" readOnly={busy} />
+                  }} placeholder="Your full name" autoComplete="name" className="input w-full" readOnly={busy} />
                 </div>
                 <div>
                   <label className="hud-label mb-1.5 block" htmlFor="c-email">Email</label>

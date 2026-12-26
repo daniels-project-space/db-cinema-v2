@@ -25,7 +25,7 @@ export function PrivatePortraitOnboarding({ token }: { token: string }) {
     catch { setError(true); }
     finally { setBusy(false); }
   }
-  return <aside aria-labelledby="portrait-choice-title" className="fixed bottom-4 left-4 right-4 z-[90] ml-auto max-w-md rounded-2xl border border-[#c59b6b]/35 bg-[#171614] p-5 text-white shadow-2xl sm:bottom-6 sm:right-6">
+  return <aside aria-labelledby="portrait-choice-title" className="fixed bottom-4 left-4 right-4 z-[90] ml-auto max-w-md rounded-2xl border border-[#c59b6b]/35 bg-[#171614] p-5 text-white shadow-overlay sm:bottom-6 sm:right-6">
     <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#d7ad79]">Your privacy · optional</p>
     <h2 id="portrait-choice-title" className="mt-2 text-base font-semibold">A private photo for our team?</h2>
     <p className="mt-2 text-sm leading-6 text-white/70">Optional: if you agree, our team may privately see your approved verification selfie beside your account 24 hours after your first successful verification, only if you have not added a profile photo. It is never published or needed to rent. Your photo takes priority; withdraw permission in Account Security.</p>

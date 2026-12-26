@@ -109,10 +109,10 @@ export const PROFESSIONAL_TERMS: { h: string; p: string }[] = [
 ];
 
 /** Pitch bullets used on the professional onboarding choice + final step. */
-export const PROFESSIONAL_PERKS: { icon: string; h: string; p: string }[] = [
-  { icon: "⭐", h: "Free Pro membership", p: "Our £49/mo Pro membership, on us — member weekend deals, 30% off eligible delivery, priority availability and more, for as long as you're on the roster." },
-  { icon: "📣", h: "We bring in the leads", p: "We market the roster and match you with paying clients directly." },
-  { icon: "🎬", h: "50% off all our gear", p: "Rent any camera, lens, light or rig at half price for shoots booked through us." },
-  { icon: "📝", h: "Contracts handled both ends", p: "We handle the contract and terms for you and the client." },
-  { icon: "💷", h: "We hold the client's money", p: "Funds are held securely until the job's done — you always get paid, monthly." },
+export const PROFESSIONAL_PERKS: { icon: "star" | "send" | "camera" | "shield" | "lock"; h: string; p: string }[] = [
+  { icon: "star", h: "Free Pro membership", p: "Our £49/mo Pro membership, on us — member weekend deals, 30% off eligible delivery, priority availability and more, for as long as you're on the roster." },
+  { icon: "send", h: "We bring in the leads", p: "We market the roster and match you with paying clients directly." },
+  { icon: "camera", h: "50% off all our gear", p: "Rent any camera, lens, light or rig at half price for shoots booked through us." },
+  { icon: "shield", h: "Contracts handled both ends", p: "We handle the contract and terms for you and the client." },
+  { icon: "lock", h: "We hold the client's money", p: "Funds are held securely until the job's done — you always get paid, monthly." },
 ];

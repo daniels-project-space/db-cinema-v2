@@ -382,7 +382,7 @@ function GearPageInner() {
                   aria-pressed={cat === t.name}
                   aria-label={`Browse ${t.name}, ${t.count} ${t.count === 1 ? "item" : "items"}`}
                   title={`${t.name} · ${t.count}`}
-                  className={`ci-host snap-start flex min-h-11 shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:snap-align-none sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-sm ${
+                  className={`ci-host snap-start flex min-h-11 shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:snap-align-none sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-sm ${
                     cat === t.name
                       ? "accent-glow bg-accent-500 text-white"
                       : "glass text-white/50 hover:text-white"

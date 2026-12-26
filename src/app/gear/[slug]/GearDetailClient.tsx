@@ -337,7 +337,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                     onClick={() => setImgIdx(i)}
                     aria-label={`Photo ${i + 1} of ${gallery.length}`}
                     aria-pressed={i === activeImageIndex}
-                    className={`w-16 shrink-0 overflow-hidden rounded-lg transition-all sm:w-20 ${
+                    className={`w-16 shrink-0 overflow-hidden rounded-lg transition sm:w-20 ${
                       i === activeImageIndex
                         ? "ring-2 ring-accent-400"
                         : "opacity-55 ring-1 ring-white/10 hover:opacity-90"

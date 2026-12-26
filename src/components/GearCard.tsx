@@ -125,7 +125,7 @@ export function GearCard({ listing: supplied, mobileCompact = false, priorityIma
         aria-label={faved ? "Remove favourite" : "Add favourite"}
         aria-pressed={faved}
         disabled={savingFavourite}
-        className={`absolute right-2.5 top-2.5 z-20 flex h-11 w-11 items-center justify-center rounded-full transition-all ${
+        className={`absolute right-2.5 top-2.5 z-20 flex h-11 w-11 items-center justify-center rounded-full transition ${
           faved
             ? "bg-accent-500/90 text-white"
             : "bg-black/45 text-white/60 opacity-100 hover:text-white lg:opacity-0 lg:group-hover:opacity-100"

@@ -1174,7 +1174,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     >
       {children}
       {cartRemovalNotice && (
-        <div role="status" className="fixed inset-x-4 bottom-4 z-[60] mx-auto flex max-w-md items-start gap-3 rounded-2xl border border-amber-300/30 bg-charcoal-950/95 p-4 text-sm text-amber-100 shadow-xl">
+        <div role="status" className="fixed inset-x-4 bottom-4 z-[60] mx-auto flex max-w-md items-start gap-3 rounded-2xl border border-amber-300/30 bg-charcoal-950/95 p-4 text-sm text-amber-100 shadow-raised">
           <span className="flex-1">{cartRemovalNotice}</span>
           <button type="button" onClick={() => setCartRemovalNotice(null)} className="shrink-0 underline underline-offset-4 hover:text-amber-50">Dismiss</button>
         </div>

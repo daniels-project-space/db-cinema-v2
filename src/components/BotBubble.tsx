@@ -960,7 +960,7 @@ export function BotBubble() {
             event.preventDefault();
             (event.shiftKey ? last : first)?.focus();
           }
-        }} className="chat-panel gaffer-chat-panel toast-in fixed inset-x-3 top-3 bottom-3 z-50 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-charcoal-900/95 shadow-2xl shadow-black/60 backdrop-blur-xl sm:inset-auto sm:bottom-24 sm:right-5 sm:top-auto sm:h-[74vh] sm:max-h-[640px] sm:w-[92vw] sm:max-w-sm sm:rounded-3xl">
+        }} className="chat-panel gaffer-chat-panel toast-in fixed inset-x-3 top-3 bottom-3 z-50 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-charcoal-900/95 shadow-overlay shadow-black/60 backdrop-blur-xl sm:inset-auto sm:bottom-24 sm:right-5 sm:top-auto sm:h-[74vh] sm:max-h-[640px] sm:w-[92vw] sm:max-w-sm sm:rounded-3xl">
           <div className="chat-bg" aria-hidden />
           <div className="chat-scanline" aria-hidden />
 

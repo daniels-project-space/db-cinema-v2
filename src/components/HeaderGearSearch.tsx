@@ -73,7 +73,7 @@ export function HeaderGearSearch() {
 
   const panel = open ? (
     <div className="fixed inset-0 z-[80] flex items-start justify-center bg-black/70 px-3 pt-16 backdrop-blur-sm sm:pt-24" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
-      <div id={panelId} role="dialog" aria-modal="true" aria-label="Search gear" data-testid="header-gear-search" className="w-full max-w-xl overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0e] shadow-2xl">
+      <div id={panelId} role="dialog" aria-modal="true" aria-label="Search gear" data-testid="header-gear-search" className="w-full max-w-xl overflow-hidden rounded-2xl border border-white/10 bg-[#0b0b0e] shadow-overlay">
         <form className="flex items-center gap-2 border-b border-white/10 px-4" onSubmit={event => { event.preventDefault(); close(); router.push(hits.length === 1 ? `/gear/${hits[0].listing.slug}` : browseHref()); }}>
           <IconSearch className="h-4 w-4 shrink-0 text-white/45" />
           <input ref={input} value={query} onChange={event => { setQuery(event.target.value); setStatus(null); }} type="search" enterKeyHint="search" placeholder="Search cameras, lenses, sets…" aria-label="Search all gear" className="min-h-14 min-w-0 flex-1 bg-transparent text-base text-white outline-none placeholder:text-white/35" />

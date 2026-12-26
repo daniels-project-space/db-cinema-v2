@@ -57,7 +57,7 @@ function RentalChatAccountRecovery({ bookingId, signOut, openSupport }: {
     }
   }
   return <section role="status" className="flex min-w-0 items-center justify-center p-4 text-center">
-    <div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/[.06] p-6 shadow-xl backdrop-blur-xl">
+    <div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/[.06] p-6 shadow-raised backdrop-blur-xl">
       <p className="text-base font-semibold text-white">This rental conversation isn’t available to this account.</p>
       <p className="mt-2 text-sm text-white/75">Sign in with your checkout email, or ask us for help.</p>
       <div className="mt-5 flex flex-wrap justify-center gap-2">
@@ -312,7 +312,7 @@ function RenterChatContent({ focusBookingId, focusRevision }: RenterChatProps) {
         <span aria-live="polite" className="sr-only">{loadingMore ? "Loading older rental conversations…" : showEndOfDirectory ? "All rental conversations loaded." : ""}</span>
       </aside>
       {(conversationReadFailed || retryingBooking) && bookingReadScope ? <section className="flex min-w-0 items-center justify-center p-4 text-center">
-        <div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/[.06] p-6 shadow-xl backdrop-blur-xl">
+        <div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/[.06] p-6 shadow-raised backdrop-blur-xl">
           <p role="status" className="text-base font-semibold text-white">{retryingBooking ? "Checking this rental conversation…" : "Couldn’t load this rental conversation."}</p>
           <button type="button" data-testid="renter-chat-booking-retry" aria-disabled={retryingBooking} onClick={event => {
             if (retryingBooking) return;

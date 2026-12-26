@@ -7,7 +7,9 @@ import { api } from "@cvx/_generated/api";
 import { SiteHeader } from "@/components/SiteHeader";
 import { Reveal } from "@/components/Reveal";
 import { RoleIcon } from "@/components/HireProfessionals";
-import { IconCheck, IconArrowRight, IconChevronLeft } from "@/components/icons";
+import { IconCheck, IconArrowRight, IconChevronLeft, IconStar, IconSend, IconCamera, IconShield, IconLock } from "@/components/icons";
+
+const PERK_ICONS = { star: IconStar, send: IconSend, camera: IconCamera, shield: IconShield, lock: IconLock } as const;
 import {
   COLLECTIVE_ROLES, GEAR_PROVIDER_TERMS, GEAR_SPLIT,
   PROFESSIONAL_TERMS, PROFESSIONAL_PERKS, RENTAL_TERMS_HREF,
@@ -412,7 +414,7 @@ function ProfessionalForm({ onSent }: { onSent: () => void }) {
         ))}
       </div>
       <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[0.06]">
-        <div className="h-full rounded-full bg-accent-500 transition-all duration-500" style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} />
+        <div className="h-full rounded-full bg-accent-500 transition-[width,background-color,opacity] duration-500" style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} />
       </div>
 
       {/* step 0: role */}
@@ -557,7 +559,7 @@ function ProfessionalForm({ onSent }: { onSent: () => void }) {
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {PROFESSIONAL_PERKS.map((p) => (
                 <div key={p.h} className="flex gap-3">
-                  <span className="text-lg leading-none">{p.icon}</span>
+                  {(() => { const PerkIcon = PERK_ICONS[p.icon]; return <PerkIcon aria-hidden="true" className="h-5 w-5 shrink-0 text-accent-300" />; })()}
                   <div>
                     <div className="text-sm font-semibold text-white/85">{p.h}</div>
                     <div className="mt-0.5 text-xs leading-relaxed text-white/50">{p.p}</div>

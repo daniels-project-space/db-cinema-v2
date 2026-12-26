@@ -206,7 +206,7 @@ export function Chips({
         <button
           key={s}
           onClick={() => onPick(s)}
-          className="chip-in inline-flex min-h-11 max-w-full items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-center text-xs text-white/70 transition-all hover:border-accent-400/50 hover:bg-accent-500/10 hover:text-white sm:min-h-9"
+          className="chip-in inline-flex min-h-11 max-w-full items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-center text-xs text-white/70 transition hover:border-accent-400/50 hover:bg-accent-500/10 hover:text-white sm:min-h-9"
           style={{ animationDelay: `${i * 55}ms` }}
         >
           {s}
