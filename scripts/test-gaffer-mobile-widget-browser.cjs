@@ -32,7 +32,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       if (actualBasket) {
         build.onResolve({ filter: /^@\/components\/cart\/CartProvider$/ }, () => ({ path: path.join(root, "src/components/cart/CartProvider.tsx") }));
         build.onResolve({ filter: /^\.\/CheckoutStatus$/ }, () => ({ path: "checkout-status", namespace: "fixture" }));
-        build.onResolve({ filter: /^@\/lib\/(cartListingRefresh|dates|firstPartyAnalytics|analytics|checkoutResume|cartMutationQueue|authoritativeCartMutations|hydrateVersionedBasket|versionedBasketSession|guestBasketLegacyFence)$/ }, args => ({ path: path.join(root, "src/lib", `${args.path.split("/").at(-1)}.ts`) }));
+        build.onResolve({ filter: /^@\/lib\/(cartListingRefresh|cartListingRepair|dates|firstPartyAnalytics|analytics|checkoutResume|cartMutationQueue|authoritativeCartMutations|hydrateVersionedBasket|versionedBasketSession|guestBasketLegacyFence)$/ }, args => ({ path: path.join(root, "src/lib", `${args.path.split("/").at(-1)}.ts`) }));
       }
       build.onResolve({ filter: /^@\/components\/chat\/ChatKit$/ }, () => ({ path: path.join(root, "src/components/chat/ChatKit.tsx") }));
       build.onResolve({ filter: /^@\/components\/SmartImage$/ }, () => ({ path: path.join(root, "src/components/SmartImage.tsx") }));

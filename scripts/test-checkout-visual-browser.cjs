@@ -512,7 +512,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
     await browser.evaluate(`Date.now=window.fixtureRealNow;document.dispatchEvent(new Event('visibilitychange'))`);
     await until(`!!document.querySelector(${JSON.stringify(link)})`, 'The same basket still resolves a valid payment reference');
     await browser.evaluate(`sessionStorage.removeItem('dbc_checkout_payment_v1');window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
-    await until(`!document.querySelector(${JSON.stringify(link)}) && document.body.innerText.includes('Review kit')`, 'After expiry the drawer returns to its normal action');
+    await until(`!document.querySelector(${JSON.stringify(link)}) && document.body.innerText.includes('Proceed to Checkout')`, 'After expiry the drawer returns to its normal action');
     await browser.cmd('Page.navigate', {url});
     await until(`!document.querySelector(${JSON.stringify(link)}) && document.body?.innerText.includes('Secure checkout')`, 'After expiry the basket restores its normal checkout action');
     const checkoutUrl = url.replace('/basket-page?', '/checkout?');
