@@ -3,6 +3,7 @@
 import { pickRentalDates, withinRentalDateSpan } from "@/lib/dateSelection";
 import { addDaysIso, isCalendarDate, londonCalendarMonth, londonDateIso } from "@/lib/dates";
 import { LivePriceAmount } from "@/components/LivePriceAmount";
+import { displayTitleParts } from "../../../../shared/displayTitle";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent as ReactTouchEvent } from "react";
@@ -12,17 +13,24 @@ import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { BookingPanel } from "@/components/booking/BookingPanel";
+import { useCart } from "@/components/cart/CartProvider";
+import { readStoredShootDates } from "@/lib/useShootDates";
 import { GearDetailAlternatives } from "@/components/booking/GearDetailAlternatives";
 import {RentalContentsList} from "@/components/booking/RentalContentsList";
+import { CompatibleAddOns } from "@/components/booking/CompatibleAddOns";
 import { Recommendations } from "@/components/Recommendations";
 import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { SmartImage } from "@/components/SmartImage";
 import { daysInclusive } from "@/components/booking/Calendar";
 import { IconCheck, IconChevronLeft, IconChevronRight } from "@/components/icons";
 
+import { isHyggloRentedMarker } from "../../../../shared/listingDateBlocks";
+
 function expandUnavailable(raw: string[]): Set<string> {
   const set = new Set<string>();
-  for (const e of raw) {
+  // Hygglo RENTED markers describe one Hygglo listing, not free physical
+  // stock; the live calendar stock check decides those days.
+  for (const e of raw.filter(entry => !isHyggloRentedMarker(entry))) {
     if (/^\d{4}-\d{2}-\d{2}/.test(e)) {
       set.add(e.slice(0, 10));
       continue;
@@ -89,13 +97,15 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
   const listingRetryPending = readAttempt > 0 && liveListing === undefined && !listingNeedsRetry;
   const { data: reviewStats } = useOptionalConvexQuery(api.reviews.stats, {});
 
+  const cart = useCart();
   const [start, setStart] = useState<string | null>(null);
   const [end, setEnd] = useState<string | null>(null);
   const [expiredLinkedDates, setExpiredLinkedDates] = useState(false);
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
-    const from = query.get("start");
-    const to = query.get("end");
+    const saved = query.has("start") || query.has("end") ? null : readStoredShootDates();
+    const from = query.get("start") ?? saved?.start;
+    const to = query.get("end") ?? saved?.end;
     if (!from || !to || !isCalendarDate(from) || !isCalendarDate(to) || to < from || !withinRentalDateSpan(from, to)) return;
     const today = londonDateIso();
     if (from < today) {
@@ -327,7 +337,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                     onClick={() => setImgIdx(i)}
                     aria-label={`Photo ${i + 1} of ${gallery.length}`}
                     aria-pressed={i === activeImageIndex}
-                    className={`w-16 shrink-0 overflow-hidden rounded-lg transition-all sm:w-20 ${
+                    className={`w-16 shrink-0 overflow-hidden rounded-lg transition sm:w-20 ${
                       i === activeImageIndex
                         ? "ring-2 ring-accent-400"
                         : "opacity-55 ring-1 ring-white/10 hover:opacity-90"
@@ -343,8 +353,9 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
               {listing.category}
             </span>
             <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-white lg:text-4xl">
-              {listing.title}
+              {displayTitleParts(listing.title).title}
             </h1>
+            {displayTitleParts(listing.title).detail && <p data-testid="gear-title-detail" className="mt-1 text-sm text-white/55">{displayTitleParts(listing.title).detail}</p>}
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
               {reviewStats && reviewStats.count > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-white/70">
@@ -373,8 +384,11 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
             </p>
 
             {listing.description ? <RentalContentsList listing={listing}/> : null}
+            <CompatibleAddOns slug={listing.slug} title={listing.title} start={start} end={end} onChooseDates={jumpToBookingPanel} />
             {Array.isArray(k.features) && k.features.length > 0 && (
-              <ul className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <details data-testid="gear-specs-accordion" className="group mt-6 rounded-2xl border border-white/[0.07] bg-white/[0.025]">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/70 [&::-webkit-details-marker]:hidden"><span>Key specs</span><span aria-hidden="true" className="shrink-0 text-accent-300 transition-transform group-open:rotate-180">⌄</span></summary>
+              <ul className="grid grid-cols-1 gap-2.5 border-t border-white/[0.07] px-4 pb-4 pt-3 sm:grid-cols-2">
                 {k.features.slice(0, 6).map((f: string, i: number) => (
                   <li
                     key={i}
@@ -387,10 +401,13 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                   </li>
                 ))}
               </ul>
+              </details>
             )}
 
             {!!(k.bestFor?.length || k.tips?.length || k.limits?.length) && (
-              <div className="spot mt-6 space-y-5 rounded-2xl p-5 text-sm">
+              <details data-testid="gear-tips-accordion" className="group mt-3 rounded-2xl border border-white/[0.07] bg-white/[0.025]">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/70 [&::-webkit-details-marker]:hidden"><span>Best for, tips &amp; good to know</span><span aria-hidden="true" className="shrink-0 text-accent-300 transition-transform group-open:rotate-180">⌄</span></summary>
+              <div className="space-y-5 border-t border-white/[0.07] px-4 pb-4 pt-3 text-sm">
                 {k.bestFor?.length > 0 && (
                   <div>
                     <div className="hud-label">Best for</div>
@@ -426,7 +443,15 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                   </div>
                 )}
               </div>
+              </details>
             )}
+            <details data-testid="gear-rental-rules-accordion" className="group mt-3 rounded-2xl border border-white/[0.07] bg-white/[0.025]">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/70 [&::-webkit-details-marker]:hidden"><span>Rental terms, ID check &amp; security</span><span aria-hidden="true" className="shrink-0 text-accent-300 transition-transform group-open:rotate-180">⌄</span></summary>
+              <div className="space-y-2 border-t border-white/[0.07] px-4 pb-4 pt-3 text-sm text-white/60">
+                <p>ID verification, rental security, cancellation and damage terms are shown in full at checkout, before you pay.</p>
+                <p><Link href="/how-it-works" className="text-accent-300 underline underline-offset-4 hover:text-white">How renting works</Link></p>
+              </div>
+            </details>
           </div>
 
           <div
@@ -460,6 +485,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
                 demand={(listing as any).demandScore ?? 0}
                 touchFriendlyCalendar
                 pricesReady={pricesReady}
+                onAdded={cart.open}
               />
             )}
           </div>
@@ -474,32 +500,25 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
         />
       </main>
       {canChooseDates && !bookingActionVisible && (
-        <div data-testid="mobile-booking-jump-bar" data-mobile-booking-dock="true" className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-charcoal-950/95 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-10px_36px_rgba(0,0,0,.35)] backdrop-blur-xl lg:hidden">
+        <div data-testid="mobile-booking-jump-bar" data-mobile-booking-dock="true" className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-charcoal-950/95 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-10px_36px_rgba(0,0,0,.35)] backdrop-blur-xl md:hidden">
           <div className="mx-auto flex max-w-7xl items-center gap-3">
             <p className="min-w-0 shrink-0 whitespace-nowrap text-[11px] text-white/55 min-[360px]:text-xs">
               From <strong className="ml-1 font-display text-sm text-accent-300 min-[360px]:text-base">{pricesReady && listing?.pricing ? <LivePriceAmount quote={listing.pricing} compact /> : <LivePriceAmount quote={undefined} compact />}</strong>
             </p>
             <button
               type="button"
-              data-testid="mobile-gaffer-trigger"
-              aria-label="Ask Gaffer about this listing"
-              onClick={() => window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat", { detail: { prompt: `Tell me about ${listing.title}` } }))}
-              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-accent-300/30 bg-white/[0.04] px-2.5 text-xs font-semibold text-accent-200 transition hover:border-accent-300/60 hover:bg-accent-300/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-300 min-[360px]:px-3"
-            >
-              <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3.5 4.5h13v9h-8l-4 3v-12Z" />
-                <path d="M6.5 8h7M6.5 10.5h4" />
-              </svg>
-              <span>Gaffer</span>
-            </button>
-            <button
-              type="button"
               data-testid="mobile-booking-jump"
               aria-controls="rental-booking-panel"
-              onClick={jumpToBookingPanel}
+              onClick={() => {
+                if (start && end) {
+                  const add = document.querySelector<HTMLButtonElement>('[data-testid="booking-add-to-kit"]');
+                  if (add && !add.disabled) { add.click(); return; }
+                }
+                jumpToBookingPanel();
+              }}
               className="btn-primary min-h-11 min-w-0 flex-1 whitespace-nowrap px-1.5 text-[11px] min-[360px]:px-5 min-[360px]:text-sm"
             >
-              {start && end ? <><span className="hidden min-[360px]:inline">Review price &amp; add</span><span className="min-[360px]:hidden">Review &amp; add</span></> : "Choose dates"}
+              {start && end ? "Add to Cart" : "Choose dates"}
             </button>
           </div>
         </div>

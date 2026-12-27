@@ -7,7 +7,10 @@ import { api } from "@cvx/_generated/api";
 import { SiteHeader } from "@/components/SiteHeader";
 import { Reveal } from "@/components/Reveal";
 import { RoleIcon } from "@/components/HireProfessionals";
-import { IconCheck, IconArrowRight, IconChevronLeft } from "@/components/icons";
+import { FilmFundChallengeOnboardingCard } from "@/components/filmFundChallenge/FilmFundChallengeOnboardingCard";
+import { IconCheck, IconArrowRight, IconChevronLeft, IconStar, IconSend, IconCamera, IconShield, IconLock } from "@/components/icons";
+
+const PERK_ICONS = { star: IconStar, send: IconSend, camera: IconCamera, shield: IconShield, lock: IconLock } as const;
 import {
   COLLECTIVE_ROLES, GEAR_PROVIDER_TERMS, GEAR_SPLIT,
   PROFESSIONAL_TERMS, PROFESSIONAL_PERKS, RENTAL_TERMS_HREF,
@@ -19,6 +22,7 @@ type Path = "gear-provider" | "professional";
 export default function JoinPage() {
   const [path, setPath] = useState<Path | null>(null);
   const [sent, setSent] = useState(false);
+  const [joinTab, setJoinTab] = useState<"collective" | "affiliate">("collective");
 
   return (
     <>
@@ -34,6 +38,21 @@ export default function JoinPage() {
               Put your gear to work, or get hired on London shoots. Two ways in — pick yours.
             </p>
 
+            <div className="mt-6 flex gap-2" role="tablist" aria-label="Collective or affiliate">
+              <button type="button" role="tab" aria-selected={joinTab === "collective"} onClick={() => setJoinTab("collective")} className={`rounded-full border px-4 py-2 text-sm ${joinTab === "collective" ? "border-accent-300/50 text-white" : "border-white/10 text-white/50"}`}>Collective</button>
+              <button type="button" role="tab" aria-selected={joinTab === "affiliate"} onClick={() => setJoinTab("affiliate")} className={`rounded-full border px-4 py-2 text-sm ${joinTab === "affiliate" ? "border-accent-300/50 text-white" : "border-white/10 text-white/50"}`}>Affiliate</button>
+            </div>
+
+            {joinTab === "affiliate" && (
+              <div className="mt-6 rounded-3xl border border-white/10 p-5">
+                <h2 className="font-display text-2xl text-white">Affiliate</h2>
+                <p className="mt-2 text-sm text-white/60">Share your referral link from your account. Your friend gets £10 off their first rental, and you earn 40% off your next rental after their paid, verified return.</p>
+                <Link href="/account" className="mt-3 inline-flex text-sm text-accent-300 underline">Open your referral section</Link>
+                <FilmFundChallengeOnboardingCard />
+              </div>
+            )}
+
+            {joinTab === "collective" && <>
             <div className="mt-9 grid gap-4 sm:grid-cols-2">
               <ChoiceCard
                 onClick={() => setPath("gear-provider")}
@@ -51,10 +70,23 @@ export default function JoinPage() {
               />
             </div>
 
+            <Link href="/creators" className="lift spot gradient-border group mt-4 flex flex-col gap-1 rounded-2xl p-6 sm:flex-row sm:items-center sm:justify-between">
+              <span>
+                <span className="hud-label !text-accent-400/80">Share your shoots</span>
+                <span className="mt-2 block font-display text-2xl font-semibold text-white/90 transition-colors group-hover:text-white">Creators Program</span>
+                <span className="mt-1 block text-sm leading-relaxed text-white/50">Post 5 DB Cinema Rentals posts a month and unlock 20% off gear (30% for verified students), plus your own 10% off affiliate link.</span>
+              </span>
+              <span className="mt-3 inline-flex shrink-0 items-center gap-1.5 text-sm text-accent-400 sm:mt-0">
+                Learn more <IconArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+              </span>
+            </Link>
+
             <p className="mt-8 flex items-center gap-2 text-sm text-white/40">
               <IconCheck className="h-4 w-4 text-accent-400" />
               Every application is reviewed by hand — nothing goes live until we approve it.
             </p>
+            <FilmFundChallengeOnboardingCard />
+            </>}
           </div>
         )}
 
@@ -174,7 +206,7 @@ function PricingCoach({
         </div>
       </div>
       <p className="mt-3 text-xs leading-relaxed text-white/55">
-        💡 Undercut the average to rank higher and get picked first. Quotes at or below <b className="text-accent-300">£{bm.recDay}/day</b> win the most work — raise it once you&apos;ve built up reviews.
+        Undercut the average to rank higher and get picked first. Quotes at or below <b className="text-accent-300">£{bm.recDay}/day</b> win the most work — raise it once you&apos;ve built up reviews.
       </p>
       {fb && <p className={`mt-1.5 text-xs font-medium ${fb.cls}`}>{fb.text}</p>}
     </div>
@@ -412,7 +444,7 @@ function ProfessionalForm({ onSent }: { onSent: () => void }) {
         ))}
       </div>
       <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[0.06]">
-        <div className="h-full rounded-full bg-accent-500 transition-all duration-500" style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} />
+        <div className="h-full rounded-full bg-accent-500 transition-[width,background-color,opacity] duration-500" style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} />
       </div>
 
       {/* step 0: role */}
@@ -557,7 +589,7 @@ function ProfessionalForm({ onSent }: { onSent: () => void }) {
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {PROFESSIONAL_PERKS.map((p) => (
                 <div key={p.h} className="flex gap-3">
-                  <span className="text-lg leading-none">{p.icon}</span>
+                  {(() => { const PerkIcon = PERK_ICONS[p.icon]; return <PerkIcon aria-hidden="true" className="h-5 w-5 shrink-0 text-accent-300" />; })()}
                   <div>
                     <div className="text-sm font-semibold text-white/85">{p.h}</div>
                     <div className="mt-0.5 text-xs leading-relaxed text-white/50">{p.p}</div>

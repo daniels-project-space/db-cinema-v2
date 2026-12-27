@@ -12,8 +12,9 @@ import { HOURS_WINDOWS } from "@/lib/site";
 import { HolidayHoursNote } from "@/components/HolidayHours";
 import { EmailLink } from "@/components/EmailLink";
 import { AskGaffer } from "@/components/gaffer/AskGaffer";
-import { OpenGafferChat } from "@/components/gaffer/OpenGafferChat";
+import { CONTACT_TEAM_DISCLOSURE_LABEL, ContactGafferHero } from "@/components/gaffer/ContactGafferHero";
 import { trackGenerateLead } from "@/lib/analytics";
+import { trackMetaLead } from "@/lib/metaPixel";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
 import { createClientRequestId } from "@/lib/clientRequestId";
 import { ChatErrorBoundary } from "@/components/rentals/ChatErrorBoundary";
@@ -33,6 +34,11 @@ export default function ContactPage() {
   const sendToAccountChat = useMutation(api.chat.send);
   const { token, me, signUp, loading: accountLoading } = useAccount();
   const [creating, setCreating] = useState(false);
+  // Gaffer stays the hero; the team form is tucked in a disclosure, collapsed by default.
+  const [teamOpen, setTeamOpen] = useState(false);
+  useEffect(() => {
+    if (window.location.hash === "#contact-team" || window.location.hash === "#contact-form") setTeamOpen(true);
+  }, []);
   const accountPolicy = useQuery(api.settings.get, creating ? {} : "skip");
   const termsVersion = accountPolicy ? legalVersionForPolicy(accountPolicy) : null;
   const [acceptedTermsVersion, setAcceptedTermsVersion] = useState<string | null>(null);
@@ -108,6 +114,7 @@ export default function ContactPage() {
         setErr(null);
         setSent(true);
         trackGenerateLead({ form_name: "enquiry", form_id: "contact" });
+        trackMetaLead("contact");
       }, () => {});
       await withActionDeadline(request, "We haven't received confirmation yet. Retry to check the same message.");
     } catch (e) {
@@ -168,9 +175,31 @@ export default function ContactPage() {
           sub="Questions about gear, availability or delivery? Gaffer can help with live stock, rental quotes and your booking."
         />
 
-        <div className="mt-8"><ChatErrorBoundary fallbackHref={`mailto:${BUSINESS_CONTACT_EMAIL}`} fallbackLabel="Email support"><OpenGafferChat /></ChatErrorBoundary></div>
+        <div className="mt-8"><ChatErrorBoundary fallbackHref={`mailto:${BUSINESS_CONTACT_EMAIL}`} fallbackLabel="Email support"><ContactGafferHero /></ChatErrorBoundary></div>
 
-        <div className="mt-10 grid gap-8 md:grid-cols-[1fr_260px]">
+        <section id="contact-team" className="mt-8 rounded-2xl border border-white/10 bg-white/[0.02]">
+          <h2 className="m-0">
+            <button
+              type="button"
+              id="contact-team-toggle"
+              aria-expanded={teamOpen}
+              aria-controls="contact-team-panel"
+              onClick={() => setTeamOpen(open => !open)}
+              className="flex w-full items-center justify-between gap-4 rounded-2xl px-5 py-4 text-left transition-colors hover:bg-white/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300/70"
+            >
+              <span className="font-display text-base font-semibold text-white/90">{CONTACT_TEAM_DISCLOSURE_LABEL}</span>
+              <span aria-hidden="true" className={`text-xl leading-none text-accent-300 transition-transform duration-300 motion-reduce:transition-none ${teamOpen ? "rotate-45" : ""}`}>+</span>
+            </button>
+          </h2>
+          <div
+            id="contact-team-panel"
+            role="region"
+            aria-labelledby="contact-team-toggle"
+            inert={!teamOpen}
+            className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${teamOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}
+          >
+          <div className="min-h-0 overflow-hidden">
+        <div className="grid gap-8 px-5 pb-5 pt-1 md:grid-cols-[1fr_260px]">
           <div>
             {sent ? (
               <div className="spot gradient-border card-in rounded-2xl p-8 text-center">
@@ -206,7 +235,7 @@ export default function ContactPage() {
                     updateContactDraft(contactFingerprint(senderAccountId, e.target.value, email, message));
                     setNameTouched(true);
                     setName(e.target.value);
-                  }} placeholder="Jane Doe" autoComplete="name" className="input w-full" readOnly={busy} />
+                  }} placeholder="Your full name" autoComplete="name" className="input w-full" readOnly={busy} />
                 </div>
                 <div>
                   <label className="hud-label mb-1.5 block" htmlFor="c-email">Email</label>
@@ -282,6 +311,9 @@ export default function ContactPage() {
             </div>
           </aside>
         </div>
+          </div>
+          </div>
+        </section>
         <ChatErrorBoundary fallbackHref={`mailto:${BUSINESS_CONTACT_EMAIL}`} fallbackLabel="Email support">
           <AskGaffer
             className="mt-10"

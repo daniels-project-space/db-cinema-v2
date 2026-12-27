@@ -220,7 +220,7 @@ const block = (blocked,restrictionClass=account.restrictionClass??'access_only')
   await assert.rejects(calculateRentalPrice(ctx,{...input,token:undefined}),/blocked/,'Signing out cannot bypass the email booking block');
   const blockedBookingPolicy=load('shared/rentalSecurity.ts').currentRentalSecurityPolicy(process.env);
   const blockedBookingAgreements=load('src/lib/legal.ts').agreementsForSecurityPolicy(blockedBookingPolicy,process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==='true').map(({kind,version})=>({kind,version}));
-  await assert.rejects(bookings.createPending.handler(ctx,{customerEmail:account.email,phone:'+447700900123',fulfilment:'pickup',deliveryFee:0,lineItems:[],subtotal:0,depositAmount:0,discount:0,total:0,currency:'GBP',securityPolicyVersion:blockedBookingPolicy,agreementName:'QA Renter',agreementRequestId:'admin-accounts-blocked-booking-01',agreementDocs:blockedBookingAgreements,securityHoldConsent:true,laterChargeConsent:true}),/blocked/);
+  await assert.rejects(bookings.createPending.handler(ctx,{customerEmail:account.email,phone:'+447700900123',fulfilment:'pickup',deliveryFee:0,lineItems:[],subtotal:0,depositAmount:0,discount:0,total:0,currency:'GBP',securityPolicyVersion:blockedBookingPolicy,agreementName:'QA Renter',agreementRequestId:'admin-accounts-blocked-booking-01',agreementDocs:blockedBookingAgreements,securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true}),/blocked/);
   assert.equal(rental.status,'confirmed','Block preserves owner-manageable rentals');
   assert.deepEqual(tables.get('credits'),balance,'Block never erases balances');
   await block(false);assert.equal(account.blockedAt,undefined);

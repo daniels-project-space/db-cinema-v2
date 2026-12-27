@@ -1484,8 +1484,10 @@ for (const route of [
   assert.match(routeSource, /import \{[^}]*\bhandleChat\b[^}]*\} from ["']@\/lib\/gaffer["']/);
 }
 const botRouteSource = fs.readFileSync(path.join(__dirname, "../src/app/api/bot/route.ts"), "utf8");
-assert.match(botRouteSource, /const out = await handleChat\(body\)/, "contact and signed-in site chat use the shared engine");
-assert.doesNotMatch(botRouteSource, /handleChat\(body,/, "public site chat cannot supply privileged email rental context");
+assert.match(botRouteSource, /const out = await handleChat\(body, customerMemory \? \{ customerMemory \} : undefined\)/, "contact and signed-in site chat use the shared engine");
+assert.match(botRouteSource, /customerMemory\.mine/, "site chat memory is loaded server-side from the session token");
+assert.match(botRouteSource, /handleChat\(body, customerMemory \? \{ customerMemory \} : undefined\)/, "public site chat only adds server-resolved customer memory");
+assert.doesNotMatch(botRouteSource, /handleChat\(body,\s*\{/, "public site chat cannot supply privileged email rental context");
 assert.match(gafferEngineSource, /async function loadContext\(body: any, trustedEmailContext\?/);
 assert.match(gafferEngineSource, /\(body\?\.channel === "email" \|\| body\?\.channel === "rental-planner"\) && trustedEmailContext\?\.booking/, "trusted booking context is accepted for email and the authenticated rental planner");
 const accountSource = fs.readFileSync(path.join(__dirname, "../convex/accounts.ts"), "utf8");
@@ -1521,7 +1523,7 @@ assert.match(emailRouteSource, /resolved\?\.ok && \(!message\.replyThreadId \|\|
   "the inbound route only forwards a capability after matching its sender and thread");
 assert.match(emailRouteSource, /replyThreadId && replyCapabilityKey/);
 assert.match(emailRouteSource, /claim\.rentalContext \?\? null/);
-assert.match(emailRouteSource, /handleChat\([\s\S]{0,160}claim\.rentalContext \?\? null/);
+assert.match(emailRouteSource, /handleChat\([\s\S]{0,400}claim\.rentalContext \?\? null/);
 const voiceRouteSource = fs.readFileSync(path.join(__dirname, "../src/app/api/voice/route.ts"), "utf8");
 assert.match(voiceRouteSource, /handleChat\(\{[\s\S]{0,600}channel: "email",[\s\S]{0,100}emailSubject: "Follow-up to your phone enquiry"/);
 assert.doesNotMatch(voiceRouteSource, /api\.accounts\.myBookings/, "unauthenticated voice sessions never look up or disclose personal rentals");

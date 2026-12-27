@@ -38,6 +38,10 @@ export const lead = mutation({
       routedTo: `voice-${kind}`,
       handled: false,
     });
+    // Shared customer memory: phone/web voice leads are keyed by the email the caller gave.
+    if (email) await ctx.scheduler.runAfter(0, internal.customerMemory.recordSignal, {
+      email, channel: a.sourceKey.startsWith("web:") ? "voice_web" : "voice_phone", text: message,
+    });
     await ctx.scheduler.runAfter(0, internal.notify.ownerLead, {
       kind, name, phone:phone||undefined, email:email||undefined, message,
     });

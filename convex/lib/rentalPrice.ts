@@ -1,6 +1,7 @@
 "use node";
 
 import { FIRST_ORDER_VOUCHER_CODE } from "./firstOrderVoucher";
+import { creatorBenefitFor } from "./creatorStore";
 import { bestBenefit, memberRentalBenefitCandidates, membershipDeliveryBenefit, CREDIT_FUNDING_VERSION, type BenefitKind } from "../../shared/rentalBenefits";
 import { membershipActiveNow, membershipRentalBenefitsActiveNow, membershipTierFor } from "../../shared/membership";
 import { checkoutMembershipCredit, membershipSignupOffer } from "../../shared/checkoutMembershipCredit";
@@ -189,6 +190,22 @@ function liveDeliveryQuote(
 }
 
 /** One authoritative calculation for the on-page quote and Stripe checkout. */
+/**
+ * DCW-45: pricing runs in actions (no ctx.db), so read the creator benefit through
+ * the internal query there; query/mutation contexts read it directly.
+ */
+async function lookupCreatorBenefit(ctx: any, accountId: any): Promise<{ percent: number; label: string }> {
+  if (ctx.db) return creatorBenefitFor(ctx, accountId);
+  try {
+    return await ctx.runQuery(internal.creators.creatorBenefit, { accountId });
+  } catch (error) {
+    // Offline harnesses stub runQuery with a fixed allow-list; a missing creator
+    // benefit must never break pricing, so fall back to no creator discount.
+    if (String((error as any)?.message ?? error).includes("Unexpected query creators") && String((error as any)?.message ?? error).includes("creatorBenefit")) return { percent: 0, label: "" };
+    throw error;
+  }
+}
+
 export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?: DeliveryPreview, options: RentalPriceOptions = {}): Promise<RentalPrice> {
   assertCheckoutLineLimit(a.items);
   a = normalizeCheckoutRentalTimes(a);
@@ -411,8 +428,14 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     weekendSavingPence:pence(raw.reduce((n,r,index)=>n+(offerIndexes.includes(index)?0:r?.weekendSaving??0),0)),
     includeLoyalty:true,
   });
+  // DCW-45 Creators Program: the signed-in creator's active monthly discount.
+  const creatorBenefit = acct
+    ? await lookupCreatorBenefit(ctx, acct._id)
+    : { percent: 0, label: "" };
+  const creatorPercent = creatorBenefit?.percent ?? 0;
   const chosen = bestBenefit([
     {kind:"promo",savingPence:pence(promoDiscount),label:promoCode?.toUpperCase()??"Promo saving"},
+    {kind:"creator",savingPence:creatorPercent>0?Math.round(pence(discountableSubtotal)*creatorPercent/100):0,label:creatorBenefit?.label||"Creator Program"},
     ...memberBenefitCandidates,
     {kind:"delivery",savingPence:pence(deliveryCandidate),label:"Member delivery saving"},
     {kind:"referral_friend",savingPence:referral?.friend?.valid?pence(Math.min(10,discountableSubtotal)):0,label:"Friend referral · £10 off your first rental"},

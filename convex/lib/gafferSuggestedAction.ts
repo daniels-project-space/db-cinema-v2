@@ -81,7 +81,7 @@ export function eligibleGafferSuggestion(kind: unknown, context: {
   bookingId?: unknown;
   replyEvidence?: unknown;
   renterText?: unknown;
-  booking?: { stage?: string; fulfilment?: string; items?: unknown; pendingExtension?: unknown } | null;
+  booking?: { stage?: string; fulfilment?: string; items?: unknown; pendingExtension?: unknown; paymentConfirmationRecorded?: unknown } | null;
   handoff?: boolean;
   catalogueItems?: unknown[];
 }): RenterChatAction | null {
@@ -97,6 +97,8 @@ export function eligibleGafferSuggestion(kind: unknown, context: {
     return { kind };
   }
   if (kind === "return_time" && booking?.stage === "active") return { kind: "handover" as const, handoverKind: "return" as const };
+  // Paid renters awaiting verification may request new dates (team approves); handover and item changes stay locked.
+  if (kind === "dates" && booking?.stage === "pending_verification" && booking.paymentConfirmationRecorded === true) return { kind };
   if (booking?.stage !== "confirmed") return null;
   // In a delivery booking, collection can mean the courier collecting gear.
   if (kind === "pickup_time" && booking.fulfilment !== "pickup") return null;

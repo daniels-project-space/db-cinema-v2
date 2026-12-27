@@ -8,6 +8,7 @@ import { discoveryCameraPage, discoveryListings, publicCatalogRevision } from "@
 import { CatalogRevisionGuard } from "@/components/CatalogRevisionGuard";
 import { discoveryOfferSlugs } from "@/lib/discoveryOfferSelection";
 import { SITE_URL } from "@/lib/site";
+import { DEFAULT_OG_IMAGE } from "@/lib/pageMetadata";
 import { SiteHeader } from "@/components/SiteHeader";
 import { CinemaCollection } from "@/components/CameraHirePage";
 import { HireCamerasLive, LiveOfferGrid } from "@/components/LiveHirePrices";
@@ -28,8 +29,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const c = HIRE_CATEGORIES.find((item) => item.slug === category);
   if (!c) return { title: "Hire category not found", robots: { index: false } };
   const canonical = `/hire/${c.slug}`;
-  const title = c.category === "Cameras" ? "Camera Hire & Rental London" : c.category === "Lenses" ? "Lens Hire & Rental London" : `${c.name} London`;
-  return { title, description: c.description, alternates: { canonical }, openGraph: { title: `${title} | DB Cinema Rentals`, description: c.description, url: `${SITE_URL}${canonical}` } };
+  const title = "metaTitle" in c ? c.metaTitle : `${c.name} London`;
+  const description = "metaDescription" in c ? c.metaDescription : c.description;
+  return { title, description, alternates: { canonical }, openGraph: { title: `${title} | DB Cinema`, description, url: `${SITE_URL}${canonical}`, images: [DEFAULT_OG_IMAGE] }, twitter: { card: "summary_large_image", title, description, images: [DEFAULT_OG_IMAGE.url] } };
 }
 
 export default async function HireCategory({ params }: Props) {

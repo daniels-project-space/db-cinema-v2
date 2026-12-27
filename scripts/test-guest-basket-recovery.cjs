@@ -279,30 +279,17 @@ const syncGuest=async payload=>{
   assert(!firstMessage.html.includes("DBC10OFF"),"The first guest email does not include the later-use code");
   assert.match(firstMessage.html,/private link opens your saved kit without an account/i);
   row=await rowById(id);
-  assert.equal(row.followupStage,"week_one");
+  // Single abandoned-basket nudge: the first guest reminder is the only reminder.
+  assert.equal(row.followupStage,"complete");
+  assert.equal(row.state,"sent");
   assert(!firstMessage.html.includes(email),"Guest email address is not copied into the email capability link or message body");
   assert(!firstMessage.html.includes("saved card")&&!firstMessage.html.includes("identity"),"Recovery email contains no payment or identity data");
   const secondStageEdit=[{...edited[0],returnTime:"21:00"}];
   await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:secondStageEdit});
-  assert.equal(row.followupStage,"week_one","A basket edit after the first reminder cannot start a second day-one sequence");
-  assert.equal(row.dueAt,now+7*86400000,"The week-one reminder stays tied to the latest basket activity");
-  now=row.dueAt;
-  const inFlightGuestEdit=[{...secondStageEdit[0],returnTime:"22:00"}];
-  beforeTrackedMail=async()=>{
-    const leaseUntil=row.leaseUntil;
-    await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:secondStageEdit});
-    assert.equal(row.leaseUntil,leaseUntil,"An unchanged guest basket refresh preserves the in-flight delivery");
-    now+=60_000;
-    await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:inFlightGuestEdit});
-    assert.equal(row.leaseUntil,leaseUntil,"An edited guest basket also preserves the committed delivery identity");
-  };
+  assert.equal(row.followupStage,"complete","A basket edit after the single reminder cannot start another reminder");
+  now+=7*86400000;
   const second=await mail.processDue.handler(worker,{});
-  assert.equal(second.sent,1);
-  const secondMessage=[...mocks.values()].at(-1);
-  assert(secondMessage.html.includes("DBC10OFF"),"The code appears only in the second guest reminder");
-  assert.equal(row.state,"sent");
-  assert.deepEqual(row.lines,inFlightGuestEdit);
-  assert.equal(row.activityDuringDispatchAt,undefined,"The accepted final reminder clears deferred activity");
+  assert.equal(second.sent,0,"No second guest reminder is sent");
   const completedState=await recovery.mineGuest.handler(ctx,{sessionId});
   await refreshGuest({email,sessionId,emailFollowupConsent:true,lines:secondStageEdit});
   assert.equal((await rowById(id)).state,"sent","A completed cycle cannot restart from automatic activity");
@@ -330,10 +317,12 @@ const syncGuest=async payload=>{
     assert.equal(await recovery.disableGuestFollowups.handler(ctx,{id:raceId,token:raceToken}),true);
     assert.equal(await rowById(raceId),null);
   };
-  assert.equal((await mail.processDue.handler(worker,{})).sent,1);
-  assert([...mocks.values()].at(-1).html.includes("DBC10OFF"));
+  assert.equal((await mail.processDue.handler(worker,{})).sent,0,"No second guest reminder follows the single nudge");
   const recoveryCode=h.load("convex/lib/recoveryCode.ts");
-  assert.equal(await recoveryCode.recoveryCodeAvailable(ctx,raceEmail),true,"A delivered offer survives a concurrent opt-out");
+  assert.equal(await recoveryCode.recoveryCodeAvailable(ctx,raceEmail),false,"The single reminder issues no week-one discount code");
+  beforeTrackedMail=undefined;
+  assert.equal(await recovery.disableGuestFollowups.handler(ctx,{id:raceId,token:raceToken}),true);
+  assert.equal(await rowById(raceId),null,"The guest opt-out still deleted its row");
   assert.equal((await mail.processDue.handler(worker,{})).sent,0,"Opt-out still prevents future reminders");
 
   now+=86400000;
@@ -473,9 +462,9 @@ const syncGuest=async payload=>{
   assert.equal((await mail.processDue.handler(worker,{})).sent,1);
   now=delayedRow.dueAt;
   assert(now<delayedRow.expiresAt,"The week-one reminder remains eligible after delayed confirmation");
-  assert.equal((await mail.processDue.handler(worker,{})).sent,1);
+  assert.equal((await mail.processDue.handler(worker,{})).sent,0,"No delayed week-one reminder follows the single nudge");
   assert.equal(delayedRow.state,"sent");
-  assert([...mocks.values()].at(-1).html.includes("DBC10OFF"),"The delayed week-one email includes the offer");
+  assert.equal(delayedRow.followupStage,"complete");
 
   const soonStart=Math.ceil((now+3*86400000)/86400000)*86400000;
   const soonId=await syncGuest({email:"soon-confirmation@example.invalid",sessionId:"55555555-5555-4555-8555-555555555555",emailFollowupConsent:true,lines:[{...lines[0],start:soonStart,end:soonStart+86400000}]});

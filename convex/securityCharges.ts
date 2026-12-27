@@ -1,4 +1,5 @@
 "use node";
+import { savedCardAttemptIdempotencyKey, bookingLegalVersion, V39_SAVED_CARD_LEGAL_VERSION } from '../shared/savedCardAttempts';
 import Stripe from 'stripe';
 import { createHash } from 'node:crypto';
 import { action, internalAction } from './_generated/server';
@@ -43,7 +44,7 @@ async function findAttempt(sb:Stripe,r:any){
  let after:string|undefined;
  for(let page=0;page<5;page++){
   const result=await sb.paymentIntents.list({customer:r.customerId,limit:100,...(after?{starting_after:after}:{})});
-  const matches=result.data.filter(pi=>pi.metadata.securityChargeId===String(r._id));if(matches.length>1)throw Error('Multiple bank references require manual reconciliation.');if(matches[0])return matches[0];
+  const previous=new Set(r.previousAttemptIntentIds??[]);const matches=result.data.filter(pi=>pi.metadata.securityChargeId===String(r._id)&&!previous.has(pi.id));if(matches.length>1)throw Error('Multiple bank references require manual reconciliation.');if(matches[0])return matches[0];
   if(!result.has_more)return null;after=result.data[result.data.length-1]?.id;
  }
  throw Error('Bank history exceeds the safe reconciliation bound.');
@@ -58,7 +59,7 @@ export const sendNotice=internalAction({args:idArgs,handler:async(ctx,{id}):Prom
  const nextStep=immediate
   ?(r.cardAmountPence??r.amountPence)===0&&(r.excessInvoicePence??0)>0
    ?`No payment has been taken and no saved-card attempt will be made because no allowance remains. The documented balance will be sent as a separate itemised invoice due within seven days. You may query or dispute this assessment at any time; statutory and bank dispute rights remain unchanged.`
-   :`No payment has been taken yet. DB may make one off-session attempt for up to ${money(r.cardAmountPence??r.amountPence)} under the terms accepted for this rental${(r.excessInvoicePence??0)>0?`; any supported excess of ${money(r.excessInvoicePence)} will be invoiced separately and due within seven days`:''}${evidenceInvoice?' after sending the attached itemised claim invoice and supporting evidence':''}. Your bank may decline it or require authentication. You may query or dispute this assessment at any time; statutory and bank dispute rights remain unchanged.`
+   :`No payment has been taken yet. DB may make ${bookingLegalVersion(booking)===V39_SAVED_CARD_LEGAL_VERSION?'up to three off-session attempts, with no required spacing between attempts,':'one off-session attempt'} for up to ${money(r.cardAmountPence??r.amountPence)} under the terms accepted for this rental${(r.excessInvoicePence??0)>0?`; any supported excess of ${money(r.excessInvoicePence)} will be invoiced separately and due within seven days`:''}${evidenceInvoice?' after sending the attached itemised claim invoice and supporting evidence':''}. Your bank may decline it or require authentication. You may query or dispute this assessment at any time; statutory and bank dispute rights remain unchanged.`
   :`No payment has been taken for this assessment. The attached itemised invoice and supporting evidence are provided now. You have at least seven days to query or dispute this assessment. No collection attempt may be made before ${date(Date.now()+SECURITY_COLLECTION_NOTICE_HOURS*3600000)} London time. Reply or raise a concern in your rental account if the evidence or amount is wrong; an unresolved dispute pauses collection. Your bank dispute and statutory rights remain unchanged.`;
  let attachments:{filename:string;content:string}[]=[];
  try{
@@ -394,7 +395,7 @@ export const collect=action({args:{token:v.string(),...idArgs},handler:async(ctx
   if(r.state==='uncertain'){const found=await findAttempt(sb,r);if(found)return {status:(await observe(ctx,id,found)).status};}
   const method=await sb.paymentMethods.retrieve(r.paymentMethodId);
   if(method.type!=='card'||(typeof method.customer==='string'?method.customer:method.customer?.id)!==r.customerId)throw Error('Saved card is no longer attached to the rental customer.');
-   requestStarted=true;const pi=await sb.paymentIntents.create({capture_method:'automatic',amount:r.cardAmountPence??r.amountPence,currency:'gbp',customer:r.customerId,payment_method:r.paymentMethodId,allowed_payment_method_types:['card'],confirm:true,off_session:true,description:`DB Cinema ${r.returnAssessment?'return':r.kind==='late'?'late-return':'damage/loss'} assessment ${String(r._id).slice(-8)}`,metadata:{purpose:'rental_saved_card_charge',bookingId:String(r.bookingId),securityChargeId:String(r._id)}},{idempotencyKey:`dbc-security-charge-${r._id}`});
+   requestStarted=true;const pi=await sb.paymentIntents.create({capture_method:'automatic',amount:r.cardAmountPence??r.amountPence,currency:'gbp',customer:r.customerId,payment_method:r.paymentMethodId,allowed_payment_method_types:['card'],confirm:true,off_session:true,description:`DB Cinema ${r.returnAssessment?'return':r.kind==='late'?'late-return':'damage/loss'} assessment ${String(r._id).slice(-8)}`,metadata:{purpose:'rental_saved_card_charge',bookingId:String(r.bookingId),securityChargeId:String(r._id)}},{idempotencyKey:savedCardAttemptIdempotencyKey(String(r._id),r.collectionAttempts??1)});
   return {status:(await observe(ctx,id,pi)).status};
  }catch(error:any){
   const intentId=error?.raw?.payment_intent?.id??error?.payment_intent?.id;

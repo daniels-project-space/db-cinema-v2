@@ -7,12 +7,15 @@ import { useAction } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
+import { PostBookingExtras } from "@/components/checkout/PostBookingExtras";
 import { useCart } from "@/components/cart/CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
 import { VerificationProgress } from "@/components/rentals/VerificationProgress";
+import { WhatHappensNext } from "@/components/checkout/WhatHappensNext";
 import { tierByKey } from "@/lib/membership";
 import { loadStripe } from "@stripe/stripe-js";
 import { ANALYTICS_CONSENT_EVENT, trackPurchase } from "@/lib/analytics";
+import { trackMetaPurchase } from "@/lib/metaPixel";
 import { rentalPricingDays } from "../../../../shared/rentalDuration";
 import { browserCheckoutStorage } from "@/lib/checkoutDraft";
 import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
@@ -337,13 +340,16 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
         rental_days,
       };
     });
-    const send = () => trackPurchase({
-      transactionId: bookingId,
-      dedupeId: sessionId,
-      value: purchase.total,
-      currency: purchase.currency,
-      items,
-    });
+    const send = () => {
+      trackPurchase({
+        transactionId: bookingId,
+        dedupeId: sessionId,
+        value: purchase.total,
+        currency: purchase.currency,
+        items,
+      });
+      trackMetaPurchase({ bookingId, value: purchase.total });
+    };
     send();
     window.addEventListener(ANALYTICS_CONSENT_EVENT, send);
     return () => window.removeEventListener(ANALYTICS_CONSENT_EVENT, send);
@@ -487,7 +493,7 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
 
   return <><div ref={paymentResultRegion} tabIndex={-1} role="region" aria-label="Rental verification">
     <VerificationProgress bookingId={bookingId} checkoutSessionId={sessionId} presentation="page" />
-  </div>{cleanupNotice}</>;
+  </div><div className="px-6 pb-12"><WhatHappensNext bookingId={bookingId} checkoutSessionId={sessionId} /><PostBookingExtras bookingId={bookingId} checkoutSessionId={sessionId} /></div>{cleanupNotice}</>;
 }
 
 function Msg({

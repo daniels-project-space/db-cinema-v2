@@ -4,6 +4,7 @@ import { SmartImage } from "@/components/SmartImage";
 import { useEffect, useRef, useState } from "react";
 import { useCart } from "@/components/cart/CartProvider";
 import { IconSpark } from "@/components/icons";
+import { detectBodies, gearRole, lensMountOf } from "../../../shared/gearCompatibility";
 
 export function KitCompatibility() {
   const cart = useCart();
@@ -44,7 +45,10 @@ export function KitCompatibility() {
       Kit compatibility couldn’t be checked just now. Please retry before booking.
     </p>
   );
-  if (!data.warnings?.length && !data.upgrades?.length) return null;
+  // Lens-to-body mount pairs are covered by the instant kit check above checkout (adapter-aware).
+  const localMount = cart.items.some((i) => gearRole(i.title) === "lens" && !!lensMountOf(i.title)) && cart.items.some((i) => detectBodies(i.title).length > 0);
+  const warnings = (data.warnings ?? []).filter((w: any) => !(localMount && w.dimension === "mount"));
+  if (!warnings.length && !data.upgrades?.length) return null;
   const tone = (l: string) =>
     l === "error" ? "border-red-400/40 bg-red-500/[0.08] text-red-200"
     : l === "warn" ? "border-amber-400/40 bg-amber-500/[0.07] text-amber-200"
@@ -56,7 +60,7 @@ export function KitCompatibility() {
         <IconSpark className="h-4 w-4 text-accent-400" /> Kit compatibility
       </h3>
       <div className="mt-3 space-y-2">
-        {data.warnings?.map((w: any, i: number) => (
+        {warnings.map((w: any, i: number) => (
           <div key={i} className={`flex gap-2 rounded-xl border px-3 py-2 text-xs ${tone(w.level)}`}>
             <span>{w.level === "error" ? "✕" : w.level === "warn" ? "!" : "ℹ"}</span>
             <span>{w.text}</span>

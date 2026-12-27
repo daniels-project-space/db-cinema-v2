@@ -8,15 +8,21 @@ import { api } from "@cvx/_generated/api";
 import { SiteHeader } from "@/components/SiteHeader";
 import { ReferralCampaignAdmin } from "@/components/admin/ReferralCampaignAdmin";
 import { StoryPrizeAdmin } from "@/components/admin/StoryPrizeAdmin";
+import { CreatorsAdmin } from "@/components/admin/CreatorsAdmin";
 import { FilmFundAdmin } from "@/components/admin/FilmFundAdmin";
+import { FilmFundChallengeAdmin } from "@/components/admin/FilmFundChallengeAdmin";
 import { AdminGafferCalls } from "@/components/admin/GafferCalls";
 import { RentalInbox } from "@/components/admin/RentalInbox";
+import { CustomerConversations } from "@/components/admin/CustomerConversations";
 import { AdminRentalCards } from "@/components/admin/RentalCards";
 import { RentalWorkspace } from "@/components/admin/RentalWorkspace";
 import { NotificationSettings } from "@/components/admin/NotificationSettings";
 import { OwnerNotificationBell } from "@/components/admin/OwnerNotificationBell";
 import { AccountAdmin } from "@/components/admin/AccountAdmin";
 import { MarketingListingsAdmin } from "@/components/admin/MarketingListingsAdmin";
+import { HolidayHoursAdmin } from "@/components/admin/HolidayHoursAdmin";
+import { CatalogAdmin } from "@/components/admin/CatalogAdmin";
+import { ClientErrorsPanel } from "@/components/admin/ClientErrorsPanel";
 import { ownerRentalWorkspaceUrl, parseOwnerConversationUrl, parseOwnerRentalWorkspaceUrl, type RentalWorkspaceAction } from "../../../shared/ownerConversationRoute";
 import { ManagementShell } from "@/components/management/ManagementShell";
 import { AdminInvoiceLibrary } from "@/components/management/AdminInvoiceLibrary";
@@ -38,7 +44,7 @@ export default function AdminPage() {
   const [tab, setTab] = useState<
     "overview" | "bookings" | "insights" | "inbox" | "settings" | "promotions" | "accounts"
   >("overview");
-  const [promotionSection, setPromotionSection] = useState<"campaigns" | "fund" | "stories" | "vouchers">("campaigns");
+  const [promotionSection, setPromotionSection] = useState<"campaigns" | "fund" | "challenge" | "stories" | "vouchers" | "creators">("campaigns");
   const [customerSection, setCustomerSection] = useState<"customers" | "invoices">("customers");
   const [accountControlFocus, setAccountControlFocus] = useState<{accountId:string; email:string; bookingId?:string; controlId:string} | null>(null);
   const [controlGuideQuery, setControlGuideQuery] = useState("");
@@ -287,6 +293,13 @@ export default function AdminPage() {
         )}
 
         {tab === "inbox" && <>
+          <CustomerConversations token={token} onOpen={target => {
+            setFocusEmailAddress(null); setEmailNavigation(0); setRequestMessageId(null); setEmailMessageId(null);
+            if (target.kind === "email") { setConversationId(null); setSupportAccountId(null); setEmailThreadId(target.threadId); }
+            else { setEmailThreadId(null); setConversationId(target.bookingId ?? null); setSupportAccountId(target.bookingId ? null : target.accountId); }
+            setConversationNavigation(value => value + 1);
+            requestAnimationFrame(() => document.getElementById("messages")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+          }} />
           {legacyMigrationFailed && <div role="status" data-management-notice className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/15 bg-amber-200/[.04] px-3 py-2 text-xs text-amber-100/75"><span>An older email could not be moved into Messages.</span><button type="button" onClick={() => { attemptedLegacyEnquiries.current.clear(); setLegacyMigrationFailed(false); setLegacyMigrationPass(value => value + 1); }} className="rounded-lg border border-amber-100/20 px-2.5 py-1.5 text-[10px] text-amber-50 hover:bg-amber-100/[.06]">Retry import</button></div>}
           {otherRequests.length > 0 && <details className="group mt-3 rounded-2xl border border-white/[.08] bg-white/[.02] p-3" data-testid="admin-other-requests">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-md text-xs font-medium text-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200"><span>Other requests</span><span className="flex items-center gap-2"><span className="rounded-full bg-white/[.07] px-2 py-0.5 text-[10px] text-white/55">{otherRequests.length}</span><svg aria-hidden="true" viewBox="0 0 16 16" className="h-4 w-4 text-white/55 transition-transform group-open:rotate-180 motion-reduce:transition-none" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m4 6 4 4 4-4"/></svg></span></summary>
@@ -359,8 +372,9 @@ export default function AdminPage() {
         )}
 
 
-        {tab === "promotions" && <div className="admin-section-tabs" role="group" aria-label="Promotional actions"><button aria-pressed={promotionSection === "campaigns"} onClick={() => setPromotionSection("campaigns")}>Campaigns & referrals</button><button aria-pressed={promotionSection === "vouchers"} onClick={() => setPromotionSection("vouchers")}>Discounts voucher</button><button aria-pressed={promotionSection === "fund"} onClick={() => setPromotionSection("fund")}>Film Fund</button><button aria-pressed={promotionSection === "stories"} onClick={() => setPromotionSection("stories")}>Story Prize</button></div>}
+        {tab === "promotions" && <div className="admin-section-tabs" role="group" aria-label="Promotional actions"><button aria-pressed={promotionSection === "campaigns"} onClick={() => setPromotionSection("campaigns")}>Campaigns & referrals</button><button aria-pressed={promotionSection === "vouchers"} onClick={() => setPromotionSection("vouchers")}>Discounts voucher</button><button aria-pressed={promotionSection === "fund"} onClick={() => setPromotionSection("fund")}>Film Fund</button><button aria-pressed={promotionSection === "challenge"} onClick={() => setPromotionSection("challenge")}>Film Fund Challenge</button><button aria-pressed={promotionSection === "stories"} onClick={() => setPromotionSection("stories")}>Story Prize</button><button aria-pressed={promotionSection === "creators"} onClick={() => setPromotionSection("creators")}>Creators</button></div>}
         {tab === "promotions" && promotionSection === "fund" && <FilmFundAdmin token={token}/>}
+        {tab === "promotions" && promotionSection === "challenge" && <FilmFundChallengeAdmin token={token}/>}
         {tab === "promotions" && promotionSection === "vouchers" && <div className="admin-tool-panel"><AdminPromos token={token}/><p>DB10OFF · 10% off the first order per account. Cannot combine with other discounts.</p></div>}
         {tab === "promotions" && promotionSection === "campaigns" && <div className="admin-tool-panel"><ReferralCampaignAdmin token={token}/></div>}
         {tab === "accounts" && !documentsOpen && <div className="admin-section-tabs" role="group" aria-label="Customer pages"><button aria-pressed={customerSection === "customers"} onClick={() => setCustomerSection("customers")}>Customers & members</button><button aria-pressed={customerSection === "invoices"} onClick={() => setCustomerSection("invoices")}>Invoices & PDFs</button></div>}
@@ -368,11 +382,15 @@ export default function AdminPage() {
         {tab === "accounts" && customerSection === "customers" && <AccountAdmin token={token} initialControlFocus={accountControlFocus} initialControlQuery={controlGuideQuery} onDocumentsChange={setDocumentsOpen} onRental={openRentalWorkspace} onEmail={(email, bookingId) => { setEmailThreadId(null); setEmailMessageId(null); setFocusEmailAddress(email); setFocusEmailBookingId(bookingId ?? null); setEmailNavigation(value => value + 1); setConversationId(null); setRequestMessageId(null); setSupportAccountId(null); setTab("inbox"); window.history.replaceState(null, "", `${window.location.pathname}#messages`); }} onConversation={(accountId, bookingId) => { setEmailThreadId(null); setEmailMessageId(null); setFocusEmailAddress(null); setFocusEmailBookingId(null); setEmailNavigation(0); setConversationId(bookingId); setRequestMessageId(null); setSupportAccountId(bookingId ? null : accountId); setConversationNavigation(v => v + 1);setTab("inbox"); }} />}
 
         {tab === "promotions" && promotionSection === "stories" && <StoryPrizeAdmin token={token}/>}
+        {tab === "promotions" && promotionSection === "creators" && <div className="admin-tool-panel"><CreatorsAdmin token={token}/></div>}
 
 
         {tab === "settings" && (
           <div className="mt-6 space-y-4">
             <NotificationSettings token={token} />
+            <HolidayHoursAdmin token={token} />
+            <CatalogAdmin token={token} />
+            <ClientErrorsPanel token={token} />
             <MarketingListingsAdmin token={token} />
             <AdminSettings token={token} />
             {[
@@ -555,9 +573,9 @@ function AdminPromos({ token }: { token: string }) {
       </h2>
       <div className="mt-3 flex flex-col gap-2">
         {(res as any).items.map((p: any) => (
+          <div key={p._id} className="rounded-xl glass px-4 py-2 text-sm">
           <div
-            key={p._id}
-            className="flex items-center justify-between rounded-xl glass px-4 py-2 text-sm"
+            className="flex items-center justify-between"
           >
             <span className="font-mono uppercase text-white/80">{p.code}</span>
             <span className="text-white/50">
@@ -570,6 +588,30 @@ function AdminPromos({ token }: { token: string }) {
             >
               {p.active ? "active" : "inactive"}
             </button>
+          </div>
+          {p.source === "creator_affiliate" && (
+            <div className="mt-2 border-t border-white/10 pt-2 text-xs text-white/55">
+              <p>
+                Creator affiliate · owner {p.creatorHandle ? `@${p.creatorHandle}` : "unknown"}
+                {p.creatorName ? ` · ${p.creatorName}` : ""}
+                {p.creatorEmail ? ` · ${p.creatorEmail}` : ""}
+              </p>
+              <p className="mt-1">
+                used {p.usedCount ?? 0} / {p.maxUses ?? 10} · {p.status ?? (p.active ? "Active" : "Inactive")}
+                {p.endedAt ? ` · ended ${new Date(p.endedAt).toLocaleDateString("en-GB", { timeZone: "Europe/London" })}` : ""}
+                {typeof p.attributedRevenue === "number" ? ` · attributed revenue £${p.attributedRevenue}` : ""}
+              </p>
+              {p.redemptions?.length > 0 && (
+                <ul className="mt-1 space-y-0.5">
+                  {p.redemptions.map((r: any, i: number) => (
+                    <li key={`${p._id}-${i}`}>
+                      {r.email} · {new Date(r.at).toLocaleString("en-GB", { timeZone: "Europe/London" })} · {r.state}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           </div>
         ))}
       </div>

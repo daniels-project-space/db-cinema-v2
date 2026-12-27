@@ -207,6 +207,7 @@ const mocks = {
     build.onResolve({ filter: /^\.\/src\/components\/admin\/accountControlSearch$/ }, () => ({ path: path.join(root, "src/components/admin/accountControlSearch.ts") }));
     build.onResolve({ filter: /^\.\/accountControlSearch$/ }, () => ({ path: path.join(root, "src/components/admin/accountControlSearch.ts") }));
     build.onResolve({ filter: /^\.\/rentalWindow$/ }, () => ({ path: path.join(root, "shared/rentalWindow.ts") }));
+    build.onResolve({ filter: /^\.\/londonTime$/ }, () => ({ path: path.join(root, "shared/londonTime.ts") }));
     build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/shared\/adminGaffer(?:Addition|LateOffer|Removal|Return|Cancellation)Draft$/ }, args => ({ path: path.join(root, "shared", path.basename(args.path) + ".ts") }));
     build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/shared\/adminGafferRefundDraft$/ }, () => ({ path: path.join(root, "shared/adminGafferRefundDraft.ts") }));
     build.onResolve({ filter: /^\.\/shared\/adminNotificationPresentation\.ts$/ }, () => ({ path: path.join(root, "shared/adminNotificationPresentation.ts") }));
@@ -576,15 +577,15 @@ const mocks = {
       }
       const channels = await client.evaluate(`(()=>{const tabs=[...document.querySelectorAll('[aria-label="Message channels"] button')];return {width:innerWidth,docWidth:document.documentElement.scrollWidth,names:tabs.map(x=>x.innerText.replace(/\\s+/g,' ').trim()),aria:tabs.map(x=>x.getAttribute('aria-label')),tabWidths:tabs.map(x=>Math.round(x.getBoundingClientRect().width)),tabOverflow:tabs.map(x=>x.scrollWidth>x.clientWidth),reviewInline:!!document.querySelector('[data-testid="admin-inbox-auxiliary"] [data-testid="admin-inbox-attention-summary"]')}})()`);
       assert.equal(channels.docWidth, width, `${width}px channel directory fits with no horizontal page overflow`);
-      assert.deepEqual(channels.names.map(x=>x.replace(/\s+[0-9]+$/, "")), ["Rentals", "Support", "Email"], `${width}px exposes only the three communication channels`);
-      assert.deepEqual(channels.aria, ["Rentals, 2 unread messages", "Support, 1 unread message", "Email, 1 unread message in recent threads"], `${width}px each channel exposes its unread summary accessibly`);
+      assert.deepEqual(channels.names.map(x=>x.replace(/\s+[0-9]+$/, "")), ["Rentals", "General", "Email"], `${width}px exposes only the three communication channels`);
+      assert.deepEqual(channels.aria, ["Rentals, 2 unread messages", "General, 1 unread message", "Email, 1 unread message in recent threads"], `${width}px each channel exposes its unread summary accessibly`);
       assert(channels.tabWidths.every(value => value > 0), `${width}px channel buttons remain visible`);
       assert(channels.tabOverflow.every(value => !value), `${width}px channel labels and unread badges fit inside their buttons`);
       assert.equal(channels.reviewInline, false, `${width}px operational alerts are not embedded into the conversation list`);
       await client.evaluate(`window.__olderSupportChats=true;document.querySelector('[aria-label="Message channels"] button:nth-child(2)').click()`);
       await wait(40);
       const supportEmptyState = await client.evaluate(`document.querySelector('[data-testid="admin-inbox-conversation-pane"]')?.innerText || ""`);
-      assert.match(supportEmptyState, /Choose a support conversation to start/, `${width}px the empty Support pane uses support wording rather than rental wording`);
+      assert.match(supportEmptyState, /Choose a general conversation to start/, `${width}px the empty Support pane uses support wording rather than rental wording`);
       if (width >= 1024) {
         const emptyGeometry = await client.evaluate(`(()=>{const pane=document.querySelector('[data-testid="admin-inbox-conversation-pane"]'),empty=pane.firstElementChild,p=pane.getBoundingClientRect(),e=empty.getBoundingClientRect();return {paneHeight:p.height,emptyHeight:e.height,display:getComputedStyle(pane).display}})()`);
         assert(emptyGeometry.display === "flex" && emptyGeometry.emptyHeight >= emptyGeometry.paneHeight - 2 && emptyGeometry.emptyHeight > 200,
@@ -594,7 +595,7 @@ const mocks = {
       assert.equal(supportRows.count, 1, `${width}px the unread support summary lists its matching conversation`);
       assert.match(supportRows.text[0], /Riley Chen/);
       assert.match(supportRows.text[0], /Can I collect the kit at 10\?/);
-      assert.match(supportRows.text[0], /Support/);
+      assert.match(supportRows.text[0], /General/);
       assert.match(supportRows.text[0], /1/);
       assert.equal(supportRows.docWidth, width, `${width}px support row remains within the viewport`);
       const supportLoadLabel = await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.innerText.includes('Load older'))?.innerText`);
@@ -627,15 +628,15 @@ const mocks = {
       assert.doesNotMatch(rentalRows[0], /Riley Chen/);
       if (width === 390) {
         await client.evaluate(`window.__searchInput = (label,value)=>{const input=document.querySelector('[aria-label="'+label+'"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));};window.__searchInput("Search rental conversations","Jordan");document.querySelector('[aria-label="Message channels"] button:nth-child(2)').click()`);
-        assert.equal(await client.evaluate(`document.querySelector('[aria-label="Search support conversations"]').value`),"","Support opens with its own search instead of inheriting the rental filter");
+        assert.equal(await client.evaluate(`document.querySelector('[aria-label="Search general conversations"]').value`),"","Support opens with its own search instead of inheriting the rental filter");
         assert.match(await client.evaluate(`document.querySelector('[data-testid="admin-rental-conversation-row"]')?.innerText || ""`),/Riley Chen/,"A search in Rentals cannot hide Support chats");
-        await client.evaluate(`window.__searchInput("Search support conversations","Riley");document.querySelector('[aria-label="Message channels"] button:last-child').click()`);
+        await client.evaluate(`window.__searchInput("Search general conversations","Riley");document.querySelector('[aria-label="Message channels"] button:last-child').click()`);
         assert.equal(await client.evaluate(`document.querySelector('[aria-label="Search email conversations"]').value`),"","Email opens with its own search");
         await client.evaluate(`window.__searchInput("Search email conversations","Pickup");document.querySelector('[aria-label="Message channels"] button:first-child').click()`);
         assert.equal(await client.evaluate(`document.querySelector('[aria-label="Search rental conversations"]').value`),"Jordan","Returning to Rentals restores its search");
         await client.evaluate(`document.querySelector('[aria-label="Message channels"] button:nth-child(2)').click()`);
-        assert.equal(await client.evaluate(`document.querySelector('[aria-label="Search support conversations"]').value`),"Riley","Returning to Support restores its search");
-        await client.evaluate(`window.__searchInput("Search support conversations","");document.querySelector('[aria-label="Message channels"] button:last-child').click()`);
+        assert.equal(await client.evaluate(`document.querySelector('[aria-label="Search general conversations"]').value`),"Riley","Returning to Support restores its search");
+        await client.evaluate(`window.__searchInput("Search general conversations","");document.querySelector('[aria-label="Message channels"] button:last-child').click()`);
         assert.equal(await client.evaluate(`document.querySelector('[aria-label="Search email conversations"]').value`),"Pickup","Returning to Email restores its search");
         await client.evaluate(`window.__searchInput("Search email conversations","");document.querySelector('[aria-label="Message channels"] button:first-child').click()`);
         await client.evaluate(`window.__searchInput("Search rental conversations","")`);

@@ -1,3 +1,5 @@
+import { OPENING_HOURS_RANGE } from "./londonTime";
+
 export type CurrentFaq = { q: string; a: string };
 
 export const FAQS: CurrentFaq[] = [
@@ -7,7 +9,7 @@ export const FAQS: CurrentFaq[] = [
   { q: "What about deposits and insurance?", a: "Your quote and signed agreement show the security terms for that rental. Any saved-card permission is limited to the reasons and amount recorded in those terms; it is not a bank hold, liability cap or insurance purchase. Own insurance is optional for currently declared company-owned or declared leased kit; DB’s contingent cover does not waive renter responsibility. Identity and address checks are required before handover. Existing bookings keep their accepted terms." },
   { q: "How are the rates structured?", a: "Daily, 3-day and weekly rates — the longer you rent, the lower the per-day price, applied automatically. Your quote and checkout show the total and any account benefits eligible for that rental." },
   { q: "How can I use account credit?", a: "When your quote offers it, available unexpired earned or refund credit can pay the eligible rental balance, approved additions or extensions, or separately quoted delivery after the applicable price benefit. Credit cannot pay membership fees or separately payable rental security, and cannot be withdrawn as cash. First-month membership credit applies only to the remaining original rental balance at checkout. Check the quote and each credit’s expiry date." },
-  { q: "What are your opening hours?", a: "Pickups and returns run 09:00-22:00, every day. Delivery times are arranged when you book." },
+  { q: "What are your opening hours?", a: `Pickups and returns run ${OPENING_HOURS_RANGE} London time on open days. Holiday closures are shown on the site and at checkout. Delivery times are arranged when you book.` },
   { q: "Can I extend or add to my booking?", a: "Message us in your account to request an extension or compatible extra gear. The team checks the dates, stock and price and must approve the request. The change is not complete until your account shows the updated rental." },
   { q: "How do cancellations work?", a: "Cancellation rules depend on the terms accepted with your rental. Open the cancellation section in your rental account or ask me to find the terms for your booking." },
 ];

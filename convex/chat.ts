@@ -1,5 +1,6 @@
 import { rentalsForAccount } from "./lib/rentalAccount";
-import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "../src/lib/holidayHours";
+import { gafferHolidayHours, holidayStoredFromRow, resolveHolidayHours } from "../src/lib/holidayHours";
+import { OPENING_HOURS_RANGE } from "../shared/londonTime";
 import { assertChatSendNotAbandoned, validateChatSendAttempt, markChatSendAttemptSent, checkChatIdempotencyRollout } from "./lib/chatSendFence";
 import { cancellationCreditIssue } from "./lib/cancellationCreditIssue";
 import { confirmedRentalRefundPence } from "./lib/rentalPaymentPlan";
@@ -8,6 +9,8 @@ import {availableCreditRows} from "./lib/checkoutCredit";
 import {operatorCancellationCreditAllowed,operatorCancellationOptions} from "../shared/operatorCancellationCredit";
 import { accountForToken, activeChatNotificationPrompt, clearedGafferProviderFailure, enforceRenterMessageRate, ownedBooking, rentalThread, postRentalMessage, scheduleGafferAutoResume, GAFFER_AUTO_RESUME_MS } from "./lib/rentalChat";
 import { reopenThreadAttachmentRetention } from "./lib/supportAttachmentRetention";
+import { queueChatReplyNudge } from "./lib/unifiedContact";
+import { parseGuestTranscript } from "../shared/unifiedConversation";
 import { accountForRental } from "./lib/rentalAccount";
 import { oneWayCollectionRequestEligible } from "../shared/collectionQuoteEligibility";
 import { renterHandoverDetailsReady, renterRentalActionReady, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
@@ -143,7 +146,7 @@ function gafferListingFacts(listing:any) {
 function gafferSiteFacts(settings:any, booking:any, sourceAllowed:boolean, pickupBlocked:boolean) {
   const handoverReady = booking && sourceAllowed && renterHandoverDetailsReady(booking);
   const canDisclose = handoverReady && !pickupBlocked && rentalUsesTrafalgarMeetingPoint(booking);
-  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,handoverPhone:handoverReady && !pickupBlocked ? LEO_SUPPORT_PHONE : null,hours:settings?.openingHours || "09:00–22:00, daily",hoursVerified:typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours:isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null};
+  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,handoverPhone:handoverReady && !pickupBlocked ? LEO_SUPPORT_PHONE : null,hours:settings?.openingHours || `${OPENING_HOURS_RANGE}, daily`,hoursVerified:typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours:gafferHolidayHours(holidayStoredFromRow(settings)), expectedHolidayHours:resolveHolidayHours(holidayStoredFromRow(settings)).bannerText};
 }
 
 async function gafferBookingListingFacts(ctx:any, booking:any) {
@@ -312,9 +315,9 @@ export const importGuestHistory = mutation({
     const thread = await rentalThread(ctx, account._id);
     const clock = Date.now();
     const now = Math.max(clock, (thread?.updatedAt ?? 0) + 1);
-    const messageId = await ctx.db.insert("messages", { accountId: account._id, sender: "renter", text: labelled, clientRequestId: requestId, meta: { kind: "guest_history" }, at: now, readByOwner: true, threadCounted: true });
-    if (thread) await ctx.db.patch(thread._id, { updatedAt: now, lastMessage: "Guest chat history supplied by renter", lastSender: "renter", ...reopenThreadAttachmentRetention(thread, clock) });
-    else await ctx.db.insert("chat_threads", { accountId: account._id, escalated: false, updatedAt: now, lastMessage: "Guest chat history supplied by renter", lastSender: "renter", unreadOwner: 0, unreadRenter: 0 });
+    const messageId = await ctx.db.insert("messages", { accountId: account._id, sender: "renter", text: labelled, clientRequestId: requestId, meta: { kind: "guest_history", entries: parseGuestTranscript(text).length }, at: now, readByOwner: true, threadCounted: true });
+    if (thread) await ctx.db.patch(thread._id, { updatedAt: now, lastMessage: "Guest chat moved into this conversation", lastSender: "renter", ...reopenThreadAttachmentRetention(thread, clock) });
+    else await ctx.db.insert("chat_threads", { accountId: account._id, escalated: false, updatedAt: now, lastMessage: "Guest chat moved into this conversation", lastSender: "renter", unreadOwner: 0, unreadRenter: 0 });
     return { messageId, duplicate: false };
   },
 });
@@ -711,6 +714,7 @@ export const _gafferContext = internalQuery({
           facts,
           item: {
             index,
+            listingId: li.listingId == null ? null : String(li.listingId),
             title: displayListingTitle(li.title),
             qty: li.qty,
             ...(listedRentalLineAmount !== null ? { listedRentalLineAmount } : {}),
@@ -808,6 +812,7 @@ export const _gafferContext = internalQuery({
       hours: siteFacts.hours,
       hoursVerified: siteFacts.hoursVerified,
       holidayHours: siteFacts.holidayHours,
+      expectedHolidayHours: siteFacts.expectedHolidayHours,
     };
   },
 });
@@ -975,6 +980,7 @@ export const _postBot = internalMutation({
     }
     const resolved=answerComplete===true&&!!cleanedText&&!offerAfterHelp;
     const botMessageId=await postRentalMessage(ctx,{accountId,bookingId,sender:"bot",text:safeText,...(Object.keys(safeBotMeta).length?{meta:safeBotMeta}:{})});
+    await queueChatReplyNudge(ctx,{accountId,bookingId,messageId:botMessageId});
     const updated=await rentalThread(ctx,accountId,bookingId);
     const firstProviderFailure=updated?.gafferProviderFailureFirstMessageId;
     const providerFailureAlerted=updated?.gafferProviderFailureAlerted;
@@ -1079,7 +1085,7 @@ export const _setEscalated = internalMutation({
     if (escalated) await scheduleGafferAutoResume(ctx, accountId, bookingId);
     if (escalated && !wasEscalated) await queueOwnerNotification(ctx, {
       eventKey: `human-handoff:${accountId}:${bookingId ?? "general"}:${Date.now()}`, kind: "human_request", accountId, bookingId,
-      title: "Gaffer needs your help", body: bookingId ? "A rental conversation has been passed to your team." : "A support conversation has been passed to your team.",
+      title: "Gaffer needs your help", body: bookingId ? "A rental conversation has been passed to your team." : "A general conversation has been passed to your team.",
     });
   },
 });
@@ -1229,7 +1235,7 @@ export const _escalationAlert = internalAction({
     const esc=(text:string)=>text.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]!);
     const origin=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
     const link=`${origin}/admin${bookingId?`?rental=${bookingId}`:""}#messages`;
-    const text = `🙋 <b>Human requested — rental chat</b>\n${esc(cx.email)}\n${esc(cx.booking ? `${cx.booking.summary} · ${cx.booking.stage}` : "General support")}\n\n${esc(last)}\n\n<a href="${link}">Open conversation</a>\n<i>Reply to this message to answer the customer. Send "/gaffer" to hand back to the AI.</i>`;
+    const text = `🙋 <b>Human requested — rental chat</b>\n${esc(cx.email)}\n${esc(cx.booking ? `${cx.booking.summary} · ${cx.booking.stage}` : "General conversation")}\n\n${esc(last)}\n\n<a href="${link}">Open conversation</a>\n<i>Reply to this message to answer the customer. Send "/gaffer" to hand back to the AI.</i>`;
     try {
       const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: "POST", headers: { "content-type": "application/json" },

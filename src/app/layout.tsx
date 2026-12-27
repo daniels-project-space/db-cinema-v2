@@ -1,3 +1,4 @@
+import { GuestChatAutoConvert } from "@/components/account/GuestChatHandoff";
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import { siteFontClassName, siteFontPreloads } from "@/lib/siteFonts";
@@ -10,8 +11,6 @@ import { CartToast } from "@/components/cart/CartToast";
 import { AccountProvider } from "@/components/account/AccountProvider";
 import { GafferSessionProvider } from "@/components/gaffer/GafferSession";
 import { GafferFocusProvider } from "@/components/gaffer/GafferFocus";
-import { MicPermission } from "@/components/gaffer/MicPermission";
-import { GafferDock } from "@/components/gaffer/GafferDock";
 import { Footer } from "@/components/Footer";
 import { AmbientBackground } from "@/components/AmbientBackground";
 import { CursorGlow } from "@/components/CursorGlow";
@@ -19,8 +18,12 @@ import { SpotlightEffect } from "@/components/SpotlightEffect";
 import { ScrollProgress } from "@/components/ScrollProgress";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { GoogleAnalytics } from "@/components/GoogleAnalytics";
+import { MetaPixel } from "@/components/MetaPixel";
+import { PageBreadcrumbJsonLd } from "@/components/PageBreadcrumbJsonLd";
+import { META_PIXEL_ID } from "@/lib/metaPixel";
 import { CookieConsent } from "@/components/CookieConsent";
-import { BotBubble } from "@/components/BotBubble";
+import { DeferredSiteWidgets } from "@/components/DeferredSiteWidgets";
+import { ClientErrorReporter } from "@/components/ClientErrorReporter";
 import { FormSevenPrewarm } from "@/components/FormSevenPrewarm";
 import { HomeApertureTransitionProvider } from "@/components/HomeApertureTransition";
 import { CONTACT_EMAIL, SITE_URL } from "@/lib/site";
@@ -69,7 +72,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
     default: "Camera Hire London | DB Cinema Rentals",
-    template: "%s | Db Cinema Rentals",
+    template: "%s | DB Cinema",
   },
   description:
     "Hire cinema cameras, lenses, lighting and sound in London. See daily and weekly rates, check your dates and book online with collection or local delivery.",
@@ -127,6 +130,7 @@ export default function RootLayout({
       </head>
       <body className="font-sans antialiased bg-charcoal-950 text-white/90">
         <a href="#main-content" className="skip-link">Skip to content</a>
+        <ClientErrorReporter />
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(orgJsonLd) }} />
         {/* apply the saved accent before first paint (no flash) */}
         <script
@@ -141,6 +145,8 @@ export default function RootLayout({
         <ConvexClientProvider>
           <AnalyticsTracker />
           <GoogleAnalytics />
+          {META_PIXEL_ID ? <MetaPixel /> : null}
+          <PageBreadcrumbJsonLd />
           <AccountProvider>
             <CartProvider>
               {/* Outside the session provider on purpose: gear tiles subscribe
@@ -159,9 +165,8 @@ export default function RootLayout({
                   </HomeApertureTransitionProvider>
                   <CartDrawer />
                   <CartToast />
-                  <BotBubble />
-                  <GafferDock />
-                  <MicPermission />
+                  <GuestChatAutoConvert />
+                  <DeferredSiteWidgets />
                   <FormSevenPrewarm />
                 </GafferSessionProvider>
               </GafferFocusProvider>

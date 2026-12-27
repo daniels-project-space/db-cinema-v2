@@ -306,7 +306,7 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
    assert.equal((await refreshProgress.handler(refreshOldDecline,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');
    const corrected=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];
    assert.equal(corrected.status,'rejected','a verified empty action list changes the next step, not the provider’s disposition');
-   assert.equal(corrected.note,retryGuidance.DIDIT_RETRY_UNAVAILABLE,'the ordinary bound refresh replaces legacy retry copy pointing to no available action');
+   assert.equal(corrected.note,retryGuidance.DIDIT_VERIFICATION_FALLBACK,'the ordinary bound refresh replaces legacy retry copy with the fallback options');
    assert.equal(retryGuidance.customerDiditRetryAvailable(corrected.status,corrected.note),false);
   }
   // Distinct provider states can map to the same local processing state.

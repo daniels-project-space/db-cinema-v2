@@ -1,5 +1,22 @@
 import { internal } from "../_generated/api";
 import { enqueueRentalReminderPlan } from "./rentalReminderPlanQueue";
+import { loadBookingProjection } from "../rmv2_sync";
+
+const canonicalJson = (value: any): any => Array.isArray(value) ? value.map(canonicalJson) :
+  value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalJson(value[key])])) : value;
+
+/** SHA-256 of what Rental Manager would receive at the next revision, minus the
+ * revision itself. Undefined when it cannot be computed; the caller then bumps. */
+export async function rmv2ProjectionFingerprint(ctx: any, booking: any): Promise<string | undefined> {
+  try {
+    const projection: any = await loadBookingProjection(ctx, { ...booking, rmv2Revision: (booking.rmv2Revision ?? 0) + 1 });
+    const { revision: _revision, stockReviewFingerprint: _reviewFingerprint, ...facts } = projection ?? {};
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(canonicalJson(facts))));
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return undefined;
+  }
+}
 
 const rmv2IncidentEventPrefixes = [
   "paid-stock-capacity-conflict",
@@ -131,11 +148,22 @@ export async function queueRmv2Sync(
   const revision = booking.rmv2Revision ?? 0;
   const status = booking.rmv2SyncStatus ?? "";
   const attempts = booking.rmv2SyncAttempts ?? 0;
+  // Same Manager payload as an exhausted or already delivered revision: keep
+  // it. Re-bumping unchanged rentals is what drove revisions into the hundreds
+  // while deliveries failed. A pending delivery keeps its edit semantics.
+  const fingerprint = await rmv2ProjectionFingerprint(ctx, booking);
+  if (!options.restartIncident && fingerprint !== undefined && fingerprint === booking.rmv2ProjectionFingerprint &&
+      (status === "attention" || (status === "delivered" && booking.rmv2DeliveredRevision === revision))) {
+    await ctx.scheduler.runAfter(0, internal.rmv2Delivery.requeueIfProjectionChanged, { bookingId, revision, fingerprint });
+    if (refreshReminders) await enqueueRentalReminderPlan(ctx, bookingId);
+    return;
+  }
   const exhaustedIncident = !options.restartIncident && ["pending", "attention"].includes(status) && attempts >= 12;
   if (exhaustedIncident) {
     const activeLease = (booking.rmv2SyncLeaseUntil ?? 0) > Date.now();
     await ctx.db.patch(bookingId, {
       rmv2Revision: revision + 1,
+      rmv2ProjectionFingerprint: fingerprint,
       rmv2SyncStatus: "attention",
       rmv2SyncIncidentGeneration: booking.rmv2SyncIncidentGeneration ?? Math.max(1, revision),
       rmv2SyncDueAt: undefined,
@@ -158,6 +186,7 @@ export async function queueRmv2Sync(
     : now;
   await ctx.db.patch(bookingId, {
     rmv2Revision: revision + 1,
+    rmv2ProjectionFingerprint: fingerprint,
     rmv2SyncStatus: "pending",
     rmv2SyncAttempts: incidentOpen ? booking.rmv2SyncAttempts ?? 0 : 0,
     rmv2SyncIncidentGeneration: incidentGeneration,

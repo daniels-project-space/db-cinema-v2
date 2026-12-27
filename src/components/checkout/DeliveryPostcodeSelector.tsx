@@ -141,7 +141,7 @@ export function DeliveryPostcodeSelector({ value, onChange, required }: Delivery
         className="input w-full"
       />
       {showSuggestions && (
-        <ul ref={suggestionList} id="co-delivery-postcode-options" role="listbox" aria-label="Matching UK postcodes" className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-white/15 bg-[#151413]/95 p-1 shadow-2xl backdrop-blur-xl">
+        <ul ref={suggestionList} id="co-delivery-postcode-options" role="listbox" aria-label="Matching UK postcodes" className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-white/15 bg-[#151413]/95 p-1 shadow-overlay backdrop-blur-xl">
           {suggestions.map((postcode, index) => (
             <li id={`co-delivery-postcode-option-${index}`} key={postcode} role="option" aria-selected={activeIndex === index}>
               <button type="button" tabIndex={-1} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(postcode)} className={`min-h-11 w-full rounded-lg px-3 text-left text-sm text-white/90 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-200 ${activeIndex === index ? "bg-white/10" : "hover:bg-white/10"}`}>

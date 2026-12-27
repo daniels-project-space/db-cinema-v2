@@ -207,7 +207,7 @@ export default function AssemblePage() {
         const response = await fetch("/api/assemble", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ shootType, start, end, budget, cameras, size, note, categories: gearCats }),
+          body: JSON.stringify({ shootType, start, end, budget, cameras, size, note, categories: gearCats, ...(account.token ? { token: account.token } : {}) }),
           signal: controller.signal,
         });
         const result = await response.json();
@@ -490,7 +490,7 @@ export default function AssemblePage() {
                   key={i}
                   onClick={() => { if (onReview || i <= stageIdx) { setReviewOpen(false); setStageIdx(i); } }}
                   aria-label={`Step ${i + 1}: ${s.label}`}
-                  className={`h-1.5 rounded-full transition-all duration-500 ${
+                  className={`h-1.5 rounded-full transition-[width,background-color,opacity] duration-500 ${
                     i === stageIdx && !onReview
                       ? "accent-glow w-9 bg-accent-400"
                       : i < stageIdx || onReview
@@ -566,7 +566,7 @@ export default function AssemblePage() {
                           : s.key === "gimbal" && !automaticRecommendation(o, contextList.filter(i => i.listingId !== o.listingId), live?.compatibilityKits)
                             ? "Confirm payload, mounting and balance for your selected camera and lenses." : null;
                         return (
-                          <button key={o.listingId} onClick={() => toggle(o, s)} disabled={!liveFresh||liveStockFailed||!!bad||(!on&&(!o.bookable||!(o.available===true||o.needsTimes===true&&o.available===null)))} style={{ animationDelay: `${Math.min(i, 10) * 55}ms` }} className={`card-in lift relative w-40 shrink-0 overflow-hidden rounded-xl border text-left transition-all disabled:opacity-40 ${on ? "border-emerald-400 ring-2 ring-emerald-400/40" : bad ? "border-red-500/30 opacity-55 grayscale hover:opacity-80" : rec ? "border-amber-400/70 ring-2 ring-amber-400/30" : "border-white/10 hover:border-white/25"}`}>
+                          <button key={o.listingId} onClick={() => toggle(o, s)} disabled={!liveFresh||liveStockFailed||!!bad||(!on&&(!o.bookable||!(o.available===true||o.needsTimes===true&&o.available===null)))} style={{ animationDelay: `${Math.min(i, 10) * 55}ms` }} className={`card-in lift relative w-40 shrink-0 overflow-hidden rounded-xl border text-left transition disabled:opacity-40 ${on ? "border-emerald-400 ring-2 ring-emerald-400/40" : bad ? "border-red-500/30 opacity-55 grayscale hover:opacity-80" : rec ? "border-amber-400/70 ring-2 ring-amber-400/30" : "border-white/10 hover:border-white/25"}`}>
                             {rec && !on && !bad && <span className="absolute left-2 top-2 z-10 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-black">Pick</span>}
                             {bad && <span className="absolute left-2 top-2 z-10 rounded-full bg-red-500/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Won't fit</span>}
                             {adapter && !bad && <span className="absolute left-2 top-2 z-10 rounded-full bg-sky-500/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Adapter</span>}

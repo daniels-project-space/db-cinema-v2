@@ -1,7 +1,7 @@
 import { CHECKOUT_RECOVERY_BODY_LIMIT } from "../../../../../shared/siteRequestBodyLimits";
 import { isIP } from "node:net";
 import { randomBytes } from "node:crypto";
-import { ConvexHttpClient } from "convex/browser";
+import { convexClient } from "@/server/convexCaller";
 import { api } from "@cvx/_generated/api";
 import type { Id } from "@cvx/_generated/dataModel";
 import { CHECKOUT_RECOVERY_MAX_LINES, checkoutRecoveryIpDigest, signCheckoutRecoveryIngress, type CheckoutRecoveryIngressPayload } from "../../../../../shared/checkoutRecoveryIngress";
@@ -81,7 +81,7 @@ export async function POST(request: Request) {
   try {
     const issuedAt = Date.now(), proofBase = { issuedAt, nonce: randomBytes(16).toString("hex"), ipDigest: await checkoutRecoveryIpDigest(ip, secret) };
     const proof = { ...proofBase, signature: await signCheckoutRecoveryIngress(payload, proofBase, secret) };
-    const client = new ConvexHttpClient(convexUrl);
+    const client = convexClient(convexUrl);
     const result = await client.mutation(api.checkoutRecovery.syncGuest, { ...payload, lines: payload.lines.map((line) => ({ ...line, listingId: line.listingId as Id<"listings"> })), proof });
     if ("retry" in result && result.retry) return Response.json({ accepted: false }, { status: 409, headers: responseHeaders });
     return Response.json({ accepted: true }, { status: 202, headers: responseHeaders });

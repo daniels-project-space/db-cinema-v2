@@ -1,3 +1,4 @@
+import { explicitUnavailableDates } from "../../shared/listingDateBlocks";
 import { boundPairedClaim, pairedResidualForUnit } from "./pairedStockProjection";
 import { stockTimePrecision, stockWindow } from "./stockWindows";
 import { peak, blockedSet, overlappingIntervals, reservationNeedsInspection } from "../availability";
@@ -110,7 +111,7 @@ export async function rentalInventoryDemands(
     if (!listing || (storedComponents ? !listing.active || listing.suppressed : rentalUnavailable(listing)))
       throw new RentalInventoryUnavailableError("An item is no longer available");
     // Explicit day blocks from the live catalogue are independent of reservations.
-    const blocked = blockedSet(listing.unavailableDates ?? []);
+    const blocked = blockedSet(explicitUnavailableDates(listing.unavailableDates ?? []));
     if (blocked.unknown) throw new ReservationEvidenceError(`${listing.title} availability is unconfirmed and needs reconciliation before booking`);
     for (let day = line.start; day <= line.end; day += 86400000)
       if (blocked.has(new Date(day).toISOString().slice(0, 10)))

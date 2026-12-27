@@ -17,7 +17,8 @@ assert.match(inboxSource, /\["all", "Rentals"/);
 assert.match(inboxSource, /\["general", "Support"/);
 assert.match(inboxSource, /\["emails", "Email"/);
 assert.match(inboxSource, /aria-haspopup="dialog"[\s\S]{0,180}aria-expanded=\{reviewQueueOpen\}/);
-assert.match(inboxSource, /role="dialog"[\s\S]{0,90}aria-modal="true"[\s\S]{0,350}data-testid="admin-review-queue-dialog"/);
+assert.match(inboxSource, /<dialog[\s\S]{0,220}aria-labelledby="admin-review-queue-title"[\s\S]{0,120}data-testid="admin-review-queue-dialog"/);
+assert.match(inboxSource, /dialog\.showModal\(\)/, "Native dialog is opened as a modal");
 assert.match(inboxSource, /notifications\.filter\(isReviewQueueAlert\)/,
   "Routine replies stay on their channel tabs while actionable requests enter the review queue");
 assert.match(inboxSource, /hideIdentityFailureDuplicates\(/,

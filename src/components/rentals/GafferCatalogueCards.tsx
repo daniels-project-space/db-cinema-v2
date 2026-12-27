@@ -154,7 +154,7 @@ export function GafferCatalogueCards({items,messageId,token,bookingId,intro,onRe
                         </p>}
                         {(quotedDates || sameDayFee !== null) && <p className="mt-1 text-[10px] leading-snug text-white/55">
                           {quotedDates && <>Dates: {quotedDates}</>}
-                          {sameDayFee !== null && <span>{quotedDates ? " · " : ""}Same-day fee £{sameDayFee.toFixed(2)}</span>}
+                          {sameDayFee !== null && <span>{quotedDates ? " · " : ""}Same-day charge £{sameDayFee.toFixed(2)}</span>}
                         </p>}
                       {hasTimedWindow && <p data-testid="gaffer-catalogue-time-scope" className="mt-1 text-[10px] leading-snug text-white/65">Pickup {item.pickupTime} · Return {item.returnTime} (London)</p>}
                       <div className="mt-2.5 grid gap-1.5">

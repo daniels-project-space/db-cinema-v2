@@ -2,7 +2,7 @@ import { membershipActiveNow, membershipTierFor } from "./membership";
 export const FILM_FUND_TERMS_VERSION = "2026-10-film-fund-v2";
 export const FILM_FUND_ENTRY_PENCE = 3000;
 export const FUND_ROUNDS = [
-  { slug: "spring-2027", name: "Spring 2027", state: "coming_soon" as const, opensAt: Date.UTC(2027,0,15,9), deadline: Date.UTC(2027,2,31,22,59), announcementAt: Date.UTC(2027,3,15,11) },
+  { slug: "spring-2027", name: "Spring 2027", state: "open" as const, opensAt: Date.UTC(2026,11,1,0), deadline: Date.UTC(2027,2,31,22,59), announcementAt: Date.UTC(2027,3,15,11) },
   { slug: "autumn-2027", name: "Autumn 2027", state: "coming_soon" as const, opensAt: Date.UTC(2027,6,15,8), deadline: Date.UTC(2027,8,30,22,59), announcementAt: Date.UTC(2027,9,15,11) },
 ];
 export function wordCount(text: string) { return text.trim().split(/\s+/u).filter(Boolean).length; }

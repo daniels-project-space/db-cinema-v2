@@ -75,7 +75,7 @@ export function MicPermission() {
         tabIndex={-1}
       />
 
-      <div className="mic-ask-card relative w-full max-w-sm overflow-hidden rounded-3xl border border-white/10 bg-charcoal-900/95 p-6 text-center shadow-2xl backdrop-blur-xl">
+      <div className="mic-ask-card relative w-full max-w-sm overflow-hidden rounded-3xl border border-white/10 bg-charcoal-900/95 p-6 text-center shadow-overlay backdrop-blur-xl">
         <span
           className={`mx-auto flex h-14 w-14 items-center justify-center rounded-full ${
             denied || errored ? "bg-rose-500/15 text-rose-300" : "bg-accent-500/15 text-accent-300"

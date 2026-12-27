@@ -57,9 +57,9 @@
 .brand small { font-family: Georgia, "Times New Roman", serif; color: #eeeae4; font-size: 28px; letter-spacing: .075em; }
 .brand b { display: block; color: #c6a084; font-size: 9px; letter-spacing: .44em; font-weight: 400; padding-left: 56px; margin-top: 5px; }
 .nav { display: flex; flex-direction: column; gap: 0; padding: 8px 0; }
-.nav button { display: flex; align-items: center; gap: 13px; padding: 13px 23px; border-left: 3px solid transparent; text-align: left; color: #a8a7a5; font-size: 14px; transition: background .15s, color .15s; }
+.nav button { display: flex; align-items: center; gap: 13px; padding: 13px 23px; box-shadow: inset 3px 0 0 transparent; text-align: left; color: #a8a7a5; font-size: 14px; transition: background .15s, color .15s; }
 .nav button:hover { color: #eee; background: #ffffff04; }
-.nav button.selected { background: #ffffff06; color: #eeeae4; border-left-color: var(--management-copper); }
+.nav button.selected { background: #ffffff06; color: #eeeae4; box-shadow: inset 3px 0 0 var(--management-copper); }
 .nav button svg { height: 19px; width: 19px; flex-shrink: 0; }
 .nav button span { flex: 1; }
 .nav button b { font-size: 10px; font-weight: 500; color: #eee2d9; background: #936b50; border-radius: 50%; min-width: 19px; height: 19px; display: grid; place-items: center; }

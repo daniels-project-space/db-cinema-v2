@@ -1,4 +1,4 @@
-import { internalMutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
@@ -99,6 +99,28 @@ export const create = internalMutation({
       expiresAt: Date.now() + 7 * 86400000,
     });
     return { accountId: verifiedAccountId };
+  },
+});
+
+/** Anonymous, read-only kit link copied from /cart for crew. It is not tied to any account email. */
+export const createLink = mutation({
+  args: { shareKey: v.string(), lines: v.array(cartLine) },
+  handler: async (ctx, args) => {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(args.shareKey)) throw Error("Could not create a secure cart link.");
+    validateLines(args.lines);
+    if (args.lines.some(line => line.start === undefined)) throw Error("Add dates to every item before sharing.");
+    const listings = await Promise.all(args.lines.map(line => ctx.db.get(line.listingId)));
+    if (listings.some(listing => !isPubliclyBookable(listing))) throw Error("One of those listings is no longer available to rent.");
+    const existing = await ctx.db.query("checkout_carts").withIndex("by_share", q => q.eq("shareKey", args.shareKey)).unique();
+    if (existing) {
+      if (existing.email !== "" || existing.accountId || !sameLines(existing.lines, args.lines)) throw Error("This cart link is already in use.");
+      return { shareKey: args.shareKey, expiresAt: existing.expiresAt };
+    }
+    if (!(await bump(ctx, "checkout-cart-link:global", 300, 3600000)).allowed) throw Error("Too many basket links right now. Please try again shortly.");
+    const now = Date.now();
+    const expiresAt = now + 7 * 86400000;
+    await ctx.db.insert("checkout_carts", { email: "", shareKey: args.shareKey, lines: args.lines, createdAt: now, expiresAt });
+    return { shareKey: args.shareKey, expiresAt };
   },
 });
 

@@ -32,7 +32,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       if (actualBasket) {
         build.onResolve({ filter: /^@\/components\/cart\/CartProvider$/ }, () => ({ path: path.join(root, "src/components/cart/CartProvider.tsx") }));
         build.onResolve({ filter: /^\.\/CheckoutStatus$/ }, () => ({ path: "checkout-status", namespace: "fixture" }));
-        build.onResolve({ filter: /^@\/lib\/(cartListingRefresh|dates|firstPartyAnalytics|analytics|checkoutResume|cartMutationQueue|authoritativeCartMutations|hydrateVersionedBasket|versionedBasketSession|guestBasketLegacyFence)$/ }, args => ({ path: path.join(root, "src/lib", `${args.path.split("/").at(-1)}.ts`) }));
+        build.onResolve({ filter: /^@\/lib\/(cartListingRefresh|cartListingRepair|dates|firstPartyAnalytics|analytics|checkoutResume|cartMutationQueue|authoritativeCartMutations|hydrateVersionedBasket|versionedBasketSession|guestBasketLegacyFence)$/ }, args => ({ path: path.join(root, "src/lib", `${args.path.split("/").at(-1)}.ts`) }));
       }
       build.onResolve({ filter: /^@\/components\/chat\/ChatKit$/ }, () => ({ path: path.join(root, "src/components/chat/ChatKit.tsx") }));
       build.onResolve({ filter: /^@\/components\/SmartImage$/ }, () => ({ path: path.join(root, "src/components/SmartImage.tsx") }));
@@ -82,6 +82,10 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
           case "@/components/gaffer/GafferSession": contents = `export const useGafferSession=()=>({state:location.search.includes('fixture-call')?'live':'idle',speaking:false,secs:0,dockOpen:false,setDockOpen(value){window.fixtureDockOpen=value}})`; break;
           case "@/components/rentals/HumanHandoffOffer": contents = `${common}export const HumanHandoffOffer=()=>null`; break;
           case "@/components/rentals/GafferDeliveryQuoteCard": contents = `${common}export const GafferDeliveryQuoteCard=({quote})=><section data-testid="widget-delivery-estimate" data-postcode={quote.postcode}><a href={'/checkout?deliveryPostcode='+quote.postcode.replaceAll(' ','')}>Continue at £{quote.oneWayTotal}</a></section>`; break;
+          case "@/components/chat/useChatPresence": contents = `export function useChatPresence(){}`; break;
+          case "@/components/chat/ChatCards": contents = `export function ChatCardShortcuts(){return null}export function DetailsUploadCard(){return null}export function SignupChatCard(){return null}`; break;
+          case "@/components/account/GuestChatHandoff": contents = `export const GUEST_CHAT_HANDOFF_KEY='dbc_guest_chat_handoff_v1';export function persistGuestHandoff(){}export function GuestChatAutoConvert(){return null}export function GuestChatHandoff(){return null}`; break;
+          case "@/components/chat/PwaPushCard": contents = `export function PwaPushCard(){return null}`; break;
           default: throw Error(`Unexpected fixture import ${args.path}`);
         }
         if (args.path === "convex/react") contents += ";export const useConvex=()=>({query:async()=>[]})";
@@ -2167,8 +2171,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.match(recommendationPrices[0], /14 rental days · 1[–-]15 Jan 2030/);
     assert.match(recommendationPrices[1], /From\s+£62\.00\s+\/ day/, 'An undated recommendation shows the base daily rate');
     assert.doesNotMatch(recommendationPrices[1], /equipment total|4[–-]6 Jan 2030|£167/, 'Placeholder dates and their provisional total stay hidden');
-    assert.match(recommendationPrices[2], /£18\.00\s+equipment total[\s\S]*Same-day fee applies at checkout/, 'Same-day recommendation clearly labels equipment-only pricing');
-    assert.doesNotMatch(recommendationPrices[3], /Same-day fee applies/, 'A change to an existing rental does not advertise a new-checkout same-day fee');
+    assert.match(recommendationPrices[2], /£18\.00\s+equipment total[\s\S]*Same-day charge \(10%\) applies at checkout/, 'Same-day recommendation clearly labels equipment-only pricing');
+    assert.doesNotMatch(recommendationPrices[3], /Same-day (fee|charge)/, 'A change to an existing rental does not advertise a new-checkout same-day fee');
     assert.equal(await client.evaluate(`document.querySelector('.chat-panel img[alt="Sony FX3 camera"]')?.getAttribute('src')`),listingImage,'A rental card uses its listing image when only imageSources is present');
     for (const width of [320,390]) {
       await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,mobile:true,deviceScaleFactor:1});

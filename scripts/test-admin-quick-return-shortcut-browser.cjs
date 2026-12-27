@@ -113,7 +113,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await waitFor(`!!document.querySelector('[data-testid="admin-quick-mark-returned"]')`);
     await client.evaluate(`window.refreshFixture({account:{...window.fixtureState.account,verified:false},detail:{...window.fixtureState.detail,verified:false}})`);
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="admin-quick-mark-returned"]')`), true, "An already active rental can still be returned when its account badge has expired");
-    await client.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Customer conversations"] button')].find(button=>button.textContent.includes('Account support'))?.click())()`);
+    await client.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Customer conversations"] button')].find(button=>button.textContent.includes('General conversation'))?.click())()`);
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="admin-quick-mark-returned"]')`), false, "The shortcut only follows the explicitly selected active rental thread");
     await client.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Customer conversations"] button')].find(button=>button.textContent.includes('Sony 24–70mm lens'))?.click())()`);
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="admin-quick-mark-returned"]')`), false, "Confirmed, not-yet-active rentals do not get the return shortcut");

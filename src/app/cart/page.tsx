@@ -11,7 +11,10 @@ import { useRouter } from "next/navigation";
 import { SiteHeader } from "@/components/SiteHeader";
 import { GearLoopBanner } from "@/components/GearLoopBanner";
 import { CartPlanning } from "@/components/plans/CartPlanning";
+import { CartQuoteActions } from "@/components/cart/CartQuoteActions";
+import { SaveShootKitButton, SharedKitLoader } from "@/components/plans/SavedShootKits";
 import { KitCompatibility } from "@/components/cart/KitCompatibility";
+import { CartMismatchWarnings, ShootKitAddedNotice } from "@/components/cart/CartMismatchWarnings";
 import { useCart } from "@/components/cart/CartProvider";
 import { usePromo } from "@/components/cart/usePromo";
 import { Recommendations } from "@/components/Recommendations";
@@ -22,11 +25,13 @@ import { stockDisplayState } from "@/lib/stockDisplayState";
 import { CartItemDates } from "@/components/cart/CartItemDates";
 import { CartThirdDayOffer, type AppliedDuration } from "@/components/cart/CartThirdDayOffer";
 import { IconX, IconArrowRight, IconLock } from "@/components/icons";
-import { rentalTitle } from "@/lib/rentalPresentation";
+import { displayTitle, displayTitleParts } from "../../../shared/displayTitle";
 import { useAsyncCartAction } from "@/components/cart/useAsyncCartAction";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
 import { useBoundCheckoutPayment } from "@/lib/useBoundCheckoutPayment";
+import { ClosedDayNotice } from "@/components/HolidayHours";
+import { cartLineQuantity } from "../../../shared/cartLineQuantity";
 
 
 export default function CartPage() {
@@ -129,6 +134,7 @@ export default function CartPage() {
         mobileTight
       />
       <main className={`section-window mx-auto max-w-5xl px-6 ${items.length ? "pb-28 pt-8 sm:pb-12" : "pb-10 pt-4 sm:pb-12 sm:pt-8"}`}>
+        <ShootKitAddedNotice />
         {items.length === 0 ? (
           <div className="mt-4 text-center sm:mt-8">
             <div className="hud-label">Empty slate</div>
@@ -141,18 +147,12 @@ export default function CartPage() {
         ) : (
           <>
             <CartStockNotice needsTimes={stock.needsTimes} missingItems={stock.missingTimeItems} invalidTimeOrder={stock.invalidTimeOrder} ready={stock.ready} checking={stock.checking} error={stock.error} hasUnavailableListings={hasUnavailableListings} alternativesHref={replacementGroups.length ? `#basket-alternatives-${items.indexOf(replacementGroups[0])}` : undefined} onRetry={()=>void stock.recheck()}/>
-            {!hasUnavailableListings && <CheckoutMembership
-              compact
-              loading={loading}
-              suggestions={recommendations}
-              appliedSavings={quote ?? undefined}
-              selected={membership}
-              onChange={setMembership}
-            />}
-            <div className="mt-8 grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_330px]">
-              <div className="flex min-w-0 flex-col gap-3">
+            <div className="flex flex-col gap-6 sm:block">
+            <div className="contents min-w-0 gap-8 sm:mt-8 sm:grid lg:grid-cols-[minmax(0,1fr)_330px]">
+              <div className="order-1 flex min-w-0 flex-col gap-3 sm:order-none">
                 {items.map((it, idx) => {
                   const a = stock.lineAvailability?.[idx];
+                  const quantity = cartLineQuantity(items, idx, a);
                   const state = stockDisplayState(a);
                   const listingUnavailable = unavailableListing(it, idx);
                   const unavailable = listingUnavailable || state === "unavailable";
@@ -172,15 +172,16 @@ export default function CartPage() {
                         href={`/gear/${it.slug}`}
                         className="block h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-charcoal-800 sm:h-20 sm:w-20"
                       >
-                        <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={rentalTitle(it.title)} className="h-full w-full" imgClassName={dim ? "grayscale" : ""} />
+                        <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={displayTitle(it.title)} className="h-full w-full" imgClassName={dim ? "grayscale" : ""} />
                       </Link>
                       <div className="min-w-0 flex-1">
                         <Link
                           href={`/gear/${it.slug}`}
                           className="break-words leading-snug text-white/85 transition-colors hover:text-white [overflow-wrap:anywhere]"
                         >
-                          {rentalTitle(it.title)}
+                          {displayTitle(it.title)}
                         </Link>
+                        {displayTitleParts(it.title).detail && <div data-testid="cart-item-title-detail" className="mt-0.5 text-xs text-white/45">{displayTitleParts(it.title).detail}</div>}
                         <div data-testid="cart-item-date-range" className="mt-1.5 font-mono text-xs text-white/40">
                           {dateRangeLabel(it.start, it.end)} · {it.days}d
                         </div>
@@ -200,12 +201,22 @@ export default function CartPage() {
                           onClick={() => void cartAction.run(() => removeAsync(it.key))}
                           disabled={cartAction.pending}
                           className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full text-white/30 transition-colors hover:bg-white/5 hover:text-rec-500 sm:h-7 sm:w-7"
-                          aria-label={`Remove ${rentalTitle(it.title)}`}
+                          aria-label={`Remove ${displayTitle(it.title)}`}
                         >
                           <IconX className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                      {!listingUnavailable && <div className="col-span-full"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /><button type="button" disabled={cartAction.pending} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} className="mt-2 text-xs text-white/60 hover:text-white">+ Add another of this item</button></div>}
+                      {!listingUnavailable && <div className="col-span-full"><CartItemDates item={it} quoteEnabled={checkoutAvailable} />
+                        <div data-testid="cart-line-quantity" className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-white/45">Qty</span>
+                          <div className="inline-flex items-center rounded-full border border-white/10 bg-white/[0.02]">
+                            <button type="button" disabled={cartAction.pending || !quantity.decreaseKey} onClick={() => { const key = quantity.decreaseKey; if (key) void cartAction.run(() => removeAsync(key)); }} aria-label={`Remove one ${displayTitle(it.title)}`} className="flex h-9 w-9 items-center justify-center rounded-full text-base text-white/70 hover:text-white disabled:cursor-not-allowed disabled:opacity-35">−</button>
+                            <span aria-live="polite" aria-label={`Quantity ${quantity.qty}`} className="min-w-6 text-center font-mono text-white/85">{quantity.qty}</span>
+                            <button type="button" disabled={cartAction.pending || !quantity.canIncrease} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} title={quantity.note} aria-label={quantity.canIncrease ? `Add another ${displayTitle(it.title)}` : `${displayTitle(it.title)}: ${quantity.note}`} className="flex h-9 w-9 items-center justify-center rounded-full text-base text-white/70 hover:text-white disabled:cursor-not-allowed disabled:opacity-35">+</button>
+                          </div>
+                          <span data-testid="cart-line-stock-cap" className="text-[11px] text-white/40">{quantity.note}</span>
+                        </div>
+                      </div>}
                     </div>
                     {replacementLeader?.key === it.key && <div id={replacementTarget} className="scroll-mt-24"><ReplacementSets item={it} onSourceRecovered={() => {
                       void stock.recheck();
@@ -216,8 +227,10 @@ export default function CartPage() {
                 })}
               </div>
 
-              <aside data-testid="basket-summary" className="ticket spot gradient-border h-fit rounded-2xl p-4 sm:p-5 lg:sticky! lg:top-24">
+              <aside data-testid="basket-summary" className="order-3 sm:order-none ticket spot gradient-border h-fit rounded-2xl p-4 sm:p-5 lg:sticky! lg:top-24">
                 <div className="hud-label !text-accent-400/90">Summary</div>
+                {first && items.every(line => line.start === first.start && line.end === first.end) && <p data-testid="basket-summary-dates" className="mt-2 text-sm text-white/70">{dateRangeLabel(first.start, first.end)} · {first.days} {first.days === 1 ? "day" : "days"}</p>}
+                <ClosedDayNotice ranges={items} className="mt-3" />
 
                 {/* promo */}
                 {!hasUnavailableListings && <div className="mt-4">
@@ -272,7 +285,7 @@ export default function CartPage() {
 
                 <div className="mt-4 flex flex-col gap-1.5 text-sm">
                   <SummaryRow label="Rental subtotal" value={hasUnavailableListings ? "Unavailable" : quote?.subtotal ?? subtotal} />
-                  {!hasUnavailableListings && !!quote?.sameDayFee && <SummaryRow label="Same-day booking fee (10%)" value={quote.sameDayFee} />}
+                  {!hasUnavailableListings && !!quote?.sameDayFee && <SummaryRow label="Same-day charge (10%)" value={quote.sameDayFee} />}
                   {!hasUnavailableListings && !!quote && quote.totalReduction - quote.membershipSignupOfferSaving > 0 && (
                     <SummaryRow
                       label={quote.reductionLabel ?? "Rental discount"}
@@ -314,10 +327,17 @@ export default function CartPage() {
                   {hasUnavailableListings && <p className="text-[11px] leading-relaxed text-amber-100/70">{retryQuote ? "Check the updated basket price to continue." : "Choose a replacement or remove unavailable gear to continue."}</p>}
                 </div>
 
+                <CartMismatchWarnings />
                 <div ref={checkoutActionRef} className="mt-5">
                   {checkoutControl(paymentSession || checkoutAvailable && !blocked ? "btn-primary w-full py-3" : "w-full rounded-full py-3 font-medium")}
                   {!paymentSession && !checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading || retryingPausedQuote} retry={checkout.retry ?? (quotePaused ? retryQuote : undefined)} quotePaused={quotePaused} />}
                 </div>
+                <CartQuoteActions
+                  items={items}
+                  lineTotals={items.map((item, index) => quote?.items[index]?.total ?? item.total)}
+                  subtotal={quote?.subtotal ?? subtotal}
+                  inline
+                />
                 <p className="mt-3 flex items-center justify-center gap-1.5 text-center font-mono text-[10px] uppercase tracking-[0.15em] text-white/25">
                   <IconLock className="h-3 w-3" /> Secured by Stripe
                 </p>
@@ -335,11 +355,22 @@ export default function CartPage() {
                 </div>
               </aside>
             </div>
+            {!hasUnavailableListings && <div className="order-2 sm:order-none sm:mt-8"><CheckoutMembership
+              compact
+              loading={loading}
+              suggestions={recommendations}
+              appliedSavings={quote ?? undefined}
+              selected={membership}
+              onChange={setMembership}
+            /></div>}
+            </div>
 
             <div className="mt-8">
               <KitCompatibility />
             </div>
+            <SharedKitLoader />
             <CartPlanning />
+            <SaveShootKitButton />
 
             {first && (
               <Recommendations

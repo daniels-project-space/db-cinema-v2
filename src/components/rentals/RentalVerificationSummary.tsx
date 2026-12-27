@@ -383,6 +383,9 @@ function RentalVerificationSummaryForRental({ bookingId, token, admin }: { booki
   const refresh = useAction(api.didit.refreshProgress);
   const allowLateVerification = useMutation(api.bookings.adminAllowLateVerification);
   const requestRestart = useMutation(api.bookings.adminRequestDiditRestart);
+  const resetStaleState = useMutation(api.bookings.adminResetStaleDiditState);
+  const [resettingStale, setResettingStale] = useState(false);
+  const [resetStaleMessage, setResetStaleMessage] = useState("");
   const [checking, setChecking] = useState(false);
   const [allowingLate, setAllowingLate] = useState(false);
   const lateOverrideInFlight = useRef(false);
@@ -539,6 +542,24 @@ function RentalVerificationSummaryForRental({ bookingId, token, admin }: { booki
       {!admin && lateApprovalBlocked && <p role="status" className="mt-3 rounded-xl border border-amber-200/20 bg-amber-200/[.06] px-3 py-2.5 text-xs leading-relaxed text-amber-50/90">Didit approved your documents after this rental’s verification cutoff. This rental was not confirmed; the team can check whether it can still proceed. This does not affect future rentals.</p>}
       {showDiditStatusCard && <DiditReviewCard key={JSON.stringify([bookingId, owner.diditSessionId, owner.diditEventId, owner.diditEventAt])} bookingId={bookingId} token={token} reason={owner.verificationNote} sessionId={owner.diditSessionId}
         reviewEvent={{ id: owner.diditEventId ?? null, at: owner.diditEventAt ?? null }} providerStatus={owner.diditProviderStatus} creationUnknown={owner.diditCreationUnknown} decisionBlocked={!!booking.verificationWindowClosed} decisionBlockedMessage={decisionBlockedMessage} />}
+      {admin && owner?.verificationProvider === "didit" && <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="button" data-testid="didit-reset-stale-state" disabled={resettingStale} onClick={async () => {
+          if (resettingStale) return;
+          setResettingStale(true);
+          setResetStaleMessage("");
+          try {
+            const res = await withVerificationDeadline(resetStaleState({ token, bookingId: bookingId as any, reason: "Admin cleared stale Didit recovery state." }));
+            setResetStaleMessage(res.reset ? "Cleared stale Didit state." : "No stale Didit state found.");
+          } catch {
+            setResetStaleMessage("Could not clear stale Didit state.");
+          } finally {
+            setResettingStale(false);
+          }
+        }} className="min-h-11 rounded-xl border border-white/20 px-3 text-xs text-white/80 hover:border-white/40 hover:text-white disabled:opacity-50">
+          {resettingStale ? "Resetting stale state…" : "Reset stale state"}
+        </button>
+        {resetStaleMessage && <span role="status" className="text-xs text-white/65">{resetStaleMessage}</span>}
+      </div>}
       {restartSessionId && <details className="mt-3 rounded-xl border border-white/10 bg-white/[.03] p-3"><summary className="cursor-pointer text-xs font-semibold text-amber-100">Request a fresh verification</summary><p className="mt-2 text-xs text-white/65">Send a restart link to the renter’s chat.</p><label className="mt-2 block text-xs text-white/80">Reason<textarea value={restartReason} onChange={event=>setRestartReason(event.target.value)} maxLength={400} className="mt-1 block w-full rounded-lg border border-white/15 bg-black/25 p-2 text-sm text-white" /></label><button type="button" disabled={restartPending || restartReason.trim().length<5} onClick={()=>void restartVerification()} className="mt-2 min-h-11 rounded-lg border border-amber-200/25 px-3 text-xs font-semibold text-amber-100 disabled:opacity-50">{restartPending?"Requesting…":"Ask renter to restart"}</button>{restartMessage && <p role="status" className="mt-2 text-xs text-white/70">{restartMessage}</p>}</details>}
       {booking.verificationUpdatedAt && <p className="mt-2 text-[10px] text-white/40">Result last changed {new Date(booking.verificationUpdatedAt).toLocaleString("en-GB", { timeZone: "Europe/London" })} · London</p>}
       {admin && !showDiditStatusCard && owner?.verificationProvider === "didit" && owner.diditSessionId && (owner.idVerifyStatus !== "verified" || confirmationRecoveryPending) && <div className="mt-2 flex flex-wrap items-center gap-2"><button type="button" disabled={checking} onClick={() => void checkNow()} className="rounded-full border border-white/20 px-3 py-2 text-xs text-white hover:bg-white/10 disabled:opacity-50">{checking ? "Checking…" : confirmationRecoveryPending ? "Retry booking confirmation" : "Check Didit verification"}</button><span className="text-[10px] text-white/50">{confirmationRecoveryPending ? "Didit passed · retries payment confirmation and live stock." : owner.verificationWindowClosed ? "Checks this session only; it cannot reopen verification." : "Checks automatically while the case is open."}</span></div>}

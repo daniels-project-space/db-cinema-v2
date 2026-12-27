@@ -1,6 +1,6 @@
 import type { BusinessReplyReceipt } from "./emailMailer";
 import { NO_HOURS_USED, safeOpeningHours } from "../shared/gafferHours";
-import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "../src/lib/holidayHours";
+import { gafferHolidayHours, holidayStoredFromRow, resolveHolidayHours } from "../src/lib/holidayHours";
 import { ConvexError, v } from "convex/values";
 import { emailBookedKitQuestionText, existingRentalEquipmentTarget, gafferBookedKitQuestion, gafferBookingLineItemHasOrderedDates, gafferBookingLineItemsHaveOrderedDates, selectGafferCancellationBooking } from "../shared/gafferBookingContext";
 import { gafferMembershipSnapshot } from "./lib/gafferMembershipSnapshot";
@@ -17,6 +17,7 @@ import { activeEmailHumanRequest } from "./lib/emailHumanRequest";
 import { cartLine } from "./checkoutCartData";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { customerFactsForAccount, recordCustomerSignal } from "./customerMemory";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
 import { assertNoConflictingDirectSend } from "./lib/ownerCrossChannel";
@@ -50,6 +51,9 @@ import { laterPickupBlocked } from "../shared/rentalHandover";
 import { redactAccountBearerLinks } from "../shared/redactAccountBearerLinks";
 import { canUseGmailTransactional } from "./gmailConnection";
 import { accountAccessDestination } from "../shared/accountAccess";
+import { reusableGeneralEmailThread } from "./lib/unifiedContact";
+import { chatConversationHref, renterActiveInChat } from "../shared/unifiedConversation";
+import { undatedCartLine } from "../shared/basketLinks";
 import { contactFormEmail } from "./lib/contactFormEmail";
 
 const OWNER_EMAIL = BUSINESS_CONTACT_EMAIL;
@@ -1944,6 +1948,11 @@ export const ingest = mutation({
       thread = headerMatch.thread;
       if (headerMatch.conflict) quarantineReason = "Email references multiple conversations";
     }
+    // One general conversation per customer: a fresh email from the same unverified sender
+    // joins their open general (non-rental, unlinked) thread instead of opening a duplicate.
+    if (!thread && !quarantineReason && !args.replyThreadId && !args.disableHeaderThreading && !hasBookingReference && !messageBookingId && !privateReplyThread) {
+      thread = await reusableGeneralEmailThread(ctx, email);
+    }
 
     const now = Date.now();
     const providerReceivedAt = args.gmailLease && Number.isSafeInteger(args.providerReceivedAt) && args.providerReceivedAt! > 0 && args.providerReceivedAt! <= now
@@ -2095,6 +2104,7 @@ export const claimInbound = mutation({
     if (!claimed || claimed.state !== "processing" || (claimed.leaseUntil ?? 0) <= now) throw new Error("inbound message claim expired");
     const rentalContext = await rentalContextForClaim(ctx, claimed, thread, now);
     await ctx.db.patch(inboundId, { automaticReplyContextEvidence: emailRentalContextEvidence(rentalContext) });
+    const customerMemory = await emailCustomerMemory(ctx, claimed, thread);
     const history = await historyFor(ctx, thread, claimed.bookingId, !!rentalContext?.booking?.handoverDetails, claimed);
     const equipmentTarget = existingRentalEquipmentTarget(history);
     const equipmentBooking = equipmentTarget && rentalContext?.booking &&
@@ -2104,14 +2114,37 @@ export const claimInbound = mutation({
       threadId: message.threadId,
       inboundId,
       history,
+      chatActive: await renterLiveInWebChat(ctx, thread.accountId, claimed.bookingId, now),
       email: thread.email,
       rentalContext,
+      customerMemory,
       ...(equipmentTarget ? { equipmentAddition: equipmentBooking
         ? { bookingId: equipmentBooking._id, reviewAvailable: equipmentBooking.equipmentAdditionReviewAvailable }
         : { bookingId: null, reviewAvailable: false } } : {}),
     };
   },
 });
+
+/** The same presence signal that pauses chat-to-email mirrors: a linked renter with the website chat open right now. */
+async function renterLiveInWebChat(ctx: any, accountId: any, bookingId: any, now: number): Promise<boolean> {
+  if (!accountId) return false;
+  if (renterActiveInChat(await rentalThread(ctx, accountId, bookingId), now)) return true;
+  return bookingId !== undefined && renterActiveInChat(await rentalThread(ctx, accountId, undefined), now);
+}
+
+/**
+ * Shared customer memory for Email Gaffer: only when the sender is the thread's
+ * verified renter email for its linked account. Records this message as a
+ * memory signal for that account; unverified senders get no memory either way.
+ */
+async function emailCustomerMemory(ctx: MutationCtx, message: any, thread: any) {
+  const email = typeof message.sender === "string" ? message.sender.trim().toLowerCase() : "";
+  if (!email || !thread.accountId || thread.email?.trim().toLowerCase() !== email || thread.verifiedRenterEmail?.trim().toLowerCase() !== email) return null;
+  const account = await verifiedAccountForEmail(ctx, email);
+  if (!account || account.blockedAt != null || account._id !== thread.accountId) return null;
+  await recordCustomerSignal(ctx, { accountId: account._id }, { channel: "email", text: String(message.text ?? "").slice(0, 4000) });
+  return await customerFactsForAccount(ctx, account._id);
+}
 
 async function rentalContextForClaim(ctx: any, message: any, thread: any, now: number) {
   if (
@@ -2386,7 +2419,7 @@ export const scheduleHumanRequestAlertRetry = internalMutation({
 
 async function currentAutomaticReplyHours(ctx: QueryCtx | MutationCtx): Promise<string> {
   const settings = await ctx.db.query("settings").first();
-  return safeOpeningHours({ hours: settings?.openingHours, hoursVerified: typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null });
+  return safeOpeningHours({ hours: settings?.openingHours, hoursVerified: typeof settings?.openingHours === "string" && !!settings.openingHours.trim(), holidayHours: gafferHolidayHours(holidayStoredFromRow(settings)), expectedHolidayHours: resolveHolidayHours(holidayStoredFromRow(settings)).bannerText });
 }
 const hoursEvidenceRequired = () => process.env.GAFFER_HOURS_EVIDENCE_REQUIRED === "enabled";
 
@@ -3853,6 +3886,9 @@ export const sendChatOwnerReply = action({
     if (!await businessEmailReady(ctx)) throw new Error("Business email sending is not configured.");
     const text = args.text.trim().slice(0, 2_000);
     if (!text) throw new Error("Write a reply first.");
+    // Smart routing: while the renter is active in web chat the chat reply already reached them.
+    const routing = await ctx.runQuery(internal.unifiedContact.chatReplyEmailRouting, { chatMessageId: args.chatMessageId });
+    if (routing.paused) throw new ConvexError({ code: "RENTER_ACTIVE_IN_CHAT", message: "They're active in web chat right now, so this email is paused. Your chat reply reaches them instantly." });
     const claim = await ctx.runMutation(internal.emailInbox.reserveChatOwnerReply, { threadId: args.threadId, emailMessageId: args.emailMessageId, chatMessageId: args.chatMessageId, replyId: args.replyId, text, ...(args.forceRepeat ? { forceRepeat: true } : {}), ...(args.separateFromChatRequestId ? { separateFromChatRequestId: args.separateFromChatRequestId } : {}) });
     if (claim.state === "sent") return { ok: true, duplicate: true };
     if (claim.state === "already_sent") return { ok: false, alreadySent: true };
@@ -3875,6 +3911,11 @@ export const sendChatOwnerReply = action({
       conversation.hash = "chat";
       html += `<p><a href="${escapeHtml(conversation.toString())}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">Open rental conversation</a></p>`;
       plainText += `\n\nOpen rental conversation: ${conversation.href}`;
+    } else if (claim.accountId) {
+      // General replies link straight back into the customer's general web chat.
+      const href = chatConversationHref(null);
+      html += `<p><a href="${escapeHtml(href)}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">Open your conversation</a></p>`;
+      plainText += `\n\nOpen your conversation: ${href}`;
     }
     if (!await ctx.runQuery(internal.emailInbox.chatOwnerReplyRecipientCurrent, {
       threadId: args.threadId, outboundId: claim.outboundId, accountId: claim.accountId,
@@ -4181,7 +4222,7 @@ async function dispatchReservedOwnerReply(
       return { ok: false, recipientChanged: true };
     }
     const href = `https://dbcinemarentals.com${accountAccessDestination(rental ? String(rental.bookingId) : undefined, "chat")}`;
-    const label = rental ? "Open rental conversation" : "Open support conversation";
+    const label = rental ? "Open rental conversation" : "Open your conversation";
     html += `<p><a href="${escapeHtml(href)}" style="display:inline-block;background:#c18c62;color:#17120f;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:8px">${label}</a></p>`;
     plainText += `\n\n${label}: ${href}`;
   }
@@ -4381,7 +4422,7 @@ export const prepareQuotedCart = mutation({
     }
     const existing = await ctx.db.query("checkout_carts").withIndex("by_share", q => q.eq("shareKey", a.shareKey)).unique();
     if (existing) return { ok: true };
-    for (const line of a.lines) if (line.start === undefined || line.end === undefined || !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.end) || line.end < line.start || line.end - line.start > 365 * 86400000 || !!line.pickupTime !== !!line.returnTime || (line.pickupTime && (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.pickupTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.returnTime!) || (line.start === line.end && line.returnTime! <= line.pickupTime))) || !await ctx.db.get(line.listingId)) throw new Error("Invalid proposed item");
+    for (const line of a.lines) if ((!undatedCartLine(line) && (line.start === undefined || line.end === undefined || !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.end) || line.end < line.start || line.end - line.start > 365 * 86400000 || !!line.pickupTime !== !!line.returnTime || (line.pickupTime && (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.pickupTime) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(line.returnTime!) || (line.start === line.end && line.returnTime! <= line.pickupTime))))) || !await ctx.db.get(line.listingId)) throw new Error("Invalid proposed item");
     await ctx.db.insert("checkout_carts", { email: thread.email, accountId: thread.accountId, shareKey: a.shareKey, lines: a.lines, createdAt: Date.now(), expiresAt: Date.now() + 7 * 86400000 });
     return { ok: true };
   },

@@ -2,6 +2,8 @@
 import {AccountCreditReceipts} from "@/components/account/AccountCreditReceipts";
 import { REVIEW_PRIZE_GBP } from "../../../shared/reviewPrize";
 import { accountAccessDestination, accountResetDestination, accountAccessTarget } from "../../../shared/accountAccess";
+import { accountFunnelTarget } from "../../../shared/basketLinks";
+import { useAccountFunnelReturn } from "@/lib/postAuthReturn";
 import { accountSignInRecoveryCopy } from "@/lib/accountSignInRecoveryCopy";
 import { withActionDeadline } from "../../lib/withActionDeadline";
 import { renterFacingError } from "../../lib/renterFacingError";
@@ -31,9 +33,11 @@ import { tierByKey, TIERS } from "@/lib/membership";
 
 import { AccentPicker } from "@/components/AccentPicker";
 import { CollectiveProfile } from "@/components/account/CollectiveProfile";
+import { CreatorProgramCard } from "@/components/account/CreatorProgramCard";
 import { RenterNotificationBell } from "@/components/account/RenterNotificationBell";
 import { GuestChatHandoff } from "@/components/account/GuestChatHandoff";
 import { RenterOverview } from "@/components/account/RenterOverview";
+import { RebookLastKit } from "@/components/account/RebookLastKit";
 import { RentalCalendar } from "@/components/account/RentalCalendar";
 import { AvatarUpload } from "@/components/account/AvatarUpload";
 import { ManagementProfileMenuTrigger, ManagementShell } from "@/components/management/ManagementShell";
@@ -48,11 +52,16 @@ import { GuestRentalRecovery } from "@/components/account/GuestRentalRecovery";
 import { canSwitchRenterConversation } from "@/lib/chatSwitchGuard";
 import { chatNotificationSetupTarget } from "@/lib/chatNotificationOffer";
 import { SAVED_SHOOT_LISTS_PATH } from "@/lib/siteNavigation";
+import { AccountHubTabs, hubFromSearch, type AccountHubTab } from "@/components/account/AccountHubTabs";
+import { MyShootKits } from "@/components/plans/SavedShootKits";
+import { ProductionBillingFields } from "@/components/checkout/ProductionBillingFields";
+import { RenterOnboardingCard } from "@/components/account/RenterOnboardingCard";
 import { formatGbp } from "@/lib/pricing";
 import { AccountProfileReadRecovery } from "@/components/account/AccountProfileReadRecovery";
 
 export default function AccountPage() {
   const account = useAccount();
+  useAccountFunnelReturn(!!account.me);
   if (account.loading)
     return (
       <>
@@ -94,6 +103,9 @@ function AuthForm() {
   const [resetHref, setResetHref] = useState("/account/setup?purpose=reset");
   useEffect(() => {
     setResetHref(accountResetDestination(window.location.search, window.location.hash));
+  }, []);
+  useEffect(() => {
+    if (accountFunnelTarget(window.location.search).mode === "signup") setMode("signup");
   }, []);
   const termsConsentCurrent = mode !== "signup" || (!!termsVersion && termsAndPrivacyAcknowledged && acceptedTermsVersion === termsVersion);
 
@@ -581,6 +593,10 @@ function Dashboard() {
       if (!currentUrl.hash) currentUrl.hash = legacyTab;
       window.history.replaceState(window.history.state, "", currentUrl);
     }
+    const hub = hubFromSearch(window.location.search);
+    if (hub === "kits") setTab("profile");
+    else if (hub === "messages") setTab("chat");
+    else if (hub === "bookings") setTab("rentals");
     openFromLocation();
     const openChat = (event: Event) => {
       const id = (event as CustomEvent<{ bookingId?: string }>).detail?.bookingId;
@@ -592,7 +608,7 @@ function Dashboard() {
         const url = new URL(event.data.url, window.location.origin);
         const rental = url.searchParams.get("rental"), general = url.searchParams.get("conversation");
         if (url.origin !== window.location.origin || url.username || url.password || url.pathname !== "/account" || url.hash !== "#chat" ||
-          [...url.searchParams.keys()].some(key => !["rental", "conversation"].includes(key)) || url.searchParams.getAll("rental").length > 1 || url.searchParams.getAll("conversation").length > 1 ||
+          [...url.searchParams.keys()].some(key => !["rental", "conversation", "tab", "adjustSlot", "addons"].includes(key)) || url.searchParams.getAll("rental").length > 1 || url.searchParams.getAll("conversation").length > 1 ||
           rental !== null && (!/^[a-zA-Z0-9_-]{1,128}$/.test(rental) || general !== null) || general !== null && general !== "general") return;
         const target = rental ?? (general === "general" ? "general" : null);
         if (!target) return;
@@ -688,6 +704,13 @@ function Dashboard() {
         <RenterNotificationBell token={account.token!} accountId={String(me._id)} chatOpen={tab === "chat"}/>
       </div>} profileMenuActions={<button type="button" data-testid="account-menu-signout" onClick={() => account.signOut()}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></svg>Sign out</button>}>
       <Suspense fallback={null}><ChatAlertSetupNavigation onNavigate={openChatAlertSetupFromLocation}/></Suspense>
+      <AccountHubTabs active={tab === "chat" ? "messages" : tab === "profile" ? "kits" : "bookings"} onChange={(next: AccountHubTab) => {
+        const url = new URL(window.location.href);
+        url.searchParams.set("tab", next);
+        window.history.replaceState(window.history.state, "", url);
+        navigateToTab(next === "messages" ? "chat" : next === "kits" ? "profile" : "rentals");
+      }} />
+      <RenterOnboardingCard />
       {notificationTarget && <section role="status" aria-label="New chat notification" style={{ flex: "none" }} className="px-2 pt-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-100/20 bg-neutral-900/90 px-3 py-1.5 text-sm text-white/80">
           <p className="min-w-0 flex-1" style={{ flexBasis: "8rem" }}>{notificationUnavailable ? "We couldn’t check this chat."
@@ -781,10 +804,10 @@ function Dashboard() {
           Saved favourites
         </a>
         <RentalHistory key={JSON.stringify([account.token, tab])} token={account.token!} mode={tab}>
-          {(bookings, loading) => <RenterOverview bookings={bookings} token={account.token!}
+          {(bookings, loading) => <><RebookLastKit bookings={bookings} /><RenterOverview bookings={bookings} token={account.token!}
             historyLoading={loading} unreadMessages={unreadMessages}
             onOpenChat={openRentalChat}
-            onOpenCalendar={()=>navigateToTab("calendar")}/>}
+            onOpenCalendar={()=>navigateToTab("calendar")}/></>}
         </RentalHistory>
         <Favourites />
         <Link href="/rental-stories" className="mt-5 inline-flex items-center gap-2 text-xs text-amber-200/80">Your set story could win £{REVIEW_PRIZE_GBP} · enter &amp; track →</Link>
@@ -800,6 +823,9 @@ function Dashboard() {
       {/* PROFILE & SETTINGS */}
       {tab === "profile" && (
         <div className="tab-in mt-6 space-y-6">
+          <MyShootKits />
+          <ProductionBillingFields />
+          <RenterOnboardingCard compact />
           <div className="grid gap-3 lg:grid-cols-2" data-testid="profile-membership-security">
             <details id="profile-membership" className="group rounded-2xl border border-white/10 bg-[#141414] p-5" data-testid="profile-membership-settings">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-sm text-white/80"><span><strong className="block font-medium">Membership</strong><span className="mt-1 block text-xs text-white/45">{me.membershipActive ? "Billing, credit and benefits" : "Explore plans and benefits"}</span></span><span className="text-accent-200 transition group-open:rotate-45" aria-hidden="true">＋</span></summary>
@@ -896,6 +922,7 @@ function Dashboard() {
           </section>
 
           <CollectiveProfile />
+          <CreatorProgramCard />
         </div>
       )}
     </ManagementShell>

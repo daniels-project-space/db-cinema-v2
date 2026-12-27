@@ -69,7 +69,7 @@ const connect = new Function('require', helper.slice(0, helper.indexOf('const { 
           '@/lib/hireCategories': 'export const HIRE_CATEGORIES = [{slug:"camera-hire-london", category:"Cameras", name:"Camera hire", description:"Camera hire in London"}];',
           '@/lib/publicContentClient': 'export async function publicContentQuery() { return []; }',
           '@/lib/discovery': 'export async function publicCatalogRevision() { throw Error("fixture unavailable"); } export const discoveryCameraPage = publicCatalogRevision; export const discoveryListings = publicCatalogRevision; export const discoveryOffers = publicCatalogRevision;',
-        })[path] ?? 'export const SiteHeader=()=>null, CameraHirePage=()=>null, CinemaCollection=()=>null, HireOfferGrid=()=>null, HireCamerasLive=()=>null, LiveOfferGrid=()=>null, CatalogRevisionGuard=()=>null, discoveryOfferSlugs=()=>[], SITE_URL="https://example.invalid", api={}, ConvexHttpClient=null;',
+        })[path] ?? 'export const SiteHeader=()=>null, CameraHirePage=()=>null, CinemaCollection=()=>null, HireOfferGrid=()=>null, HireCamerasLive=()=>null, LiveOfferGrid=()=>null, CatalogRevisionGuard=()=>null, discoveryOfferSlugs=()=>[], SITE_URL="https://example.invalid", DEFAULT_OG_IMAGE={url:"/db-cinema-cover.png"}, api={}, ConvexHttpClient=null;',
         loader: 'tsx', resolveDir: root,
       }));
     }}],

@@ -15,21 +15,19 @@ import { CameraDeconstruct } from "@/components/CameraDeconstruct";
 import { Reveal } from "@/components/Reveal";
 import { Marquee } from "@/components/Marquee";
 import { ViewfinderHUD } from "@/components/ViewfinderHUD";
-import type { GearListing } from "@/components/GearCard";
-import { HomeGearSearch } from "@/components/HomeGearSearch";
+import { ShootBundles } from "@/components/ShootBundles";
 import { HomeCategoryGrid } from "@/components/HomeCategoryGrid";
 import { BadgeTruck, BadgeSquare, BadgeShield, BadgeClock } from "@/components/AnimatedIcons";
-import { HowItWorksSteps } from "@/components/HowItWorksSteps";
 import { DeliveryProtectionTile } from "@/components/DeliveryProtectionTile";
 import { CONTACT_EMAIL, SITE_URL, SITE_NAME, BRANDS, HOURS_WINDOWS } from "@/lib/site";
 import { unstable_cache } from "next/cache";
 import { HomeClosingAperture } from "@/components/HomeClosingAperture";
 import { HyggloProfileTile } from "@/components/HyggloProfileTile";
+import { TrafalgarMapCutout, TrafalgarMapTrigger } from "@/components/TrafalgarMap";
 import { publicContentQuery } from "@/lib/publicContentClient";
 import { legalVersionForPolicy } from "../../shared/legalVersioning";
 
 const homeHyggloReviews = unstable_cache(async (_revision: string) => publicContentQuery(api.reviews.listVerifiedHyggloHighlights, { limit: 100 }), ["public-home-reviews-v4", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 300 });
-const homeBest = unstable_cache(async (_revision: string) => publicContentQuery(api.catalog.bestSellers, { limit: 8, homeShowcase: true }), ["public-home-best-v3", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 86400 });
 const homeCategories = unstable_cache(async (_revision: string) => publicContentQuery(api.catalog.categories, {}), ["public-home-categories-v1", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 86400 });
 
 const trustTiles = [
@@ -75,7 +73,6 @@ function loadHomeData() {
   return {
     revision,
     policy: publicContentQuery(api.settings.get, {}).catch(() => null),
-    featured: revision.then(async (version) => version === null ? [] : (await homeBest(version)) ?? []).catch(() => []),
     categories: revision.then((version) => version === null ? [] : homeCategories(version))
       .then((categories) => categories.filter((category) => category.count > 0))
       .catch(() => []),
@@ -148,10 +145,8 @@ export default function Home() {
 }
 
 async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) {
-  const [catalogVersion, policy, featured, categories, hyggloReviews] = await Promise.all([
-    data.revision,
+  const [policy, categories, hyggloReviews] = await Promise.all([
     data.policy,
-    data.featured as Promise<GearListing[]>,
     data.categories,
     data.reviews as Promise<VerifiedHyggloHighlight[]>,
   ]);
@@ -159,7 +154,7 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
   return (
     <>
       {/* ───────────────── London, on the label ───────────────── */}
-      <section className="section-window border-y border-white/5 px-4 py-6 sm:px-6 sm:py-12">
+      <section className="section-window border-y border-white/5 px-4 py-6 sm:px-6 sm:py-10">
         {/* Four visual proof cards make the London base and rental service clear at a glance. */}
         <div className="mx-auto grid max-w-7xl grid-cols-2 gap-2 sm:gap-4 lg:grid-cols-4">
           {trustTiles.map((tile, i) => (
@@ -190,16 +185,14 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
                     {tile.copy}
                   </p>
                 </div>
+                {tile.title === "Based at Trafalgar Square" && (
+                  <TrafalgarMapTrigger>
+                    <span aria-hidden="true" className="absolute bottom-6 right-6 hidden rounded-full border border-white/20 bg-black/65 px-3 py-1 font-mono text-[9px] uppercase tracking-[0.17em] text-white/80 backdrop-blur-sm transition-colors group-hover:border-accent-300/50 group-hover:text-accent-200 sm:inline-flex">View map</span>
+                  </TrafalgarMapTrigger>
+                )}
               </article>}
             </Reveal>
           ))}
-        </div>
-      </section>
-
-      {/* Keep the primary kit finder directly beneath the four proof tiles. */}
-      <section className="section-window px-4 py-5 sm:px-6 sm:py-8" aria-label="Find and book rental gear">
-        <div className="mx-auto max-w-7xl">
-          <HomeGearSearch categories={categories} />
         </div>
       </section>
 
@@ -210,14 +203,16 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
       <div className="h-8 lg:h-0" aria-hidden />
       <div className="film-strip" aria-hidden />
 
-      {/* ───────────────── featured gear ───────────────── */}
-      <HomeGearSearch categories={categories} featured={featured} initialRevision={catalogVersion} />
+      {/* ──────────── ready-to-shoot kits (the homepage's one kit rail) ──────────── */}
+      <section className="section-window px-4 py-10 sm:px-6 sm:py-14" aria-label="Ready-to-shoot kits">
+        <div className="mx-auto max-w-7xl"><ShootBundles /></div>
+      </section>
 
       {/* ───────────────── categories ───────────────── */}
       {categories.length > 0 && <HomeCategoryGrid categories={categories} />}
 
       <ReviewsAnchor />
-      <section id="reviews" className="section-glass scroll-mt-24 px-4 py-12 sm:px-6 sm:py-20">
+      <section id="reviews" className="section-glass scroll-mt-24 px-4 py-10 sm:px-6 sm:py-14">
         <Reveal className="mx-auto max-w-6xl">
           <div className="text-center">
             <div className="hud-label !text-accent-400/90">What crews say</div>
@@ -231,13 +226,13 @@ async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) 
         </Reveal>
       </section>
 
-      <HowItWorksSteps />
-
       <div className="film-strip" aria-hidden />
 
       <FilmFundInvite />
 
       <HyggloProfileTile ratingValue={rating.ratingValue} reviewCountLabel={rating.reviewCountLabel} />
+
+      <TrafalgarMapCutout />
 
       <HomeClosingAperture />
 

@@ -22,6 +22,7 @@ import { rentalTitle } from "@/lib/rentalPresentation";
 import { normalizeDeliveryPostcode, postcodeFromAddress } from "../../../shared/deliveryPostcode";
 import { checkoutActionOutcomeUnknown } from "../../../shared/checkoutQuoteError";
 import { availableRenterRequestActions, normalizeRenterChatAction, renterRequestActionAvailable, type RenterChatAction } from "../../../shared/renterChatAction";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 type RequestMode = "dates" | "items" | "extension" | "cancel" | "handover" | "refund" | "delivery" | null;
 type ReplacementRequest = FunctionArgs<typeof api.rentalRequests.requestActiveReplacement>;
@@ -177,7 +178,7 @@ function RenterRentalToolsContent({ token, bookingId, embeddedInDialog }: { toke
   const rentalItems = context?.items ?? [];
   const canCancel = context?.status === "pending_payment" && (context.canCancelUnpaidCheckout ?? context.direct);
   const canRequestPendingCancellation = context?.canRequestPaidPendingCancellation === true;
-  const canRequestChanges = context?.actionReady === true;
+  const canRequestChanges = context?.actionReady === true || context?.canRequestPendingDateChange === true;
   const canRequestActiveReturnTime = context?.canRequestActiveReturnTime === true && context?.status === "active";
   const canRequestKitChange = context?.canRequestKitChange === true;
   const canRequestCollection = context?.canRequestCollection === true;
@@ -244,7 +245,7 @@ function RenterRentalToolsContent({ token, bookingId, embeddedInDialog }: { toke
   }, [context, itemSelectionStale, modeAvailable, originalRequest, busy]);
   const rescheduleStart = mode === "dates" && rescheduleDate ? dayMs(rescheduleDate) : 0;
   const { data: preview, failed: datePreviewFailed } = useOptionalConvexQuery(api.rentalOperations.renterReschedulePreview,
-    modeAvailable && canRequestChanges && context?.status === "confirmed" && rescheduleStart > 0 && detail.trim().length >= 5
+    modeAvailable && canRequestChanges && (context?.status === "confirmed" || context?.status === "pending_verification" && context?.canRequestPendingDateChange === true) && rescheduleStart > 0 && detail.trim().length >= 5
       ? { token, bookingId: bookingId as any, start: rescheduleStart, reason: detail.trim(), ...previewRetryArgs }
       : "skip");
   const reviewedDates = preview?.ok && preview.start === rescheduleStart &&
@@ -860,6 +861,7 @@ function RenterRentalToolsContent({ token, bookingId, embeddedInDialog }: { toke
         <fieldset disabled={retryingDates} hidden={retryingDates} className="space-y-3">
         <label className="block text-xs text-white/65">New rental start date · all items move together<input aria-label="New rental start date" type="date" required min={londonDateIso()} value={rescheduleDate} onChange={e => { setRescheduleDate(e.target.value); requestId.current = null; }} className="mt-1.5 block w-full rounded-xl border border-white/10 bg-[#151515] px-3 py-2.5 text-sm text-white" /></label>
         <label className="block text-xs text-white/65">Reason<textarea aria-label="Reschedule reason" required minLength={5} maxLength={500} value={detail} onChange={e => { setDetail(e.target.value); requestId.current = null; }} placeholder="Why do you need to move the rental?" className="mt-1.5 w-full rounded-xl bg-[#151515] p-3 text-sm text-white" /></label>
+        {mode === "dates" && rescheduleDate && <ClosedDayNotice ranges={[{ start: rescheduleDate, end: reviewedDates ? new Date(reviewedDates.returnDay).toISOString().slice(0, 10) : rescheduleDate }]} />}
         {rescheduleDate && !datePreviewFailed && (detail.trim().length < 5 ? <p role="status" className="text-xs text-white/45">Add a short reason to check availability.</p> : reviewedDates ? <p role="status" className="text-xs text-emerald-200">Proposed return: {new Date(reviewedDates.returnDay).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" })}. Available now, but not reserved. Your dates change only when the team approves and confirms your request.</p> : preview && !preview.ok ? <p role="status" tabIndex={-1} data-renter-request-availability className="text-xs text-amber-200">{preview.reason ?? "These dates are not currently available."}</p> : <p role="status" className="text-xs text-white/45">Checking availability…</p>)}
         {preview && !preview.ok && preview.needsReverification && <button type="button" disabled={busy} onClick={() => void startProposedVerification()} className="min-h-11 rounded-xl border border-amber-200/30 bg-amber-200/10 px-4 py-2 text-xs font-semibold text-amber-100 disabled:opacity-40">{busy ? "Preparing…" : "Verify for these dates"}</button>}
         </fieldset>
@@ -993,7 +995,7 @@ function ActiveReplacementEnquiry({ token, bookingId, items, disabled, embeddedI
     }
   }
   return <form data-testid="active-replacement-form" aria-busy={busy} onSubmit={event => { event.preventDefault(); void send(); }}
-    className="mt-3 min-w-0 space-y-3 rounded-2xl border border-white/10 bg-[linear-gradient(145deg,rgba(42,43,46,.96),rgba(23,24,27,.98))] p-4 shadow-xl">
+    className="mt-3 min-w-0 space-y-3 rounded-2xl border border-white/10 bg-[linear-gradient(145deg,rgba(42,43,46,.96),rgba(23,24,27,.98))] p-4 shadow-raised">
     <h3 id={embeddedInDialog ? "renter-request-dialog-title" : undefined} className="text-sm font-semibold text-white">Replace collected equipment</h3>
     {sent ? <p role="status" className="text-sm text-emerald-100">Request sent. The team will reply in this rental chat.</p> : <>
       {!items.length && !uncertain && <p role="status" className="text-sm text-white/75">No collected equipment is available here. Message the team for help.</p>}

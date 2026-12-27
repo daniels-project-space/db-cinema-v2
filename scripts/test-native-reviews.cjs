@@ -231,7 +231,7 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  assert(home.indexOf('<FilmFundInvite />')<home.indexOf('<HyggloProfileTile ')&&home.indexOf('<HyggloProfileTile ')<home.indexOf('<HomeClosingAperture />')&&profileTile.includes('aria-labelledby="hygglo-profile-title"')&&closing.includes('id="home-closing-title"'),'Place Film Fund and the Hygglo profile before the closing CTA');
  const closingStyles=fs.readFileSync('src/components/HomeClosingAperture.module.css','utf8');
  assert(closingStyles.includes('pointer-events: none')&&closingStyles.includes('prefers-reduced-motion: reduce'),'Keep the closing lights decorative and respect reduced motion');
- assert(home.includes('<HowItWorksSteps />'),'Use the enlarged animated four-step feature cards');
+ assert(!home.includes('<HowItWorksSteps />'),'The homepage no longer renders the How it works band; the standalone /how-it-works route keeps the four-step cards');
  assert.match(home,/<HyggloReviewRows reviews=\{hyggloReviews\} \/>[\s\S]*<ReviewCarousel \/>[\s\S]*<HomeStats ratingValue=\{rating\.ratingValue\} reviewCount=\{rating\.reviewCount\} itemCount=\{publicItemCount\} \/>/,'Place the three animated trust figures below both review carousels');
  assert.match(home,/\{hyggloReviews\.length > 0 && <HyggloReviewRows reviews=\{hyggloReviews\} \/>\}/,'Show available imported rows independently of the native carousel');
 

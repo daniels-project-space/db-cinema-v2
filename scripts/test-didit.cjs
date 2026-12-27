@@ -27,6 +27,8 @@ function load(file) {
     './availability': { peak: () => 0 },
     './lib/swapStockFence': { assertSwapStockReconciled: async () => {}, assertActiveItemSwapReady: async () => {}, expireUnacceptedItemSwap: async () => null },
     './lib/rmv2SyncQueue': { queueRmv2Sync: async () => {} },
+    // rmv2SyncQueue reads the Manager projection; this loader has no module cache for that cycle.
+    '../rmv2_sync': { loadBookingProjection: async () => { throw Error('projection not loaded in this test'); } },
     './lib/adminPush': { queueOwnerNotification: async (_ctx, notice) => { reviewNotices.push(notice); } },
     './lib/rentalEmailQueue': { queueRentalEmail: async (...args) => { rentalEmailCalls.push(args); return 'test-email-delivery'; } },
     './lib/rentalExposure': { assertRenterExposure: async () => ({}), renterExposure: async () => ({}), replacementValues: async () => ({}), attachRenterPerson: async () => {} },
@@ -483,7 +485,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       id_verifications:idRows,poa_verifications:[{status:'Approved'}],decision_trace:{decided_by:'automatic'},
     }}));
     assert.equal(result.status,'rejected');
-    assert.match(result.note,/cannot offer another attempt/i,`${name} must not advertise a dead renter action`);
+    assert.match(result.note,/no more online retries.*book the same rental in their own name.*refund your original booking/i,`${name} must not advertise a dead renter action`);
   }
   await webhook.handler(ctx,signed({...event,event_id:'event-human-decline',status:'Declined',decision:{id_verifications:[{status:'Declined'}],decision_trace:{decided_by:'manual'}}}));
   assert.equal(result.status,'rejected');assert.match(result.note,/cannot offer another attempt/i,'manual Didit declines do not masquerade as renter-retryable failures');

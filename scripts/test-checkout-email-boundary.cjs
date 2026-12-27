@@ -16,7 +16,7 @@ const base = {
   items: [{ listingId: 'fixture', title: 'Camera', start: 1900000000000, end: 1900086400000, qty: 1, total: 100, deposit: 50 }],
   customer: { name: 'Fixture Renter', phone: '+44 7700 900123', billingAddress: '123 Fixture Street, SW1A 1AA', billingPostcode: 'SW1A 1AA', email: '' },
   fulfilment: 'pickup', pickupTime: '10:00', returnTime: '18:00',
-  agreement: { name: 'Fixture Renter', requestId: 'email-boundary-fixture-000001', securityHoldConsent: true, laterChargeConsent: true, documents: load('src/lib/legal.ts').agreementsForSecurityPolicy(load('shared/rentalSecurity.ts').currentRentalSecurityPolicy(process.env), false).map(({kind, version}) => ({kind, version})) },
+  agreement: { name: 'Fixture Renter', requestId: 'email-boundary-fixture-000001', securityHoldConsent: true, laterChargeConsent: true, lossTheftSavedCardConsent: true, documents: load('src/lib/legal.ts').agreementsForSecurityPolicy(load('shared/rentalSecurity.ts').currentRentalSecurityPolicy(process.env), false).map(({kind, version}) => ({kind, version})) },
 };
 
 (async () => {

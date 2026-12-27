@@ -12,6 +12,8 @@ import { api } from "@cvx/_generated/api";
 import type { Id } from "@cvx/_generated/dataModel";
 import { GAFFER_PRICE_CODE } from "@cvx/lib/gafferDiscount";
 import { asksForBetterPrice } from "./priceRequest";
+import { customerMemorySpokenSummary, extractMemorySignals } from "../../../shared/customerMemory";
+import { GAFFER_PUBLIC_STAGE_RIGHTS_SPOKEN } from "../../../shared/gafferStageRights";
 import { formatGbp } from "@/lib/pricing";
 import { useCart, type CartItem } from "@/components/cart/CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
@@ -166,9 +168,12 @@ export function useGafferTools() {
     presented: boolean;
     createdAt: number;
   }>(null);
+  /** Shared customer memory sink for the signed-in caller (set below once the account is known). */
+  const memorySink = useRef<((text: string) => void) | null>(null);
   const noteCustomerMessage = useCallback((message: string) => {
     callerTurn.current += 1;
     latestCallerMessage.current = String(message ?? "").trim().slice(0, 500);
+    memorySink.current?.(latestCallerMessage.current);
     const emailProposal = pendingCartEmail.current;
     if (emailProposal) {
       if (emailProposal.presented && isReplacementConsent(latestCallerMessage.current) &&
@@ -204,6 +209,18 @@ export function useGafferTools() {
   const accountCredit=useCreditBalance(account.token);
   const convex = useConvex();
   const track = useMutation(api.analytics.track);
+  // Shared Gaffer customer memory: this session's own account only, customer-safe facts.
+  const customerMemory = useQuery(api.customerMemory.mine, account.token ? { token: account.token } : "skip");
+  const recordMemory = useMutation(api.customerMemory.recordMine);
+  useEffect(() => {
+    memorySink.current = (text: string) => {
+      const token = account.token;
+      const signals = extractMemorySignals(text);
+      if (!token || (!signals.mounts.length && !signals.shootTypes.length && !signals.fulfilment && !signals.crewStyle)) return;
+      void recordMemory({ token, channel: "voice_web", text }).catch(() => undefined);
+    };
+    return () => { memorySink.current = null; };
+  }, [account.token, recordMemory]);
   const catalogOnlyLines = useRef<Array<{ listingId: string; title: string; slug: string; heroImage: string | null }>>([]);
   const [catalogOnlyLinesView, setCatalogOnlyLinesView] = useState(catalogOnlyLines.current);
   const emailedCart = useRef<{email:string;shareKey:string;signature:string;expiresAt:number}|null>(null);
@@ -917,7 +934,7 @@ export function useGafferTools() {
           `Added ${hit.title}` +
           (hit.includesLens && hit.lensFocal ? ` (includes the ${hit.lensFocal} lens)` : "") +
           `, ${startIso} to ${endIso}, ${days} day${days > 1 ? "s" : ""}. ` +
-          `The complete basket rental subtotal after current pricing and any valid promo is £${basketRentalTotal.toFixed(2)}${sameDayFee > 0 ? `, including a £${sameDayFee.toFixed(2)} same-day booking fee` : ""} before optional account credit, security, delivery, or a separate membership fee. ` +
+          `The complete basket rental subtotal after current pricing and any valid promo is £${basketRentalTotal.toFixed(2)}${sameDayFee > 0 ? `, including a £${sameDayFee.toFixed(2)} same-day charge` : ""} before optional account credit, security, delivery, or a separate membership fee. ` +
           `Basket is now ${cart.count + 1} item${cart.count ? "s" : ""}. ` +
           // Say the dates back. A misheard date is the single most expensive
           // thing to get wrong here and the least likely to be noticed.
@@ -1251,6 +1268,18 @@ export function useGafferTools() {
       },
 
       /** "I'll pick this up in your chat" — only useful once they're signed in. */
+      /** Stage-accurate refund/reschedule/swap rights for the signed-in caller's own rental (same facts as Website Gaffer). */
+      rental_rights: async ({ booking }: { booking?: string } = {}) => {
+        if (!account.token) return GAFFER_PUBLIC_STAGE_RIGHTS_SPOKEN;
+        const fromPage = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("rental") ?? undefined : undefined;
+        try {
+          const result = await convex.action(api.voiceParity.rentalRights, { token: account.token, ...(booking || fromPage ? { booking: booking || fromPage } : {}) });
+          return result.spoken;
+        } catch {
+          return "I couldn't check that rental just now. Open its chat from your account, or I can pass you to the team.";
+        }
+      },
+
       open_chat: async () => {
         if (!(account as any)?.me)
           return "They're not signed in, so there's no chat yet — offer them an account, or take an email address.";
@@ -1484,8 +1513,9 @@ export function useGafferTools() {
           : `${item.title}: availability unconfirmed; use check_basket`).join("; "),
       basket_subtotal: String(cart.subtotal),
       current_page: typeof window !== "undefined" ? window.location.pathname : "",
+      customer_memory: customerMemorySpokenSummary(customerMemory ?? null),
     };
-  }, [account, cart, cartAlternatives, catalogOnlyLinesView]);
+  }, [account, cart, cartAlternatives, catalogOnlyLinesView, customerMemory]);
 
   return { clientTools, dynamicVariables, noteCustomerMessage, resetPriceRequest, noteAgentAlignment, noteAgentMessage, resetSpokenFocus };
 }

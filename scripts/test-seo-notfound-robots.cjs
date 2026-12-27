@@ -24,6 +24,8 @@ const imports = {
   "./GearDetailClient": { default() { return null; } },
   "@/lib/site": { SITE_URL: "https://dbcinemarentals.com" },
   "@/../shared/rentalProductJsonLd": { rentalProductJsonLd() { return {}; } },
+  "@/lib/pageMetadata": { DEFAULT_OG_IMAGE: { url: "/db-cinema-cover.png" } },
+  "@/lib/seoTitles": require("./lib/rentalTestHarness.cjs").load("src/lib/seoTitles.ts"),
   "react/jsx-runtime": { jsx() {}, jsxs() {}, Fragment: Symbol("Fragment") },
 };
 new Function("require", "module", "exports", detailCode)(name => imports[name] ?? require(name), detailModule, detailModule.exports);

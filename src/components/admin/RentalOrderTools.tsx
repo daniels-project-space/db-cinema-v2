@@ -1535,8 +1535,9 @@ function RentalOrderToolsForScope({
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="mt-1 block rounded-xl border border-white/10 bg-[#151515] p-3 text-white [color-scheme:dark]"
+                className="mt-1 block max-w-full rounded-xl border border-white/10 bg-[#151515] p-3 text-white [color-scheme:dark]"
               />
+              {date && date < new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" }) && <span role="status" className="mt-1 block text-amber-200/90">This start date is in the past. Only use it to correct the record.</span>}
             </label>
             <label className="mt-3 block text-xs text-white/55">New return date · optional
               <input type="date" min={date || undefined} value={endDate} onChange={e => setEndDate(e.target.value)} className="mt-1 block max-w-full rounded-xl border border-white/10 bg-[#151515] p-3 text-white [color-scheme:dark]" />

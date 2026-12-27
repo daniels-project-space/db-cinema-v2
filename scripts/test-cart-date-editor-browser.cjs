@@ -60,6 +60,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   `;
   const bundle = await esbuild.build({stdin:{contents:entry,resolveDir:root,loader:'tsx'},bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',plugins:[{name:'fixture',setup(build){
     build.onResolve({filter:/^(convex\/react|@cvx\/_generated\/api|@\/components\/account\/AccountProvider)$/},args=>({path:args.path,namespace:'mock'}));
+    build.onResolve({filter:/^@\/components\/plans\/SavedShootKits$/},()=>({path:'savedKits',namespace:'mock'}));
     build.onResolve({filter:/^\.\/CartProvider$/},args=>/\/(CartItemDates|CartDrawer)\.tsx$/.test(args.importer)?{path:'cart',namespace:'mock'}:null);
     build.onResolve({filter:/^(next\/link|@\/components\/(SmartImage|icons)|\.\.?\/(CheckoutStatus|CheckoutMembership|useBasketPrice|useAsyncCartAction|CartThirdDayOffer|BasketRecoveryConsent|BasketVersionRecovery|GuestBasketTransfer))$/},args=>args.importer.endsWith('/CartDrawer.tsx')?{path:'drawer',namespace:'mock'}:null);
     const convexMock = `
@@ -76,7 +77,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         const fit=useSyncExternalStore(subscribe,()=>window.fit);
         const previous=useRef();
         const current=JSON.stringify(requests.fit?.args??null);
-        if(!location.pathname.startsWith('/repair')&&previous.current?.key===current&&previous.current.requests!==requests)throw Error('Date stock query changed identity without changing arguments');
+        if(!location.pathname.startsWith('/repair')&&requests.fit&&previous.current?.key===current&&previous.current.requests!==requests)throw Error('Date stock query changed identity without changing arguments');
         previous.current={key:current,requests};
         const active=!!requests.fit;
         useEffect(()=>{window.fitSubscriptions.push(active)},[active]);
@@ -89,6 +90,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         if(window.deferFinalRead)await new Promise(resolve=>window.finishFinalRead=resolve);
         return window.finalFit??available;
       }});
+      export const useMutation=()=>async()=>null;
+      export const useQuery=()=>undefined;
       export const useAction=ref=>async args=>{
         if(String(ref)==='checkout.priceQuote'){
           window.quoteArgs=args;
@@ -114,7 +117,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       export const SmartImage=()=>null,IconX=()=>null,IconArrowRight=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutMembership=()=><span data-testid="fixture-membership-pitch"/>,CartThirdDayOffer=({item})=><span data-testid="fixture-duration-offer" data-listing={item.key}/>,BasketRecoveryConsent=()=>null,BasketVersionRecovery=()=>null,GuestBasketTransfer=()=>null;
     `;
     build.onLoad({filter:/.*/,namespace:'mock'},args=>({
-      loader:'jsx',resolveDir:root,contents:args.path==='cart'
+      loader:'jsx',resolveDir:root,contents:args.path==='savedKits'
+        ? `export const SaveShootKitButton=()=>null;`
+        : args.path==='cart'
         ? `export const useCart=()=>window.fixtureCart;`
         : args.path==='@/components/account/AccountProvider'
           ? `export const useAccount=()=>window.fixtureAccount;`
@@ -122,7 +127,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
             ? convexMock
             : args.path==='drawer'
               ? drawerMock
-              : `const node=(path='')=>new Proxy({}, {get:(_target,key)=>key===Symbol.toPrimitive?()=>path:node(path?path+'.'+key:key)});export const api=node();`,
+              : `const node=(path='')=>new Proxy({}, {get:(_target,key)=>key===Symbol.toPrimitive?()=>path:key===Symbol.for('functionName')?path:typeof key==='symbol'?undefined:node(path?path+'.'+key:key)});export const api=node();`,
     }));
   }}]});
   const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');res.end(bundle.outputFiles[0].text)}else res.end('<div id="root"></div><script src="/bundle.js"></script>')});
@@ -229,7 +234,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       assert.equal(drawer.dates, false, 'The unavailable listing does not offer date changes');
       assert.equal(drawer.otherDates, false, 'A mixed unavailable basket cannot offer edits that require a full-basket quote');
       assert.match(drawer.receipt, /Replace or remove unavailable gear to see your total/);
-      assert.doesNotMatch(drawer.receipt, /£|credit applied|Rental discount|Same-day booking fee/i, 'A mixed unavailable basket hides stale amounts and adjustments');
+      assert.doesNotMatch(drawer.receipt, /£|credit applied|Rental discount|Same-day booking fee|Same-day charge/i, 'A mixed unavailable basket hides stale amounts and adjustments');
       assert.equal(drawer.membershipPitch, false, 'The drawer does not upsell a subscription before the renter resolves unavailable stock');
       assert.equal(drawer.remove, true, 'The customer can remove the unavailable listing');
       assert.match(drawer.review, /See available alternatives/);

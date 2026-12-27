@@ -22,7 +22,7 @@ import { deliveryAddressHasConflictingPostcode, normalizeDeliveryPostcode } from
 import { itemSelectionKey, itemSelectionMatches, publicItemSelectionKey, resolveRequestedItemIndexes } from "./lib/rentalRequestItems";
 import { activeReplacementLineIndexes, currentActiveReplacementEnquiry, bookingRequestSummary, completedCleanReturnForRefund, hasBlockingRentalOperation, paidPendingDiditCancellationReady, paidRefundReviewReady, rentalDeliveryRequestRouteAvailable, rentalRequestCapabilities } from "./lib/rentalRequestCapabilities";
 import { MAX_CHECKOUT_LINES } from "../shared/checkoutLineLimit";
-import { hasValidPaidConfirmationTimestamp, isPaidPendingVerificationBooking } from "../shared/renterRentalActionGate";
+import { hasValidPaidConfirmationTimestamp, isPaidPendingVerificationBooking, paidPendingVerificationDateRequestAllowed } from "../shared/renterRentalActionGate";
 import { hasStockCheckoutPaymentEvidence } from "./lib/bookingStockClaim";
 import { verificationWindowClosed } from "../shared/verificationProgress";
 
@@ -420,7 +420,7 @@ export const review = mutation({
       if (!offer || offer.accountId !== request.accountId || offer.status !== "offered") throw Error("This credit offer is no longer available for this renter.");
       assertCreditOffer(offer, booking);
     }
-    if (decision === "approved" && !["cancel", "refund"].includes(request.kind) && !(request.kind === "handover" && request.requestedHandover?.kind === "return" && account?.blockedAt == null && account?.emailVerificationRequired !== true && activeReturnTimeRequestReady(booking)) && request.execution?.status !== "applied")
+    if (decision === "approved" && !["cancel", "refund"].includes(request.kind) && !(request.kind === "dates" && paidPendingVerificationDateRequestAllowed(booking)) && !(request.kind === "handover" && request.requestedHandover?.kind === "return" && account?.blockedAt == null && account?.emailVerificationRequired !== true && activeReturnTimeRequestReady(booking)) && request.execution?.status !== "applied")
       await assertRenterRentalActionReadyWithSource(ctx,booking);
     if (closeApprovedUnappliedRequest && request.kind === "cancel" && booking.cancellationDecision?.changeRequestId === id)
       throw Error("Cancellation processing has already started. Let settlement finish before changing this request.");
@@ -671,7 +671,8 @@ export const submit = mutation({
     if (["cancelled", "declined", "expired"].includes(b.status) || b.status === "returned" && kind !== "refund") throw Error("This rental has finished. Please message the team instead.");
     const paidPendingDiditCancellation = kind === "cancel" && await paidPendingDiditCancellationReady(ctx, b);
     const paidRefundReview = kind === "refund" && await paidRefundReviewReady(ctx, b);
-    if (!paidPendingDiditCancellation && !paidRefundReview && !(kind === "handover" && handoverKind === "return" && activeReturnTimeRequestReady(b))) await assertRenterRentalActionReadyWithSource(ctx,b);
+    const paidPendingDateRequest = kind === "dates" && paidPendingVerificationDateRequestAllowed(b);
+    if (!paidPendingDateRequest && !paidPendingDiditCancellation && !paidRefundReview && !(kind === "handover" && handoverKind === "return" && activeReturnTimeRequestReady(b))) await assertRenterRentalActionReadyWithSource(ctx,b);
     if (kind === "extension") throw Error("Use the extension panel to check availability and request a priced extension.");
     if (kind === "delivery" && !rentalDeliveryRequestRouteAvailable(b, deliveryLegs)) throw Error("Delivery quotes are available for verified, confirmed pickup rentals. Choose one-way or return delivery and request again.");
     if (kind !== "delivery" && deliveryLegs !== undefined) throw Error("Delivery legs are only valid for a delivery request.");
@@ -707,7 +708,7 @@ export const submit = mutation({
       if (!offer || offer.accountId !== a._id || offer.bookingId !== bookingId || offer.status !== "offered") throw Error("This credit option is unavailable for this rental.");
       assertCreditOffer(offer, b);
     }
-    if (!( ["confirmed", "active"].includes(b.status) || paidPendingDiditCancellation || paidRefundReview)) throw Error("This rental has finished. Please message the team instead.");
+    if (!( ["confirmed", "active"].includes(b.status) || paidPendingDiditCancellation || paidRefundReview || paidPendingDateRequest)) throw Error("This rental has finished. Please message the team instead.");
     if (kind === "refund" && !paidRefundReview) throw Error("A refund review request is only available for a paid, confirmed rental.");
     if (kind === "cancel" && b.status === "active") throw Error("This rental has started. Ask the team about an early return instead.");
     if (kind !== "cancel" && cancellationChoice !== undefined) throw Error("A cancellation settlement choice is only valid for a cancellation request.");
@@ -719,7 +720,7 @@ export const submit = mutation({
     const deliveryPostcode = deliveryDetails ? normalizeDeliveryPostcode(deliveryDetails[2]) : "";
     if (structuredDelivery && (!deliveryDetails || deliveryDetails[1].trim().length < 5 || !deliveryPostcode || deliveryAddressHasConflictingPostcode(deliveryDetails[1], deliveryPostcode)))
       throw Error("Enter a valid delivery address and matching UK postcode.");
-    if (kind === "dates" && (b.status !== "confirmed" || !Number.isSafeInteger(proposedStart))) throw Error("Choose a new collection date and wait for the live availability check.");
+    if (kind === "dates" && (!(b.status === "confirmed" || paidPendingDateRequest) || !Number.isSafeInteger(proposedStart))) throw Error("Choose a new collection date and wait for the live availability check.");
     if (kind !== "dates" && (proposedStart !== undefined || displayedDatePreview !== undefined)) throw Error("A collection date and its preview are only valid for a date-change request.");
     if (kind !== "handover" && (handoverKind !== undefined || handoverTime !== undefined || handoverLineIndexes !== undefined || displayedHandoverSnapshot !== undefined)) throw Error("Handover details are only valid for a pickup or return-time request.");
     if (kind === "handover" && (!handoverKind || !handoverTime || !handoverLineIndexes)) throw Error("Choose pickup or return, the items affected, and a new time.");

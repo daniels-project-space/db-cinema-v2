@@ -1,3 +1,4 @@
+import { renterError } from "../shared/renterErrors";
 import { calendarStockRequest, stockRequest, stockRequestFields, validateCalendarStockRequest, validateCartStockItems } from "./lib/stockRequest";
 import { stockTimePrecision, stockWindow, capacityBands, intersectCapacity, windowCapacity, rentalSlots, type CapacityBand } from "./lib/stockWindows";
 import { hasFreshSharedStock } from "./lib/shared_stock_sync";
@@ -10,8 +11,9 @@ import { v } from "convex/values";
 import { reservationOccupancy, ReservationEvidenceError } from "./lib/reservationOccupancy";
 import { inventoryCapacity, retiredWithKnownCapacity } from "./lib/inventoryCapacity";
 import { hasUnknownBasketInventory, isPubliclyBookable } from "./lib/bookability";
+import { explicitUnavailableDates } from "../shared/listingDateBlocks";
+import { DAY_MS as DAY, DEFAULT_PICKUP_TIME, DEFAULT_RETURN_TIME, labelDayKeys, labelToDayKey, londonDayLabel } from "../shared/londonTime";
 
-const DAY = 86400000;
 
 function readableStockCapacity(unit: { active?: boolean; quantityOwned?: number } | null) {
   return retiredWithKnownCapacity(unit) ? 0 : inventoryCapacity(unit);
@@ -72,23 +74,14 @@ function meetsBasketMinimum(item: RentalWindowInput, minimumDays = 1) {
  * and overlapping unknown mappings are checked separately by the caller. */
 export function bookableBasketStockWindow(listing: unknown, item: RentalWindowInput, precision: boolean) {
   if (!isPubliclyBookable(listing)) return null;
-  const blocked = blockedSet(listing.unavailableDates ?? []);
+  const blocked = blockedSet(explicitUnavailableDates(listing.unavailableDates ?? []));
   if (dayRange(item.start, item.end).some(day => blocked.has(day))) return null;
   const window = basketStockWindow(item, precision);
   return window && meetsBasketMinimum(item, listing.minimumRentalDays) ? window : null;
 }
 
 export function dayRange(startMs: number, endMs: number): string[] {
-  const out: string[] = [];
-  const d = new Date(startMs);
-  d.setUTCHours(0, 0, 0, 0);
-  const end = new Date(endMs);
-  end.setUTCHours(0, 0, 0, 0);
-  while (d <= end) {
-    out.push(d.toISOString().slice(0, 10));
-    d.setUTCDate(d.getUTCDate() + 1);
-  }
-  return out;
+  return labelDayKeys(startMs, endMs);
 }
 
 type BlockedDates = { unknown: boolean; has(day: string): boolean };
@@ -131,7 +124,7 @@ type UnconfirmedDemand = { start: number; end: number; units?: Set<string> };
 
 function unconfirmedBasketDemand(listing: unknown, window: { start: number; end: number }): UnconfirmedDemand | null {
   if (hasUnknownBasketInventory(listing)) return window;
-  if (!isPubliclyBookable(listing) || !blockedSet(listing.unavailableDates ?? []).unknown) return null;
+  if (!isPubliclyBookable(listing) || !blockedSet(explicitUnavailableDates(listing.unavailableDates ?? [])).unknown) return null;
   return { ...window, units: new Set(listing.components.map(component => String(component.inventoryUnitId))) };
 }
 
@@ -223,6 +216,24 @@ async function unitReservations(ctx: any, unitId: any, lo: number, hi: number, e
   return overlappingIntervals(intervals.filter((row): row is Iv => !!row), lo, hi, true);
 }
 
+/** A request with neither pickup nor return chosen is a date-only request: the
+ * renter has not chosen handover clocks yet. A request with one chosen clock keeps
+ * the existing window semantics, which already honour that clock. With precise stock windows its
+ * availability is "some 09:00-22:00 pickup/return pair fits", the same rule
+ * the calendar and time-slot queries use. Judging it on the midnight-to-
+ * midnight window lets the 60-minute turnaround around a neighbouring booking
+ * spill past midnight and falsely block a day that still has valid slots. */
+function isDateOnlyRequest(item: { pickupTime?: string | null; returnTime?: string | null }) {
+  return !item.pickupTime && !item.returnTime;
+}
+
+type SlotStock = { available: number; partial: boolean; pickupSlots: string[]; returnSlots: string[] };
+
+function slotStock(bands: CapacityBand[], request: RentalWindowInput, pickupAfter: number, minimumRentalDays: number | undefined): SlotStock {
+  const slots = rentalSlots(bands, { start: request.start, end: request.end, pickupTime: request.pickupTime || undefined, returnTime: request.returnTime || undefined }, { pickupAfter, minimumRentalDays });
+  return { available: slots.available, partial: slots.available > 0 && slots.hasStockConflict, pickupSlots: slots.pickup, returnSlots: slots.return };
+}
+
 /** Quantity-aware availability for one listing over [start,end]. The optional
  * exclusion is only for rendering the availability of an existing rental
  * against other reservations; normal storefront checks include every booking. */
@@ -239,7 +250,7 @@ export async function listingAvailability(
   cache?: AvailabilityReadCache,
 ) {
   const requested = { start, end, pickupTime, returnTime };
-  if (!validStockClock(pickupTime) || !validStockClock(returnTime)) throw Error("Invalid rental time");
+  if (!validStockClock(pickupTime) || !validStockClock(returnTime)) throw renterError("RENTAL_TIME_INVALID", undefined, "Invalid rental time");
   if (!basketStockWindow(requested, false)) return { available: 0, owned: 0 };
   const stockFresh = cache
     ? await (cache.sharedStockFresh ??= hasFreshSharedStock(ctx))
@@ -255,7 +266,7 @@ export async function listingAvailability(
   if (!excludeBookingId && (!hasFuturePickup(start, end, Date.now(), pickupTime, returnTime) ||
       !meetsBasketMinimum({ start, end, pickupTime, returnTime }, l.minimumRentalDays)))
     return { available: 0, owned: 0 };
-  const blocks = blockedSet(l.unavailableDates ?? []);
+  const blocks = blockedSet(explicitUnavailableDates(l.unavailableDates ?? []));
   if (blocks.unknown) return { available: 0, owned: 0, stockStatus: "refresh_required" as const };
   if (dayRange(start, end).some(day => blocks.has(day)))
     return { available: 0, owned: 0, blocked: true };
@@ -270,19 +281,33 @@ export async function listingAvailability(
   const capacities = await readComponentCapacities(ctx, requirements, cache);
   if (capacities.some(({ capacity, quantity }) => capacity !== null && capacity < quantity))
     return { available: 0, owned: 0 };
+  const flexible = precision && isDateOnlyRequest(requested);
+  const span = flexible ? stockWindow({ start, end }, false) : window;
+  let bands: CapacityBand[] | null = null;
   for (const { id: unitId, quantity: qty, capacity: ownedQ } of capacities) {
     if (ownedQ === null) return { available: 0, owned: 0, stockStatus: "refresh_required" as const };
     owned = Math.min(owned, Math.floor(ownedQ / qty));
     let ivs: Iv[];
     try {
-      ivs = await unitReservations(ctx, unitId, window.start, window.end, excludeBookingId, cache);
+      ivs = await unitReservations(ctx, unitId, span.start, span.end, excludeBookingId, cache);
     } catch {
       return { available: 0, owned: 0, stockStatus: "refresh_required" as const };
+    }
+    if (flexible) {
+      const next = capacityBands(ivs, ownedQ, qty, span.start, span.end);
+      bands = bands === null ? next : intersectCapacity(bands, next);
+      continue;
     }
     const free = Math.max(0, ownedQ - peak(ivs));
     minAvail = Math.min(minAvail, Math.floor(free / qty));
   }
-  return { available: minAvail === Infinity ? 0 : minAvail, owned: owned === Infinity ? 0 : owned };
+  const ownedCount = owned === Infinity ? 0 : owned;
+  if (flexible) {
+    // An existing rental rendered against other reservations may already be in the past.
+    const slots = slotStock(bands ?? [], requested, excludeBookingId ? -Infinity : Date.now(), l.minimumRentalDays);
+    return { available: slots.available, owned: ownedCount, ...(slots.partial ? { partial: true } : {}) };
+  }
+  return { available: minAvail === Infinity ? 0 : minAvail, owned: ownedCount };
 }
 
 export const forListing = query({
@@ -326,7 +351,7 @@ async function cartAvailability(ctx: any, items: any[]) {
       const l = await ctx.db.get(it.listingId);
       const unconfirmed = unconfirmedBasketDemand(l, windows[index]);
       if (unconfirmed) unknownDemand.push(unconfirmed);
-      const blocks = blockedSet(l?.unavailableDates ?? []);
+      const blocks = blockedSet(explicitUnavailableDates(l?.unavailableDates ?? []));
       if (isPubliclyBookable(l) && blocks.unknown && requestedWindows[index]) {
         unconfirmedBlocks.add(index);
         continue;
@@ -362,12 +387,12 @@ async function cartAvailability(ctx: any, items: any[]) {
     // Build shared basket demand once, but evaluate it within each requested
     // period. A shortage for another hire must not mark an unrelated date as
     // unavailable, even when both listings use the same physical pool.
-    const cartIvs: Record<string, Iv[]> = {};
+    const cartIvs: Record<string, Array<Iv & { lineIndex: number }>> = {};
     for (const uid of unitIds) {
       cartIvs[uid] = [];
       for (const ln of viableLines)
         for (const c of ln.comps)
-          if (c.inventoryUnitId === uid) cartIvs[uid].push({ start: ln.start, end: ln.end, qty: c.qty*ln.qty,endExclusive:true });
+          if (c.inventoryUnitId === uid) cartIvs[uid].push({ start: ln.start, end: ln.end, qty: c.qty*ln.qty,endExclusive:true, lineIndex: ln.index });
     }
 
     // per-listing result
@@ -378,7 +403,7 @@ async function cartAvailability(ctx: any, items: any[]) {
       else groups.set(ln.listingId, [ln]);
     }
     const result: Record<string, { available: number; demanded: number; ok: boolean | null; stockStatus?: "refresh_required" }> = {};
-    const perLine: { available: number; demanded: number; ok: boolean | null; stockStatus?: "refresh_required" }[] = items.map((item, index) => ({ available: 0, demanded: item.qty ?? 1, ok: false }));
+    const perLine: { available: number; demanded: number; ok: boolean | null; stockStatus?: "refresh_required"; partial?: boolean }[] = items.map((item, index) => ({ available: 0, demanded: item.qty ?? 1, ok: false }));
     for (const ln of viableLines) {
       if (ln.comps.some(component => owned[component.inventoryUnitId] === undefined) ||
           unknownDemand.some(demand => overlapsDemand(demand, ln, ln.comps.map(component => component.inventoryUnitId)))) {
@@ -386,6 +411,25 @@ async function cartAvailability(ctx: any, items: any[]) {
         continue;
       }
       try {
+        const request = items[ln.index];
+        if (precision && isDateOnlyRequest(request)) {
+          // Date-only line: bookable when some 09:00-22:00 pickup/return pair
+          // fits alongside reservations and the other basket lines.
+          const span = stockWindow({ start: request.start, end: request.end }, false);
+          const listing = await ctx.db.get(request.listingId);
+          let bands: CapacityBand[] | null = null;
+          let fits = true;
+          for (const { inventoryUnitId, qty } of ln.comps) {
+            const reservations = await unitReservations(ctx, inventoryUnitId, span.start, span.end, undefined, cache);
+            const others = cartIvs[inventoryUnitId].filter(iv => iv.lineIndex !== ln.index);
+            const next = capacityBands([...reservations, ...others], owned[inventoryUnitId], qty * ln.qty, span.start, span.end);
+            bands = bands === null ? next : intersectCapacity(bands, next);
+          }
+          const slots = slotStock(bands ?? [], request, now, listing?.minimumRentalDays);
+          fits = slots.available >= 1;
+          perLine[ln.index] = { available: slots.available, demanded: ln.qty, ok: fits, ...(slots.partial ? { partial: true } : {}) };
+          continue;
+        }
         const byComponent = await Promise.all(ln.comps.map(async ({inventoryUnitId, qty}) => {
           const reservations = await unitReservations(ctx, inventoryUnitId, ln.start, ln.end, undefined, cache);
           const capacity = owned[inventoryUnitId];
@@ -522,11 +566,11 @@ export const nextAvailableForCart = query({
   handler: async (ctx, { items, lineIndices }) => {
     if (items.length > 100 || lineIndices.length > items.length || lineIndices.some((index) =>
       !Number.isSafeInteger(index) || index < 0 || index >= items.length
-    ) || new Set(lineIndices).size !== lineIndices.length) throw Error("Invalid next availability request");
+    ) || new Set(lineIndices).size !== lineIndices.length) throw renterError("BASKET_INVALID", undefined, "Invalid next availability request");
     if (!lineIndices.length) return [];
     for (const item of items) {
       stockWindow({start:item.start,end:item.end},false);
-      if (!Number.isSafeInteger(item.qty ?? 1) || (item.qty ?? 1) < 1 || (item.qty ?? 1) > 100) throw Error("Invalid next availability rental dates or quantity");
+      if (!Number.isSafeInteger(item.qty ?? 1) || (item.qty ?? 1) < 1 || (item.qty ?? 1) > 100) throw renterError("BASKET_INVALID", undefined, "Invalid next availability rental dates or quantity");
     }
     if (!await hasFreshSharedStock(ctx)) return lineIndices.map(lineIndex => ({
       lineIndex,
@@ -537,7 +581,7 @@ export const nextAvailableForCart = query({
     }));
 
     const now = Date.now();
-    const today = new Date(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date(now)) + "T00:00:00.000Z").getTime();
+    const today = londonDayLabel(now);
     const precision = await stockTimePrecision(ctx);
     const listingRecords = new Map<string, any>();
     for (const item of items) {
@@ -558,7 +602,7 @@ export const nextAvailableForCart = query({
       const invalidTimeOrder = !requestedWindow;
       const window = { ...(requestedWindow ?? stockWindow({ start: request.start, end: request.end }, false)), qty: 1 };
       const futurePickup = hasFuturePickup(request.start, request.end, now, request.pickupTime, request.returnTime);
-      const blockedDates = blockedSet(listing?.unavailableDates ?? []);
+      const blockedDates = blockedSet(explicitUnavailableDates(listing?.unavailableDates ?? []));
       const blockedNow = inventoryValid && dayRange(request.start, request.end).some((day) => blockedDates.has(day));
       return { request, index, listing, requirements, window, invalidTimeOrder, futurePickup, blockedNow, blockedDates, inventoryValid };
     });
@@ -571,8 +615,8 @@ export const nextAvailableForCart = query({
       const firstStart = Math.max(line.request.start, today);
       const lastStart = firstStart + (NEXT_AVAILABLE_DAYS - 1) * DAY;
       const duration = Math.max(line.request.end - line.request.start, (minimumDays - 1) * DAY);
-      const firstWindow = stockWindow({ start: firstStart, end: firstStart + duration, pickupTime: "09:00", returnTime: "22:00" }, precision);
-      const lastWindow = stockWindow({ start: lastStart, end: lastStart + duration, pickupTime: "09:00", returnTime: "22:00" }, precision);
+      const firstWindow = stockWindow({ start: firstStart, end: firstStart + duration, pickupTime: DEFAULT_PICKUP_TIME, returnTime: DEFAULT_RETURN_TIME }, precision);
+      const lastWindow = stockWindow({ start: lastStart, end: lastStart + duration, pickupTime: DEFAULT_PICKUP_TIME, returnTime: DEFAULT_RETURN_TIME }, precision);
       const includeCurrent = line.request.start >= today;
       plans.set(index, {
         firstStart,
@@ -689,7 +733,9 @@ export const nextAvailableForCart = query({
       const currentWindowAvailable = line.request.start >= today && !line.blockedNow && !line.invalidTimeOrder && !overlapsUnknown(line.window) &&
         line.futurePickup &&
         rentalPricingDays(line.request.start, line.request.end, line.request.pickupTime, line.request.returnTime) >= minimumDays &&
-        windowCapacity(bands ?? [], line.window.start, line.window.end) > 0;
+        (precision && isDateOnlyRequest(line.request)
+          ? firstAvailableRentalPair(bands ?? [], line.request.start, line.request.end, now, precision, minimumDays, line.request, relevantUnknown).pair !== null
+          : windowCapacity(bands ?? [], line.window.start, line.window.end) > 0);
       if (currentWindowAvailable) {
         result.set(lineIndex, { lineIndex, currentlyAvailable: true, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS });
         continue;
@@ -726,7 +772,7 @@ export const forCalendar = query({
   handler: async (ctx, {listingId, monthStart, rangeStart, items,pickupTime,returnTime}) => {
     const days = validateCalendarStockRequest({monthStart, rangeStart, items});
     const refreshRequired = () => Object.fromEntries(Array.from({length: days}, (_, index) => {
-      const key = new Date(monthStart + index * DAY).toISOString().slice(0, 10);
+      const key = labelToDayKey(monthStart + index * DAY);
       return [key, { ok: false, available: 0, stockStatus: "refresh_required" as const }];
     }));
     if (!await hasFreshSharedStock(ctx)) return refreshRequired();
@@ -762,7 +808,7 @@ export const forCalendar = query({
     const capacities = await readComponentCapacities(ctx, requirements, cache);
     if (capacities.some(({ capacity, quantity }) => capacity !== null && capacity < quantity))
       return Object.fromEntries(Array.from({ length: days }, (_, index) => [
-        new Date(monthStart + index * DAY).toISOString().slice(0, 10), { ok: false, available: 0 },
+        labelToDayKey(monthStart + index * DAY), { ok: false, available: 0 },
       ]));
 
     const stockItems = await retainedStockWithoutImpossibleQuantities(ctx, retainedStock, cache);
@@ -799,7 +845,7 @@ export const forCalendar = query({
         .filter(component => String(component.inventoryUnitId) === uid)
         .map(component => ({ ...window, qty: component.qty * quantity })));
     }
-    const blocks=blockedSet(listing?.unavailableDates??[]),result:Record<string,{ok:boolean;available:number;partial?:boolean;pickupSlots?:string[];returnSlots?:string[];precision?:boolean;stockStatus?:"refresh_required"}>={};
+    const blocks=blockedSet(explicitUnavailableDates(listing?.unavailableDates??[])),result:Record<string,{ok:boolean;available:number;partial?:boolean;pickupSlots?:string[];returnSlots?:string[];precision?:boolean;stockStatus?:"refresh_required"}>={};
     if (valid(listing) && blocks.unknown) return refreshRequired();
     const pickupAfter = Date.now();
     const hasDatedStockIssue = (start: number, end: number) => {
@@ -813,7 +859,7 @@ export const forCalendar = query({
       let bands:CapacityBand[]|null=null;
       for(const [uid,qty] of requirements){const next=capacityBands([...occupied[uid],...cart[uid]],owned[uid],qty,from,until);bands=bands===null?next:intersectCapacity(bands,next);}
       for(let n=0;n<days;n++){
-        const day = monthStart + n * DAY, key = new Date(day).toISOString().slice(0,10);
+        const day = monthStart + n * DAY, key = labelToDayKey(day);
         const start = Math.min(day, rangeStart ?? day), end = Math.max(day, rangeStart ?? day);
         const minimumRentalDays = rangeStart !== undefined ? listing?.minimumRentalDays : undefined;
         const selectable = valid(listing) && end-start<=365*DAY && !dayRange(start,end).some(day=>blocks.has(day));
@@ -827,7 +873,7 @@ export const forCalendar = query({
       return result;
     }
     for(let n=0;n<days;n++){
-      const day = monthStart + n * DAY, key = new Date(day).toISOString().slice(0,10);
+      const day = monthStart + n * DAY, key = labelToDayKey(day);
       let available=0,ok=false;
       const start = Math.min(day, rangeStart ?? day), end = Math.max(day, rangeStart ?? day);
       // An all-day stock source still cannot make an elapsed pickup bookable.
@@ -857,17 +903,17 @@ export const forTimeSlots=query({
   // The client hour invalidates subscribed results. The actual cutoff uses the server clock.
   args:{...stockRequestFields,items:v.array(stockRequest),pickupClockHour:v.optional(v.number()),readAttempt:v.optional(v.number())},
   handler:async(ctx,{listingId,start,end,pickupTime,returnTime,qty=1,items})=>{
-    if(items.length>100||!Number.isSafeInteger(qty)||qty<1||qty>100)throw Error("Invalid time availability request");
+    if(items.length>100||!Number.isSafeInteger(qty)||qty<1||qty>100)throw renterError("BASKET_INVALID", undefined, "Invalid time availability request");
     for(const item of items){
       stockWindow({start:item.start,end:item.end},false);
-      if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid cart quantity");
+      if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw renterError("BASKET_INVALID", undefined, "Invalid cart quantity");
     }
     const precision=await stockTimePrecision(ctx),window=stockWindow({start,end},false);
     const listing=await ctx.db.get(listingId);
     const empty={precision,pickupSlots:[] as string[],returnSlots:[] as string[],available:0,pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>,stockStatus:"fresh" as const};
     if (!await hasFreshSharedStock(ctx)) return { ...empty, stockStatus: "refresh_required" as const };
     if (!isPubliclyBookable(listing)) return empty;
-    const blocks = blockedSet(listing.unavailableDates ?? []);
+    const blocks = blockedSet(explicitUnavailableDates(listing.unavailableDates ?? []));
     if (blocks.unknown) return { ...empty, stockStatus: "refresh_required" as const };
     if (dayRange(start, end).some(day => blocks.has(day))) return empty;
     const requirements=new Map<string,number>();
@@ -924,7 +970,7 @@ export const forCheckoutTimeSlots=query({
  handler:async(ctx,{items,pickupTime,returnTime})=>{
   const empty={pickupSlots:[] as string[],returnSlots:[] as string[],pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>,unavailableLineIndices:[] as number[],stockStatus:"fresh" as const};
   if(!items.length)return empty;
-  if(items.length>100)throw Error("Invalid basket time request");
+  if(items.length>100)throw renterError("BASKET_INVALID", undefined, "Invalid basket time request");
   // Every pickup/return pair reuses the same London clocks for each date.
   const clockInstants=new Map<string,number>();
   const instant=(date:number,time:string)=>{
@@ -936,7 +982,7 @@ export const forCheckoutTimeSlots=query({
   const full=[];
   for(const item of items){
    full.push(stockWindow({start:item.start,end:item.end},false,instant));
-   if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid cart quantity");
+   if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw renterError("BASKET_INVALID", undefined, "Invalid cart quantity");
   }
   if(!await hasFreshSharedStock(ctx))return {...empty,stockStatus:"refresh_required" as const};
   const precision=await stockTimePrecision(ctx),records=new Map<string,any>();
@@ -947,7 +993,7 @@ export const forCheckoutTimeSlots=query({
   for (const [index, item] of items.entries()) {
     const listing = records.get(String(item.listingId)) ?? await ctx.db.get(item.listingId);
     records.set(String(item.listingId), listing);
-    const blocks = blockedSet(listing?.unavailableDates ?? []);
+    const blocks = blockedSet(explicitUnavailableDates(listing?.unavailableDates ?? []));
     if (isPubliclyBookable(listing) && blocks.unknown) return { ...empty, stockStatus: "refresh_required" as const };
     if (!isPubliclyBookable(listing) ||
         dayRange(item.start, item.end).some(day => blocks.has(day)) ||

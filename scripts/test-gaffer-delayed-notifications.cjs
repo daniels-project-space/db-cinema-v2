@@ -287,7 +287,7 @@ async function fireInquiry(job){return chat.delayedGafferInquiry.handler(ctx,{id
  for(const rentalScope of [false,true]){
   const person=newRenter(`handoff-copy-${rentalScope}@example.invalid`,`handoff-copy-${rentalScope}`),bookingId=rentalScope?person.booking._id:undefined,before=notifications().length;
   await chat._setEscalated.handler(ctx,{accountId:person.account._id,bookingId,escalated:true});
-  assert.equal(notifications().length,before+1);assert.match(notifications().at(-1).body,rentalScope?/rental conversation/i:/support conversation/i);
+  assert.equal(notifications().length,before+1);assert.match(notifications().at(-1).body,rentalScope?/rental conversation/i:/general conversation/i);
   await chat._setEscalated.handler(ctx,{accountId:person.account._id,bookingId,escalated:true});
   assert.equal(notifications().length,before+1,'Handoff replay cannot duplicate the notification');
  }

@@ -565,24 +565,18 @@ const start = londonDay() + 30 * DAY,
   preferredTransport = "resend";
   assert.equal((await recoveryMail.processDue.handler(actionCtx, {})).sent, 1);
   assert.equal(sentTransports.at(-1), "gmail", "a checkout reminder retry remains on its original transport");
-  assert.equal((await db.get(recovery3)).deliveryTransport, undefined, "a successful reminder stage releases its pin for the distinct next stage");
+  assert.equal((await db.get(recovery3)).deliveryTransport, undefined, "a successful single reminder releases its transport pin");
   assert.equal(sentMail.at(-1).deliveryKey, retryKey, "a definite failed send retries with the same idempotency key");
   const dayOneMail = sentMail.at(-1);
   assert.equal(dayOneMail.subject, "Your DB Cinema kit is still saved");
   assert.ok(dayOneMail.html.includes(`https://dbcinemarentals.com/plan?recovery=${encodeURIComponent(recovery3)}`), "the one-day reminder resumes the correct saved basket even when APP_URL has a trailing slash");
   assert.doesNotMatch(dayOneMail.html, /DBC10OFF/i, "the one-day reminder does not include the seven-day discount code");
-  assert.equal((await db.get(recovery3)).state, "waiting", "First email keeps the one-week stage queued");
-  assert.equal((await db.get(recovery3)).followupStage, "week_one");
-  assert.equal((await db.get(recovery3)).dueAt, (await db.get(recovery3)).updatedAt + 7 * DAY, "the second reminder is scheduled seven days after the last basket update");
+  assert.equal((await db.get(recovery3)).state, "sent", "The single reminder completes the cycle");
+  assert.equal((await db.get(recovery3)).followupStage, "complete");
   assert.equal((await recoveryMail.processDue.handler(actionCtx, {})).sent, 0, "the seven-day reminder is not sent immediately after the first email");
   const weekUpdatedAt = Date.now() - 7 * DAY;
   await db.patch(recovery3, { updatedAt: weekUpdatedAt, deliveredAt: Date.now() - 2 * DAY, dueAt: Date.now() - 1, expiresAt: Date.now() + DAY, attempts: 0, attemptStartedAt: undefined, leaseUntil: undefined, dispatchStartedAt: undefined });
-  assert.equal((await recoveryMail.processDue.handler(actionCtx, {})).sent, 1, "the final reminder sends at the seven-day stage");
-  const weekOneMail = sentMail.at(-1);
-  assert.equal(weekOneMail.subject, "Still planning your rental kit?");
-  assert.ok(weekOneMail.html.includes("DBC10OFF"), "only the seven-day reminder includes DBC10OFF when the email is eligible");
-  assert.ok(weekOneMail.html.includes(`https://dbcinemarentals.com/plan?recovery=${encodeURIComponent(recovery3)}`), "the seven-day reminder resumes the same saved basket");
-  assert.notEqual(weekOneMail.deliveryKey, dayOneMail.deliveryKey, "each follow-up stage has a distinct idempotency key");
+  assert.equal((await recoveryMail.processDue.handler(actionCtx, {})).sent, 0, "no second reminder sends at the former seven-day stage");
   assert.equal((await db.get(recovery3)).state, "sent");
   assert.equal((await db.get(recovery3)).followupStage, "complete");
   assert.equal(

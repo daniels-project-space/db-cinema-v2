@@ -1,3 +1,6 @@
+import { LOSS_THEFT_AUTHORISATION_TEXT } from "../shared/legal-history/2026-12-v39";
+import { startMediationForCase } from "./mediationCases";
+import { generateCaseEvidencePack } from "./caseEvidencePacks";
 import { assertDepositRefundRetryReasonForNewRequest, normalizeDepositRefundRetryReason } from "../shared/depositRefundRetryReason";
 import { customerDiditFailureNote, DIDIT_GENERIC_RESUBMISSION_NOTE, diditAddressMismatchNotes } from "../shared/diditFailureReason";
 import { HANDOVER_MANIFEST_CAPTURE_ENABLED, MANAGER_HANDOVER_ENABLED, MANAGER_HANDOVER_STOCK_FENCE_READY } from "../shared/managerHandoverRollout";
@@ -7,6 +10,7 @@ import { confirmedPriceAdjustmentInvoiceSummaries } from "./priceAdjustmentInvoi
 import { laterPickupProjection } from "./lib/laterPickupProjection";
 import { laterPickupBlocked } from "../shared/rentalHandover";
 import { diditRenterRetryLimitUntil } from "../shared/diditRenterRetryLimit";
+import { diditAuditOwnerSummary, diditAutoAuditOutcome, diditRetryCapNote } from "../shared/diditAutoAudit";
 import { diditRenterRetryPending } from "../shared/diditRenterRetryPending";
 import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
 import { assertDateStockTransferResolved, hasBlockingRentalOperation } from "./lib/rentalOperationFence";
@@ -80,7 +84,7 @@ import { rentalBillingLines } from "./lib/rentalBillingLines";
 import { issuedRentalReturnStatement, returnStatementDeliverySnapshot, suppressUncollectedReturnStatement } from "./lib/returnStatementDelivery";
 import { isLegacyStripeIdentity } from "../shared/identityProvider";
 import { assertRenterExposure, renterExposure, replacementValues, totalReplacementValuePence, attachRenterPerson, authorizeCheckoutRetryExposure, paidBookingExposureIssue } from "./lib/rentalExposure";
-import { securityReady, paidVerificationNoticeOpen, VERIFICATION_APPROVAL_EXPIRED_NOTE, verificationCanStart, verificationSessionCanOpen, diditCreationSnapshot, canRequestFreshDiditSession, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, renterVerificationNote, verificationExpired, verificationValidUntil, verificationCoversPickups, verificationDeadlineAt, verificationWindowClosed, diditApprovalWithinVerificationWindow, validDiditEventTimestamp, hasValidVerificationLateOverride, verificationNoticeBlocked } from "../shared/verificationProgress";
+import { securityReady, paidVerificationNoticeOpen, VERIFICATION_APPROVAL_EXPIRED_NOTE, verificationCanStart, verificationSessionCanOpen, diditCreationSnapshot, canRequestFreshDiditSession, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, renterVerificationNote, verificationExpired, verificationValidUntil, verificationCoversPickups, verificationDeadlineAt, verificationWindowClosed, diditApprovalWithinVerificationWindow, validDiditEventTimestamp, hasValidVerificationLateOverride, verificationNoticeBlocked, staleVerificationReuseNote } from "../shared/verificationProgress";
 import { verificationCoversSelectedPickups } from "../shared/verificationPickupValidity";
 import { verificationProposalStillValid } from "../shared/verificationPickupValidity";
 import { assertDroneApproval, requiresDroneLicence, droneLicenceStatusForRental } from "./lib/droneVerification";
@@ -120,6 +124,9 @@ import {
 import { mutation as fencedMutation, internalMutation as fencedInternalMutation } from "./fencedMutations";
 import { assertNoHandoverClosureAllowsRentalTransition, noHandoverClosureBlocksRentalTransition } from "./lib/noHandoverClosureFence";
 import { internal } from "./_generated/api";
+import { bookingPatchForWrite } from "./lib/bookingPatch";
+import { diditProviderResultFingerprint, lateDiditApprovalEventKey } from "./lib/diditResultFingerprint";
+import { matchesCheckoutSuccess } from "./lib/checkoutSuccessEvidence";
 import type { Doc, Id } from "./_generated/dataModel";
 import { ConvexError, v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
@@ -148,6 +155,7 @@ import { assertCancellationRequestCurrent, rentalCancellationStart, bookingCance
 import { LEGAL_VERSION, REFUNDABLE_DEPOSIT_LEGAL_VERSION, ASSESSMENT_DEPOSIT_LEGAL_VERSION, CANCELLATION_PROTECTION_LEGAL_VERSION, CARD_HOLD_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION, IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "../src/lib/legal";
 import { assertAgreementBeforeRelease, snapshotAgreement, readAgreementSnapshot, agreementRequestFingerprint as fingerprintAgreement } from "../shared/rentalAgreement";
 import { invoiceDeliveryLegs } from "../shared/rentalDeliveryQuote";
+import { markCreatorAffiliatePaid, releaseCreatorAffiliate, reserveCreatorAffiliate } from "./lib/creatorAffiliate";
 
 
 async function checkoutHoldsReadyForClosure(ctx:any, bookingId:any) {
@@ -203,6 +211,8 @@ export const availableCheckoutCredit = internalQuery({
 async function releaseReferral(ctx:any,b:any){
  if(b.referralRedemptionId){const r=await ctx.db.get(b.referralRedemptionId);if(r&&["reserved","paid"].includes(r.state))await ctx.db.patch(r._id,{state:"void"});}
  if(b.referralRewardId){const r=await ctx.db.get(b.referralRewardId);if(r?.state==="available"&&r.reservedBookingId===b._id)await ctx.db.patch(r._id,{reservedBookingId:undefined});}
+ // DCW-45: an unpaid creator affiliate reservation is released with the booking.
+ if(b.promoCode&&b.checkoutPaidAt==null&&b.paidConfirmedAt==null)await releaseCreatorAffiliate(ctx,b);
 }
 
 /** Private lookup for an exact submitted checkout retry. No new booking,
@@ -333,6 +343,10 @@ export const createPending = fencedInternalMutation({
     checkoutPhotoProfileConsent: v.optional(v.boolean()),
     securityHoldConsent: v.optional(v.boolean()),
     laterChargeConsent: v.optional(v.boolean()),
+    lossTheftSavedCardConsent: v.optional(v.boolean()),
+    acceptanceUserAgent: v.optional(v.string()),
+    acceptanceIp: v.optional(v.string()),
+    acceptanceDeviceFingerprint: v.optional(v.string()),
     deliveryAccepted: v.optional(v.boolean()),
     agreementDocs: v.optional(
       v.array(v.object({ kind: v.string(), version: v.string() })),
@@ -629,6 +643,8 @@ export const createPending = fencedInternalMutation({
       throw Error("The card authorisation amount changed. Review the hold and accept the current agreement before paying.");
     if (savedCard && (a.depositAmount !== requiredDeposit || (refundablePolicy && !assessmentPolicy && !!a.securityWaiverReason) || (a.depositHoldAmount ?? 0) !== 0 || a.savedCardLimit !== cardLimit || !a.laterChargeConsent))
       throw Error("Review the current saved-card limit and explicitly consent; review the quoted refundable deposit and no additional card hold is permitted.");
+    if (savedCard && a.agreementDocs?.some(d => d.kind === "rental-agreement" && d.version === "2026-12-v39") && a.lossTheftSavedCardConsent !== true)
+      throw Error("Please accept the separate Loss, Theft & Unreturned-Equipment Saved-Card Authorisation to continue.");
     const acceptedAt = Date.now();
     const cardConsent = setupIntentPolicy&&cardLimit!==undefined?(isImmediateClaimSecurityPolicy(a.securityPolicyVersion)?immediateClaimConsentText(cardLimit):setupIntentConsentText(cardLimit)):assessmentPolicy?assessmentConsentText(a.depositAmount):cardLimit !== undefined ? savedCardConsentText(cardLimit,refundablePolicy?a.depositAmount:undefined) : undefined;
     const bookingLines = prepared?.bookingLines ?? identifyNewBookingLines(a.lineItems);
@@ -700,6 +716,19 @@ export const createPending = fencedInternalMutation({
       securityHoldPolicyVersion: savedCard ? undefined : cardHoldPolicy ? CHECKOUT_CARD_HOLD_POLICY : CHECKOUT_HOLD_POLICY,
       securityHoldConsentAt: a.securityHoldConsent ? Date.now() : undefined,
       laterChargeConsentAt: a.laterChargeConsent ? Date.now() : undefined,
+      ...(a.agreementDocs?.some(d => d.kind === "rental-agreement" && d.version === "2026-12-v39") ? {
+        lossTheftSavedCardConsent: a.lossTheftSavedCardConsent === true,
+        ...(a.lossTheftSavedCardConsent === true ? { lossTheftSavedCardConsentAt: acceptedAt, lossTheftSavedCardConsentText: LOSS_THEFT_AUTHORISATION_TEXT } : {}),
+        acceptanceAudit: {
+          acceptedAt,
+          agreementVersion: "2026-12-v39",
+          signerName: (a.agreementName ?? "").trim(),
+          ...(a.acceptanceIp?.trim() ? { ip: a.acceptanceIp.trim().slice(0, 64) } : {}),
+          ...(a.acceptanceUserAgent?.trim() ? { userAgent: a.acceptanceUserAgent.trim().slice(0, 400) } : {}),
+          ...(a.acceptanceDeviceFingerprint?.trim() ? { deviceFingerprint: a.acceptanceDeviceFingerprint.trim().slice(0, 128) } : {}),
+          ...(a.accountId ? { accountId: String(a.accountId) } : {}),
+        },
+      } : {}),
       agreementDocs: a.agreementDocs,
       protection: a.protection,
       // A new web checkout can never self-assert verification or choose a
@@ -712,6 +741,7 @@ export const createPending = fencedInternalMutation({
     });
     if (a.basketLease) await bindPendingBookingInTransaction(ctx,{...a.basketLease,bookingId});
     if (a.checkoutPhotoCapabilityHash) await claimCheckoutPhoto(ctx, {capabilityHash:a.checkoutPhotoCapabilityHash,email:customerEmail,bookingId,now:acceptedAt});
+    await reserveCreatorAffiliate(ctx,{code:a.promoCode,email:customerEmail,accountId:a.accountId,bookingId});
     if(friend){const redemptionId=await ctx.db.insert("referral_redemptions",{referrerAccountId:friend.referrerAccountId,friendAccountId:account!._id,bookingId,code:friend.code,discount:a.discount??0,state:"reserved",createdAt:Date.now()});await ctx.db.patch(bookingId,{referralRedemptionId:redemptionId});}
     if(reward)await ctx.db.patch(reward._id,{reservedBookingId:bookingId});
     if (a.membershipCheckoutId) await ctx.db.patch(a.membershipCheckoutId, {bookingId, membershipSignupOfferSaving:a.membershipSignupOfferSaving, initialCreditAppliedPence:Math.round(membershipCreditApplied * 100)});
@@ -1133,20 +1163,6 @@ export const retryReplacementStockTiming = internalMutation({
 
 const checkoutSuccessFields = { paymentIntentId: v.string(), amountPence: v.number(), succeededAt: v.number() };
 
-function matchesCheckoutSuccess(
-  booking: Doc<"bookings"> | null,
-  evidence: {paymentIntentId: string; amountPence: number; succeededAt: number},
-): booking is Doc<"bookings"> {
-  return !!booking && Number.isSafeInteger(evidence.amountPence) && evidence.amountPence > 0 &&
-    (booking.currency ?? "GBP").toLowerCase() === "gbp" &&
-    booking.checkoutExpectedAmountPence === evidence.amountPence &&
-    (!booking.stripePaymentIntentId || booking.stripePaymentIntentId === evidence.paymentIntentId) &&
-    (booking.checkoutPaymentStatus === undefined || booking.checkoutPaymentStatus === "paid") &&
-    (booking.checkoutPaymentAmountPence === undefined || booking.checkoutPaymentAmountPence === evidence.amountPence) &&
-    Number.isSafeInteger(evidence.succeededAt) && evidence.succeededAt % 1000 === 0 &&
-    evidence.succeededAt >= Math.floor(booking._creationTime / 1000) * 1000 && evidence.succeededAt <= Date.now() + 60_000;
-}
-
 export const stripeCheckoutSuccessTarget = internalQuery({
   args: { bookingId: v.string(), ...checkoutSuccessFields },
   handler: async (ctx, evidence) => {
@@ -1506,13 +1522,19 @@ export const confirm = fencedInternalMutation({
     }
     await resolveVerificationStockReviewAlert(ctx, bookingId);
     // record promo redemption (enforces one-time / once-a-month limits)
+    // DCW-45: a creator affiliate reservation becomes paid (never re-counted).
+    await markCreatorAffiliatePaid(ctx, booking);
     if (booking.promoCode && booking.guestEmail) {
-      await ctx.db.insert("promo_redemptions", {
-        email: booking.guestEmail.trim().toLowerCase(),
-        accountId: booking.accountId,
-        code: booking.promoCode,
-        at: Date.now(),
-      });
+      const creatorReservation = (await ctx.db.query("promo_redemptions").collect()).some(
+        (r:any)=>String(r.code).toLowerCase()===String(booking.promoCode).trim().toLowerCase()&&r.bookingId===bookingId,
+      );
+      if (!creatorReservation)
+        await ctx.db.insert("promo_redemptions", {
+          email: booking.guestEmail.trim().toLowerCase(),
+          accountId: booking.accountId,
+          code: booking.promoCode,
+          at: Date.now(),
+        });
     }
     if(booking.promoCode === FIRST_ORDER_VOUCHER_CODE) {
       const voucher = await ctx.db.query("promo_codes").withIndex("by_code",q=>q.eq("code",FIRST_ORDER_VOUCHER_CODE)).first();
@@ -2082,6 +2104,8 @@ async function ensureReturnDamageCase(ctx: any, args: {
       claimEvidenceIds,
     });
     await bumpVerificationRetentionRevision(ctx, args.bookingId);
+    await startMediationForCase(ctx, caseId);
+    await generateCaseEvidencePack(ctx, args.bookingId, caseId);
     caseRecord = await ctx.db.get(caseId);
   } else if (args.damageKept > 0) {
     const existingEvidence = [...(caseRecord.claimEvidenceIds ?? [])].map(String).sort();
@@ -2250,6 +2274,8 @@ export const beginReturnDecision = internalMutation({
         const openedAt = Date.now();
         const caseId = await ctx.db.insert("rental_damage_cases", { bookingId, accountId, itemKey: item.key, title: item.title, inventoryUnitId: item.inventoryUnitId as any, details: item.details, status: "open", openedAt });
         await bumpVerificationRetentionRevision(ctx, bookingId);
+        await startMediationForCase(ctx, caseId);
+        await generateCaseEvidencePack(ctx, bookingId, caseId);
         await archiveCaseConversation(ctx, { _id: caseId, bookingId, accountId, openedAt });
         openedCase = true;
       }
@@ -3303,6 +3329,7 @@ export const invoiceData = query({
       supplierAddress: undefined,
       pickupDetailsVisible,
       billingAddress: handoverDetailsVisible ? b.billingAddress??b.address??verifiedAccountContact?.address??null : null,
+      productionBilling: b.productionBilling ?? null,
       customerPhone: handoverDetailsVisible ? invoiceCustomerPhone : null,
       address: handoverDetailsVisible && b.fulfilment === "delivery" ? b.address ?? null : null,
       // The issued rental lines and original paid total are immutable, but the
@@ -3324,6 +3351,7 @@ export const invoiceData = query({
       assessmentPayments,
       assessmentClaims,
       billingAddress:handoverDetailsVisible ? b.billingAddress??b.address??verifiedAccountContact?.address??null : null,
+      productionBilling: b.productionBilling ?? null,
       rentalRefunds: invoiceRefunds,
       cancellationRefund:b.refundAmount??0,accountCreditIssued:issuedEvent?issuedEvent.amountPence/100:issuedCredit?.amount??0,accountCreditBonus:(issuedEvent?.bonusPence??0)/100,
       number: `DBC-${String(b._id).slice(-8).toUpperCase()}`,
@@ -3958,6 +3986,54 @@ export const adminRequestDiditRestart = fencedMutation({
   },
 });
 
+/** Clear stale Didit tracking flags without weakening verification provenance. */
+export const adminResetStaleDiditState = fencedMutation({
+  args: { token: v.string(), bookingId: v.id("bookings"), reason: v.string() },
+  handler: async (ctx, args) => {
+    const reason = args.reason.trim();
+    if (reason.length < 5 || reason.length > 400) throw Error("Enter a reason between 5 and 400 characters.");
+    const auditReset = async () => {
+      if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled") {
+        await assertAdminScopeSession(ctx, args.token, "verification:write");
+        await ctx.db.insert("admin_audit_log", { at: Date.now(), success: true, limited: false, fn: "bookings.adminResetStaleDiditState", entityId: String(args.bookingId), reason });
+      } else {
+        await assertAdmin(ctx, args.token, "bookings.adminResetStaleDiditState", { entityId: String(args.bookingId), reason });
+      }
+    };
+    if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled") {
+      await assertAdminScopeSession(ctx, args.token, "verification:write");
+    } else {
+      await assertAdmin(ctx, args.token, "bookings.adminResetStaleDiditState", { entityId: String(args.bookingId), reason });
+    }
+    const booking = await ctx.db.get(args.bookingId);
+    if (!booking || booking.verificationProvider !== "didit") throw Error("This rental is not using Didit verification.");
+    const patch: Record<string, undefined> = {};
+    const cleared: string[] = [];
+    const unavailableKeyNotice = "Didit approved the identity, but cross-account identity matching is unavailable.";
+    if (booking.identityRiskNotice === unavailableKeyNotice && booking.diditPersonKeySessionId === booking.diditSessionId && /^[a-f0-9]{64}$/.test(booking.renterPersonKey ?? "")) {
+      patch.identityRiskNotice = undefined;
+      cleared.push("stale_identity_advisory");
+    }
+    if (staleVerificationReuseNote(booking.verificationNote, booking.idVerifyStatus, booking.diditProviderPendingRevision != null)) {
+      patch.verificationNote = undefined;
+      cleared.push("stale_reuse_note");
+    }
+    const now = Date.now();
+    if (booking.diditSessionClaim && typeof booking.diditSessionClaim.leaseUntil === "number" && booking.diditSessionClaim.leaseUntil <= now) {
+      patch.diditSessionClaim = undefined;
+      cleared.push("stale_session_claim");
+    }
+    if (booking.diditReviewClaim && !booking.diditReviewClaim.outcomeUnknown && typeof booking.diditReviewClaim.startedAt === "number" && now - booking.diditReviewClaim.startedAt > 15 * 60_000) {
+      patch.diditReviewClaim = undefined;
+      cleared.push("stale_review_claim");
+    }
+    if (!cleared.length) return { reset: false, cleared };
+    await ctx.db.patch(args.bookingId, patch);
+    if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled") await auditReset();
+    return { reset: true, cleared };
+  },
+});
+
 /** Bind a Didit session to the paid booking before any result can be accepted. */
 export const setDiditSession = internalMutation({
   args: { bookingId: v.id("bookings"), sessionId: v.string(), previousSessionId: v.optional(v.string()), claimId: v.optional(v.string()), recovered: v.optional(v.boolean()), deferred: v.optional(v.boolean()) },
@@ -4330,36 +4406,6 @@ export const continueDiditReviewAlertCleanup = internalMutation({
   handler: async (ctx, { bookingId, through, expectedRevision }) => resolveDiditReviewAlerts(ctx, bookingId, through, expectedRevision),
 });
 
-function diditDiscrepancyKey(rows: { feature: string; state: string }[] | undefined) {
-  return JSON.stringify([...(rows ?? [])].map(row => [row.feature, row.state]).sort());
-}
-
-/** Provider result fields, without the sweep's fresh event id or reconcile clock. */
-function diditProviderResultFingerprint(parts: {
-  status: string;
-  providerStatus: string | null;
-  checks: { identity?: string; selfie?: string; address?: string } | null;
-  discrepancies: { feature: string; state: string }[] | undefined;
-  note: string | null;
-  documentExpiresAt: number | null;
-  decisionAt: number | null;
-  verifiedAt: number | null;
-  expiresAt: number | null;
-  approvedAt: number | null;
-  personKey: string | null;
-  manualApproval: boolean;
-}) {
-  const checks = parts.checks
-    ? { identity: parts.checks.identity ?? null, selfie: parts.checks.selfie ?? null, address: parts.checks.address ?? null }
-    : null;
-  return JSON.stringify({
-    status: parts.status, providerStatus: parts.providerStatus, checks,
-    discrepancies: diditDiscrepancyKey(parts.discrepancies), note: parts.note,
-    documentExpiresAt: parts.documentExpiresAt, decisionAt: parts.decisionAt, verifiedAt: parts.verifiedAt,
-    expiresAt: parts.expiresAt, approvedAt: parts.approvedAt, personKey: parts.personKey, manualApproval: parts.manualApproval,
-  });
-}
-
 /**
  * Hourly sweeps re-read Didit with a new event id. When nothing in the provider
  * result changed, setDiditResult was still loading the archive and every
@@ -4427,6 +4473,7 @@ export const setDiditResult = fencedInternalMutation({
     resubmissionDetailsUnavailable: v.optional(v.boolean()),
     resubmissionFeatures: v.optional(v.array(v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")))),
     resubmissionApprovedFeatures: v.optional(v.array(v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")))),
+    autoAudit: v.optional(v.object({ issues: v.array(v.string()), riskCodes: v.array(v.string()), gated: v.boolean() })),
     reconciliation: v.optional(v.boolean()),
     requireApplied: v.optional(v.boolean()),
     sweepGeneration: v.optional(v.number()),
@@ -4443,7 +4490,7 @@ export const setDiditResult = fencedInternalMutation({
     adminReviewSessionToken: v.optional(v.string()),
     replayFence: v.optional(v.object({ inboxId: v.id("didit_webhook_inbox"), generation: v.number(), sourceEventId: v.string(), sourceEventAt: v.number() })),
   },
-  handler: async (ctx, { bookingId, sessionId, eventId, status: receivedStatus, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks: receivedChecks, providerCheckDiscrepancies: receivedProviderCheckDiscrepancies, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, archiveRefreshEventId, adminReviewSessionToken, replayFence }) => {
+  handler: async (ctx, { bookingId, sessionId, eventId, status: receivedStatus, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks: receivedChecks, providerCheckDiscrepancies: receivedProviderCheckDiscrepancies, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, archiveRefreshEventId, adminReviewSessionToken, replayFence, autoAudit }) => {
     let status = receivedStatus;
     let checks = receivedChecks;
     let providerCheckDiscrepancies = receivedProviderCheckDiscrepancies;
@@ -4714,6 +4761,8 @@ export const setDiditResult = fencedInternalMutation({
       try { await assertRenterExposure(ctx, { ...b, renterPersonKey: personKey ?? b.renterPersonKey }); }
       catch { identityRiskNotice = "The overlapping equipment allocation needs attention against the per-person limit."; }
     }
+    note = diditRetryCapNote(status, note, diditRenterRetryLimitUntil(b) !== null);
+    const autoAuditOutcome = diditAutoAuditOutcome(status, note, autoAudit);
     const previous = b.idVerifyStatus;
     const previousVerificationRevision = b.verificationEvidenceRevision;
     const previousProviderStatus = b.diditProviderStatus;
@@ -4764,6 +4813,8 @@ export const setDiditResult = fencedInternalMutation({
       verificationExpiresAt: verifiedAt != null ? verifiedAt + VERIFICATION_REUSE_DAYS * 86400000 : undefined,
       idVerifiedAt: verifiedAt,
       verificationNote: note?.slice(0, 400),
+      diditAutoAudit: autoAuditOutcome === "none" ? (status === "verified" ? undefined : b.diditAutoAudit)
+        : { sessionId, eventId, outcome: autoAuditOutcome, issues: autoAudit?.issues ?? [], riskCodes: autoAudit?.riskCodes ?? [], at: Date.now() },
       identityRiskNotice: status === "verified" ? identityRiskNotice : undefined,
       ...(manualOverrideIsValid ? {
         diditManualApprovalAt: eventAt,
@@ -4891,7 +4942,7 @@ export const setDiditResult = fencedInternalMutation({
       const approved = status === "verified";
       await queueOwnerNotification(ctx, {eventKey:`didit-status:${bookingId}:${sessionId}:${eventId}`,kind:approved?"verification_update":"verification_failure",...(account?{accountId:account._id}:{}),bookingId,
         title:approved?"Didit verification approved":"Didit verification not approved",
-        body:approved?"Didit approved verification. Document archiving may still be in progress.":"Didit did not approve verification. Open the rental for details."});
+        body:approved?"Didit approved verification. Document archiving may still be in progress.":["Didit did not approve verification.", diditAuditOwnerSummary(autoAuditOutcome, autoAudit), "Open the rental for details."].filter(Boolean).join(" ")});
     }
     // A Didit review can emit more than one event while the case stays in the
     // same manual-review state (for example, when its explanatory note is
@@ -4935,13 +4986,6 @@ export const setDiditResult = fencedInternalMutation({
     return true;
   },
 });
-
-function lateDiditApprovalEventKey(bookingId: string, sessionId: string, decisionAt: number | null) {
-  const decisionIdentity = typeof decisionAt === "number" && Number.isSafeInteger(decisionAt) && decisionAt > 0
-    ? `approved-${decisionAt}`
-    : "approved-final";
-  return `didit-late-approval:${bookingId}:${sessionId}:${decisionIdentity}`;
-}
 
 async function markAccountVerified(ctx: any, bookingId: any) {
   const b = await ctx.db.get(bookingId);
@@ -5340,6 +5384,7 @@ export const _finalizeCancellation = fencedInternalMutation({
     }
     await releaseReferral(ctx,b);
     const cancelledAt = Date.now();
+    await ctx.scheduler.runAfter(0, internal.waitlistEntries.notifyAvailable, {});
     await ctx.db.patch(bookingId, {
       status: "cancelled",
       cancelledAt,
@@ -5520,46 +5565,6 @@ async function applyStoredVerificationReuse(ctx: any, booking: any, source: any,
     await queueRentalEmail(ctx, booking._id, "verification", { verificationStatus: "verified" });
     await queueRmv2Sync(ctx, booking._id);
     return true;
-}
-
-const rmv2ConsumedBookingFields = new Set([
-  "status", "checkoutPaidAt", "paidConfirmedAt", "stripePaymentIntentId", "stripeCheckoutSessionId",
-  "checkoutPaymentStatus", "checkoutPaymentAmountPence", "idVerifyStatus", "verificationProvider",
-  "verificationChecks", "verificationUpdatedAt", "depositHoldAmount", "depositHoldExpiresAt",
-  "depositHoldStatus", "securityPolicyVersion", "savedCardStatus", "securityHoldPolicyVersion",
-  "droneLicenceStatus", "fulfilment", "deliveryLegs", "address", "pickupTime", "returnTime",
-  "subtotal", "discount", "deliveryFee", "depositAmount", "total", "currency", "lineItems",
-  "guestName", "guestEmail", "customerId", "agreementSnapshot", "idVerifiedAt", "verificationExpiresAt",
-  "idVerificationSource", "diditProviderPendingRevision", "diditConfirmedUndatedApproval", "diditSessionId",
-  "verificationReusedFrom", "verificationReusedSourceSessionId", "verificationLateBlockedProviderStatus",
-  "verificationLateBlockedAt", "verificationLateApprovalBlocked", "noHandoverClosureFence", "checkoutLocalStockStatus",
-]);
-
-function canonicalStoredValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalStoredValue);
-  if (value && typeof value === "object")
-    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalStoredValue((value as Record<string, unknown>)[key])]));
-  return value;
-}
-
-function sameStoredValue(current: unknown, next: unknown) {
-  if (Object.is(current, next)) return true;
-  if (typeof current !== "object" || typeof next !== "object" || current == null || next == null) return false;
-  return JSON.stringify(canonicalStoredValue(current)) === JSON.stringify(canonicalStoredValue(next));
-}
-
-/** Keep Didit fences, but do not refresh verificationUpdatedAt or queue Rental Manager unless a consumed field changed. */
-function bookingPatchForWrite(booking: any, patch: Record<string, unknown>) {
-  const next = { ...patch };
-  if ("verificationUpdatedAt" in next) {
-    const rest = { ...next };
-    delete rest.verificationUpdatedAt;
-    if (!Object.keys(rest).some(key => rmv2ConsumedBookingFields.has(key) && !sameStoredValue(booking?.[key], rest[key])))
-      delete next.verificationUpdatedAt;
-  }
-  const changed: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(next)) if (!sameStoredValue(booking?.[key], value)) changed[key] = value;
-  return { changed, feedsRmv2: Object.keys(changed).some(key => rmv2ConsumedBookingFields.has(key)) };
 }
 
 async function preserveReusableVerification(ctx: any, booking: any, event: { eventId: string; eventAt: number }) {

@@ -15,11 +15,15 @@ import { prepareAuthoritativeCheckout } from "@/lib/authoritativeCheckout";
 import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
+import { AgreementBundleLink, CancellationProtectionLink, CheckoutHelpButton, DetailsIcon, Row, StepCard } from "@/components/checkout/CheckoutParts";
+import { CheckoutEquipmentEnquiry } from "@/components/checkout/CheckoutEquipmentEnquiry";
+import { quoteProofRefreshDelay, type QuoteRequestTime } from "@/lib/checkoutQuoteTiming";
+import { createRequestSequence } from "@/lib/requestSequence";
 import { CheckoutMembership } from "@/components/CheckoutMembership";
 import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
 import { checkoutActionOutcomeUnknown, checkoutQuoteCanRetry, checkoutQuoteError, unavailableCheckoutListingIndices, CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../../shared/checkoutQuoteError";
-import { CHECKOUT_QUOTE_PROOF_LIFETIME_MS, quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
+import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { withActionDeadline } from "@/lib/withActionDeadline";
 import { BasketRecoveryStatus } from "@/components/plans/CartPlanning";
 import { useCart } from "@/components/cart/CartProvider";
@@ -42,9 +46,10 @@ import { useFreshVerification } from "@/components/account/useFreshVerification"
 import { AGREEMENTS, agreementsForSecurityPolicy, COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION } from "@/lib/legal";
 import { DELIVERY_TERMS_VERSION } from "../../../shared/rentalAgreement";
 import { DELIVERY_SCOPE_NOTE } from "../../../shared/deliveryScope";
-import { smallDamageHold, formatGbp, type Protection } from "@/lib/pricing";
+import { formatGbp, type Protection } from "@/lib/pricing";
 import { browserCheckoutStorage, checkoutPaymentItems, readCheckoutDraft, saveCheckoutDraft, type CheckoutDraft } from "@/lib/checkoutDraft";
 import { checkoutBillingAddress } from "@/lib/billingAddress";
+import { ProductionBillingFields } from "@/components/checkout/ProductionBillingFields";
 import { billingAddressHasStreetOrLocality, isCheckoutBillingPostcode } from "../../../shared/checkoutBillingPostcode";
 import { isFreshCheckoutDeliveryQuote } from "@/lib/checkoutDeliveryFreshness";
 import { CartItemTimes } from "@/components/cart/CartItemTimes";
@@ -52,7 +57,6 @@ import { CheckoutRemoveUnavailable } from "@/components/checkout/CheckoutRemoveU
 import { CheckoutPhotoPreview } from "@/components/checkout/CheckoutPhotoPreview";
 import { CartThirdDayOffer, type AppliedDuration } from "@/components/cart/CartThirdDayOffer";
 import { CheckoutAccessoryOffers } from "@/components/checkout/CheckoutAccessoryOffers";
-import { CheckoutStepGlyph } from "@/components/checkout/CheckoutStepGlyph";
 import { accessoryOfferRecovery, CHECKOUT_ACCESSORY_OFFER, type AccessoryOfferRecovery } from "../../../shared/checkoutAccessoryOffer";
 import { CheckoutAccessoryRecovery } from "@/components/checkout/CheckoutAccessoryRecovery";
 import { DeliveryPostcodeSelector } from "@/components/checkout/DeliveryPostcodeSelector";
@@ -70,195 +74,23 @@ import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } from "../../../sha
 import { ANALYTICS_CONSENT_EVENT, trackBeginCheckout } from "@/lib/analytics";
 import { checkoutDeliveryAddress, deliveryAddressHasConflictingPostcode, formatDeliveryPostcode, normalizeDeliveryPostcode, postcodeFromAddress } from "../../../shared/deliveryPostcode";
 import { gafferDeliveryCheckoutPrefill } from "../../../shared/gafferDeliveryQuote";
+import { returningRenterPrefill } from "../../../shared/returningRenterPrefill";
 import { CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
 import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 import { validAccountEmail } from "../../../shared/accountAuth";
 import { isCheckoutPhone } from "../../../shared/checkoutPhone";
-import { displayListingTitle } from "../../../shared/verifiedRentalCopy";
+import { displayTitle } from "../../../shared/displayTitle";
 import { CheckoutSummaryItem, checkoutSummaryDateRange } from "./CheckoutSummaryItem";
 import { canReuseCheckoutPhotoStage, checkoutPhotoStageExpiry, type CheckoutPhotoStage } from "@/lib/checkoutPhotoStage";
 import { CHECKOUT_AGREEMENT_GROUPS, checkoutAgreementBundleHref } from "@/lib/checkoutAgreementBundles";
 
 import {useCreditBalance} from "@/components/account/useCreditBalance";
-import { ASSESSMENT_SECURITY_POLICY_VERSION, hasCashDepositPolicy, isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy, savedCardChargeLimit, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, immediateClaimSecurityLimit, setupIntentSecurityLimit } from "../../../shared/rentalSecurity";
+import { ASSESSMENT_SECURITY_POLICY_VERSION, hasCashDepositPolicy, isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy, savedCardChargeLimit, SECURITY_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, immediateClaimSecurityLimit, setupIntentSecurityLimit } from "../../../shared/rentalSecurity";
 import styles from "./checkout.module.css";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 const DRAFT_TERMS = JSON.stringify({ documents: AGREEMENTS, activeLegalVersion: IMMEDIATE_CLAIM_LEGAL_VERSION, delivery: DELIVERY_TERMS_VERSION });
 const AUTHORITATIVE_CHECKOUT_CUTOVER: boolean = false;
-function AgreementBundleLink({ group, documents }: { group: (typeof CHECKOUT_AGREEMENT_GROUPS)[number]; documents: readonly { kind: string; version: string }[] }) {
-  const href = checkoutAgreementBundleHref(group.id, documents);
-  if (!href) return null;
-  return <a className={styles.agreementBundleLink} aria-label={`${group.title} (opens in a new tab)`} data-testid="checkout-agreement-bundle-link" data-agreement-group={group.id} href={href} target="_blank" rel="noopener noreferrer">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg>
-    <span data-testid="checkout-agreement-title" className={styles.agreementBundleLabel}>{group.title}</span>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 4h7v7M20 4l-9 9"/><path d="M19 14v5H5V5h5"/></svg>
-  </a>;
-}
-
-function DetailsIcon({ kind }: { kind: "email" | "name" | "phone" | "address" | "postcode" }) {
-  return <svg className={styles.detailsIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {kind === "email" ? <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></> : kind === "name" ? <><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-4 3-6 7-6s6.5 2 7 6"/></> : kind === "phone" ? <path d="M5 3h3l2 5-2 1.5a14 14 0 0 0 6.5 6.5l1.5-2 5 2v3a2 2 0 0 1-2 2C10.2 20.5 3.5 13.8 3 5a2 2 0 0 1 2-2Z"/> : kind === "address" ? <><path d="m3 11 9-8 9 8M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></> : <><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2"/></>}
-  </svg>;
-}
-
-function StepCard({
-  n,
-  title,
-  sub,
-  done,
-  children,
-  open,
-  onContinue,
-  onBack,
-  backHref,
-  guidance,
-  pending,
-  headingAction,
-  delay = 0,
-}: {
-  n: string;
-  title: string;
-  sub?: string;
-  done?: boolean;
-  children: React.ReactNode;
-  open: boolean;
-  onContinue?: () => void;
-  onBack?: () => void;
-  backHref?: string;
-  guidance?: string[];
-  pending?: string;
-  headingAction?: React.ReactNode;
-  delay?: number;
-}) {
-  return (
-    <section
-      hidden={!open}
-      aria-labelledby={`checkout-step-heading-${n}`}
-      className={`${styles.stepCard} ${styles.stepEnter} ${n === "01" ? styles.stepDetails : ""} relative min-w-0`}
-      data-step={n}
-      style={{ animationDelay: `${delay}ms` }}
-    >
-      <header className="relative flex w-full items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <h2 id={`checkout-step-heading-${n}`} data-testid={`checkout-step-heading-${n}`} tabIndex={-1} className={`${styles.stepTitle} ${styles.stepHeading}`}>{title}</h2>
-          {open && sub && <p className={`${styles.stepSubtitle} mt-1 text-xs leading-relaxed`}>{sub}</p>}
-        </div>
-        {headingAction ?? <CheckoutHelpButton />}
-        <CheckoutStepGlyph step={n} active={open} />
-      </header>
-      <div id={`checkout-step-${n}`} className="mt-2" hidden={!open}>
-        {children}
-        {!done && pending && <p id={`checkout-step-pending-${n}`} role="status" className="mt-4 text-xs leading-relaxed text-white/65">{pending}</p>}
-        {!done && !!guidance?.length && <p id={`checkout-step-guidance-${n}`} role="status" className="mt-4 text-xs leading-relaxed text-amber-100/80">To continue, add: {guidance.join(", ")}.</p>}
-        {(onBack || backHref || onContinue) && <div className={`${styles.stepActions} mt-3 gap-3 ${n === "03" ? "hidden lg:flex" : "flex"}`}>{backHref && <Link href={backHref} data-testid={`checkout-step-back-${n}`} className={`${styles.backButton} inline-flex items-center justify-center px-4 py-3`}>Back to basket</Link>}{onBack && <button type="button" onClick={onBack} data-testid={`checkout-step-back-${n}`} className={`${styles.backButton} px-5 py-3`}>{n === "03" ? "Back to fulfilment" : "Back to details"}</button>}{onContinue && <button type="button" data-testid={`checkout-step-continue-${n}`} aria-label={`Continue to ${n === "02" ? "agreements" : "fulfilment"}`} disabled={!done} aria-describedby={!done ? [pending && `checkout-step-pending-${n}`, guidance?.length && `checkout-step-guidance-${n}`].filter(Boolean).join(" ") || undefined : undefined} onClick={onContinue} className={`${styles.continueButton} flex min-w-0 flex-1 items-center justify-center gap-2 py-3`}><span data-testid={`checkout-step-continue-full-${n}`} className={styles.stepContinueFull}>{n === "02" ? "Continue to agreements" : "Continue to fulfilment"}</span><span data-testid={`checkout-step-continue-compact-${n}`} className={styles.stepContinueCompact} aria-hidden="true">Continue</span> <IconArrowRight className="h-4 w-4" /></button>}</div>}
-      </div>
-    </section>
-  );
-}
-
-function CheckoutHelpButton() {
-  return <button type="button" aria-label="Open Gaffer help" aria-haspopup="dialog" data-testid="checkout-gaffer-help"
-    onClick={(event) => window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat", { detail: { returnFocus: event.currentTarget } }))}
-    className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[.035] px-2.5 text-xs font-medium text-amber-100/90 transition-colors hover:border-amber-200/35 hover:bg-amber-200/[.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
-    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5a7.5 7.5 0 1 1 17-4.5Z"/><path d="M8 11h8M8 14h5"/></svg>
-    <span>Help</span>
-  </button>;
-}
-
-type EquipmentEnquiryLine = { key: string; listingId: string; title: string; start: number; end: number };
-
-function CheckoutEquipmentEnquiry({ token, bookingId, href, lines, disabled }: {
-  token: string;
-  bookingId: Id<"bookings">;
-  href: string;
-  lines: EquipmentEnquiryLine[];
-  disabled: boolean;
-}) {
-  const requestAddition = useMutation(api.rentalRequests.requestAdditionReview);
-  const [open, setOpen] = useState(false);
-  const [status, setStatus] = useState<"draft" | "sending" | "sent" | "retry">("draft");
-  const [selectedKeys, setSelectedKeys] = useState(() => new Set(lines.length === 1 ? [lines[0].key] : []));
-  const selectedLines = lines.filter(line => selectedKeys.has(line.key));
-  const attempt = useRef<string | null>(null);
-  const sending = useRef(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const submitButton = useRef<HTMLButtonElement>(null);
-  const receipt = useRef<HTMLAnchorElement>(null);
-  const panelId = `checkout-enquiry-${bookingId}`;
-
-  async function send() {
-    if (sending.current || disabled || status === "sent" || !selectedLines.length) return;
-    sending.current = true;
-    setStatus("sending");
-    try {
-      await requestAddition({
-        token, bookingId, requestId: attempt.current ?? (attempt.current = crypto.randomUUID()),
-        lines: selectedLines.map(({ listingId, start, end }) => ({ listingId: listingId as Id<"listings">, start, end })),
-      });
-      setStatus("sent");
-    } catch {
-      setStatus("retry");
-    } finally {
-      sending.current = false;
-    }
-  }
-
-  useEffect(() => {
-    if (!open) return;
-    if (status === "sent") receipt.current?.focus();
-    if (status === "draft" || status === "retry") submitButton.current?.focus();
-  }, [open, status]);
-
-  return <>
-    <button ref={button} type="button" className={styles.overlapSeparate} data-testid="checkout-enquiry-open"
-      disabled={disabled || status === "sending"} aria-expanded={open} aria-controls={panelId}
-      onClick={() => setOpen(previous => !previous)}>{status === "sent" ? "View sent enquiry" : "Ask to add gear"}</button>
-    <div id={panelId} className={styles.enquiryPanel} hidden={!open}>
-      {open && (status === "sent" ? <div className={styles.enquiryActions}>
-        <p role="status" data-testid="checkout-enquiry-sent"><IconCheck aria-hidden="true" /> Enquiry sent</p>
-        <a ref={receipt} className={styles.overlapLink} href={href}>Open rental chat <IconArrowRight aria-hidden="true" /></a>
-      </div> : <>
-        <strong>Choose gear to add</strong>
-        <ul className={styles.enquiryLines}>
-          {lines.map(line => <li key={line.key}>
-            <label className="flex min-w-0 items-center gap-2">
-              <input type="checkbox" className="size-4 shrink-0 accent-accent-400" checked={selectedKeys.has(line.key)}
-                disabled={disabled || status !== "draft"} onChange={(event) => {
-                  const checked = event.currentTarget.checked;
-                  setSelectedKeys(previous => {
-                    const selected = new Set(previous);
-                    if (checked) selected.add(line.key);
-                    else selected.delete(line.key);
-                    return selected;
-                  });
-                }} />
-              <span className="min-w-0 break-words">{displayListingTitle(line.title)}</span>
-            </label><small>{rentalDate(line.start, line.end)}</small>
-          </li>)}
-        </ul>
-        <p>The team will check if these items can be added. Your booking stays as it is.</p>
-        {status === "retry" && <p role="alert">Couldn’t confirm the enquiry. Try again or open the rental chat.</p>}
-        <div className={styles.enquiryActions}>
-          <button type="button" className={styles.overlapLink} disabled={disabled || status === "sending"}
-            onClick={() => { setOpen(false); button.current?.focus(); }}>Back</button>
-          <button ref={submitButton} type="button" className={styles.overlapSeparate} data-testid="checkout-enquiry-send"
-            disabled={disabled || status === "sending" || !selectedLines.length} onClick={() => void send()}>
-            {status === "sending" ? "Sending…" : status === "retry" ? "Try sending again" : "Send enquiry"}
-          </button>
-        </div>
-      </>)}
-    </div>
-  </>;
-}
-
-type QuoteRequestTime = { wall: number; monotonic: number };
-
-function quoteProofRefreshDelay(requestedAt: QuoteRequestTime) {
-  // Measure from request start rather than comparing the server timestamp to
-  // the browser clock. Allow for transport and for tabs suspended during sleep.
-  const elapsed = Math.max(Date.now() - requestedAt.wall, performance.now() - requestedAt.monotonic);
-  return CHECKOUT_QUOTE_PROOF_LIFETIME_MS - 60_000 - elapsed;
-}
 
 export default function CheckoutPage() {
   const [appliedDuration, setAppliedDuration] = useState<AppliedDuration | null>(null);
@@ -414,7 +246,7 @@ export default function CheckoutPage() {
   const { data: commonTimeSlots, failed: sharedSlotQueryFailed } = useOptionalConvexQuery(
     api.availability.forCheckoutTimeSlots,
     RENTAL_DRAFT_RELEASE_READY && items.length ? {
-      items: items.map(item => ({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1})),
+      items: items.map(item => ({listingId:item.listingId as Id<"listings">,start:ms(item.start),end:ms(item.end),qty:1})),
       pickupClockHour: basketPickupClockHour,
       pickupTime: retainedSharedPickup,
       returnTime: retainedSharedReturn,
@@ -434,7 +266,7 @@ export default function CheckoutPage() {
     try {
       if (!sharedSlotReadFailed) {
         await withCheckoutReadDeadline(refreshSharedSlotStock({
-          items: items.map(item => ({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1})),
+          items: items.map(item => ({listingId:item.listingId as Id<"listings">,start:ms(item.start),end:ms(item.end),qty:1})),
         }));
       }
     } catch {
@@ -498,6 +330,7 @@ export default function CheckoutPage() {
   };
   const [agreed, setAgreed] = useState(false);
   const [signature, setSignature] = useState("");
+  const [lossTheftAgreed, setLossTheftAgreed] = useState(false);
   const [securityConsentContext, setSecurityConsentContext] = useState<string | null>(null);
   const agreementRequest = useRef<string | null>(null);
   const signatureLimit = useRef<number | null>(null);
@@ -549,7 +382,7 @@ export default function CheckoutPage() {
     deliveryAddressField.current?.focus({ preventScroll: true });
   };
   const deliveryAddressField = useRef<HTMLTextAreaElement>(null);
-  const deliveryRequest = useRef(0);
+  const [deliveryRequests] = useState(createRequestSequence);
   const canQuoteDeliveryRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const paymentSubmitting = useRef(false);
@@ -623,16 +456,17 @@ export default function CheckoutPage() {
     furthestStep.current = draft?.stage ?? "01";
     pendingResumeStep.current = furthestStep.current;
     setOpenStep("01");
-    const profile = account.me;
-    setEmail(draft?.email ?? profile?.email ?? "");
-    setName(draft?.name ?? profile?.name ?? "");
-    setPhone(draft?.phone ?? profile?.phone ?? "");
-    setBillingAddress(draft?.billingAddress ?? profile?.address ?? "");
-    setBillingPostcode(draft?.billingPostcode ?? postcodeFromAddress(draft?.billingAddress ?? profile?.address ?? ""));
+    // Returning renters: restored draft values win; blanks fall back to the saved profile.
+    const contact = returningRenterPrefill(draft, account.me);
+    setEmail(contact.email);
+    setName(contact.name);
+    setPhone(contact.phone);
+    setBillingAddress(contact.billingAddress);
+    setBillingPostcode(draft?.billingPostcode?.trim() ? draft.billingPostcode : postcodeFromAddress(contact.billingAddress));
     setBillingPostcodeTouched(false);
     setFulfilment(draft?.fulfilment ?? "pickup");
     setDeliveryLegs(draft?.deliveryLegs ?? "round_trip");
-    setAddress(draft?.address ?? profile?.address ?? "");
+    setAddress(contact.address);
     setDeliveryPostcodeOverride(draft?.deliveryPostcode);
     if (!deliveryChatPrefillApplied.current && typeof window !== "undefined") {
       const prefill = gafferDeliveryCheckoutPrefill(window.location.search);
@@ -660,7 +494,7 @@ export default function CheckoutPage() {
     setDeliveryAgreed(false); setAcceptedDeliveryKey(null);
     setSignature(""); setDq(null); setBillingDeliveryQuote(null); setQuotingKey(null); setRecovery(null); setQuoted(null);
     agreementRequest.current = null; membershipRequest.current = null;
-    deliveryRequest.current++;
+    deliveryRequests.invalidate();
     setRestoredScope(draftScope);
   }, [draftScope]);
 
@@ -682,12 +516,13 @@ export default function CheckoutPage() {
   useEffect(() => {
     const profile = account.me;
     if (!profile) return;
-    setEmail(v => v || profile.email);
-    setName(v => v || profile.name || "");
-    setPhone(v => v || profile.phone || "");
-    setBillingAddress(v => v || profile.address || "");
-    setBillingPostcode(v => v || postcodeFromAddress(profile.address ?? ""));
-    setAddress(v => v || profile.address || "");
+    // Never overwrite what the renter already typed; only fill blank fields.
+    setEmail(v => returningRenterPrefill({ email: v }, profile).email);
+    setName(v => returningRenterPrefill({ name: v }, profile).name);
+    setPhone(v => returningRenterPrefill({ phone: v }, profile).phone);
+    setBillingAddress(v => returningRenterPrefill({ billingAddress: v }, profile).billingAddress);
+    setBillingPostcode(v => v.trim() ? v : postcodeFromAddress(profile.address ?? ""));
+    setAddress(v => returningRenterPrefill({ address: v }, profile).address);
   }, [account.me?.email]);
   const timedDeliveryPricing = checkoutSettings?.deliveryTimedTripPricing === true;
   const deliveryPricingVersion = timedDeliveryPricing ? TIMED_DELIVERY_PRICING_VERSION : undefined;
@@ -702,7 +537,7 @@ export default function CheckoutPage() {
   })), timedDeliveryPricing), [items, timedDeliveryPricing]);
   const selectedComponentIndex = componentSelection ? items.findIndex(item => item.key === componentSelection.key) : -1;
   const deliveryReplacementItems = componentSelection ? items.map((item, index) => ({
-    listingId: item.listingId as any, start: ms(item.start), end: ms(item.end),
+    listingId: item.listingId as Id<"listings">, start: ms(item.start), end: ms(item.end),
     pickupTime: item.pickupTime, returnTime: item.returnTime,
     ...(index === selectedComponentIndex ? { componentReplacementOptionId: componentSelection.optionId } : {}),
   })) : null;
@@ -776,7 +611,7 @@ export default function CheckoutPage() {
   }, [draftReady, hydrated, detailsDone, fulfilmentDone]);
   const priceArgs = {
     items: items.map((i) => ({
-      listingId: i.listingId as any, title: i.title, start: ms(i.start), end: ms(i.end),
+      listingId: i.listingId as Id<"listings">, title: i.title, start: ms(i.start), end: ms(i.end),
       qty: 1, total: i.total, deposit: i.deposit, offerType: i.offerType,pickupTime:i.pickupTime,returnTime:i.returnTime,
     })),
     token: account.token && account.me ? account.token : undefined,
@@ -799,21 +634,22 @@ export default function CheckoutPage() {
   const [deliveryBenefitPreview,setDeliveryBenefitPreview]=useState<{key:string;oneWay:number;roundTrip:number}|null>(null);
   const [deliveryBenefitFailure,setDeliveryBenefitFailure]=useState<string|null>(null);
   const [deliveryBenefitRevision,setDeliveryBenefitRevision]=useState(0);
+  const [deliveryBenefitRequests]=useState(createRequestSequence);
   useEffect(()=>{
     setDeliveryBenefitFailure(null);
     if (!draftReady || !account.token || !account.me || componentSelection || !freshDisplayedDeliveryQuote || !displayedDeliveryQuote.previewProof) {setDeliveryBenefitPreview(null);return;}
-    let current=true;
+    const request=deliveryBenefitRequests.begin();
     const {deliveryFee:_deliveryFee,securityCustomer:_securityCustomer,address:_address,...input}=priceArgs;
     void withCheckoutReadDeadline(getDeliveryBenefitPreview({...input,fulfilment:"delivery",deliveryPricingVersion,deliveryPostcode:normalizedQuotePostcode,previewProof:displayedDeliveryQuote.previewProof}),"Member delivery estimate timed out").then(result=>{
-      if (!current) return;
+      if (!deliveryBenefitRequests.isCurrent(request)) return;
       if (Number.isFinite(result.oneWay) && result.oneWay>=0 && Number.isFinite(result.roundTrip) && result.roundTrip>=0) {
         setDeliveryBenefitPreview({key:deliveryBenefitKey,oneWay:result.oneWay,roundTrip:result.roundTrip});
       } else {
         setDeliveryBenefitPreview(null);
         setDeliveryBenefitFailure(deliveryBenefitKey);
       }
-    }).catch(()=>{if(current){setDeliveryBenefitPreview(null);setDeliveryBenefitFailure(deliveryBenefitKey)}});
-    return ()=>{current=false};
+    }).catch(()=>{if(deliveryBenefitRequests.isCurrent(request)){setDeliveryBenefitPreview(null);setDeliveryBenefitFailure(deliveryBenefitKey)}});
+    return ()=>deliveryBenefitRequests.invalidate();
   },[deliveryBenefitKey,deliveryBenefitRevision,estimateKey,draftReady,account.token,account.me?._id,componentSelection,freshDisplayedDeliveryQuote,normalizedQuotePostcode,getDeliveryBenefitPreview]);
   const currentDeliveryBenefit=deliveryBenefitPreview?.key===deliveryBenefitKey && freshDisplayedDeliveryQuote?deliveryBenefitPreview:null;
   const deliveryBenefitsNeedRetry=deliveryBenefitFailure===deliveryBenefitKey && freshDisplayedDeliveryQuote;
@@ -966,6 +802,7 @@ export default function CheckoutPage() {
   const equipmentValue = currentQuote?.replacementValue ?? depositTotal ?? null;
   useEffect(() => { if (equipmentValue !== null && equipmentValue < 1000 && protection === "deposit") setProtection("verify"); }, [equipmentValue, protection]);
 
+  const [quoteRequests] = useState(createRequestSequence);
   useEffect(() => {
     if (!checkout.enabled) {
       setQuoteFailure(null);
@@ -974,12 +811,12 @@ export default function CheckoutPage() {
     }
     setQuoteFailure(previous => previous?.pausedScope === quoteSigningScope ? previous : null);
     if (!draftReady || !priceArgs.items.length || (fulfilment === "delivery" && (!deliveryQuoteCurrent || !quotedPostcode))) return;
-    let cancelled = false;
     const timer = setTimeout(() => {
+      const request = quoteRequests.begin();
       const requestedAt = { wall: Date.now(), monotonic: performance.now() };
       void quoteWhileRentalCheckoutEnabled(checkoutEnabledRef.current, () =>
         withActionDeadline(getPriceQuote(priceArgs), "The rental price check took too long. Please try again.")).then((value) => {
-        if (!cancelled) {
+        if (quoteRequests.isCurrent(request)) {
           setQuoteFailure(null);
           setAccessoryRecovery(null);
           setUnavailableListings(null);
@@ -992,7 +829,7 @@ export default function CheckoutPage() {
           }
         }
       }).catch((e: any) => {
-        if (!cancelled) {
+        if (quoteRequests.isCurrent(request)) {
           const indices = unavailableCheckoutListingIndices(e, items.length);
           if (indices.length) setUnavailableListings({ basket: replacementSnapshot, indices });
           setAccessoryRecovery(accessoryOfferRecovery(e, items, draftScope));
@@ -1020,7 +857,7 @@ export default function CheckoutPage() {
         }
       });
     }, 250);
-    return () => { cancelled = true; clearTimeout(timer); };
+    return () => { quoteRequests.invalidate(); clearTimeout(timer); };
   }, [quoteKey, getPriceQuote, draftReady, checkout.enabled]);
 
   const beginCheckoutSent = useRef(false);
@@ -1082,6 +919,14 @@ export default function CheckoutPage() {
   const signingPolicy = replacementCheckout ? replacementSummary!.security.policy : currentQuote?.securityPolicyVersion;
   const cardHoldPolicy=isCardHoldSecurityPolicy(signingPolicy);
   const setupIntentPolicy=isSetupIntentSecurityPolicy(signingPolicy);
+  const v39Checkout = !replacementCheckout && agreementsForSecurityPolicy(signingPolicy, currentQuote?.cancellationProtectionEnabled).some(document => document.kind === "rental-agreement" && document.version === "2026-12-v39");
+  const [acceptanceAudit, setAcceptanceAudit] = useState<{ ip?: string | null; userAgent?: string | null; deviceFingerprint?: string | null }>({});
+  useEffect(() => {
+    if (!v39Checkout) return;
+    let live = true;
+    fetch("/api/acceptance-audit", { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(data => { if (live && data) setAcceptanceAudit(data); }).catch(() => {});
+    return () => { live = false; };
+  }, [v39Checkout]);
   const rentalAgreements = replacementCheckout
     ? replacementSummary!.documents
     : agreementsForSecurityPolicy(signingPolicy, currentQuote?.cancellationProtectionEnabled);
@@ -1130,16 +975,16 @@ export default function CheckoutPage() {
     if (securityConsentContext !== effectiveConsentContext) setAgreed(false);
     setSecurityConsentContext(effectiveConsentContext);
   }, [draftReady, effectiveConsentContext, securityConsentContext]);
-  const signDone = (!componentSelection || replacementCheckout) && agreedToCurrentQuote && signature.trim().length > 2 && signatureLimit.current === futureChargeLimit && signedContext.current === signingContext;
+  const signDone = (!componentSelection || replacementCheckout) && agreedToCurrentQuote && signature.trim().length > 2 && signatureLimit.current === futureChargeLimit && signedContext.current === signingContext && (!v39Checkout || cardHoldPolicy || lossTheftAgreed);
   const agreementQuoteReady = draftReady && (replacementCheckout ? RENTAL_DRAFT_RELEASE_READY && replacementAgreementsReady && effectiveConsentMatches : !componentSelection && savedCardQuoteReady && !!currentQuote?.quoteProof && !!currentQuote.quoteSemantic && securityConsentMatchesQuote);
-  const agreementGuidance = [agreementQuoteReady && !agreedToCurrentQuote && "your agreement to the rental terms", agreementQuoteReady && signature.trim().length < 3 && "your full name as a signature", agreementQuoteReady && signature.trim().length >= 3 && (signatureLimit.current !== futureChargeLimit || signedContext.current !== signingContext) && "your signature again for the updated terms"].filter(Boolean);
+  const agreementGuidance = [agreementQuoteReady && !agreedToCurrentQuote && "your agreement to the rental terms", agreementQuoteReady && signature.trim().length < 3 && "your full name as a signature", agreementQuoteReady && signature.trim().length >= 3 && (signatureLimit.current !== futureChargeLimit || signedContext.current !== signingContext) && "your signature again for the updated terms", agreementQuoteReady && v39Checkout && !cardHoldPolicy && !lossTheftAgreed && "your separate Loss, Theft & Unreturned-Equipment Saved-Card Authorisation"].filter(Boolean);
   const agreementActionTarget = agreementQuoteReady && !signDone ? (agreedToCurrentQuote ? "co-sig" : "co-rental-agreement") : null;
 
   const currentAccountTermsVersion = rentalAgreements.find(doc => doc.kind === "terms")?.version;
   const accountConsentReady = !membership || !!account.me || (!!currentAccountTermsVersion &&
     membership.accountTermsAcceptedVersion === currentAccountTermsVersion &&
     membership.privacyNoticeAcceptedVersion === CURRENT_PRIVACY_NOTICE_VERSION);
-  const valid = draftReady && (!componentSelection || replacementCheckout) && depositTotal !== null && agreementQuoteReady && (!account.token || !!account.me) && (!membership || membership.termsAccepted) && accountConsentReady && items.length > 0 && detailsDone && fulfilmentDone && signDone && (replacementCheckout || (!!currentQuote && !quoteError));
+  const valid = draftReady && (!componentSelection || replacementCheckout) && depositTotal !== null && agreementQuoteReady && (!account.token || !!account.me) && (!membership || membership.termsAccepted) && accountConsentReady && items.length > 0 && detailsDone && fulfilmentDone && signDone && (!v39Checkout || cardHoldPolicy || lossTheftAgreed) && (replacementCheckout || (!!currentQuote && !quoteError));
 
   const analyticsScope = draftReady && items.length ? draftScope : null;
   const checkoutAnalytics = useRef<((type: CheckoutStage) => Promise<void>) | null>(null);
@@ -1207,14 +1052,14 @@ export default function CheckoutPage() {
   canQuoteDeliveryRef.current = canQuoteDelivery;
   const lastDeliveryPrice = useRef<{ key: string; value: string } | null>(null);
   useEffect(() => () => {
-    deliveryRequest.current++;
+    deliveryRequests.invalidate();
     setQuotingKey(previous => previous === estimateKey ? null : previous);
   }, [estimateKey, canQuoteDelivery, requiresTimedDeliveryQuote]);
 
   const quoteDelivery = useCallback(async () => {
     if (!canQuoteDeliveryRef.current || !normalizedQuotePostcode || !deliveryGroups.length) return;
-    const request = ++deliveryRequest.current, key = estimateKey;
-    const current = () => canQuoteDeliveryRef.current && deliveryRequest.current === request
+    const request = deliveryRequests.begin(), key = estimateKey;
+    const current = () => canQuoteDeliveryRef.current && deliveryRequests.isCurrent(request)
       && currentEstimateKey.current === key && currentTimedDeliveryRequirement.current === requiresTimedDeliveryQuote;
     const setEstimate = usingSeparateBillingEstimate ? setBillingDeliveryQuote : setDq;
     setQuotingKey(key);
@@ -1243,7 +1088,7 @@ export default function CheckoutPage() {
     } catch {
       if (current()) setEstimate({ ok: false, reason: "We couldn’t check delivery prices. Please try again.", key, retryable: true });
     } finally {
-      if (deliveryRequest.current === request) setQuotingKey(null);
+      if (deliveryRequests.isCurrent(request)) setQuotingKey(null);
     }
   }, [deliveryGroups, estimateKey, deliveryLegs, requiresTimedDeliveryQuote, detailsDeliveryPreview, usingSeparateBillingEstimate, fulfilment, getQuote, getReplacementDeliveryQuote, quoteDeliveryPostcode, normalizedQuotePostcode, deliveryPricingVersion]);
   const quoteDeliveryRef = useRef(quoteDelivery);
@@ -1311,6 +1156,8 @@ export default function CheckoutPage() {
   async function chooseCheckoutPhoto(file: File | undefined, input: HTMLInputElement) {
     const selection = ++checkoutPhotoSelection.current;
     setCheckoutPhotoRevision(revision => revision + 1);
+    // Photo selection changes the signature binding, not the general rental
+    // and photo-use agreement. Restored consent therefore stays checked.
     setSignature("");
     signatureLimit.current = null;
     signedContext.current = null;
@@ -1481,7 +1328,7 @@ export default function CheckoutPage() {
         protection,useAccountCredit,
         pickupTime:effectivePickupTime,
         returnTime:effectiveReturnTime,
-        agreement: { name: signature.trim(), requestId: acceptanceAttempt, securityHoldConsent: agreed, laterChargeConsent: cardHoldPolicy ? false : agreed, deliveryAccepted: deliveryConsent, documents: docs },
+        agreement: { name: signature.trim(), requestId: acceptanceAttempt, securityHoldConsent: agreed, laterChargeConsent: cardHoldPolicy ? false : agreed, ...(v39Checkout ? { lossTheftSavedCardConsent: lossTheftAgreed, ...(acceptanceAudit.userAgent ? { acceptanceUserAgent: acceptanceAudit.userAgent } : {}), ...(acceptanceAudit.ip ? { acceptanceIp: acceptanceAudit.ip } : {}), ...(acceptanceAudit.deviceFingerprint ? { acceptanceDeviceFingerprint: acceptanceAudit.deviceFingerprint } : {}) } : {}), deliveryAccepted: deliveryConsent, documents: docs },
       }), "Stripe checkout is taking longer than expected. Retry to check the same attempt.", 45_000);
       if (!basketStillCurrent()) {
         setErr(accountSessionIsCurrent() ? "Your checkout changed while payment was being prepared. Review the current basket before continuing." : accountChangedMessage);
@@ -1654,6 +1501,7 @@ export default function CheckoutPage() {
       <main className={`${styles.checkoutMain} section-window mx-auto min-w-0 px-4 pb-28 pt-2 sm:px-6 sm:pb-12`}>
         <h1 className="sr-only">Checkout</h1>
         {storageRecoveryWarning && <div role="alert" className="mb-5 rounded-2xl border border-amber-300/30 bg-amber-300/5 p-4 text-sm text-amber-100">Some saved items could not be restored. <Link href="/cart" className="font-semibold underline underline-offset-4">Review your basket</Link> before booking. <button type="button" onClick={acknowledgeStorageRecovery} className="ml-3 underline underline-offset-4">I’ve reviewed my basket</button></div>}
+        <ClosedDayNotice ranges={items} className="mb-4" />
         <div data-testid="checkout-layout" className={`${styles.checkoutLayout} mt-4 grid min-w-0 grid-cols-1 gap-8 sm:mt-1`}>
           <div className="flex flex-col gap-5">
             {/* 01 — details */}
@@ -1700,6 +1548,7 @@ export default function CheckoutPage() {
                   {billingPostcodeError && <p id="co-billing-postcode-error" className="mt-1 text-xs text-amber-200">{billingPostcodeError}</p>}
                   </div>
                   <p data-testid="checkout-billing-help" className="mt-2 text-xs leading-relaxed text-white/70">Used for billing checks and to estimate delivery options.</p>
+                  <div className="mt-4"><ProductionBillingFields /></div>
                   </fieldset>
                   {detailsDeliveryPreview && quoting && <p role="status" className="mt-2 text-xs text-white/65">Checking delivery prices…</p>}
                   {detailsDeliveryPreview && checkout.enabled && displayedDeliveryQuote?.key === estimateKey && !displayedDeliveryQuote.ok && (
@@ -2049,10 +1898,31 @@ export default function CheckoutPage() {
                     Saved-card allowance <strong className="text-white">£{futureChargeLimit.toFixed(2)}</strong>. No funds are reserved. Any supported excess is invoiced separately, due within 7 days.
                   </p>
                 )}
+                {signingPolicy === IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION && (
+                  <p data-testid="saved-card-mit-disclosure" className="mt-2 text-xs leading-5 text-white/55">
+                    The payment card you provide is stored for future unscheduled merchant-initiated charges. The saved-card allowance is £50 below £1,000 equipment replacement value, £100 from £1,000 to below £4,000, £200 at £4,000, then rising by £100 for each additional £1,000. Triggering events are damage, late return, and unreturned or lost gear after 24 hours, and DB may make up to three off-session saved-card attempts. Charges appear on your card statement as &ldquo;DB CINEMA RENTALS&rdquo;.
+                  </p>
+                )}
                 <label className="mt-4 flex items-start gap-2.5 text-sm leading-6 text-white/80">
                   <input id="co-rental-agreement" data-testid="rental-agreement-checkbox" type="checkbox" checked={agreedToCurrentQuote} disabled={!agreementQuoteReady} onChange={e=>{const accepted=e.target.checked;setAgreed(accepted);agreementRequest.current=null;if(!accepted){setSignature("");signatureLimit.current=null;signedContext.current=null;setRecovery(null);}if(membership&&!account.me)setMembership({...membership,accountTermsAcceptedVersion:accepted?currentAccountTermsVersion:undefined,privacyNoticeAcceptedVersion:accepted?CURRENT_PRIVACY_NOTICE_VERSION:undefined});}} className={styles.agreementCheckbox}/>
                   <span><span data-testid="saved-card-consent-text">{componentSelection && !replacementCheckout?"Review updated security terms before confirming this kit change.":"I agree to all terms and conditions above. I have read them."}</span>{checkoutPhotoNeeded && <span data-testid="checkout-photo-consent" className="mt-1 block text-xs text-white/65">I also agree to use my uploaded photo on my profile and in chat after email verification.</span>}</span>
                 </label>
+                {v39Checkout && !cardHoldPolicy && (
+                  <label className="mt-3 flex items-start gap-2.5 text-sm leading-6 text-white/80">
+                    <input id="co-loss-theft-authorisation" data-testid="loss-theft-authorisation-checkbox" type="checkbox" checked={lossTheftAgreed} disabled={!agreementQuoteReady} onChange={e => setLossTheftAgreed(e.target.checked)} />
+                    <span data-testid="loss-theft-authorisation-text"><strong>Separate Loss, Theft &amp; Unreturned-Equipment Saved-Card Authorisation.</strong> I separately authorise DB Cinema Rentals to make off-session charges to my saved card if equipment is not returned within 24 hours after the scheduled return without an approved extension, or is lost or stolen, up to the verified replacement value plus up to 14 days of booked daily late fees. This is separate from the saved-card damage allowance above and is not a card hold.</span>
+                  </label>
+                )}
+                {v39Checkout && (
+                  <ul data-testid="checkout-v39-summary" className="ml-7 mt-2 list-disc space-y-1 pl-4 text-xs leading-5 text-white/50">
+                    <li>48-hour mediation window: resolving within 48 hours waives the 15% handling fee and downtime.</li>
+                    <li>Saved-card payment is optional, not the only way to pay: you can settle by Stripe payment link or UK bank transfer within the mediation window.</li>
+                    <li>Report any pre-existing flaw or defect within 2 hours of pickup or delivery, with photo or video evidence.</li>
+                    <li>UK-only use unless you disclose the itinerary and get prior written permission.</li>
+                    <li>No sub-hiring and never leave equipment unattended in any vehicle.</li>
+                    <li>No DIY repairs, modifications or firmware changes.</li>
+                  </ul>
+                )}
                 {membership && !account.me && <p data-testid="checkout-membership-account-consent" className="ml-7 mt-2 text-xs leading-5 text-white/55">Your agreement also records acceptance of the current account Terms and Privacy Notice for membership setup.</p>}
                 {!componentSelection && cardHoldPolicy && <details data-testid="hold-return-details" className={`${styles.agreementDetail} group ml-7 mt-2 rounded-lg border border-white/10 bg-white/[.025] px-3 py-2 text-xs text-white/55`}>
                   <summary className="flex cursor-pointer list-none select-none items-center justify-between gap-3 text-accent-300 [&::-webkit-details-marker]:hidden"><span className="inline-flex min-w-0 items-center gap-2"><svg data-testid="hold-return-glyph" className={styles.detailGlyph} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true"><circle className={styles.glyphOrbit} cx="12" cy="12" r="10" strokeDasharray="4 6"/><path d="M12 3.7 18.5 6v5.1c0 4.2-2.7 7.3-6.5 9.2-3.8-1.9-6.5-5-6.5-9.2V6L12 3.7Z"/><path className={styles.glyphMark} d="m9.3 12 1.8 1.8 3.8-4" strokeLinecap="round" strokeLinejoin="round"/></svg><span>Hold & return details</span></span><svg data-testid="agreement-disclosure-chevron" className="h-4 w-4 shrink-0 transition-transform duration-300 ease-out group-open:rotate-180 motion-reduce:transition-none" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg></summary>
@@ -2109,7 +1979,7 @@ export default function CheckoutPage() {
                           sharedDates={openStep !== "03" && items.every(line => line.start === items[0].start && line.end === items[0].end) && !!checkoutSummaryDateRange(items[0].start, items[0].end)}
                           dailyRate={openStep !== "03" && pricedItem?.dailyRate !== undefined && Number.isFinite(pricedItem.dailyRate) ? formatGbp(pricedItem.dailyRate) : undefined}
                           title={<>
-                            {displayListingTitle(pricedItem?.title ?? item.title)}
+                            {displayTitle(pricedItem?.title ?? item.title)}
                             {item.offerType === CHECKOUT_ACCESSORY_OFFER
                               ? <span className="ml-1 text-[10px] text-emerald-200/75">· accessory offer</span>
                               : item.offerType ? " (offer)" : ""}
@@ -2140,7 +2010,7 @@ export default function CheckoutPage() {
                   <Row label={currentQuote.reductionLabel ?? "Rental discount"} value={currentQuote.membershipSignupOfferSaving - currentQuote.totalReduction} saving />
                 )}
                 {fulfilment === "delivery" && (currentQuote?.deliveryGroups ?? (deliveryQuoteCurrent ? dq.groups : [])).map((group: {start:number;end:number;fee:number}, index:number) => <Row key={`${group.start}-${group.end}-${index}`} label={`${deliveryLegs === "one_way" ? "One-way delivery" : "Delivery & collection"} · ${deliveryPeriodLabel(group.start,group.end)}`} value={group.fee} />)}
-                {!!currentQuote?.sameDayFee && <Row label="Same-day booking fee (10%)" value={currentQuote.sameDayFee} />}
+                {!!currentQuote?.sameDayFee && <Row label="Same-day charge (10%)" value={currentQuote.sameDayFee} />}
                 {creditAvailability?.status==="unavailable"&&<p className="mb-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-3 text-xs text-amber-100/80" role="status">Account credit unavailable. Contact us if you need to use it.</p>}
                 {canChooseAccountCredit && <label className="mb-4 block rounded-xl border border-emerald-300/20 bg-emerald-300/[.04] p-3 text-xs leading-5 text-white/75"><span className="flex items-center gap-2"><input data-testid="checkout-use-credit" type="checkbox" checked={useAccountCredit} disabled={busy} onChange={e=>{setUseAccountCredit(e.target.checked);if(e.target.checked)window.dispatchEvent(new CustomEvent("dbc:credit:selected",{detail:{accountId:account.me?._id}}));}}/>Use account credit · {formatGbp(currentQuote?.availableAccountCredit ?? liveCreditAmount)} available</span></label>}
                 {!!currentQuote?.membershipSignupOfferSaving && <Row label="One-time joining credit" value={-currentQuote.membershipSignupOfferSaving} saving />}
@@ -2292,7 +2162,7 @@ export default function CheckoutPage() {
             {checkout.enabled&&unavailableLineIndices.length>0&&!canRecover&&<section id="checkout-unavailable-alternatives" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4" aria-label="Other available rental times">
               <h3 className="text-sm font-semibold text-amber-100">Try another rental time</h3>
               <NextAvailableRentalOptions lineIndices={unavailableLineIndices} quoteEnabled={checkout.enabled} />
-              <p className="mt-2 text-xs leading-5 text-white/55">Any replacement suggestions appear directly under the affected item above. Your other basket items stay in place.</p>
+              <p className="mt-2 text-xs leading-5 text-white/55">Replacement suggestions appear under the affected item above.</p>
             </section>}
             {reviewComponent && replacementInput && replacementInputKey && <div ref={replacementReviewRef} id="checkout-kit-change-quote" tabIndex={-1} className="scroll-mt-24 rounded-[24px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-200">
               <ComponentReplacementReview key={replacementInputKey} input={replacementInput} onAccepted={quote => { if (activeReplacementInputKey.current === replacementInputKey) setAcceptedReplacement(quote ? { inputKey: replacementInputKey, quote } : null); }} onClose={() => { setAcceptedReplacement(null); setComponentSelection(null); }} />
@@ -2340,26 +2210,5 @@ export default function CheckoutPage() {
         <BasketRecoveryStatus />
       </main>
     </>
-  );
-}
-
-function CancellationProtectionLink({ version }: { version: string }) {
-  return (
-    <Link href={`/legal/cancellation?version=${encodeURIComponent(version)}`} target="_blank" rel="noopener noreferrer">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M12 3 5 6v5c0 4 2.8 7.7 7 10 4.2-2.3 7-6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/>
-      </svg>
-      <span>Cancellation protection</span><strong>Free</strong>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-    </Link>
-  );
-}
-
-function Row({ label, value, muted, saving }: { label: string; value: number; muted?: boolean; saving?: boolean }) {
-  return (
-    <div data-secondary-charge={muted ? "true" : undefined} className={`grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 ${saving ? "text-emerald-300" : muted ? "text-[11px] text-white/40" : "text-white/60"}`}>
-      <span className="[overflow-wrap:anywhere]">{label}</span>
-      <span className="whitespace-nowrap text-right font-mono">{saving && value < 0 ? `−${formatGbp(-value)}` : formatGbp(value)}</span>
-    </div>
   );
 }

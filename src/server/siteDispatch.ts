@@ -16,6 +16,7 @@ import { POST as botPost } from "../app/api/bot/route";
 import { GET as deliveryAddressesGet } from "../app/api/checkout-delivery-addresses/route";
 import { POST as checkoutRecoveryPost } from "../app/api/checkout-recovery/guest/route";
 import { POST as compatPost } from "../app/api/compat/route";
+import { GET as kitCheckGet } from "../app/api/kit-check/route";
 import { POST as creditStatementPost } from "../app/api/credits/statement/route";
 import { POST as emailInboundPost } from "../app/api/email/inbound/route";
 
@@ -41,6 +42,7 @@ export const SITE_ROUTES = [
   { method: "GET", path: "/api/checkout-delivery-addresses" },
   { method: "POST", path: "/api/checkout-recovery/guest" },
   { method: "POST", path: "/api/compat" },
+  { method: "GET", path: "/api/kit-check" },
   { method: "POST", path: "/api/credits/statement" },
   { method: "POST", path: "/api/email/inbound" },
 ] as const;
@@ -83,6 +85,7 @@ export async function dispatchSiteRequest(request: Request): Promise<Response> {
   if (method === "GET" && path === "/api/checkout-delivery-addresses") return deliveryAddressesGet(next);
   if (method === "POST" && path === "/api/checkout-recovery/guest") return checkoutRecoveryPost(next);
   if (method === "POST" && path === "/api/compat") return compatPost(next as never);
+  if (method === "GET" && path === "/api/kit-check") return kitCheckGet(next as never);
   if (method === "POST" && path === "/api/credits/statement") return creditStatementPost(next as never);
   if (method === "POST" && path === "/api/email/inbound") return emailInboundPost(next as never);
   return new Response("Not found", { status: 404 });

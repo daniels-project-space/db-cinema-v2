@@ -1,6 +1,6 @@
 import type { QueryCtx } from "../_generated/server";
 import { equipmentModelsMatch, equipmentOfferLabel, normalizeEquipmentName } from "../../shared/equipmentIdentity";
-import { displayListingTitle } from "../../shared/verifiedRentalCopy";
+import { listingIdentityTitle } from "../../shared/verifiedRentalCopy";
 
 export const catalogueTitleIndexes = [
   ["search_title", "title"],
@@ -15,7 +15,7 @@ export function searchCatalogueTitles(ctx: QueryCtx, [index, field]: typeof cata
 }
 
 export function canonicalCatalogueIdentity(title: string): string {
-  return equipmentOfferLabel(displayListingTitle(title))
+  return equipmentOfferLabel(listingIdentityTitle(title))
     .split(/\s+\b(?:like|similar to|comparable to|alternative to|same sensor as)\b/i, 1)[0].trim();
 }
 

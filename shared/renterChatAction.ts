@@ -116,6 +116,7 @@ type RentalRequestCapability = {
   canRequestDelivery?: boolean;
   canRequestCollection?: boolean;
   canRequestPaidPendingCancellation?: boolean;
+  canRequestPendingDateChange?: boolean;
   canRequestCancellation?: boolean;
   canCancelUnpaidCheckout?: boolean;
   canRequestRefund?: boolean;
@@ -126,6 +127,7 @@ type RentalRequestCapability = {
 export function availableRenterRequestActions(capability: RentalRequestCapability | null | undefined): RenterChatAction[] {
   if (!capability || capability.locked) return [];
   const actions: RenterChatAction[] = [];
+  if (capability.status === "pending_verification" && capability.canRequestPendingDateChange) actions.push({ kind: "dates" });
   if (capability.canRequestPaidPendingCancellation) {
     if (capability.canRequestCancellation !== false) actions.push({ kind: "cancel" });
   } else if (capability.status === "confirmed" && capability.actionReady) {

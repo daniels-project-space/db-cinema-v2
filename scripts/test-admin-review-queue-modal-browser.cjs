@@ -9,9 +9,11 @@ const root = path.resolve(__dirname, "..");
 const inboxSource = fs.readFileSync(path.join(root, "src/components/admin/RentalInbox.tsx"), "utf8");
 assert.match(inboxSource, /aria-haspopup="dialog"[\s\S]{0,180}aria-expanded=\{reviewQueueOpen\}/,
   "Review queue is a single explicit action, not an always-open notification rail");
-assert.match(inboxSource, /role="dialog"[\s\S]{0,80}aria-modal="true"[\s\S]{0,300}data-testid="admin-review-queue-dialog"/,
+assert.match(inboxSource, /<dialog[\s\S]{0,220}aria-labelledby="admin-review-queue-title"[\s\S]{0,120}data-testid="admin-review-queue-dialog"/,
   "Review actions open in a labelled modal presentation");
-assert.match(inboxSource, /if \(event\.key === "Escape" && !event\.isComposing\) setReviewQueueOpen\(false\)/,
+assert.match(inboxSource, /dialog\.showModal\(\)/,
+  "Review queue uses the native modal dialog");
+assert.match(inboxSource, /onCancel=\{event => \{ event\.preventDefault\(\); setReviewQueueOpen\(false\); \}\}/,
   "Review dialog can be dismissed with Escape");
 assert.doesNotMatch(inboxSource, /<details className=\{chatStyles\.inboxChecks\}/,
   "The old narrow alert carousel is removed");

@@ -131,7 +131,7 @@ export function ReviewCarousel() {
                 aria-label={`Page ${i + 1}`}
                 aria-current={i === visiblePage ? "page" : undefined}
                 className="flex h-11 w-11 items-center justify-center rounded-full"
-              ><span aria-hidden="true" className={`h-1.5 rounded-full transition-all duration-300 ${
+              ><span aria-hidden="true" className={`h-1.5 rounded-full transition-[width,background-color,opacity] duration-300 ${
                   i === visiblePage ? "w-6 bg-accent-400" : "w-1.5 bg-white/20 hover:bg-white/40"
                 }`} /></button>
             ))}

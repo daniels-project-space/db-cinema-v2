@@ -16,6 +16,13 @@ export type InvoiceData = {
   customerName: string | null;
   customerPhone?: string | null;
   billingAddress?: string | null;
+  productionBilling?: {
+    companyName: string;
+    billingAddress: string;
+    poNumber: string;
+    vatNumber?: string;
+    accountsEmail?: string;
+  } | null;
   email: string | null;
   fulfilment: "pickup" | "delivery";
   deliveryLegs?: "one_way" | "round_trip" | null;
@@ -108,6 +115,13 @@ export function InvoiceDocument({ data }: { data: InvoiceData }) {
               {data.email ? <Text>{data.email}</Text> : null}
               {data.customerPhone ? <Text>{data.customerPhone}</Text> : null}
               {data.billingAddress ? <Text>{data.billingAddress}</Text> : null}
+              {data.productionBilling ? <>
+                <Text style={s.strong}>{data.productionBilling.companyName}</Text>
+                <Text>{data.productionBilling.billingAddress}</Text>
+                <Text>PO reference: {data.productionBilling.poNumber}</Text>
+                {data.productionBilling.vatNumber ? <Text>VAT number: {data.productionBilling.vatNumber}</Text> : null}
+                {data.productionBilling.accountsEmail ? <Text>{data.productionBilling.accountsEmail}</Text> : null}
+              </> : null}
             </View>
             <View style={s.col}>
               <Text style={s.label}>Supplier</Text>

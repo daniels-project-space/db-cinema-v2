@@ -2,7 +2,7 @@
 import { SmartImage } from "@/components/SmartImage";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useCheckoutStatus, CheckoutPauseNotice, CancellationProtectionSummary } from "./CheckoutStatus";
 import { useCart } from "./CartProvider";
 import { IconX, IconArrowRight } from "@/components/icons";
@@ -12,12 +12,13 @@ import { useBasketPrice } from "./useBasketPrice";
 import { CartItemDates } from "./CartItemDates";
 import { CartThirdDayOffer, type AppliedDuration } from "./CartThirdDayOffer";
 import { BasketRecoveryConsent } from "./BasketRecoveryConsent";
-import { rentalTitle } from "@/lib/rentalPresentation";
+import { displayTitle } from "../../../shared/displayTitle";
 import { useAsyncCartAction } from "./useAsyncCartAction";
 import { BasketVersionRecovery } from "./BasketVersionRecovery";
 import { GuestBasketTransfer } from "./GuestBasketTransfer";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
 import { useBoundCheckoutPayment } from "@/lib/useBoundCheckoutPayment";
+import { SaveShootKitButton } from "@/components/plans/SavedShootKits";
 
 export function CartDrawer() {
   const [appliedDuration, setAppliedDuration] = useState<AppliedDuration | null>(null);
@@ -30,6 +31,21 @@ export function CartDrawer() {
   const paymentSession = useBoundCheckoutPayment(items, membership, promo, isOpen && hydrated ? checkoutScope : null);
   const unavailableListing = (item: typeof items[number], index: number) => item.marketingOnly === true || unavailableListingIndices.includes(index);
   const hasUnavailableListings = items.some(unavailableListing);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButton.current?.focus({ preventScroll: true });
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") closeRef.current(); };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      opener?.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+  const canProceed = !paymentSession && checkoutAvailable && !hasUnavailableListings && !!quote && !error;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-50 overflow-clip">
@@ -43,20 +59,26 @@ export function CartDrawer() {
       />
       {/* panel */}
       <aside
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cart-drawer-title"
+        data-testid="cart-drawer"
+        data-state={isOpen ? "open" : "closed"}
         aria-hidden={!isOpen}
         inert={!isOpen}
-        className={`absolute right-0 top-0 flex h-dvh w-full max-w-md flex-col border-l border-white/10 bg-charcoal-900/95 backdrop-blur-xl transition-transform duration-500 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)] ${
+        className={`absolute right-0 top-0 flex h-dvh w-full max-w-md flex-col border-l border-accent-400/15 bg-charcoal-900/95 backdrop-blur-xl transition-transform duration-500 [transition-timing-function:cubic-bezier(0.16,1,0.3,1)] ${
           isOpen ? "pointer-events-auto translate-x-0" : "translate-x-full"
         }`}
       >
         <div className="flex items-center justify-between border-b border-white/5 px-5 py-4">
-          <h2 className="font-display text-lg font-bold text-white/90">
+          <h2 id="cart-drawer-title" className="font-display text-lg font-bold text-white/90">
             Your kit{" "}
             <span className="font-mono text-sm font-normal text-accent-400">
               ({items.length})
             </span>
           </h2>
           <button
+            ref={closeButton}
             onClick={close}
             className="flex h-8 w-8 items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/5 hover:text-white"
             aria-label="Close"
@@ -98,7 +120,7 @@ export function CartDrawer() {
                   }
                 >
                   <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-charcoal-800">
-                    <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={rentalTitle(it.title)} className="h-full w-full" />
+                    <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={displayTitle(it.title)} className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <Link
@@ -106,7 +128,7 @@ export function CartDrawer() {
                       onClick={close}
                       className="line-clamp-1 text-sm text-white/80 transition-colors hover:text-white"
                     >
-                      {rentalTitle(it.title)}
+                      {displayTitle(it.title)}
                     </Link>
                     <div className="mt-0.5 font-mono text-[11px] text-white/40">
                       {it.start} → {it.end} · {it.days}d
@@ -158,7 +180,7 @@ export function CartDrawer() {
               </p>
             )}
             {!hasUnavailableListings && !!quote?.sameDayFee && <p className="mt-1 flex justify-between gap-3 text-xs text-white/60">
-              <span>Same-day booking fee (10%)</span>
+              <span>Same-day charge (10%)</span>
               <span className="shrink-0 font-mono">{formatGbp(quote.sameDayFee)}</span>
             </p>}
             {!hasUnavailableListings && !!quote && quote.creditApplied > quote.membershipCreditApplied && <p className="mt-1 flex justify-between gap-3 text-xs text-emerald-300">
@@ -186,14 +208,28 @@ export function CartDrawer() {
               </div>
             )}
             {!paymentSession && !checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading || retryingPausedQuote} retry={checkout.retry ?? (quotePaused ? retryQuote : undefined)} quotePaused={quotePaused} />}
-            <Link
-              href={paymentSession ? `/checkout/success?session_id=${encodeURIComponent(paymentSession)}` : "/cart"}
-              onClick={close}
-              className="btn-primary mt-4 w-full py-3"
-            >
-              {paymentSession ? "Check existing payment" : hasUnavailableListings ? "See available alternatives" : "Review kit"}
-              <IconArrowRight className="h-4 w-4" />
-            </Link>
+            {canProceed ? (
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <Link href="/cart" onClick={close} data-testid="drawer-view-basket" className="flex min-h-11 items-center justify-center rounded-full border border-white/15 bg-white/[0.04] px-3 text-sm font-semibold text-white/85 transition hover:border-accent-400/40 hover:text-white">
+                  View Basket
+                </Link>
+                <Link href="/checkout" onClick={close} data-testid="drawer-checkout" className="btn-primary w-full py-3">
+                  Proceed to Checkout
+                  <IconArrowRight className="h-4 w-4" />
+                </Link>
+              </div>
+            ) : (
+              <Link
+                href={paymentSession ? `/checkout/success?session_id=${encodeURIComponent(paymentSession)}` : "/cart"}
+                onClick={close}
+                data-testid="drawer-view-basket"
+                className="btn-primary mt-4 w-full py-3"
+              >
+                {paymentSession ? "Check existing payment" : hasUnavailableListings ? "See available alternatives" : "View Basket"}
+                <IconArrowRight className="h-4 w-4" />
+              </Link>
+            )}
+            <SaveShootKitButton />
             <div className="mt-3 flex justify-center">
               <button
                 type="button"

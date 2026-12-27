@@ -101,7 +101,7 @@ export function CookieConsent() {
   const notice = (
     <div ref={container} className={inline
       ? "relative z-10 mx-auto w-full max-w-xl px-4 py-4"
-      : "pointer-events-none fixed inset-x-3 z-[80] sm:inset-x-auto sm:right-4 sm:w-80"
+      : "pointer-events-none fixed inset-x-3 z-[80] sm:inset-x-auto sm:left-4 sm:w-80"
     }
       style={inline ? undefined : { bottom: "calc(max(0.75rem, env(safe-area-inset-bottom)) + var(--cookie-consent-dock-offset, 0px))" }}
       data-testid="cookie-consent-container"

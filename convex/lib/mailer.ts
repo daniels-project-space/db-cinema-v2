@@ -73,7 +73,12 @@ export function formatMailFailure(failure: MailFailure): string {
   return reason;
 }
 
-export const OWNER_EMAIL = () => process.env.OWNER_EMAIL?.trim() || BUSINESS_CONTACT_EMAIL;
+export const OWNER_EMAIL = () => {
+  const configured = process.env.OWNER_EMAIL?.trim();
+  // The old Gmail inbox is inactive; owner alerts must land in the public business inbox.
+  if (!configured || configured.toLowerCase() === "dbcinemarentals@gmail.com") return BUSINESS_CONTACT_EMAIL;
+  return configured;
+};
 
 export const supportEmailFrom = () => `DB Cinema Rentals <${BUSINESS_CONTACT_EMAIL}>`;
 

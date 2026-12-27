@@ -90,7 +90,7 @@ export function Calendar({ month, onMonthChange, start, end, unavailable, unconf
           const disabled = isPast || (!allowUnavailable && (checking || isBlocked || crossesBlocked || needsStockCheck || crossesUnconfirmed));
 
           let cls =
-            `relative ${touchFriendly ? "h-11 min-w-0 sm:h-9" : "h-9"} rounded-lg text-sm transition-all duration-200 flex items-center justify-center tabular-nums `;
+            `relative ${touchFriendly ? "h-11 min-w-0 sm:h-9" : "h-9"} rounded-lg text-sm transition duration-200 flex items-center justify-center tabular-nums `;
           if (isStart || isEnd)
             cls += `accent-glow bg-accent-500 text-white font-semibold ${touchFriendly ? "sm:scale-[1.04]" : "scale-[1.04]"} `;
           else if (rangeBlocked || (allowUnavailable && (isBlocked || crossesBlocked))) cls += "bg-rec-500/20 text-amber-200 hover:bg-rec-500/30 cursor-pointer ";

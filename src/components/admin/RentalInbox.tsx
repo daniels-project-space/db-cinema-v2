@@ -762,7 +762,7 @@ function InboxMessageHistory({ token, search, onOpen }: {
       className="w-full rounded-xl border border-white/10 bg-white/[.025] p-3 text-left hover:bg-white/[.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-200">
       <span className="block truncate text-sm font-medium text-white/85">{match.name}</span>
       <span className="mt-1 block line-clamp-2 text-xs text-white/55">{match.snippet}</span>
-      <span className="mt-1 block text-[10px] text-white/35">{match.bookingId ? "Rental chat" : "Account support"} · {emailDate(match.at)}</span>
+      <span className="mt-1 block text-[10px] text-white/35">{match.bookingId ? "Rental conversation" : "General conversation"} · {emailDate(match.at)}</span>
     </button>)}
     {failed && <div role="status" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-amber-100/80">
       <span>Couldn’t search message history.</span>
@@ -1742,7 +1742,7 @@ function ScopedRentalInbox({
       <div className={chatStyles.tabs} role="group" aria-label="Message channels">
         {([
           ["all", "Rentals", counts?.rentals ?? 0],
-          ["general", "Support", counts?.general ?? 0],
+          ["general", "General", counts?.general ?? 0],
           ["emails", "Email", emailUnread],
         ] as const).map(([key, label, unreadCount]) => (
           <button
@@ -1772,7 +1772,7 @@ function ScopedRentalInbox({
       <div className={chatStyles.inboxFilters}>
           <input
             ref={inboxSearch}
-            aria-label={isEmailStage ? "Search email conversations" : stage === "general" ? "Search support conversations" : "Search rental conversations"}
+            aria-label={isEmailStage ? "Search email conversations" : stage === "general" ? "Search general conversations" : "Search rental conversations"}
             value={search}
             onChange={(e) => { pendingEmailAddress.current = null; if (!selectedEmail) setRentalEmailTarget(null); setChannelSearch(activeChannel, e.target.value); }}
             maxLength={254}
@@ -1872,7 +1872,7 @@ function ScopedRentalInbox({
                       {r.name || r.guestEmail || "Guest renter"}
                     </p>
                     <p className="mt-1 truncate text-xs text-white/45">
-                      {rentalTitle(r.items[0]?.title ?? "General support")}
+                      {rentalTitle(r.items[0]?.title ?? "General conversation")}
                     </p>
                     <p className="mt-2 truncate text-xs text-white/60">
                       {r.lastMessage ?? (r.accountId ? "Conversation ready" : "Renter account not created yet")}
@@ -1885,9 +1885,9 @@ function ScopedRentalInbox({
                   )}
                 </div>
                 <div className="mt-3 flex items-center justify-between text-[10px] text-white/35">
-                  <span>{r.status === "support" ? "Support" : rentalStageLabel(r)}</span>
+                  <span>{r.status === "support" ? "General" : rentalStageLabel(r)}</span>
                   <span>
-                    {r.start ? rentalDate(r.start, r.end) : "Account support"}
+                    {r.start ? rentalDate(r.start, r.end) : "General conversation"}
                   </span>
                 </div>
               </button>
@@ -1967,10 +1967,10 @@ function ScopedRentalInbox({
               historyTarget={historyTarget?.conversationId === String(focus._id) ? historyTarget : null}
               bookingId={focus.status === "support" ? undefined : focus._id}
               accountId={focus.accountId ?? undefined}
-              title={rentalTitle(focus.items[0]?.title ?? "General support")}
+              title={rentalTitle(focus.items[0]?.title ?? "General conversation")}
               stage={focus.status}
-              stageLabel={focus.status === "support" ? "Support" : rentalStageLabel(focus)}
-              bookingSummary={{items: focus.items.map(item => ({ listingId: "listingId" in item && typeof item.listingId === "string" ? item.listingId : undefined, title: item.title, qty: item.qty, imageSources: item.imageSources?.length ? item.imageSources : item.heroImage ? [item.heroImage] : [] })), dates: focus.start ? rentalDate(focus.start, focus.end) : "Account support", count: focus.items.length, ...(focus.status !== "support" && focus.items.length ? {handover: `Collection / delivery: ${rentalHandoverLabel({lineItems:focus.items},"pickup")} · Return: ${rentalHandoverLabel({lineItems:focus.items},"return")} · London time`} : {})}}
+              stageLabel={focus.status === "support" ? "General" : rentalStageLabel(focus)}
+              bookingSummary={{items: focus.items.map(item => ({ listingId: "listingId" in item && typeof item.listingId === "string" ? item.listingId : undefined, title: item.title, qty: item.qty, imageSources: item.imageSources?.length ? item.imageSources : item.heroImage ? [item.heroImage] : [] })), dates: focus.start ? rentalDate(focus.start, focus.end) : "General conversation", count: focus.items.length, ...(focus.status !== "support" && focus.items.length ? {handover: `Collection / delivery: ${rentalHandoverLabel({lineItems:focus.items},"pickup")} · Return: ${rentalHandoverLabel({lineItems:focus.items},"return")} · London time`} : {})}}
               escalated={focus.escalated}
               onReviewEquipmentEnquiry={focus.status !== "support" ? (messageId, replacement) => {
                 const control = accountControls.find(item => item.id === (replacement ? "swap" : "add-item"));
@@ -2022,7 +2022,7 @@ function ScopedRentalInbox({
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8H8l-4 2v-6a8 8 0 1 1 16-4Z"/><path d="M8 11h8m-8 4h5"/></svg>
             </span>
             <h3>{isRentalStage ? "Rental conversations" : "Support chats"}</h3>
-            <p>{stage === "general" ? "Choose a support conversation to start." : "Choose a rental to start."}</p>
+            <p>{stage === "general" ? "Choose a general conversation to start." : "Choose a rental to start."}</p>
           </div>
         ) : (
           <div role={selectedConversationFailed ? "alert" : selected ? "status" : undefined} className="grid min-h-0 flex-1 place-content-center gap-1 rounded-3xl border border-white/[0.06] p-5 text-center text-sm text-white/60">
@@ -2033,7 +2033,7 @@ function ScopedRentalInbox({
                 conversationRetryFocus.current = document.activeElement === event.currentTarget ? conversationRetryScope : null;
                 retryConversation();
               }} className="mx-auto mt-2 min-h-11 rounded-xl border border-white/15 px-3 text-xs text-white/85">{conversationRetryPending ? "Retrying…" : "Retry loading conversation"}</button>
-            </> : selected ? selectedConversation === undefined ? "Opening conversation…" : "This conversation is unavailable. Choose another conversation." : stage === "general" ? "Choose a support conversation to start." : "Choose a rental to start."}
+            </> : selected ? selectedConversation === undefined ? "Opening conversation…" : "This conversation is unavailable. Choose another conversation." : stage === "general" ? "Choose a general conversation to start." : "Choose a rental to start."}
           </div>
         )}
         </div>

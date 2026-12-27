@@ -538,8 +538,10 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   await assert.rejects(requests.submit.handler(ctx, { ...unsupportedTermsView, requestId: 'unknown-terms-cancel-0001', kind: 'cancel', detail: 'Please cancel my rental.' }), /Cancellation terms are unavailable/);
   assert.equal((tables.get('rental_change_requests') ?? []).length, unsupportedTermsRows, 'Unknown signed terms cannot create a paid cancellation request');
   assert.equal((tables.get('messages') ?? []).length, unsupportedTermsMessages, 'Unknown signed terms cannot send an inaccurate cancellation message');
-  await assert.rejects(requests.submit.handler(ctx, { ...pendingCancelView, requestId: 'pending-change-blocked-0001', kind: 'dates', detail: 'Please move the rental to Friday.' }), /payment and Didit verification/,
-    'A pending verification renter cannot request operational changes');
+  await assert.rejects(requests.submit.handler(ctx, { ...pendingCancelView, requestId: 'pending-change-blocked-0001', kind: 'dates', detail: 'Please move the rental to Friday.' }), /Choose a new collection date/,
+    'A paid pending-verification renter may request a date change, but still has to choose the new collection date');
+  await assert.rejects(requests.submit.handler(ctx, { ...pendingCancelView, requestId: 'pending-handover-blocked-01', kind: 'handover', detail: 'Please change the pickup time.' }), /payment and Didit verification/,
+    'A pending verification renter still cannot request handover changes');
   await assert.rejects(requests.submit.handler(ctx, { ...pendingCancelView, requestId: 'pending-cancel-unpaid-0001', kind: 'cancel', detail: 'Please cancel under the accepted terms.', displayedCancellationKind: 'full_refund', displayedCancellationVersion: '2026-11-v25' }),
     /full refund or 100% account credit/, 'The signed cancellation terms require the settlement choice in the full-refund window');
   await requests.submit.handler(ctx, { ...pendingCancelView, requestId: 'pending-cancel-approved-0001', kind: 'cancel', detail: 'Please cancel under the accepted terms.', cancellationChoice: 'refund', displayedCancellationKind: 'full_refund', displayedCancellationVersion: '2026-11-v25' });

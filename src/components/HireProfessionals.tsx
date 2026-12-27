@@ -210,7 +210,7 @@ function RoleExpand({ g, onClose, onRequest }: { g: Group; onClose: () => void; 
       <div
         onClick={(e) => e.stopPropagation()}
         style={{ ["--neon" as string]: neon }}
-        className="hp-modal toast-in relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-charcoal-900/95 shadow-2xl"
+        className="hp-modal toast-in relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-charcoal-900/95 shadow-overlay"
       >
         {/* header */}
         <div className="relative shrink-0 overflow-hidden border-b border-white/10 px-6 pb-5 pt-6">
@@ -331,7 +331,7 @@ function RequestModal({ op, onClose }: { op: any; onClose: () => void }) {
       <div
         onClick={(e) => e.stopPropagation()}
         style={{ ["--neon" as string]: neon }}
-        className="hp-modal toast-in relative max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-white/10 bg-charcoal-900/95 p-6 shadow-2xl"
+        className="hp-modal toast-in relative max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-white/10 bg-charcoal-900/95 p-6 shadow-overlay"
       >
         <button onClick={onClose} aria-label="Close" className="absolute right-4 top-4 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-white/5 text-white/50 transition hover:bg-white/10 hover:text-white"><IconX className="h-4 w-4" /></button>
 

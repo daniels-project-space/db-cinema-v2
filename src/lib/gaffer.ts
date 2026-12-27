@@ -1,7 +1,8 @@
-import { ConvexHttpClient } from "convex/browser";
+import { convexClient, type ConvexCaller } from "@/server/convexCaller";
 import { asksContextualEquipmentSetup, asksWhetherDbCinemaSetsUpEquipment, enforceDeliveryScope } from "../../shared/deliveryScope";
 import { NO_HOURS_USED, safeOpeningHours } from "../../shared/gafferHours";
-import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "./holidayHours";
+import { customerMemoryPromptFact, type CustomerMemoryFacts } from "../../shared/customerMemory";
+import { gafferHolidayHours, resolveHolidayHours, upcomingClosedDatesFact } from "./holidayHours";
 import { api } from "@cvx/_generated/api";
 import { z } from "zod";
 import { generateBotObject } from "@/lib/ai";
@@ -326,7 +327,7 @@ const CATEGORY_PLURAL: Record<string, string> = {
   slider:"sliders",recorder:"recorders",DJ:"DJ decks",mixer:"mixers",headphones:"headphones",projector:"projectors",accessory:"accessories",
 };
 async function candidatesForType(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   type: string,
   getTypeListings: TypeListingLoader = createTypeListingLoader(c),
 ): Promise<any[]> {
@@ -338,7 +339,7 @@ async function candidatesForType(
   const verifiedMicPacks = recorderListings.filter(listing => ownerVerifiedWirelessMicUnits(listing) > 0);
   return [...new Map([...listings, ...verifiedMicPacks].map(listing => [String(listing._id), listing])).values()];
 }
-async function availabilityForContext(c:ConvexHttpClient,listingId:any,start:string,end:string,ctx:Ctx):Promise<any>{
+async function availabilityForContext(c:ConvexCaller,listingId:any,start:string,end:string,ctx:Ctx):Promise<any>{
   // An inventory result is reused by recommendation ranking, card construction and
   // narration for this one immutable rental window. Avoid issuing a second stock read
   // for the same listing (and keep the count shown in the email/card tied to the rank).
@@ -577,7 +578,7 @@ function setMemberCardPrice(item: any, listing: any, ctx: Ctx, start: string, en
   if (benefit.kind === "loyalty") item.memberPct = ctx.memberPct;
 }
 async function buildCard(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   l: any,
   start: string,
   end: string,
@@ -626,7 +627,7 @@ async function buildCard(
 /** Resolve a free-text item name to the single best real listing, or null. Variant
  * search + genuine-name gate; for a lens, the best by compat with the camera. */
 async function resolveSubjectListing(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   text: string,
   opts: { camMounts?: string[]; itemType?: string } = {},
 ): Promise<any | null> {
@@ -660,7 +661,7 @@ async function resolveSubjectListing(
 /** Find real in-stock alternatives of the same type, ranked by compat + spec similarity
  * + favourites, excluding the subject itself. */
 async function findAlternatives(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   subjectText: string,
   itemType: string,
   ctx: Ctx,
@@ -762,7 +763,7 @@ async function findAlternatives(
  * intent parser returns only one subject, so a second named model would otherwise be
  * invisible to the availability check and the customer-facing cards. */
 async function findNamedMicOptions(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   requestText: string,
   ctx: Ctx,
 ): Promise<{ available: any[]; unavailable: any[]; unverified: any[]; unknown: any[] }> {
@@ -799,7 +800,7 @@ function isMultiLensPackageListing(listing: any): boolean {
 }
 
 async function bestForType(
-  c: ConvexHttpClient,
+  c: ConvexCaller,
   itemType: string,
   ctx: Ctx,
   seen: Set<string>,
@@ -890,7 +891,7 @@ const BUCKET_LABEL: Record<string, string> = { standard: "Standard zoom", wide: 
 
 /** A diverse, compatible lens recommendation: the top in-demand native lens from EACH focal
  * category (24-70 + 16-35 + 70-200 + a prime), availability-aware — not just the one flagship. */
-async function recommendLensSpread(c: ConvexHttpClient, ctx: Ctx, seen: Set<string>, max = 5): Promise<any[]> {
+async function recommendLensSpread(c: ConvexCaller, ctx: Ctx, seen: Set<string>, max = 5): Promise<any[]> {
   const r: any[] = await c.query(api.catalog.listListings, { search: "lens" });
   const cam = ctx.camMounts;
   const isMultiSet = (t: string) => /\bultimate\b/i.test(t) || (String(t).match(/\d{2,3}\s*-\s*\d{2,3}/g) || []).length >= 2;
@@ -931,7 +932,7 @@ async function recommendLensSpread(c: ConvexHttpClient, ctx: Ctx, seen: Set<stri
 
 // ── context ──────────────────────────────────────────────────────────────────────
 type Ctx = {
-  c: ConvexHttpClient;
+  c: ConvexCaller;
   memberPct: number;
   memberName: string | null;
   memberAccount: Record<string, any> | null;
@@ -1148,6 +1149,8 @@ type TrustedEmailRentalContext = {
   customerName?: string;
   membershipContext?: Record<string, unknown> | null;
   booking?: any;
+  /** Server-resolved shared customer memory for the matched account/email only. Never read from the request body. */
+  customerMemory?: CustomerMemoryFacts | null;
 } | null;
 
 /** Camera mounts named anywhere in the conversation (e.g. "FX3" ⇒ E). */
@@ -1159,7 +1162,7 @@ function biggerCoverage(a: string | null, b: string | null): string | null {
   return (COVERAGE_RANK[b] ?? 0) > (COVERAGE_RANK[a] ?? 0) ? b : a;
 }
 
-async function camMountsFromText(c: ConvexHttpClient, text: string): Promise<{ mounts: string[]; coverage: string | null }> {
+async function camMountsFromText(c: ConvexCaller, text: string): Promise<{ mounts: string[]; coverage: string | null }> {
   if (!text || !text.trim()) return { mounts: [], coverage: null };
   const explicit = (text.toLowerCase().match(/\b(e|ef|rf|pl|mft|l|x)[\s-]?mount\b/g) || []).map((m) => m.replace(/[\s-]?mount/, "").toUpperCase());
   const toksList = (text.toLowerCase().match(/[a-z][a-z0-9]{1,}[a-z0-9]/g) || []).filter((t) => /\d/.test(t) || /(komodo|raptor|alexa|amira|burano|venice|ursa)/.test(t));
@@ -1189,7 +1192,7 @@ async function camMountsFromText(c: ConvexHttpClient, text: string): Promise<{ m
 }
 
 async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalContext): Promise<Ctx> {
-  const c = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+  const c = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
   const today = londonDateIso();
   const ctx: Ctx = {
     c, memberPct: 0, memberName: null, memberAccount: null, favorites: [], favTitles: [], activeBooking: null,
@@ -1204,13 +1207,17 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
     "BOOKING BASICS: Adding equipment to a basket does not reserve stock. Gaffer can show recommendation cards, add selected kit to the basket, and check date availability. Exact pickup and return times are chosen at checkout, not while adding an item. A quote or basket is not a confirmed booking; use the rental status shown in the customer's account as the source of truth. See [how it works](https://dbcinemarentals.com/how-it-works) and [FAQs](https://dbcinemarentals.com/faq).",
     "RENTAL CHANGES: For extensions, check live availability and price first; show available items and alternatives separately, and clearly remind the renter that any item not included remains due at its original return time. A suggestion is not a booking change. Never promise a reschedule, extension, refund, or payment action until the website records it.",
   ];
+  const customerMemoryFact = customerMemoryPromptFact(trustedEmailContext?.customerMemory);
+  if (customerMemoryFact) ctx.publicFacts.push(customerMemoryFact);
   if (ctx.rentalPricingLinked) ctx.publicFacts.push("EXISTING RENTAL PRICING: Catalogue rates are standalone estimates, not prices to add or extend this booking. Member savings for an existing rental must be calculated by its rental-change quote; never apply or promise a fresh weekend allowance from catalogue estimates.");
   try {
     const settings = await c.query(api.settings.get, {});
-    const hoursGuidance = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null });
+    const hoursGuidance = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: gafferHolidayHours(settings?.holidayHours), expectedHolidayHours: resolveHolidayHours(settings?.holidayHours).bannerText });
     ctx.hoursGuidance = hoursGuidance;
     ctx.faqFacts = faqsForPolicy(settings).map(faq => faq.q === "What are your opening hours?" ? { ...faq, a: hoursGuidance } : faq);
     ctx.deliveryTimedTripPricing = settings.deliveryTimedTripPricing === true;
+    const closedDaysFact = upcomingClosedDatesFact(settings?.holidayHours, today);
+    if (closedDaysFact) ctx.publicFacts.push(closedDaysFact);
     ctx.publicFacts.push(`CURRENT OPENING HOURS: ${hoursGuidance} Delivery is offered within ${settings.deliveryMaxKm} km; the customer's address, delivery cost and slot must be checked before confirmation.`);
     ctx.publicFacts.push(`CHECKOUT: ${settings.rentalCheckoutEnabled ? "Online checkout is enabled; a quote does not reserve equipment or confirm a booking." : "Online rental payment is currently paused. Help prepare the kit and answer questions, but do not promise an immediately confirmed online booking."}`);
   } catch { /* Keep the verified public location; never guess live business settings. */ }
@@ -2466,7 +2473,7 @@ async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "c
   const lastUser = String([...history].reverse().find((message: any) => message?.role === "user")?.content ?? "");
   const cardLines = result.cards.map((cd) => `- ${cd.item.title} — £${cd.item.perDay}/day${cd.item.favorite ? " (their saved favourite)" : ""}${cd.item.needsTimes ? " (availability unconfirmed: dates/times needed)" : Number.isSafeInteger(cd.item.availableUnits) ? ` (${cd.item.availableUnits} available for selected dates/times)` : " (availability not confirmed)"}${cd.item.inventoryReviewRequired ? " (packing review needed: describe only owner-verified contents)" : ""}`).join("\n") || "(no cards)";
   const channelRules = channel === "email"
-    ? "EMAIL RESPONSE: the application constructs the complete itemised quote from verified data and adds the team signature. When an enquiry has a structured quote, your reply prose is not used. Put only a brief answer to a separate location, collection, delivery or policy question in additionalAnswer, using public facts. Leave it empty when the customer did not ask a separate question. Never recreate or supplement the structured quote."
+    ? "EMAIL RESPONSE: the application constructs the complete itemised quote from verified data and adds the team signature. When an enquiry has a structured quote, your reply prose is not used. Put only a brief answer to a separate location, collection, delivery or policy question in additionalAnswer, using public facts. Leave it empty when the customer did not ask a separate question. Never recreate or supplement the structured quote. The application also adds a saveable basket link and an account link when it can build one, so never write your own cart, checkout or account URLs."
     : "";
   const who = `Customer: ${ctx.customerName}.${ctx.memberName ? ` ${ctx.memberName} membership is active.` : ""}${ctx.memberPct > 0 ? ` Apply their ${ctx.memberPct}% gear discount only where the quote cards show it.` : ""}${ctx.favTitles.length ? ` Saved favourites: ${ctx.favTitles.join(", ")}.` : ""}${ctx.cartTitles.length ? ` Currently in their cart: ${ctx.cartTitles.join(", ")}.` : ""}`;
   const focusedRenterBooking = selectGafferRenterBooking(ctx.renterBookings, history);
@@ -2502,6 +2509,7 @@ async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "c
 
 STYLE:
 Write like a knowledgeable rental colleague replying personally. Answer the actual question first, in plain English. Use short natural paragraphs, usually two to four sentences. Avoid headlines, repetitive summaries, sales patter, decorative dashes and forced bullet lists. Use a short list only when it genuinely makes several choices easier to compare. Do not repeat every card in the prose. Ask one useful question when information is missing; do not force a closing question after a complete answer.
+Sound like the owner at the counter: warm, direct and human. Lead with the straight answer (yes or no, the price, what is free), then the one detail that matters for the shoot. If the requested gear is out or unconfirmed, name the closest live-checked CARD alternative and say in a few words why it fits. No corporate filler such as "we'd be delighted", "please do not hesitate" or "as per".
 FOLLOW-UP RULES:
 - Answer the latest CUSTOMER message. Keep earlier customer details only when they have not been changed.
 - A newer customer date or correction overrides older dates and any date Gaffer merely suggested. Use the newest customer-confirmed date when the customer says a date works.
@@ -2527,6 +2535,8 @@ ABSOLUTE GROUNDING RULES (never break):
 - Never invent specs, prices, availability, or model names. Never say "let me check" or promise a later message — everything is already decided here.
 - If a card says packing review is needed, quote its owner-confirmed stock and price, describe only owner-verified contents, and identify any seller-listed extra as unconfirmed when relevant.
 - LINKS: when a FACT gives you a link as [label](url), paste it EXACTLY as written — the chat renders it as a real clickable link. Never invent, shorten or alter a URL, and never link to anything that isn't in FACTS.
+- OPENING HOURS: state opening, pickup or return hours only from the hours FACT, which already carries any holiday notice. Never assume default hours or "open every day".
+- TEAM-ONLY ACTIONS: refunds, cancellations, invoices, discounts, credit, stock or booking changes are decided by the team. Never say you have done or will do one; explain how the renter can request it.
 - RESOLVE FIRST: use the supplied facts and supported checks/actions to answer the current request before offering contact options. If one detail is missing, ask a short, specific question and continue helping in this conversation. Do not use a contact link as a substitute for an answer or an available check. Offer contact only for an explicit contact request or after you cannot resolve the issue from the supplied facts/actions; clearly say what remains unresolved. A complete answer must not end with a routine contact pitch.
 - If ${result.askDates ? "TRUE" : "FALSE"} is TRUE, ask for pickup and return dates AND times in ONE short question (prices shown are for example dates).
 - If ${result.askTimes ? "TRUE" : "FALSE"} is TRUE, dates are known but pickup/return times are incomplete: ask for those times, and do not call equipment available or unavailable.
@@ -3262,7 +3272,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
     let current = false;
     if (body?.channel !== "rental-planner" && typeof body?.token === "string" && observedRental.ids.every(Boolean)) {
       try {
-        const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+        const client = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
         const me = await client.query(api.accounts.me, { token: body.token });
         const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
         const scoped = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined) as any[];
@@ -3281,7 +3291,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   let currentAddonBookings: any[] = [];
   if (body?.channel !== "email" && body?.channel !== "rental-planner" && typeof body?.token === "string" && generated.cards.some((card: any) => card?.item?.addonBookingId)) {
     try {
-      const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+      const client = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
       const me = await client.query(api.accounts.me, { token: body.token });
       const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
       currentAddonBookings = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined) as any[];
@@ -3302,9 +3312,9 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   if (witnessedHours === null) return { ...result, hoursEvidence: NO_HOURS_USED };
   let current = safeOpeningHours({ hoursVerified: false, holidayHours: null });
   try {
-    const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+    const client = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
     const settings = await client.query(api.settings.get, {});
-    current = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null });
+    current = safeOpeningHours({ hours: settings.openingHours, hoursVerified: settings.openingHoursConfigured, holidayHours: gafferHolidayHours(settings?.holidayHours), expectedHolidayHours: resolveHolidayHours(settings?.holidayHours).bannerText });
   } catch { /* An unavailable recheck cannot confirm previously available hours. */ }
   if (current === witnessedHours) {
     const lastQuestion = String(Array.isArray(body?.messages) ? [...body.messages].reverse().find((message: any) => message?.role === "user")?.content ?? "" : "");
@@ -3321,7 +3331,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
       if (body?.channel === "email" && trustedEmailContext?.booking && observed && String(trustedEmailContext.booking._id) === observed.id && safeRecordedPickup(trustedEmailContext.booking) === observed.time) verifiedTime = observed.time;
       if (body?.channel !== "email" && body?.channel !== "rental-planner" && typeof body?.token === "string" && observed) {
         try {
-          const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+          const client = convexClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
           const me = await client.query(api.accounts.me, { token: body.token });
           const bookings = me ? await client.query(api.accounts.myBookings, { token: body.token }) : [];
           const focused = focusGafferRenterBookings(Array.isArray(bookings) ? bookings : [], typeof body.rentalBookingId === "string" ? body.rentalBookingId : undefined);

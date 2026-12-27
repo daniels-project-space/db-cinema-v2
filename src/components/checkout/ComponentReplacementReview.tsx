@@ -144,7 +144,7 @@ export function ComponentReplacementReview({ input, onClose, onAccepted }: { inp
     ["Rental subtotal", review.amounts.subtotalPence],
     ["Discount", -review.amounts.discountPence],
     ["Delivery", review.amounts.deliveryPence],
-    ["Same-day fee", review.amounts.sameDayFeePence],
+    ["Same-day charge", review.amounts.sameDayFeePence],
     ["Membership", review.amounts.membershipFeePence],
     ["Credit", -review.amounts.creditPence],
     ["Security payment", review.amounts.securityPaymentPence],

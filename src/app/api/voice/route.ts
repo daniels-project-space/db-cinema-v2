@@ -1,12 +1,14 @@
 import { savedCardChargeLimit } from "../../../../shared/rentalSecurity";
 import { asksWhetherDbCinemaSetsUpEquipment, DELIVERY_SCOPE_NOTE } from "../../../../shared/deliveryScope";
 import { NO_HOURS_USED, safeOpeningHours } from "../../../../shared/gafferHours";
-import { HOLIDAY_HOURS_TEXT, isHolidayHoursNoticeVisible } from "@/lib/holidayHours";
+import { gafferHolidayHours, handoverClosedNotice, resolveHolidayHours } from "@/lib/holidayHours";
+import { OPENING_HOURS_RANGE } from "../../../../shared/londonTime";
 import { combineQuotedCartLines } from "../../../../shared/quotedCartLines";
 import { existingRentalEquipmentTarget } from "../../../../shared/gafferBookingContext";
 import { accountAccessDestination } from "../../../../shared/accountAccess";
 import { firstDialablePhone } from "../../../../shared/checkoutPhone";
 import { isVoiceEmail } from "../../../../shared/voiceContact";
+import { GAFFER_PUBLIC_STAGE_RIGHTS_SPOKEN } from "../../../../shared/gafferStageRights";
 import { contentsText } from "../../../../shared/rentalContents";
 import { explicitlyNoOptionalAddOns, gafferQuotePriceBreakdown, minimumRentalBasketLines, minimumRentalCombinedTotal, minimumRentalNextStep, minimumRentalOfferText } from "../../../../shared/gafferEmailQuote";
 import { NextRequest, NextResponse } from "next/server";
@@ -155,7 +157,7 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   const pickupTime = String(args.pickupTime ?? args.pickup_time ?? "") || undefined;
   const returnTime = String(args.returnTime ?? args.return_time ?? "") || undefined;
   if ((pickupTime && !isAllowedReturnTime(pickupTime)) || (returnTime && !isAllowedReturnTime(returnTime)))
-    return say("Please choose pickup and return times between 09:00 and 22:00 London time.", { needs: "times" });
+    return say(`Please choose pickup and return times within ${OPENING_HOURS_RANGE} London time.`, { needs: "times" });
   if (!startDate && (endDate || pickupTime || returnTime))
     return say("What is your pickup date? I need that before I can check the rental period.", { needs: "dates" });
   if (startDate && !args.end && (availabilityOnly || pickupTime || returnTime || Number(args.days) > 1))
@@ -164,6 +166,11 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   if (endDate && startDate && (endDate < startDate || startDate === endDate && pickupTime && returnTime && returnTime <= pickupTime))
     return say("Return must be after pickup. Please confirm the dates and times.", { needs: "times" });
   const timed = !!startDate && !!pickupTime && !!returnTime;
+  // Live holiday hours: never let a quote imply a pickup or return on a closed day.
+  const closedNotice = startDate
+    ? handoverClosedNotice(startDate, endDate, ((await c.query(api.settings.get, {}).catch(() => null)) as any)?.holidayHours)
+    : "";
+  const withClosedNotice = (message: string) => closedNotice ? `${message} ${closedNotice}` : message;
   const first = requests[0];
   const addOnsAllowed = args.allowOptionalAddOns === true && !supplied.some(input => explicitlyNoOptionalAddOns(input?.subject));
   const result = await quoteRentalEnquiry({ ...first, requests, requirementsComplete: args.requirementsComplete !== false,
@@ -213,7 +220,7 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
           : unavailable.length || enquiry.stockVerified
             ? `I couldn't find ${unavailable.length ? unavailable.map(requestName).join(" or ") : "a matching item"} available on ${period}. Would another date work?`
             : `What pickup and return times suit you on ${period}? I need both to check availability.`;
-    return say(message, { needs: "availability", enquiry, items: [] });
+    return say(withClosedNotice(message), { needs: "availability", enquiry, items: [] });
   }
   const confirmationSummary = enquiry.requests.map(request => {
     const name = requestName(request);
@@ -315,7 +322,20 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   else if (!timed) next = "What pickup and return times would suit you?";
   else next = "Would another date or pickup window help?";
   const message = [status, price, combinedPrice, discounted, packing, recommendation, next].filter(Boolean).join(" ");
-  return say(message, { enquiry, items: lines.map(line => ({ title: line.displayTitle ?? line.title, daily: line.perDay })), start: enquiry.start, end: enquiry.end, days: enquiry.days });
+  return say(withClosedNotice(message), { enquiry, items: lines.map(line => ({ title: line.displayTitle ?? line.title, daily: line.perDay })), start: enquiry.start, end: enquiry.end, days: enquiry.days });
+}
+
+/**
+ * Shared customer memory for the follow-up email only: the answer is emailed to
+ * this exact address, so its owner's memory never reaches the spoken call.
+ */
+async function voiceFollowUpMemoryContext(c: ConvexHttpClient, secret: string, email: string) {
+  try {
+    const customerMemory = await c.query(api.customerMemory.voiceFollowUpMemory, { secret, email });
+    return customerMemory ? { customerMemory } : undefined;
+  } catch {
+    return undefined; // memory is optional; never block the follow-up email
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -439,30 +459,43 @@ export async function POST(req: NextRequest) {
           const setupNote = "We transport the equipment but do not set it up, assemble, install, rig or operate it. Setup is the renter’s responsibility.";
           if (!hoursRequested) return say(setupNote);
           const st: any = await c.query(api.settings.get, {}).catch(() => null);
-          return say(`${setupNote} ${safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null })}`);
+          return say(`${setupNote} ${safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: gafferHolidayHours(st?.holidayHours), expectedHolidayHours: resolveHolidayHours(st?.holidayHours).bannerText })}`);
         }
         const st: any = await c.query(api.settings.get, {}).catch(() => null);
         const bits: string[] = [];
-        bits.push(safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: isHolidayHoursNoticeVisible(new Date()) ? HOLIDAY_HOURS_TEXT : null }));
+        bits.push(safeOpeningHours({ hours: st?.openingHours, hoursVerified: st?.openingHoursConfigured, holidayHours: gafferHolidayHours(st?.holidayHours), expectedHolidayHours: resolveHolidayHours(st?.holidayHours).bannerText }));
         if (st?.deliveryMaxKm) bits.push(`we deliver up to about ${st.deliveryMaxKm} kilometres across London`);
         bits.push("pickup is in Trafalgar Square and we'll confirm the exact spot when the booking's set");
         bits.push(DELIVERY_SCOPE_NOTE);
         return say(`${bits.join(", ")}. Anything else I can help with?`);
       }
 
+      /* ── Refund / reschedule / swap rights (parity with Website Gaffer) ─── */
+      // Phone callers are unauthenticated: never read out a specific rental.
+      // Give the same stage-based rule and route them to their own rental chat.
+      case "rental_rights":
+      case "refund_policy":
+      case "reschedule_policy":
+      case "swap_policy":
+        return say(GAFFER_PUBLIC_STAGE_RIGHTS_SPOKEN, { needs: "email_or_handoff" });
+
       /* ── Capture the lead ─────────────────────────────────────────────── */
       case "request_callback":
       case "capture_lead":
       case "take_booking":
       case "log_inquiry":
-      case "report_issue": {
+      case "report_issue":
+      case "send_kit_link":
+      case "send_basket_link":
+      case "handoff_to_team":
+      case "speak_to_human": {
         const nm = String(args.name || "Phone caller").slice(0, 60);
         const phone = firstDialablePhone(args.phone);
         const suppliedEmail = typeof args.email === "string" ? args.email.trim() : "";
         const email = isVoiceEmail(suppliedEmail) ? suppliedEmail : undefined;
         const kind = String(
           args.kind || args.intent ||
-          (name === "take_booking" ? "booking" : name === "report_issue" ? "issue" :
+          (name === "take_booking" || name === "send_kit_link" || name === "send_basket_link" ? "booking" : name === "report_issue" ? "issue" :
             name === "log_inquiry" ? "inquiry" : "callback"),
         ).slice(0, 20);
 
@@ -519,7 +552,7 @@ export async function POST(req: NextRequest) {
               }],
               channel: "email",
               emailSubject: "Follow-up to your phone enquiry",
-            });
+            }, await voiceFollowUpMemoryContext(c, secret, email));
             if (!answer.reply?.trim() || /assistant isn't configured yet/i.test(answer.reply)) {
               throw new Error("Gaffer could not produce a customer-ready reply.");
             }

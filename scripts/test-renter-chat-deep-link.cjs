@@ -7,7 +7,7 @@ const {renderToStaticMarkup} = require('react-dom/server');
 
 (async () => {
   const mocks = new Map([
-    ['convex/react', `export const usePaginatedQuery=()=>({results:globalThis.__chatRows,status:'Exhausted',loadMore(){}});export const useQuery=(ref)=>ref==='rentalChat.getConversation'?globalThis.__chatDirect:null;`],
+    ['convex/react', `export const usePaginatedQuery_experimental=()=>({data:globalThis.__chatRows,status:'success',loadMore(){}});export const useQueries=(queries)=>{const current=queries&&queries.current;if(!current)return{};if(current.query==='rentalChat.getConversation')return{current:globalThis.__chatDirect};if(current.query==='rentalChat.unreadBreakdown')return{current:{general:0}};return{current:null};};`],
     ['@cvx/_generated/api', `export const api={rentalChat:{minePage:'rentalChat.minePage',getConversation:'rentalChat.getConversation',unreadBreakdown:'rentalChat.unreadBreakdown'}};`],
     ['./account/AccountProvider', `export const useAccount=()=>({token:'test',me:{_id:'account'}});`],
     ['./rentals/RentalConversation', `import React from 'react';export const RentalConversation=({title})=>React.createElement('p',{'data-testid':'conversation'},title);`],

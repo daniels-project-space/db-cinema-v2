@@ -5,6 +5,7 @@ import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import type { EnrichedBooking } from "@/lib/bookingDisplay";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 /** Reschedule / item-level extend request. Hidden unless the server flag is on and the booking
  *  is confirmed/active. Submits a change request → admin approves via Telegram. */
@@ -96,6 +97,7 @@ export function ChangeRequest({ booking }: { booking: EnrichedBooking }) {
           )}
         </div>
       )}
+      {mode === "reschedule" && start && <ClosedDayNotice ranges={[{ start, end: end || start }]} className="mt-2" />}
       {err && <div className="mt-1.5 text-rose-300">{err}</div>}
       <div className="mt-2 flex gap-2">
         <button onClick={submit} disabled={busy} className="btn-primary px-3 py-1 text-[11px]">

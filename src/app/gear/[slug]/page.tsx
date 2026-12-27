@@ -4,6 +4,8 @@ import { discoveryListings, publicListing } from "@/lib/discovery";
 import GearDetailClient from "./GearDetailClient";
 import { SITE_URL as BASE } from "@/lib/site";
 import { rentalProductJsonLd } from "@/../shared/rentalProductJsonLd";
+import { DEFAULT_OG_IMAGE } from "@/lib/pageMetadata";
+import { absoluteTitle, gearSeo } from "@/lib/seoTitles";
 
 export const dynamic = "force-static";
 export const dynamicParams = true;
@@ -28,22 +30,21 @@ export async function generateMetadata({
   try {
     const l = await publicListing(slug);
     if (!l) return { title: "Gear not found",robots:{index:false,follow:true} };
-    const title = `Rent ${l.title} in London`;
-    const description = `Rent ${l.title} in London. Check dates and current rental rates; collection and local delivery options are shown during booking.`;
-    const images = l.heroImage ? [l.heroImage] : [];
+    const { title, description } = gearSeo(slug, l.title);
+    const images = l.heroImage ? [l.heroImage] : [DEFAULT_OG_IMAGE.url];
     return {
       title,
       description,
       robots:{index:process.env.NEXT_PUBLIC_SITE_LIVE === "true" && !!l.bookable,follow:process.env.NEXT_PUBLIC_SITE_LIVE === "true"},
       alternates: { canonical: `/gear/${slug}` },
       openGraph: {
-        title: `${title} | Db Cinema Rentals`,
+        title: absoluteTitle(title),
         description,
         images,
         url: `${BASE}/gear/${slug}`,
         type: "website",
       },
-      twitter: { card: "summary_large_image", title, description, images },
+      twitter: { card: "summary_large_image", title: absoluteTitle(title), description, images },
     };
   } catch {
     return { title: "Cinema gear rental in London", robots: { index: false, follow: false } };

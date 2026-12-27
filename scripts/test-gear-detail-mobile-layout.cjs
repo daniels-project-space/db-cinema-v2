@@ -98,7 +98,7 @@ const stubs={
     assert(marketing.calendarDays>0,`The listing offers date selection for live alternatives at ${width}px`);
     assert.doesNotMatch(marketing.availability||'',/Not available to rent|marketing only/i,`The product detail presents the interest item as an ordinary listing before it enters the basket at ${width}px`);
     assert.equal(marketing.addAction,'Choose rental dates',`The product detail retains the normal date-selection action at ${width}px`);
-    assert.equal(marketing.dockVisible,width<1024,`The date-and-add shortcut is available on phones and hidden on desktop at ${width}px`);
+    assert.equal(marketing.dockVisible,width<768,`The date-and-add shortcut is available on phones and hidden on desktop at ${width}px`);
     if(width<1024) assert.match(marketing.dockText||'',/From\s+£[\d.]+\s*\/day[\s\S]*Choose dates/i,`The mobile shortcut uses the ordinary rental presentation before basket validation at ${width}px`);
     assert.equal(marketing.registerButton,false,`There is no register-interest detour at ${width}px`);
     assert.equal(marketing.imageLoaded,true,`The actual listing image loads at ${width}px`);
@@ -153,8 +153,8 @@ const stubs={
     assert(metrics.imageLoaded,`The actual listing image loads at ${width}px`);
     assert.deepEqual(metrics.productSchema,{sku:listing.slug,brand:'ARRI',availability:'https://schema.org/LimitedAvailability',price:listing.pricing.daily},`The rendered product JSON-LD remains valid and consistent at ${width}px`);
     assert(metrics.share&&metrics.share.height>=44,`The listing share action has a 44px touch target at ${width}px: ${JSON.stringify(metrics.share)}`);
-    if(width<1024){assert(metrics.barVisible,`The mobile booking shortcut remains available at ${width}px`);assert(metrics.title.bottom<=metrics.mobileBar.top,`The sticky booking bar does not cover the product title at ${width}px: ${JSON.stringify(metrics)}`);}
-    else assert.equal(metrics.barVisible,false,'Desktop uses the booking panel without a mobile sticky bar');
+    if(width<768){assert(metrics.barVisible,`The mobile booking shortcut remains available at ${width}px`);assert(metrics.title.bottom<=metrics.mobileBar.top,`The sticky booking bar does not cover the product title at ${width}px: ${JSON.stringify(metrics)}`);}
+    else assert.equal(metrics.barVisible,false,'Tablet and desktop use the booking panel without a mobile sticky bar');
     const shot=await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
     fs.writeFileSync(path.join(out,`detail-${width}x${height}-top.png`),Buffer.from(shot.data,'base64'));
     if(width<768){
@@ -194,10 +194,8 @@ const stubs={
   fs.writeFileSync(path.join(out,'detail-1440-selected-dates.png'),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false})).data,'base64'));
   await browser.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}`});
-  for(let n=0;n<100&&!await browser.evaluate(`!!document.querySelector('[data-testid="mobile-gaffer-trigger"]')`);n++)await wait(50);
-  assert(await browser.evaluate(`!!document.querySelector('[data-testid="mobile-gaffer-trigger"]')`),'The mobile Gaffer control renders after client hydration');
-  const gafferPrompt=await browser.evaluate(`(()=>{let detail=null;window.addEventListener('dbc:open-gaffer-chat',event=>{detail=event.detail},{once:true});document.querySelector('[data-testid="mobile-gaffer-trigger"]')?.click();return detail})()`);
-  assert.equal(gafferPrompt?.prompt,`Tell me about ${listing.title}`,'The Gaffer control in the mobile booking bar opens a prompt for the current listing');
+  for(let n=0;n<100&&!await browser.evaluate(`!!document.querySelector('[data-testid="mobile-booking-jump-bar"]')`);n++)await wait(50);
+  assert(await browser.evaluate(`!!document.querySelector('[data-testid="mobile-booking-jump-bar"]')&&!document.querySelector('[data-testid="mobile-gaffer-trigger"]')`),'The slim mobile booking bar renders without the removed Gaffer control');
   await browser.evaluate(`document.querySelector('[data-testid="mobile-booking-jump"]')?.click()`);await wait(800);
   const jump=await browser.evaluate(`(()=>{const panel=document.querySelector('#rental-booking-panel'),bar=document.querySelector('[data-testid="mobile-booking-jump-bar"]');const rect=panel?.getBoundingClientRect();return{focused:document.activeElement===panel,top:rect?.top,bottom:rect?.bottom,barVisible:!!bar&&getComputedStyle(bar).display!=='none'}})()`);
   assert(jump.focused&&jump.top<844&&jump.bottom>0&&jump.barVisible,`The sticky button scrolls to the date panel and stays available while its Add to kit action is below the fold: ${JSON.stringify(jump)}`);
@@ -209,7 +207,7 @@ const stubs={
   await browser.evaluate(`document.querySelectorAll('[data-testid="calendar-day"]:not(:disabled)')[1].click()`);await wait(80);
   const selected=await browser.evaluate(`(()=>{const panel=document.querySelector('#rental-booking-panel'),add=panel.querySelector('[data-testid="booking-add-to-kit"]'),card=add?.closest('.spot.gradient-border'),priceText=card?.innerText||'',bar=document.querySelector('[data-testid="mobile-booking-jump-bar"]'),rect=e=>{const r=e?.getBoundingClientRect();return r&&{top:r.top,bottom:r.bottom,height:r.height}};return{width:innerWidth,scrollY,viewportHeight:innerHeight,panel:rect(panel),priceCard:rect(card),add:rect(add),addEnabled:!!add&&!add.disabled,priceVisible:!!card?.querySelector('[data-testid="booking-rental-total"]'),securitySummary:panel.querySelector('details summary')?.innerText,stickyAction:bar?.querySelector('[data-testid="mobile-booking-jump"]')?.innerText,barVisible:!!bar&&getComputedStyle(bar).display!=='none',rentalTotal:(priceText.match(/£\\d+/g)||[]).slice(0,3)}})()`);
   assert(selected.addEnabled&&selected.priceVisible,`Selecting dates reveals a price and an enabled Add to kit action without removing the date controls: ${JSON.stringify(selected)}`);
-  assert(selected.barVisible&&selected.stickyAction==='Review price & add',`The mobile booking shortcut stays available until the primary action is safely in view: ${JSON.stringify(selected)}`);
+  assert(selected.barVisible&&selected.stickyAction==='Add to Cart',`The mobile booking shortcut stays available until the primary action is safely in view: ${JSON.stringify(selected)}`);
   assert(selected.securitySummary?.includes('Rental security'),`The renter sees a short security label: ${JSON.stringify(selected)}`);
   const mobileTerms=await browser.evaluate(`(()=>{const details=document.querySelector('[data-testid="mobile-security-details"]'),desktop=document.querySelector('[data-testid="desktop-security-details"]');details.open=true;const copy=details.innerText.toLowerCase(),result={detailsVisible:getComputedStyle(details).display!=='none',desktopHidden:getComputedStyle(desktop).display==='none',conciseCopy:copy.includes('see the rental security terms at checkout before you pay')&&!copy.includes('saved-card future-claim ceiling')&&!copy.includes('stripe saves your card')};details.open=false;return result})()`);
   assert(mobileTerms.detailsVisible&&mobileTerms.desktopHidden&&mobileTerms.conciseCopy,`The phone disclosure uses concise copy and leaves full legal terms for checkout: ${JSON.stringify(mobileTerms)}`);
@@ -217,9 +215,9 @@ const stubs={
   console.log(`SELECTED DATES ${JSON.stringify(selected)}`);
   await browser.evaluate(`document.querySelector('[data-testid="mobile-booking-jump"]')?.click()`);await wait(600);
   const actionView=await browser.evaluate(`JSON.stringify((()=>{const add=document.querySelector('#rental-booking-panel [data-testid=booking-add-to-kit]'),bar=document.querySelector('[data-testid="mobile-booking-jump-bar"]'),r=add.getBoundingClientRect();return{focused:document.activeElement===add,top:r.top,bottom:r.bottom,visibleBottom:innerHeight-72,barVisible:!!bar&&getComputedStyle(bar).display!=='none'}})())`).then(JSON.parse);
-  assert(actionView.focused&&actionView.top>=0&&actionView.bottom<=actionView.visibleBottom&&!actionView.barVisible,`Review price & add scrolls to and focuses the enabled action, then clears the shortcut only when safe: ${JSON.stringify(actionView)}`);
+  assert(await browser.evaluate('window.__added===true'),`Add to Cart in the mobile booking bar adds the dated listing through the booking action: ${JSON.stringify(actionView)}`);
   fs.writeFileSync(path.join(out,'detail-390-add-visible.png'),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false})).data,'base64'));
-  const added=await browser.evaluate(`(()=>{const add=[...document.querySelectorAll('#rental-booking-panel button')].find(b=>['Add to kit','Add request to kit'].includes(b.textContent.trim()));if(!add)return{error:'Add to kit action missing'};const enabled=!add.disabled;if(enabled)add.click();return{enabled,clicked:enabled,text:add.textContent.trim()}})()`);
+  const added=await browser.evaluate(`(()=>{const add=[...document.querySelectorAll('#rental-booking-panel button')].find(b=>['Add to kit','Add request to kit'].includes(b.textContent.trim()));if(!add)return{error:'Add to kit action missing'};const enabled=!add.disabled;return{enabled,clicked:window.__added===true,text:add.textContent.trim()}})()`);
   assert(added.enabled&&added.clicked&&added.text==='Add to kit',`Selecting available dates enables the normal add-to-kit action in the isolated fixture: ${JSON.stringify(added)}`);
   await wait(80);assert.equal(await browser.evaluate('window.__added===true'),true,'The add-to-kit action reaches the isolated cart callback; no network service is called');
   console.log(`ADD TO KIT ${JSON.stringify(added)}`);

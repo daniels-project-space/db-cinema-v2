@@ -16,6 +16,12 @@ import { requestedGafferDeliveryLeg } from "../shared/gafferDeliveryQuote";
 import { stockReviewRecovery } from "../shared/gafferStockReview";
 import { gafferMembershipReply } from "../shared/gafferMembershipGuidance";
 import { cancellationStatusRecovery } from "../shared/gafferCancellationGuidance";
+import { gearCompatibilityFacts } from "../shared/gearCompatibility";
+import { gafferHandoffRedirect, gafferStageRightsFact } from "../shared/gafferStageRights";
+import { customerMemoryPromptFact } from "../shared/customerMemory";
+import { kitLinkLines, kitLinkReply, renterKitLinkIntent } from "../shared/gafferKitLink";
+import { checkoutCartUrl } from "../shared/checkoutCartUrl";
+import { randomBytes } from "node:crypto";
 import { gafferCheckoutDetailsHelp } from "../shared/gafferCheckoutDetails";
 import { missingRentalInvoice, rentalDocumentLibraryAction, requestedRentalDocument } from "../shared/gafferRentalDocuments";
 import { gafferDeliveryLegExplanation } from "../shared/gafferDeliveryLeg";
@@ -1470,6 +1476,14 @@ export const gafferReply = internalAction({
     // cannot safely retain them across an eligibility change during generation.
     const promptItems = (b?.items ?? []).map(({ pickupTime: _pickup, returnTime: _return, ...item }: any) => item);
     const promptExtension = b?.pendingExtension ? (({ requestedReturnTime: _requested, approvedReturnTime: _approved, renterProposedReturnTime, ...extension }: any) => ({ ...extension, ...(typeof cx.replyEvidence === "string" && typeof renterProposedReturnTime === "string" ? { renterProposedReturnTime } : {}) }))(b.pendingExtension) : b?.pendingExtension;
+    const gearFacts = gearCompatibilityFacts([
+      ...cx.messages.filter((message: any) => message.sender === "renter").slice(-6).map((message: any) => String(message.text ?? "")),
+      ...(b?.items ?? []).map((item: any) => String(item?.title ?? "")),
+      ...catalogueItems.map((item: any) => String(item?.title ?? "")),
+    ]);
+    const stageRightsFact = bookingId ? gafferStageRightsFact(b) : null;
+    // Shared customer memory: strictly this account, customer-safe facts only (no support notes).
+    const customerMemory = await ctx.runQuery(internal.customerMemory.profileForAccount, { accountId }).catch(() => null);
     const system = [
       `You are "Gaffer", the warm, concise assistant for Db Cinema Rentals — pro camera, lens & lighting hire in London. You help a customer with their own rental.`,
       ``,
@@ -1491,6 +1505,7 @@ export const gafferReply = internalAction({
       `Opening hours guidance: ${safeOpeningHours(cx)}`,
       `CURRENT GENERAL CUSTOMER FAQ FACTS: ${JSON.stringify(currentFaqFacts(safeOpeningHours(cx)))}. For this renter's own booking, its recorded status and signed policy facts below take precedence over general FAQ wording. Never present a current general policy as the terms of an existing rental unless that rental's recorded policy matches it.`,
       `ACCOUNT MEMBERSHIP FACTS: ${JSON.stringify(cx.membership ?? null)}. An active plan is not by itself proof that rental benefits apply: only say rental perks are currently eligible when rentalBenefitsActive is true. Weekend deals also require weekendDealsActive. The plan's monthly credit is not the current spendable account-credit balance; use the separate accountCredit fact for that. No usage state is provided for a monthly delivery benefit, so don't claim it is unused or applied. Never imply an unconfirmed delivery quote is priced or paid.`,
+      customerMemoryPromptFact(customerMemory),
       gafferPickupDisclosureInstruction(cx.pickupArea, cx.location, b?.fulfilment === "delivery" && b.delivery?.legs === "one_way"),
       b?.laterPickupBlocked ? "The rental is active, but clearance for any remaining collection has not been verified. Direct the renter to the rental's verification page for pickup and the current rental details for returns." : "",
       b?.fulfilment === "delivery" ? `RECORDED DELIVERY DIRECTION: ${gafferDeliveryLegExplanation(b.delivery?.legs)}` : "",
@@ -1500,6 +1515,9 @@ export const gafferReply = internalAction({
       b ? `VERIFICATION FACTS: ${JSON.stringify(b.verification)}. Provider refresh result: ${verificationRefresh ?? "not attempted"}. These are the recorded check statuses, not handover clearance. If approvalProven is not true, do not claim provider verification passed or is approved, even if the overall status says verified. A refresh marked unchanged may have been rate-limited, so do not claim the provider was just checked. If refresh is unavailable, do not claim it succeeded; offer team help. Never claim a document was uploaded, a session reopened, or a problem fixed unless the facts establish it. Direct the renter to this rental's verification and uploads control when input is required.` : "",
       ``,
       ...(b?.rentalContents ?? []).map((contents:string) => `RENTAL CONTENTS FACTS: ${contents}`),
+      ...(stageRightsFact ? [stageRightsFact] : []),
+      ...(gearFacts.length ? [`GEAR COMPATIBILITY FACTS (manufacturer specifications; what a DB Cinema listing includes comes only from RENTAL CONTENTS FACTS or verifiedContents): ${JSON.stringify(gearFacts)}. Answer mount, lens, adapter, media, battery, gimbal-payload, audio and lighting questions from these facts confidently and specifically. Never claim an accessory is included unless the contents facts list it.`] : []),
+      `ANSWER FIRST: when the answer is in these facts (booking status, stage rights, contents, compatibility, pricing, hours, delivery rules), give it directly. Never tell the renter you cannot make bookings or that you don't know when a fact above answers it: for a new booking or rebooking, say a ready-to-book kit link can be sent here; for date, item, time or delivery changes, point to the matching request card. Hand off only for an explicit request for a person, a payment dispute, a custom price exception, damage/safety, or truly missing data.`,
       `OWN ACCOUNT CREDIT: ${JSON.stringify(cx.accountCredit)}. If status is unavailable, the balance could not be safely calculated: do not state or infer any amount or say it is zero; explain that the team must check it. Otherwise, available balance is account-bound, excludes existing reservations, and includes separately recorded refund and earned credit. It is used only if the renter selects Use account credit at checkout, cannot pay deposits/membership fees, and is not a cash withdrawal subject to statutory rights. The earliest expiry applies to the next expiring credit, not necessarily the whole balance; direct the renter to account receipts for individual expiry dates. The checkout quote determines the amount actually usable with the rental and other offers; never promise that the entire balance or a particular combination of benefits will apply. Do not issue credit or claim it has been spent.`,
       catalogueFacts ? `LIVE CATALOGUE RESULTS (public listing data): ${JSON.stringify(catalogueFacts)}. Use only returned items and exact rates. Each listing's card links to its current catalogue page. When asked about a listing, give its base one-day daily rate if provided, clearly labelled as a starting rate rather than a dated quote; mention its minimumRentalDays when supplied and verifiedContents only when supplied. For "minimum_required", explain the minimum and ask whether a longer rental works; no stock check or valid total for that shorter period is available. Do not infer other included items. A returned total is the standard equipment hire quote for the displayed dates and includes sameDayFee when it is nonzero; equipmentTotal is the equipment price before that fee. Explicitly disclose the same-day booking fee whenever sameDayFee is greater than zero. When memberTotal is present, it is the quote after the single eligible member benefit and the member-specific same-day fee; memberSaving is the total saving versus the standard quote, including any change to that fee. Use memberTotal for this signed-in renter and never stack another member discount. ${bookingId ? "These catalogue figures are standalone estimates, not an addition or extension quote for this existing rental. Never promise a new weekend allowance; use the rental-change quote for its actual benefit and price." : ""} These figures exclude delivery, account credit and other checkout adjustments. "available" means an inventory check found spare stock for those exact dates and pickup/return times; "unavailable" means no additional unit was available in that check. For "dates_required" or "times_required", do not state a dated total; ask for the missing dates or exact pickup/return times. For "unchecked", if a total is supplied, you may give it as an indicative hire-rate quote for those dates, but say stock could not be verified and checkout must recheck it. Never imply stock is reserved or a rental is confirmed, and note that availability can change until checkout confirms the rental. An empty or failed lookup does not prove an item is not stocked. Do not infer compatibility or included accessories.` : "",
       catalogueFacts ? `Catalogue prices and totals are for one listing unit, not the full quantity in the renter's request. When availableUnits is provided, it is the checked number of that listing available for the exact displayed dates and times. Never say the full requested quantity is available if it exceeds availableUnits; explain the shortfall and offer to check alternatives. Never multiply a one-unit member price into a basket quote or assume independently checked listings are jointly available; checkout must calculate and check the whole basket. If the requested quantity or its unit is unclear, ask before promising a total or availability.` : "",
@@ -1551,9 +1569,10 @@ export const gafferReply = internalAction({
               : "I’m connecting you with the team to review this safely. Nothing has been changed yet.";
       } else if (modelRequestedHandoff) {
         const verificationIssue = /\b(verif(?:y|ied|ication)|didit|identity|selfie|proof of address|upload(?:ed|ing|s)?)\b/i.test(latestRenter?.text ?? "");
-        reply = verificationIssue
+        const redirect = verificationIssue ? null : gafferHandoffRedirect(latestRenter?.text, bookingId ? b : null);
+        reply = redirect ?? (verificationIssue
           ? "I’ll help with verification here first. When you open this rental’s verification page, do you see an error, a blank page, or the same document step? Please don’t send ID images in chat."
-          : "I’ll help with this here first. What happens when you try it? Share the on-screen wording, without payment or identity details.";
+          : "I’ll help with this here first. What happens when you try it? Share the on-screen wording, without payment or identity details.");
         resolved = false;
       }
       if (!latestRenter || !explicitlyRequestsHuman(latestRenter.text)) {
@@ -1564,6 +1583,16 @@ export const gafferReply = internalAction({
       }
     } catch {
       await fallback();return;
+    }
+    if (latestRenter) {
+      const renterText = String(latestRenter.text ?? "");
+      // Scheduled and best-effort: the shared memory write never delays or fails the reply.
+      try {
+        await ctx.scheduler.runAfter(0, internal.customerMemory.recordSignal, {
+          accountId, channel: "rental_chat", text: renterText.slice(0, 4000),
+          ...(handoff ? { supportNote: `Handed to team from rental chat: ${renterText.slice(0, 160)}` } : {}),
+        });
+      } catch { /* memory is optional */ }
     }
     const latestIndex = cx.messages.lastIndexOf(latestRenter);
     const previousMessage = latestIndex > 0 ? cx.messages[latestIndex - 1] : null;
@@ -1639,6 +1668,30 @@ export const gafferReply = internalAction({
         const qualification = item.availability === "unavailable" ? "is not available for the checked dates and times" : "has not had its availability confirmed";
         const corrected = reply.replace(claim, (_match: string, boundary: string, matchedTitle: string) => `${boundary}${matchedTitle} ${qualification}`);
         if (corrected !== reply) { reply = corrected; resolved = false; }
+      }
+    }
+    const kitLinkKind = !handoff && latestRenter ? renterKitLinkIntent(String(latestRenter.text ?? "")) : null;
+    if (kitLinkKind && typeof cx.email === "string" && cx.email) {
+      const fromCatalogue = kitLinkKind === "link" && catalogueItems.some((item: any) => item.listingId && item.availability !== "unavailable");
+      const source: any[] = fromCatalogue
+        ? catalogueItems.filter((item: any) => item.listingId && item.availability !== "unavailable").map((item: any) => ({ listingId: String(item.listingId), qty: catalogueQuantityOverride ?? 1, title: item.title }))
+        : (b?.items ?? []).filter((item: any) => typeof item?.listingId === "string").map((item: any) => ({ listingId: item.listingId, qty: item.qty, title: item.title }));
+      const window = fromCatalogue && catalogueWindow && canCheckWindow ? catalogueWindow : null;
+      const lines = kitLinkLines(source, window);
+      if (lines.length) {
+        const shareKey = randomBytes(32).toString("base64url");
+        try {
+          // Same validated, rate-limited shared-cart path renters use themselves; tied to this renter's own account email.
+          await ctx.runMutation(internal.checkoutCartData.create, { email: cx.email, shareKey, lines: lines as any });
+          reply = kitLinkReply(checkoutCartUrl(shareKey), kitLinkKind, !!window, source.map((item: any) => String(item.title ?? "")).filter(Boolean));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "";
+          reply = /Too many cart links/.test(message)
+            ? "You’ve made several kit links in the last hour, so I can’t make another just now. Your earlier links still work for 7 days."
+            : "I couldn’t build the kit link because one of those items isn’t bookable online right now. Tell me which items you need and I’ll check alternatives.";
+        }
+        resolved = false;
+        offerCredit = false;
       }
     }
     if (!reply){await fallback();return;}

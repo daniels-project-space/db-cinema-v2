@@ -14,6 +14,7 @@ import { MAX_RENTAL_DATE_SPAN_DAYS, validNewRentalDateRange } from "../../../sha
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { withActionDeadline } from "@/lib/withActionDeadline";
 import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
+import { ClosedDayNotice } from "@/components/HolidayHours";
 
 const utcDay = (value: string) => value ? Date.parse(`${value}T00:00:00.000Z`) : undefined;
 
@@ -53,7 +54,8 @@ function ScopedEmailedCart({ shareKey }: { shareKey: string }) {
   });
   const readTimedOut=useChatReadTimeout(source===undefined&&!quoteReadFailed?JSON.stringify([shareKey,start,end,readAttempt]):null);
   const hasUndatedItems = !!source?.items.some(item => !item.start || !item.end);
-  const ready = !!source && !source.needsDates && !hasUndatedItems && source.items.length === source.itemCount;
+  // Self-heal stale links: listings retired since the link was made are left out instead of blocking the rest of the kit.
+  const ready = !!source && !source.needsDates && !hasUndatedItems && source.items.length > 0;
   const signature=JSON.stringify([startDate,endDate,source,checkout.enabled]);
   const latestQuote=useRef(signature);
   latestQuote.current=signature;
@@ -150,11 +152,12 @@ function ScopedEmailedCart({ shareKey }: { shareKey: string }) {
                   <label className="text-xs text-white/55">First day<input aria-label="Rental start date" type="date" value={startDate} max={endDate || undefined} onChange={event => { setStartDate(event.target.value); setError(null); }} className="input mt-1 w-full" /></label>
                   <label className="text-xs text-white/55">Last day<input aria-label="Rental return date" type="date" value={endDate} min={startDate || undefined} onChange={event => { setEndDate(event.target.value); setError(null); }} className="input mt-1 w-full" /></label>
                 </div>
+                {startDate && endDate && hasValidDateRange && <ClosedDayNotice ranges={[{ start: startDate, end: endDate }]} className="mt-3" />}
                 {startDate && endDate && !hasValidDateRange && <p className="mt-3 text-xs text-rose-200" role="alert">
                   {endDate < startDate ? "Return date must be on or after the first day." : `Choose valid rental dates no more than ${MAX_RENTAL_DATE_SPAN_DAYS} days apart.`}
                 </p>}
               </section>}
-              {source.items.length !== source.itemCount && <p role="alert" className="mt-4 rounded-xl border border-rose-200/15 bg-rose-100/[.04] p-3 text-xs text-rose-100/80">A listing in this kit is no longer available. Ask us to rebuild the link before checkout.</p>}
+              {source.items.length !== source.itemCount && <p role="alert" className="mt-4 rounded-xl border border-rose-200/15 bg-rose-100/[.04] p-3 text-xs text-rose-100/80">{source.itemCount - source.items.length === 1 ? "One listing in this kit is" : `${source.itemCount - source.items.length} listings in this kit are`} no longer available, so we’ve left {source.itemCount - source.items.length === 1 ? "it" : "them"} out. Continue with the rest, or reply to your email and we’ll suggest a swap.</p>}
               {total !== null && <div className="mt-5 flex items-center justify-between border-t border-white/10 pt-4 text-sm"><span className="text-white/55">Estimated gear total</span><strong className="text-white">{formatGbp(total)}</strong></div>}
               {source.available === false && <p role="status" className="mt-4 rounded-xl border border-amber-200/15 bg-amber-100/[.04] p-3 text-xs text-amber-100/80">Some items need a date change or replacement. We’ll show the available options in your basket.</p>}
               {source.availabilityCheckFailed && <p role="status" className="mt-4 rounded-xl border border-amber-200/15 bg-amber-100/[.04] p-3 text-xs text-amber-100/80">We couldn’t confirm availability just now. It will be checked again before payment.</p>}

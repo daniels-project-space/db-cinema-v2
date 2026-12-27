@@ -102,7 +102,7 @@ export function GafferDock() {
     <div
       ref={ref}
       // sits directly above the launcher, which is h-14 at bottom-5
-      className="gaffer-dock gd-menu fixed bottom-24 right-5 z-[60] w-56 overflow-hidden rounded-2xl border border-white/10 bg-neutral-900/95 text-white shadow-2xl backdrop-blur"
+      className="gaffer-dock gd-menu fixed bottom-24 right-5 z-[60] w-56 overflow-hidden rounded-2xl border border-white/10 bg-neutral-900/95 text-white shadow-overlay backdrop-blur"
       data-speaking={live && speaking ? "true" : "false"}
       data-visible={visible ? "true" : "false"}
       aria-hidden={!visible}

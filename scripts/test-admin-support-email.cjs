@@ -54,7 +54,7 @@ const base = { token: "admin", accountId: account._id, expectedEmail: account.em
   assert.equal(first.ok, true);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, account.email);
-  assert.match(sent[0].text, /Open support conversation: https:\/\/dbcinemarentals\.com\//);
+  assert.match(sent[0].text, /Open your conversation: https:\/\/dbcinemarentals\.com\/account\?conversation=general#chat/);
   assert.equal(docs.get(sent[0].ownerReplyId).state, "sent");
   assert.ok(docs.get(sent[0].ownerReplyId).profileMessageId, "Email is mirrored into the support chat");
   assert.equal((await inbox.sendSupportOwnerEmail.handler(ctx, base)).ok, true);

@@ -1,4 +1,6 @@
 "use client";
+import { useChatPresence } from "@/components/chat/useChatPresence";
+import { RenterChatPresencePill } from "@/components/admin/CustomerConversations";
 import { firstDialablePhone, phoneDialTarget } from "../../../shared/checkoutPhone";
 import { emailDeliveryStatusLabel, ownerReplyFailureTitle, RESEND_DELIVERY_STATUSES, type ResendDeliveryStatus } from "../../../shared/emailDeliveryStatus";
 import { ChatAttachmentPreview } from "./ChatAttachmentPreview";
@@ -25,6 +27,7 @@ import { RentalDeliveryOutcomeCard } from "./RentalDeliveryOutcomeCard";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
 import { SavedCardCharges } from "./SavedCardCharges";
+import { MediationCaseStatus } from "./MediationCaseStatus";
 import { RENTAL_STAGE_LABELS } from "@/lib/rentalPresentation";
 import { ChatAvatar, GafferIcon } from "./ChatIdentity";
 import { RentalCreditOffer } from "./RentalCreditOffer";
@@ -562,6 +565,14 @@ function RentalConversationContent({
     : null);
   const [history, setHistory] = useState<any[]>([]);
   const [text, setText] = useState("");
+  const adjustSlotPrefilled = useRef(false);
+  useEffect(() => {
+    if (adjustSlotPrefilled.current) return;
+    adjustSlotPrefilled.current = true;
+    if (new URLSearchParams(window.location.search).get("adjustSlot") === "1") {
+      setText((prev) => (prev ? prev : "Hi, I'm running late / I'd like to adjust my pickup slot: "));
+    }
+  }, []);
   const [rentalEmailNotice, setRentalEmailNotice] = useState<{ state: "sent" | "uncertain" | "busy" | "duplicate" | "retryable" | "unavailable" | "recipient_changed"; email: string; scope: string; emailThreadId?: string; matchedPriorAttempt?: boolean; replyId?: string; providerId?: string } | null>(null);
   const [renterRequestOpen, setRenterRequestOpen] = useState(false);
   const [requestPortalRoot, setRequestPortalRoot] = useState<HTMLElement | null>(null);
@@ -815,6 +826,7 @@ function RentalConversationContent({
   const [separateSend, setSeparateSend] = useState<{ scope: string; context: string; text: string; channel: "chat" | "email"; id: string; forceRepeat: boolean; rentalEmail?: string; requestCardChoice?: string } | null>(null);
   const locallyConfirmedSend = useRef<string | null>(null);
   const scopeKey = JSON.stringify([token, admin, bookingId ?? null, accountId ?? null]);
+  useChatPresence(admin ? null : token, bookingId ?? null, true);
   const recentEmailNotice = rentalEmailNotice?.scope === scopeKey ? rentalEmailNotice : null;
   const [directReceiptReadAttempt, setDirectReceiptReadAttempt] = useState(0);
   const directReceiptArgs = admin && accountId && recentEmailNotice?.replyId
@@ -2415,6 +2427,7 @@ function RentalConversationContent({
       {bookingId && (!admin || !tools) && !workspaceIdentity && <RentalExtensionPanel key={bookingId} token={token} bookingId={bookingId} admin={admin} showTrigger={false} paymentRequestsInChat={[...latestExtensionPaymentMessages.keys()]} stateRefreshKey={extensionStateRefreshKey} onStateRetry={retryExtensionState} />}
       {bookingId && (!admin || !tools) && !workspaceIdentity && <RentalPricePanel key={`price-${bookingId}`} token={token} bookingId={bookingId} admin={admin} excludePriceAdjustmentIds={latestPriceProposalMessages}/>}
       {!admin && bookingId && <SavedCardCharges token={token} bookingId={bookingId} />}
+      {bookingId && <MediationCaseStatus token={token} bookingId={bookingId} admin={admin} />}
       <div
         ref={body}
         className={`management-conversation-messages ${styles.messages}`}
@@ -2693,6 +2706,7 @@ function RentalConversationContent({
                       : undefined}>
                     <ChatMessageText text={m.text} allowAdminNavigation={admin && !m.confirmationSuperseded} />
                   </BookingConfirmationMessageCard>}
+                  {m.sender === "system" && m.meta?.kind === "pickup_reminder_24h" && <div className="rounded-2xl border border-white/10 bg-white/[0.025] p-3 text-sm text-white/80" data-testid="pickup-reminder-24h-card"><p className="whitespace-pre-line">{m.text}</p>{!admin && <button type="button" className="mt-3 rounded-full border border-amber-300/40 px-3 py-1.5 text-xs text-amber-100" onClick={() => focusComposer()}>Running late / adjust slot</button>}</div>}
                   {reminderCard && <RentalChatReminderCard kind={m.meta.reminderKind} text={m.text} handover={m.meta.reminderHandover} dueAt={m.meta.reminderDueAt} sentAt={m.at} historical={m.reminderNeedsChecking} serverNow={messageClock} onReply={admin ? undefined : focusComposer} checklistStorageId={!admin && bookingId ? JSON.stringify([bookingId, String(m._id), m.meta.reminderDueAt ?? m.at]) : undefined}>
                     <ChatMessageText text={m.text} />
                   </RentalChatReminderCard>}
@@ -3022,6 +3036,7 @@ function RentalConversationContent({
             setUninsertedGafferRequest(null);
           }}>Insert equipment request</button>
         </div>}
+        {admin && accountId && <RenterChatPresencePill token={token} accountId={accountId} bookingId={bookingId ?? undefined} />}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -3069,7 +3084,7 @@ function RentalConversationContent({
             }}
           >
             <button type="button" className={styles.emojiToggle} aria-label="Add an emoji" aria-expanded={emojiOpen} onClick={() => setEmojiOpen(open => !open)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14c.7 1.6 2 2.4 4 2.4s3.3-.8 4-2.4M8.5 9h.01M15.5 9h.01" strokeLinecap="round" strokeWidth="2"/></svg></button>
-            {emojiOpen && <div className={styles.emojiPicker} role="group" aria-label="Choose an emoji">{["😊", "👍", "🎬", "❤️", "🙏", "✨"].map(emoji => <button type="button" key={emoji} aria-label={`Insert ${emoji}`} onClick={() => { const input = composerInput.current; const previous = draftText.current; const start = input?.selectionStart ?? previous.length; const end = input?.selectionEnd ?? start; const fits = previous.length - (end - start) + emoji.length <= 2000; if (fits) { const next = previous.slice(0, start) + emoji + previous.slice(end); draftText.current = next; setText(next); setSeparateSend(null); } setEmojiLimitDraft(fits ? null : previous); setEmojiOpen(false); requestAnimationFrame(() => { input?.focus(); input?.setSelectionRange(fits ? start + emoji.length : start, fits ? start + emoji.length : end); }); }}>{emoji}</button>)}</div>}
+            {emojiOpen && <div className={styles.emojiPicker} role="group" aria-label="Choose an emoji">{["😊", "👍", "🎬", "❤️", "🙏", "📸"].map(emoji => <button type="button" key={emoji} aria-label={`Insert ${emoji}`} onClick={() => { const input = composerInput.current; const previous = draftText.current; const start = input?.selectionStart ?? previous.length; const end = input?.selectionEnd ?? start; const fits = previous.length - (end - start) + emoji.length <= 2000; if (fits) { const next = previous.slice(0, start) + emoji + previous.slice(end); draftText.current = next; setText(next); setSeparateSend(null); } setEmojiLimitDraft(fits ? null : previous); setEmojiOpen(false); requestAnimationFrame(() => { input?.focus(); input?.setSelectionRange(fits ? start + emoji.length : start, fits ? start + emoji.length : end); }); }}>{emoji}</button>)}</div>}
           </div>}
           <button
             disabled={busy || !text.trim() || emailReplyPaused || crossPending || repeatEmailPending || directAttempt === undefined}

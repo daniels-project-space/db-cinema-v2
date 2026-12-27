@@ -1,4 +1,6 @@
 "use client";
+import { PayerLinkButton } from "@/components/account/PayerLinkButton";
+import { RentalExtensionPanel } from "@/components/rentals/RentalExtensionPanel";
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -21,6 +23,9 @@ import { HoldRenewal } from "@/components/account/HoldRenewal";
 import { RentalAdditionApproval } from "@/components/rentals/RentalAdditionApproval";
 import { LateFeeApproval } from "@/components/account/LateFeeApproval";
 import { AuthenticatedBookingDownload } from "@/components/account/AuthenticatedBookingDownload";
+import { ProductionBillingSummary } from "@/components/checkout/ProductionBillingFields";
+import { ForgotEssentialsStrip } from "@/components/rentals/ForgotEssentialsStrip";
+import { useQuery } from "convex/react";
 import { type EnrichedBooking, groupOf, fmtRange, rentalDays, countdown, rentalReceiptAvailable } from "@/lib/bookingDisplay";
 import { laterPickupBlocked } from "../../../shared/rentalHandover";
 import { isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy } from "../../../shared/rentalSecurity";
@@ -149,12 +154,12 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
       {featured && <>
         {!isPending && <p className="mt-4 break-words text-xs leading-5 text-white/50">{logistics}</p>}
         {booking.status !== "no_handover_closed" && <div data-rental-progress className="mt-6 border-t border-white/10 pt-5"><BookingProgress booking={booking} detailed /></div>}
-        <dl data-rental-security className="mt-6 grid gap-3 border-t border-white/10 pt-5 sm:grid-cols-2">
-          {setupIntentPolicy ? <div className="sm:col-span-2"><dt className="text-xs text-white/45">Saved-card future-claim ceiling</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.savedCardLimit ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">Not charged or held. Any permitted future claim follows the rental agreement you accepted.</p></div> : cardHoldPolicy ? <div className="sm:col-span-2"><dt className="text-xs text-white/45">Temporary card hold</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositHoldAmount ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">{(booking.depositHoldAmount ?? 0) > 0 ? `${booking.depositHoldStatus ?? "Pending"} · not a payment` : "No hold required under the accepted quote"}. An issue-free return cancels the hold; your bank controls when funds are available.</p></div> : <>
+        {!setupIntentPolicy && <dl data-rental-security className="mt-6 grid gap-3 border-t border-white/10 pt-5 sm:grid-cols-2">
+          {cardHoldPolicy ? <div className="sm:col-span-2"><dt className="text-xs text-white/45">Temporary card hold</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositHoldAmount ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">{(booking.depositHoldAmount ?? 0) > 0 ? `${booking.depositHoldStatus ?? "Pending"} · not a payment` : "No hold required under the accepted quote"}. An issue-free return cancels the hold; your bank controls when funds are available.</p></div> : <>
             <div><dt className="text-xs text-white/45">Refundable deposit</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositAmount)}</dd><p className="mt-1 text-[10px] text-white/45">{booking.depositRefunded ? "Contact the team for refund status" : isPending ? "Due with payment" : "Charged separately from the card hold"}</p></div>
             <div><dt className="text-xs text-white/45">Card authorisation</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositHoldAmount ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">{(booking.depositHoldAmount ?? 0) > 0 ? `${booking.depositHoldStatus ?? "Pending"} · not a payment` : "No card hold requested"}</p></div>
           </>}
-        </dl>
+        </dl>}
       </>}
       {err && isPending && <div role="alert" className="mt-1 text-[11px] text-rose-300">{err}</div>}
       {unpaidCancelled && isPending && <p role="status" className="mt-1 text-xs text-emerald-300">Unpaid checkout cancelled.</p>}
@@ -163,6 +168,8 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
       {token && token !== "preview" && !setupIntentPolicy && <HoldRenewal bookingId={booking._id} token={token} status={booking.depositHoldRenewalStatus} expiresAt={booking.depositHoldExpiresAt} releasePending={booking.depositHoldReleasePending} />}
       {token && token !== "preview" && <LateFeeApproval bookingId={booking._id} token={token} status={booking.lateFeeStatus} amount={booking.lateFeeAmount} />}
 
+      {token && token !== "preview" && !isHistory && ["confirmed", "active"].includes(booking.status) && <div data-testid="extend-rental" className="mt-5 border-t border-white/[0.06] pt-4"><p className="mb-2 text-xs font-medium text-white/70">Extend rental</p><RentalExtensionPanel token={token} bookingId={booking._id} compact /></div>}
+      {token && token !== "preview" && booking.status === "pending_payment" && <PayerLinkButton token={token} bookingId={booking._id} />}
       <div data-rental-actions className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4">
         {showVerify && featured && <VerificationLink booking={booking} compact />}
         <button onClick={chat} className={`${isHistory ? "text-white/65 hover:text-white" : "rounded-full bg-accent-500 px-5 py-2.5 text-white hover:bg-accent-400"} text-xs font-medium`}>Open rental chat</button>
@@ -178,7 +185,6 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
         {(booking.discount ?? 0) > 0 && <span className="text-emerald-300/70">−{formatGbp(booking.discount!)}</span>}
         {(booking.creditApplied ?? 0) > 0 && <span className="text-amber-300/70">Credit −{formatGbp(booking.creditApplied!)}</span>}
         {(booking.deliveryFee ?? 0) > 0 && <span>Delivery {formatGbp(booking.deliveryFee!)}</span>}
-        {!featured && setupIntentPolicy && <span>Saved-card future-claim ceiling {formatGbp(booking.savedCardLimit ?? 0)} · not charged or held</span>}
         {!featured && !setupIntentPolicy && !cardHoldPolicy && booking.depositAmount > 0 && (
           <span>
             Refundable security payment {formatGbp(booking.depositAmount)}
@@ -209,7 +215,13 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
           </Link>
         )}
         {rentalReceiptAvailable(booking) && token && token !== "preview" && (
+          <>
+          <BookingBilling bookingId={String(booking._id)} token={token} billing={(booking as any).productionBilling} />
           <AuthenticatedBookingDownload bookingId={booking._id} token={token} kind="invoice" label="Invoice" className="font-medium text-white/55 hover:text-white" />
+          </>
+        )}
+        {["confirmed", "active"].includes(booking.status) && token && token !== "preview" && (
+          <ForgotEssentialsStrip bookingId={String(booking._id)} />
         )}
         {booking.hasReturnStatement && token && token !== "preview" && (
           <AuthenticatedBookingDownload bookingId={booking._id} token={token} kind="return" label="Return statement" className="font-medium text-white/55 hover:text-white" />
@@ -228,4 +240,9 @@ function BookingTileContent({ booking, token, onOpenChat, featured = false }: Bo
       </div>
     </article>
   );
+}
+
+function BookingBilling({ bookingId, token, billing }: { bookingId: string; token: string; billing?: any }) {
+  const loaded = useQuery(api.productionBilling.forBooking, token && token !== "preview" ? { bookingId: bookingId as any, token } : "skip");
+  return <ProductionBillingSummary billing={loaded ?? billing} />;
 }

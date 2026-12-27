@@ -20,6 +20,8 @@ import { catalogueSearchTokens } from "../shared/catalogueFocalRange";
 import { contentsFor } from "../shared/rentalContents";
 import { displayListingTitle, sanitizeCustomerCopy } from "../shared/verifiedRentalCopy";
 import { catalogueTitleIndexes, searchCatalogueTitles } from "./lib/catalogueSearch";
+import { gearGridCard } from "../shared/gearGridCard";
+import type { QueryCtx } from "./_generated/server";
 
 /**
  * SERVER-AUTHORITATIVE line pricing for checkout (anti-tamper). Recomputes each line's
@@ -195,41 +197,48 @@ export const byItemTypeInternal = internalQuery({
   handler: async (ctx, { types }) => toPublicCards(ctx, await listingsForTypes(ctx, types)),
 });
 
-export const listListings = query({
-  args: {
-    category: v.optional(v.string()),
-    search: v.optional(v.string()),
-    limit: v.optional(v.number()),
-    readAttempt: v.optional(v.number()),
-  },
-  handler: async (ctx, { category, search, limit }) => {
-    const terms = catalogueSearchWords(search ?? "");
-    const matchesSearch = (text: string) => {
-      const titleWords = catalogueSearchWords(text);
-      return terms.every(term => /^(?:(?![ft]\d)[a-z]+\d+[a-z0-9]*|\d{1,2}x|\d{1,3}-\d{1,3}mm)$/.test(term)
-        ? titleWords.includes(term)
-        : titleWords.some(word => word.includes(term)));
-    };
-    let rows;
-    if (category && category !== "All") {
-      rows = await ctx.db
-        .query("listings")
-        .withIndex("by_category", (q) => q.eq("category", category))
-        .collect();
-    } else {
-      rows = await ctx.db.query("listings").collect();
-    }
-    rows = rows.filter(publicVisible);
-    if (terms.length) rows = rows.filter((r) => matchesSearch(catalogueSearchText(r)));
-    rows.sort(
-      (a, b) =>
-        (a.suppressed ? 1 : 0) - (b.suppressed ? 1 : 0) || // display-only items sink to the bottom
-        (terms.length ? Number(matchesSearch(displayListingTitle(b.title))) - Number(matchesSearch(displayListingTitle(a.title))) : 0) ||
-        ((b as any).demandScore ?? 0) - ((a as any).demandScore ?? 0) || // then by REAL rental demand (was alphabetical, which buried popular gear)
-        a.title.localeCompare(b.title),
-    );
-    return await toPublicCards(ctx, rows.slice(0, limit ?? 500));
-  },
+const listListingsArgs = {
+  category: v.optional(v.string()),
+  search: v.optional(v.string()),
+  limit: v.optional(v.number()),
+  readAttempt: v.optional(v.number()),
+};
+
+async function catalogueCards(ctx: QueryCtx, { category, search, limit }: { category?: string; search?: string; limit?: number }) {
+  const terms = catalogueSearchWords(search ?? "");
+  const matchesSearch = (text: string) => {
+    const titleWords = catalogueSearchWords(text);
+    return terms.every(term => /^(?:(?![ft]\d)[a-z]+\d+[a-z0-9]*|\d{1,2}x|\d{1,3}-\d{1,3}mm)$/.test(term)
+      ? titleWords.includes(term)
+      : titleWords.some(word => word.includes(term)));
+  };
+  let rows;
+  if (category && category !== "All") {
+    rows = await ctx.db
+      .query("listings")
+      .withIndex("by_category", (q) => q.eq("category", category))
+      .collect();
+  } else {
+    rows = await ctx.db.query("listings").collect();
+  }
+  rows = rows.filter(publicVisible);
+  if (terms.length) rows = rows.filter((r) => matchesSearch(catalogueSearchText(r)));
+  rows.sort(
+    (a, b) =>
+      (a.suppressed ? 1 : 0) - (b.suppressed ? 1 : 0) || // display-only items sink to the bottom
+      (terms.length ? Number(matchesSearch(displayListingTitle(b.title))) - Number(matchesSearch(displayListingTitle(a.title))) : 0) ||
+      ((b as any).demandScore ?? 0) - ((a as any).demandScore ?? 0) || // then by REAL rental demand (was alphabetical, which buried popular gear)
+      a.title.localeCompare(b.title),
+  );
+  return await toPublicCards(ctx, rows.slice(0, limit ?? 500));
+}
+
+export const listListings = query({ args: listListingsArgs, handler: catalogueCards });
+
+/** The /gear grid subscription: same rows and order, slim card fields. */
+export const listListingCards = query({
+  args: listListingsArgs,
+  handler: async (ctx, args) => (await catalogueCards(ctx, args)).map(gearGridCard),
 });
 
 /**
@@ -370,6 +379,21 @@ export const listingsByIds = query({
       if (l && publicVisible(l)) out.push(l);
     }
     return await toPublicCards(ctx, out);
+  },
+});
+
+/** Self-healing basket: saved IDs may be malformed, deleted, hidden or from another
+ *  deployment. Never throws, so a stale line cannot crash checkout. */
+export const resolveCartListings = query({
+  args: { listingIds: v.array(v.string()) },
+  handler: async (ctx, { listingIds }) => {
+    const validIds: string[] = [], droppedIds: string[] = [];
+    for (const rawId of [...new Set(listingIds)].slice(0, 100)) {
+      const id = ctx.db.normalizeId("listings", rawId);
+      const listing = id ? await ctx.db.get(id) : null;
+      (listing && publicVisible(listing) ? validIds : droppedIds).push(rawId);
+    }
+    return { validIds, droppedIds };
   },
 });
 

@@ -17,6 +17,7 @@ import { SignatureProductionsOverlay } from "@/components/SignatureProductionsOv
 import { FormSevenCoin, FormSevenMobileTrigger, useSpinAndShine } from "@/components/FormSevenBadge";
 import { CheckoutResumeControl } from "@/components/CheckoutResumeControl";
 import { CheckoutHeader } from "@/components/CheckoutHeader";
+import { HeaderGearSearch } from "@/components/HeaderGearSearch";
 import { RENTER_PROFILE_DESTINATIONS, SITE_NAVIGATION, type SiteNavigationItem } from "@/lib/siteNavigation";
 
 // Full set — everything lives here for the mobile sheet (its own scrollable
@@ -24,9 +25,13 @@ import { RENTER_PROFILE_DESTINATIONS, SITE_NAVIGATION, type SiteNavigationItem }
 // Membership / How it works move into the profile dropdown(s) instead.
 const NAV: readonly SiteNavigationItem[] = SITE_NAVIGATION;
 
-const DESKTOP_NAV = NAV.filter(
-  (n) => n.href !== "/membership" && n.href !== "/how-it-works" && n.href !== "/about" && n.href !== "/join"
-);
+// Desktop row is essentials only: the search pill carries "All gear", so the
+// Gear link would be a duplicate. Everything else stays in the menu sheet.
+const KITS_HREF = "/gear?cat=Packages";
+const DESKTOP_NAV: readonly SiteNavigationItem[] = [
+  { href: KITS_HREF, label: "Kits" },
+  { href: "/contact", label: "Contact" },
+];
 
 export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode } = {}) {
   const { count, open } = useCart();
@@ -57,46 +62,8 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
    * rest of the bar.
    */
   const [hover, setHover] = useState<null | "db" | "f7">(null);
-  /**
-   * The lockup introduces itself once, on arrival.
-   *
-   * Nothing on the bar suggests the coin opens into anything, so the words play
-   * themselves in a second after landing, hold long enough to be read, and
-   * withdraw behind the 7. It drives the same `data-open` attribute the hover
-   * does, so it is literally the same animation rather than a second one kept
-   * in sync by hand — and hovering during or after it behaves exactly as before.
-   */
-  const [intro, setIntro] = useState(false);
-  /**
-   * Separate from `intro` because it has to outlive it.
-   *
-   * This is what selects the slow timing, and the withdrawal needs it just as
-   * much as the entrance — dropping it at the same moment `intro` flips would
-   * snap the words away at hover speed after easing them in.
-   */
-  const [introSlow, setIntroSlow] = useState(false);
   const { spinning, shining } = useSpinAndShine();
 
-  useEffect(() => {
-    // An unprompted animation is the first thing this preference is asking us
-    // not to do. The hover reveal stays available either way.
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    /**
-     * The hold starts once the words have actually arrived, not when they start
-     * moving. At this speed the reveal takes ~1.4s and the tail waits another
-     * 0.35s behind it, so closing two seconds after the *trigger* would leave
-     * barely half a second of stillness to read them in.
-     */
-    const REVEAL_MS = 800 + 180;
-    const HOLD_MS = 2000;
-    const timers = [
-      setTimeout(() => { setIntroSlow(true); setIntro(true); }, 1000),
-      setTimeout(() => setIntro(false), 1000 + REVEAL_MS + HOLD_MS),
-      // only once the withdrawal has finished does the timing go back to hover's
-      setTimeout(() => setIntroSlow(false), 1000 + REVEAL_MS * 2 + HOLD_MS + 200),
-    ];
-    return () => timers.forEach(clearTimeout);
-  }, []);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 12);
@@ -260,7 +227,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
               onMouseLeave={() => setHover(null)}
               onFocus={() => setHover("db")}
               onBlur={() => setHover(null)}
-              className="group inline-flex min-h-[44px] items-center gap-1.5 font-display text-xl font-bold tracking-tight sm:text-2xl"
+              className="group inline-flex min-h-[44px] items-center gap-1.5 font-display text-lg font-bold tracking-tight min-[360px]:text-xl sm:text-2xl"
             >
               <span className="text-white">DB</span>
               <span className="gradient-text">CINEMA</span>
@@ -277,10 +244,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
                 words are clickable rather than only the coin. */}
             <button
               className="f7-lockup max-lg:hidden!"
-              data-open={hover === "f7" || intro}
-              // Hovering hands control back immediately — a pointer should never
-              // wait on the intro's leisurely timing.
-              data-intro={introSlow && hover !== "f7" ? "true" : undefined}
+              data-open={hover === "f7"}
               onClick={() => setSignatureOpen(true)}
               onMouseEnter={() => setHover("f7")}
               onMouseLeave={() => setHover(null)}
@@ -318,7 +282,8 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
             </span>
           </div>
 
-          <nav className="flex shrink-0 items-center gap-2 text-sm sm:gap-2.5">
+          <nav className="flex min-w-0 shrink-0 items-center gap-1 text-sm sm:gap-2.5">
+            <HeaderGearSearch />
             {/* sits hard against the account slot rather than drifting toward
                 the middle of the bar */}
             <div
@@ -331,13 +296,13 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
                   <Fragment key={n.href}>
                     <Link
                       href={n.href}
-                      className={`nav-link px-1 py-2 text-[15px] font-medium transition-colors ${n.href === "/#reviews" ? "hidden lg:inline-flex" : ""} ${
+                      className={`nav-link px-1 py-2 text-[15px] font-medium transition-colors ${
                         active ? "active text-white" : "text-white/55 hover:text-white"
                       }`}
                     >
                       {n.label}
                     </Link>
-                    {!mobile && !compactHeader && n.href === "/gear" && <CheckoutResumeControl placement="desktop-nav" />}
+                    {!mobile && !compactHeader && n.href === KITS_HREF && <CheckoutResumeControl placement="desktop-nav" />}
                   </Fragment>
                 );
               })}
@@ -370,7 +335,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
                     </span>
                   </button>
                   {menu && (
-                    <div className="absolute right-0 top-full mt-2 max-h-[calc(100dvh-96px)] w-60 max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl border border-white/10 bg-charcoal-900 shadow-2xl shadow-black/60">
+                    <div className="absolute right-0 top-full mt-2 max-h-[calc(100dvh-96px)] w-60 max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl border border-white/10 bg-charcoal-900 shadow-overlay shadow-black/60">
                       <div className="flex items-center gap-3 border-b border-white/5 p-4">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <AccountFrame tier={memberTier?.key}><ChatAvatar sender="renter" photo={avatar} name={me.name || me.email} className="!h-10 !w-10" /></AccountFrame>
@@ -430,7 +395,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
                     <IconUser className="h-4 w-4" />
                   </button>
                   {menu && (
-                    <div className="absolute right-0 top-full mt-2 max-h-[calc(100dvh-96px)] w-52 max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl border border-white/10 bg-charcoal-900 shadow-2xl shadow-black/60">
+                    <div className="absolute right-0 top-full mt-2 max-h-[calc(100dvh-96px)] w-52 max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl border border-white/10 bg-charcoal-900 shadow-overlay shadow-black/60">
                       <Link
                         href="/account"
                         onClick={() => setMenu(false)}
@@ -465,14 +430,15 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
               )}
             </div>
 
-            <div className="relative md:hidden"><Link href={me ? "/account#chat" : "/account"} onClick={() => { if (me) window.dispatchEvent(new CustomEvent("dbc:open-rental-chat")); }} aria-label={unread ? `Account, ${unread} unread messages` : "Account"} className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] md:hidden">
+            <div className="relative max-[359px]:hidden md:hidden"><Link href={me ? "/account#chat" : "/account"} onClick={() => { if (me) window.dispatchEvent(new CustomEvent("dbc:open-rental-chat")); }} aria-label={unread ? `Account, ${unread} unread messages` : "Account"} className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] md:hidden">
               {me ? <AccountFrame tier={memberTier?.key}><ChatAvatar sender="renter" photo={avatar} name={me.name || me.email} className="!h-7 !w-7" /></AccountFrame> : <IconUser className="h-4 w-4 text-white/70" />}
               {messageBadge}
             </Link>{me&&account.token&&<CreditEnergyBar key={me._id} token={account.token} accountId={me._id} compact/>}</div>
 
+
             <button
               onClick={open}
-              className="relative flex min-h-11 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/80 transition hover:border-accent-400/40 hover:text-white sm:px-4"
+              className="relative flex min-h-11 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-white/80 transition hover:border-accent-400/40 hover:text-white sm:px-4"
               aria-label="Open kit"
             >
               <IconCart className="h-4 w-4" />

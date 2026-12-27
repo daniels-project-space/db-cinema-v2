@@ -19,9 +19,9 @@ async function main() {
   const gearSearchSection = homePage.indexOf('aria-label="Find and book rental gear"');
   const proofTilesEnd = homePage.indexOf("</section>", proofTiles);
   const cameraDeconstruct = homePage.indexOf("<CameraDeconstruct />");
-  const featuredGear = homePage.indexOf("<HomeGearSearch categories={categories} featured=");
+  const featuredGear = homePage.indexOf("<ShootBundles />");
   const categoryTiles = homePage.indexOf("<HomeCategoryGrid categories={categories} />");
-  assert(proofTiles >= 0 && proofTilesEnd > proofTiles && proofTilesEnd < gearSearchSection && gearSearchSection < cameraDeconstruct && cameraDeconstruct < featuredGear && featuredGear < categoryTiles, "The general landing search follows the four proof tiles and precedes the camera animation and catalogue sections");
+  assert(proofTiles >= 0 && proofTilesEnd > proofTiles && gearSearchSection === -1 && proofTilesEnd < cameraDeconstruct && cameraDeconstruct < featuredGear && featuredGear < categoryTiles, "The four proof tiles precede the camera animation, ready-to-shoot kits and catalogue sections, and the removed landing search section stays absent");
   assert(homeSearchComponent.includes('aria-label={featured ? "Search featured rental gear" : "Search rental gear"}'), "Homepage search labels distinguish featured gear from the general catalogue");
   assert(fs.readFileSync(path.join(root, "src/app/gear/GearCatalogueClient.tsx"), "utf8").includes('id="ai-item-assembly"'), "The AI kit-builder action has a real destination anchor");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-marketing-search-"));
@@ -217,7 +217,7 @@ async function main() {
     "@/components/account/AccountProvider": `export function useAccount(){return{me:null}}`,
     "@/components/gaffer/GafferFocus": `export function useGafferFocus(){return{focusedId:null,suggestedIds:[]}}`,
     "@/lib/firstPartyAnalytics": `export function firstPartySessionId(){return window.__analyticsConsent?"fixture-session":null}export async function trackFirstPartyEvent(track,event){if(!firstPartySessionId())return false;await track(event);return true}export function onAnalyticsConsentChange(listener){window.addEventListener("dbc:analytics-consent",listener);return()=>window.removeEventListener("dbc:analytics-consent",listener)}`,
-    "@/lib/analytics": `export function trackGenerateLead(){throw new Error("Unexpected fixture tracking")}`,
+    "@/lib/analytics": `export const isAdminPath=()=>false,readConsent=()=>null;export function trackGenerateLead(){throw new Error("Unexpected fixture tracking")}`,
     "@/components/Reveal": `import React from "react";export function Reveal({children,className}){return <div className={className}>{children}</div>}`,
     "@/components/booking/BookingPanel": `import React from "react";export function BookingPanel({listing,onAdded}){return <div data-testid="fixture-rental-options">{listing.title}<button type="button" data-testid="fixture-add-to-kit" onClick={onAdded}>Add to kit</button></div>}`,
     "@/lib/dateSelection": `export function pickRentalDates(){return{start:null,end:null}}`,

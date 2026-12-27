@@ -5,6 +5,7 @@ const path = require('node:path');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 const compiledSources = new Map();
+const moduleCaches = new Map();
 function load(file, mocks = {}, globals = {}) {
   const filename = path.resolve(root, file);
   let source = compiledSources.get(filename);
@@ -14,7 +15,11 @@ function load(file, mocks = {}, globals = {}) {
     }).outputText;
     compiledSources.set(filename, source);
   }
+  let cache = moduleCaches.get(mocks);
+  if (!cache) { cache = new Map(); moduleCaches.set(mocks, cache); }
+  if (cache.has(filename)) return cache.get(filename);
   const mod = { exports: {} };
+  cache.set(filename, mod.exports);
   const req = (name) => {
     if (name in mocks) return mocks[name];
     if (name.startsWith("@/")) {
@@ -32,6 +37,7 @@ function load(file, mocks = {}, globals = {}) {
     return require(name);
   };
   new Function('require', 'module', 'exports', ...Object.keys(globals), source)(req, mod, mod.exports, ...Object.values(globals));
+  cache.set(filename, mod.exports);
   return mod.exports;
 }
 const registered = { query: x => x, mutation: x => x, internalQuery: x => x, internalMutation: x => x, action: x => x, internalAction: x => x };
@@ -113,7 +119,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
       runMutation: async (ref,args) => { assert.equal(ref,'bookings:createPending'); pending=args; throw stop; },
     };
     const deliveryPricingVersion = fulfilment === 'delivery' ? TIMED_DELIVERY_PRICING_VERSION : undefined;
-    const args={expectedSavedCardLimit:prices.length*100*qty,items:prices.map((_,i)=>({listingId:`listing${i}`,title:submittedTitle??`Item ${i}`,start:rentalDay,end:rentalDay,qty,total:submittedTotal,deposit:0,...(i?{offerType:'tripod50'}:{})})),token,customer:{email:customerEmail,name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment,address,deliveryPostcode,deliveryLegs,deliveryPricingVersion,deliveryFee,promoCode:code,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,deliveryAccepted:fulfilment==='delivery',documents:fulfilment==='delivery'?[...AGREEMENTS,{kind:'delivery-disclaimer',version:'2026-10-delivery-v2'}]:AGREEMENTS}};
+    const args={expectedSavedCardLimit:prices.length*100*qty,items:prices.map((_,i)=>({listingId:`listing${i}`,title:submittedTitle??`Item ${i}`,start:rentalDay,end:rentalDay,qty,total:submittedTotal,deposit:0,...(i?{offerType:'tripod50'}:{})})),token,customer:{email:customerEmail,name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment,address,deliveryPostcode,deliveryLegs,deliveryPricingVersion,deliveryFee,promoCode:code,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,deliveryAccepted:fulfilment==='delivery',documents:fulfilment==='delivery'?[...AGREEMENTS,{kind:'delivery-disclaimer',version:'2026-10-delivery-v2'}]:AGREEMENTS}};
     const quoteArgs = {items:args.items,token,customerEmail,fulfilment,address,deliveryPostcode,deliveryLegs,promoCode:code,pickupTime:args.pickupTime,returnTime:args.returnTime};
     if (expectDeliveryRefresh) {
       await assert.rejects(priceQuote.handler(ctx,{...quoteArgs,deliveryFee}), error => error.data?.code === 'DELIVERY_PRICING_REFRESH');
@@ -171,7 +177,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     customerEmail:'owner@example.invalid',phone:'07123456789',fulfilment:'pickup',deliveryFee:0,
     lineItems:[],subtotal:200,depositAmount:25,total:225,expectedTotalDue:200,expectedSavedCardLimit:100,
     creditAccountId:'acct-1',currency:'GBP',securityPolicyVersion:currentRentalSecurityPolicy(process.env),
-    agreementDocs:AGREEMENTS,agreementName:'Test Renter',agreementRequestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,
+    agreementDocs:AGREEMENTS,agreementName:'Test Renter',agreementRequestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,
   }),/available credit changed/);
   assert.equal(inserted,false);
 
@@ -201,7 +207,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     items:checkoutItems,expectedQuoteProof:checkoutQuote.quoteProof,
     customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},
     fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',
-    agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS},
+    agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,documents:AGREEMENTS},
     origin:'https://attacker.invalid',
   });
   assert.equal(checkoutResult.url,'https://checkout.stripe.test/session');
@@ -217,7 +223,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   const promoItems=[{listingId:'camera-1',title:'Camera',start:rentalDay,end:rentalDay,qty:1,total:1,deposit:0}];
   const promoQuoteArgs={items:promoItems,customerEmail:'test@example.invalid',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00'};
   const promoQuote=await priceQuote.handler(checkoutCtx,{...promoQuoteArgs,promoCode:'TEN'});
-  await start.handler(checkoutCtx,{items:promoItems,expectedQuoteProof:promoQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:190,expectedSavedCardLimit:100,promoCode:'TEN',pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}});
+  await start.handler(checkoutCtx,{items:promoItems,expectedQuoteProof:promoQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:190,expectedSavedCardLimit:100,promoCode:'TEN',pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,documents:AGREEMENTS}});
   assert.equal(StripeStub.lastCheckout.line_items[0].price_data.unit_amount,19000,'nonmember discount reduces rental only');
   assert.equal(StripeStub.lastCheckout.line_items.length,1,'Nonmembers and referrals also pay no upfront security');
   assert.equal(StripeStub.lastCheckout.discounts,undefined,'no global coupon may discount security');
@@ -235,7 +241,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     if(ref==='bookings:placeHolds')throw Error('Physical equipment is already reserved');
     if(ref==='bookings:expireUnpaidPending')return stockBookings.expireUnpaidPending.handler({db:stockHarness.db},args);
     throw Error('Unexpected stock-rejection mutation '+ref);
-  }},{items:promoItems,expectedQuoteProof:stockQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-stock-rejection-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}}),error=>{assert.equal(error.data.code,'CHECKOUT_STOCK_REJECTED');assert.equal(error.data.freshAcceptanceRequired,true);assert.match(error.data.message,/already reserved/);return true;});
+  }},{items:promoItems,expectedQuoteProof:stockQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-stock-rejection-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,lossTheftSavedCardConsent:true,documents:AGREEMENTS}}),error=>{assert.equal(error.data.code,'CHECKOUT_STOCK_REJECTED');assert.equal(error.data.freshAcceptanceRequired,true);assert.match(error.data.message,/already reserved/);return true;});
   assert.equal(StripeStub.lastCheckout,priorCheckout,'Stock rejection cannot create a payment session');
   assert.equal(failedStockBooking.status,'cancelled','Actual cleanup releases the unbound pending order/credit reservation');
   assert.deepEqual(stockCalls.map(c=>c.ref),['bookings:createPending','bookings:placeHolds','bookings:expireUnpaidPending']);
@@ -325,7 +331,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
 
   cart.items=[];cart.count=0;quotedSameDayFee=10.25;
   const sameDayGafferQuote=await priceTool.clientTools.add_to_basket({item:'Sony FX3',start:'2026-09-13',end:'2026-09-13'});
-  assert.match(sameDayGafferQuote,/complete basket rental subtotal .*£57\.25, including a £10\.25 same-day booking fee/,'Gaffer includes the authoritative same-day fee once in its spoken rental subtotal and discloses it separately');
+  assert.match(sameDayGafferQuote,/complete basket rental subtotal .*£57\.25, including a £10\.25 same-day charge/,'Gaffer includes the authoritative same-day fee once in its spoken rental subtotal and discloses it separately');
   assert.equal(toolActions.filter(action=>action.ref==='checkout:priceQuote').at(-1).args.items.at(-1).start,Date.parse('2026-09-13T00:00:00Z'),'The same-day Gaffer quote uses the normal authoritative checkout quote path');
   assert.equal(cart.items.at(-1).total,47,'The fee stays a separate quote charge and is not duplicated into the cart line');
   quotedSameDayFee=0;

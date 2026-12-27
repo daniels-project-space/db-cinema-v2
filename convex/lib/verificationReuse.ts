@@ -9,6 +9,7 @@ import { diditProviderStatusAllowsApproval, hasValidPaidCheckoutTimestamp } from
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { SOURCE_LEVEL_FENCE_READY } from "../../shared/verificationSourceRollout";
 import { verificationSourceReady } from "./verificationSourceFence";
+import { diditDeclineChatGuidance } from "../../shared/diditAutoAudit";
 import { customerDiditFailureNote, DIDIT_GENERIC_RESUBMISSION_NOTE, diditAddressMismatchNotes, needsDiditSessionRestart } from "../../shared/diditFailureReason";
 
 /** Rental risk policy, separate from a Collective membership badge. */
@@ -106,6 +107,8 @@ export function resubmissionChecksChanged(current: any, previous: any) {
   const keys = ['identity', 'selfie', 'address'] as const;
   return keys.some(key => (current?.[key] === 'requires_input') !== (previous?.[key] === 'requires_input'));
 }
+const RENTER_SUBSTITUTE_POLICY = "If someone else will rent, they must place their own booking using their own account and identity. They must be the renter; they cannot verify or book on your behalf, and normal checks still apply.";
+
 export async function verificationUpdateMessage(ctx: any, bookingId: any, previous: string | undefined, status: string, previousResubmissionChecks?: any, previousRevision?: number, verificationGuidanceChanged = false) {
   const booking = await ctx.db.get(bookingId);
   if (!booking || !["pending_verification", "confirmed", "active"].includes(booking.status)) return;
@@ -137,7 +140,7 @@ export async function verificationUpdateMessage(ctx: any, bookingId: any, previo
     verified: "Your identity and address verification is approved for this rental.",
     manual_review: "Your verification is awaiting a team review. We will post the decision here; handover requires approval.",
     requires_input: "More verification information is needed. Open verification in your account and follow Didit's instructions before handover.",
-    rejected: "Your verification was not approved, so this rental is not ready for collection. Please contact the team here to discuss the outcome. If someone else will rent, they must place their own booking using their own account and identity. They must be the renter; they cannot verify or book on your behalf, and normal checks still apply.",
+    rejected: "Your verification was not approved, so this rental is not ready for collection. Please contact the team here to discuss the outcome. " + RENTER_SUBSTITUTE_POLICY,
   };
   if (!text[status]) return;
   let message=text[status];
@@ -169,6 +172,9 @@ export async function verificationUpdateMessage(ctx: any, bookingId: any, previo
   if (status === 'rejected' && rejectedChecks.length) {
     message = `Didit did not approve your ${rejectedChecks.map(([, label]) => label).join(', ')}, so this rental is not ready for collection. Please contact the team here to discuss the outcome. If someone else will rent, they must place their own booking using their own account and identity. They must be the renter; they cannot verify or book on your behalf, and normal checks still apply.`;
   }
+  const retryUrl = (process.env.APP_URL ?? "https://dbcinemarentals.com") + "/account/verification/" + encodeURIComponent(String(bookingId));
+  const declineGuidance = status === 'rejected' ? diditDeclineChatGuidance(booking.verificationNote, retryUrl) : null;
+  if (declineGuidance) message = declineGuidance + " " + RENTER_SUBSTITUTE_POLICY;
   let pickupMapUrl: string | undefined;
   let supportPhone: string | undefined;
   let handoverMode: "pickup" | "delivery" | undefined;

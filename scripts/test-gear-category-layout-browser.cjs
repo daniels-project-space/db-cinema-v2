@@ -22,12 +22,15 @@ const listings = [{
 }];
 
 const aliases = new Map([
+  ["@/components/cart/CartProvider", `export function useCart(){return {items:[],count:0,open(){},close(){},addAsync:async()=>{}}}`],
   ["@/components/gaffer/GafferFocus", `export function useGafferFocus(){return {suggestedIds:[]}}`],
   ["@/components/icons", `export function IconSearch({className=''}){return <span className={className} aria-hidden="true">⌕</span>}`],
   ["@/components/AssemblyShowcase", `export const assemblyShowcaseListingTypes=[];export function AssemblyShowcase(){return null}`],
   ["@/components/GearLoopBanner", `export function GearLoopBanner({sub}){return <section className="relative h-24 overflow-hidden border-b border-white/10 px-5 py-3"><p className="text-xs uppercase tracking-widest text-amber-300">The catalogue</p><p className="text-sm text-white/60">{sub}</p></section>}`],
   ["@/components/GearCard", `export function GearCard({listing}){return <article className="spot min-w-0 overflow-hidden rounded-2xl"><img src={listing.heroImage} alt={listing.title} className="aspect-[16/10] w-full object-contain bg-black"/><div className="p-3"><h3 className="break-words text-sm text-white">{listing.title}</h3><p className="mt-2 text-accent-300">£{listing.pricing.daily}/day</p></div></article>}`],
   ["@/components/HireProfessionals", `export function HireProfessionals(){return null}`],
+  ["@/components/ShootBundles", `export function ShootBundles(){return null}`],
+  ["@/components/GafferBundleBuilder", `export function GafferBundleBuilder(){return null}`],
   ["@/components/SiteHeader", `export function SiteHeader(){return <header className="flex h-14 items-center border-b border-white/10 bg-black px-4 text-sm text-white">DB CINEMA <span className="ml-4 text-white/55">Gear · How it works</span></header>}`],
   ["@/components/Reveal", `export function Reveal({children}){return <>{children}</>}`],
   ["@/lib/session", `export function getSessionId(){return 'synthetic-mobile-session'}`],
@@ -43,7 +46,7 @@ async function main() {
         build.onLoad({ filter: new RegExp("^" + specifier.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&") + "$" ), namespace: "mobile-fixture" }, () => ({ loader: "jsx", resolveDir: root, contents }));
       }
       build.onResolve({ filter: /^convex\/react$/ }, () => ({ path: "convex-react", namespace: "mobile-fixture" }));
-      build.onLoad({ filter: /^convex-react$/, namespace: "mobile-fixture" }, () => ({ loader: "js", contents: `export function useQuery(ref){return window.__query(ref)};export function useMutation(){return async()=>null}` }));
+      build.onLoad({ filter: /^convex-react$/, namespace: "mobile-fixture" }, () => ({ loader: "js", contents: `export function useAction(){return async()=>null};export function useConvex(){return {query:async()=>undefined,mutation:async()=>undefined}};export function useQuery(ref){return window.__query(ref)};export function useQueries(requests){return Object.fromEntries(Object.entries(requests).map(([key,{query,args}])=>{try{return[key,useQuery(query,args)]}catch(error){return[key,error]}}))};export function useMutation(){return async()=>null}` }));
       build.onResolve({ filter: /^@cvx\/_generated\/api$/ }, () => ({ path: "generated-api", namespace: "mobile-fixture" }));
       build.onLoad({ filter: /^generated-api$/, namespace: "mobile-fixture" }, () => ({ loader: "js", contents: `export const api=new Proxy({}, {get:(_,namespace)=>new Proxy({}, {get:(_,name)=>String(namespace)+'.'+String(name)})})` }));
       build.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "navigation", namespace: "mobile-fixture" }));
@@ -67,7 +70,7 @@ async function main() {
     if (req.url === "/style.css") { res.setHeader("content-type", "text/css"); return res.end(css.css); }
     if (req.url === "/arri-deconstruct-poster.jpg") { const bytes = fs.readFileSync(path.join(root, "public/arri-deconstruct-poster.jpg")); res.setHeader("content-type", "image/jpeg"); return res.end(bytes); }
     res.setHeader("content-type", "text/html");
-    res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:#eee}</style></head><body><div id="root"></div><script>window.__query=ref=>ref==='catalog.categories'?${JSON.stringify(categories.map(name => ({ name, count: name === "Packages" ? 3 : 4 })))}:ref==='catalog.bestSellers'?${JSON.stringify(listings)}:ref==='catalog.listListings'?${JSON.stringify(listings)}:[]</script><script src="/bundle.js"></script></body></html>`);
+    res.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:#eee}</style></head><body><div id="root"></div><script>window.__query=ref=>ref==='catalog.categories'?${JSON.stringify(categories.map(name => ({ name, count: name === "Packages" ? 3 : 4 })))}:ref==='catalog.bestSellers'?${JSON.stringify(listings)}:ref==='catalog.listListingCards'?${JSON.stringify(listings)}:[]</script><script src="/bundle.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-gear-categories-chrome-"));
@@ -91,7 +94,9 @@ async function main() {
       assert.equal(metrics.scrollWidth <= width, true, `Catalogue page stays within ${width}px: ${JSON.stringify(metrics)}`);
       assert(metrics.buttons.length === categories.length + 1, `All ${categories.length + 1} category filters render at ${width}px`);
       assert.equal(metrics.resultGrid.columns, 1, `A single match gets one uncluttered result column at ${width}px: ${JSON.stringify(metrics.resultGrid)}`);
-      assert(metrics.resultGrid.cardWidth >= metrics.resultGrid.gridWidth * 0.95, `A single matching listing fills its available browsing width rather than leaving an empty grid column: ${JSON.stringify(metrics.resultGrid)}`);
+      // #10 asks for smaller gear tiles: a lone result is capped at 24rem (384px) and centred (.gear-listing-grid--single).
+      if (width >= 768) assert(Math.abs(metrics.resultGrid.cardWidth - Math.min(metrics.resultGrid.gridWidth, 384)) <= 1, `A single matching listing stays a compact centred tile (max 24rem) on tablet: ${JSON.stringify(metrics.resultGrid)}`);
+      else assert(metrics.resultGrid.cardWidth >= metrics.resultGrid.gridWidth * 0.95, `A single matching listing fills its available browsing width rather than leaving an empty grid column: ${JSON.stringify(metrics.resultGrid)}`);
       assert.equal(metrics.bestSellersVisible, false, `Best sellers do not push the tablet catalogue results away from the filters: ${width}px`);
       assert(metrics.buttons.every(button => button.height >= 43), `Category buttons remain comfortably tappable at ${width}px`);
       assert(metrics.resultGrid.imageLoaded, `The actual listing photo loads at ${width}px: ${JSON.stringify(metrics.resultGrid)}`);

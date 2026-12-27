@@ -18,6 +18,10 @@ import {
   IconArrowRight,
 } from "@/components/icons";
 import { useAccount } from "@/components/account/AccountProvider";
+import { ChatCardShortcuts, DetailsUploadCard, SignupChatCard } from "@/components/chat/ChatCards";
+import { useChatPresence } from "@/components/chat/useChatPresence";
+import { persistGuestHandoff } from "@/components/account/GuestChatHandoff";
+import { suggestedChatCard } from "../../shared/unifiedConversation";
 import { useCart } from "@/components/cart/CartProvider";
 import { createClientRequestId } from "@/lib/clientRequestId";
 import { useChatVisualViewport } from "@/lib/useChatVisualViewport";
@@ -53,8 +57,9 @@ import { RentalVerificationHistoryCard, RentalVerificationMessageCard } from "./
 import type { ComponentProps } from "react";
 import { RentalCreditOffer } from "./rentals/RentalCreditOffer";
 import { GafferSelectionSummary } from "./rentals/GafferSelectionControls";
-import { chatNotificationOfferKey, chatNotificationSetupUrl, dismissChatNotificationOffer, isChatNotificationOfferDismissed, isChatNotificationOfferReady } from "@/lib/chatNotificationOffer";
+import { chatNotificationOfferKey, dismissChatNotificationOffer, isChatNotificationOfferDismissed, isChatNotificationOfferReady } from "@/lib/chatNotificationOffer";
 import { getAppleNotificationDevice } from "@/lib/renterNotificationStatus";
+import { PwaPushCard } from "@/components/chat/PwaPushCard";
 import { listingImageSources } from "../../shared/listingImages";
 import { cartReplacementSnapshot } from "../../shared/cartReplacementSet";
 import { buildGafferAddonRequestDraft, gafferAddonRequestDraftKey } from "../../shared/gafferAddonRequestDraft";
@@ -178,6 +183,8 @@ export function BotBubble() {
   const widgetRef = useRef<HTMLDivElement>(null);
   useChatVisualViewport(widgetRef, open, undefined, widgetRef);
   const [rentalBookingId, setRentalBookingId] = useState<string | null>(null);
+  const [chatCard, setChatCard] = useState<"details" | "signup" | null>(null);
+  useChatPresence(account.token, rentalBookingId, open);
   const selectedRental = useRef<string | null>(null);
   const rentalDrafts = useRef(new Map<string | null, string>());
   const conversationGeneration = useRef(0);
@@ -243,6 +250,8 @@ export function BotBubble() {
     else if (pathname === "/checkout") observer?.observe(document.body);
     const changes = new MutationObserver(measure);
     const content = document.querySelector("#main-content");
+    // Images and lazy sections resize the page without a DOM mutation; re-measure then too.
+    if (content) observer?.observe(content);
     if (content) changes.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "open"] });
     else if (pathname === "/checkout") changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
     return () => { cancelAnimationFrame(frame); observer?.disconnect(); changes.disconnect(); window.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); window.removeEventListener("dbc:cookie-consent-layout", measure); };
@@ -631,6 +640,8 @@ export function BotBubble() {
       try {
         localStorage.setItem("dbc_bot", JSON.stringify(msgs.slice(-24)));
       } catch {}
+      // Ready to become the member conversation the moment they sign up or sign in.
+      if (!busy) persistGuestHandoff(msgs);
     }
   }, [msgs, busy, account.token, onb]);
 
@@ -710,6 +721,8 @@ export function BotBubble() {
   async function send(override?: string) {
     const t = (override ?? text).trim();
     if (!t || busy) return;
+    const suggestedCard = suggestedChatCard(t, !!account.token);
+    if (suggestedCard) setChatCard(suggestedCard);
     const targetRental = rentalBookingId;
     const targetGeneration = conversationGeneration.current;
     const stillCurrent = () => conversationGeneration.current === targetGeneration;
@@ -947,7 +960,7 @@ export function BotBubble() {
             event.preventDefault();
             (event.shiftKey ? last : first)?.focus();
           }
-        }} className="chat-panel gaffer-chat-panel toast-in fixed inset-x-3 top-3 bottom-3 z-50 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-charcoal-900/95 shadow-2xl shadow-black/60 backdrop-blur-xl sm:inset-auto sm:bottom-24 sm:right-5 sm:top-auto sm:h-[74vh] sm:max-h-[640px] sm:w-[92vw] sm:max-w-sm sm:rounded-3xl">
+        }} className="chat-panel gaffer-chat-panel toast-in fixed inset-x-3 top-3 bottom-3 z-50 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-charcoal-900/95 shadow-overlay shadow-black/60 backdrop-blur-xl sm:inset-auto sm:bottom-24 sm:right-5 sm:top-auto sm:h-[74vh] sm:max-h-[640px] sm:w-[92vw] sm:max-w-sm sm:rounded-3xl">
           <div className="chat-bg" aria-hidden />
           <div className="chat-scanline" aria-hidden />
 
@@ -990,7 +1003,7 @@ export function BotBubble() {
           </header>
           {account.token && (
             <div className="relative z-10 flex min-h-9 flex-wrap items-center justify-between gap-x-2 border-b border-white/[.07] bg-white/[.035] px-3 text-xs sm:px-4">
-              <span className="font-medium text-white/75" role="status">{rentalBookingId ? "Rental chat" : "General support"}</span>
+              <span className="font-medium text-white/75" role="status">{rentalBookingId ? "Rental conversation" : "General conversation"}</span>
               {rentalBookingId && (
                 <button type="button" className="min-h-11 rounded-lg px-1.5 font-semibold text-amber-100 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100" onClick={() => {
                   window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat"));
@@ -1152,7 +1165,7 @@ export function BotBubble() {
               </div>
             )}
 
-            {notificationOfferSupported && account.token && account.me?._id && activeNotificationAccount !== String(account.me._id) && !notificationOfferDismissed && !busy && accountThread?.[0]?.notificationPromptAnchorOutsidePage && !notificationPromptReplyId && <div aria-label="Chat notification setup" className="rounded-2xl border border-white/15 bg-white/[.05] p-4 text-sm text-white/80 backdrop-blur-xl"><strong>Get chat alerts</strong><p className="mt-1 text-xs">Get replies here. On iPhone or iPad, add this site to your Home Screen first.</p><div className="mt-3 flex gap-2"><Link href={chatNotificationSetupUrl(rentalBookingId)} className="inline-flex min-h-11 items-center rounded-xl border border-amber-100/30 px-3 text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Set up chat alerts</Link><button type="button" className="min-h-11 px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" onClick={() => { dismissChatNotificationOffer(String(account.me!._id)); setNotificationOfferDismissed(true); }}>Not now</button></div></div>}
+            {notificationOfferSupported && account.token && account.me?._id && !notificationOfferDismissed && !busy && accountThread?.[0]?.notificationPromptAnchorOutsidePage && !notificationPromptReplyId && <PwaPushCard token={account.token} accountId={String(account.me._id)} rentalBookingId={rentalBookingId} alertsActive={activeNotificationAccount === String(account.me._id)} onDismiss={() => { dismissChatNotificationOffer(String(account.me!._id)); setNotificationOfferDismissed(true); }} />}
             {(() => {
               let previousDay: string | null = null;
               const latestReturnStatement = account.token && rentalBookingId ? msgs.findLast(message =>
@@ -1347,6 +1360,11 @@ export function BotBubble() {
                     composerRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
                     composerRef.current?.focus();
                   }} />
+                  : m.sender === "system" && m.meta?.kind === "pickup_reminder_24h"
+                  ? <div className="max-w-[24rem] rounded-2xl border border-white/10 bg-white/[0.025] p-3 text-sm text-white/80" data-testid="pickup-reminder-24h-card">
+                      <p className="whitespace-pre-line">{m.content}</p>
+                      <button type="button" className="mt-3 rounded-full border border-amber-300/40 px-3 py-1.5 text-xs text-amber-100" onClick={() => composerRef.current?.focus()}>Running late / adjust slot</button>
+                    </div>
                   : <ChatBubble
                     role={m.role}
                     text={m.content}
@@ -1370,7 +1388,7 @@ export function BotBubble() {
                     <AuthenticatedBookingDownload bookingId={rentalBookingId} token={account.token} kind="invoice" label="Download rental invoice" className="min-h-11 rounded-xl border border-amber-100/25 bg-amber-100/[.07] px-3 text-xs font-semibold text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" />
                   </div>}
                 {m.role === "assistant" && m.deliveryQuote && mi === latestDeliveryEstimateIndex && <GafferDeliveryQuoteCard quote={m.deliveryQuote} cartItems={cart.items} />}
-                {notificationOfferSupported && account.token && account.me?._id && activeNotificationAccount !== String(account.me._id) && !notificationOfferDismissed && m.id === notificationPromptReplyId && isChatNotificationOfferReady(notificationPromptReplyId, streamedNotificationReplyId, streamReply) && <div className="ml-10 flex min-w-0 gap-3 rounded-[20px] border border-white/15 bg-[radial-gradient(ellipse_at_100%_100%,rgba(186,133,76,.16),transparent_52%),linear-gradient(145deg,rgba(43,44,48,.96),rgba(23,24,27,.97))] p-3 text-xs text-white/80 shadow-[inset_0_1px_rgba(255,255,255,.1),0_12px_32px_#0005] backdrop-blur-2xl" aria-label="Chat notification setup"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-amber-100/20 bg-amber-100/[0.08] text-amber-100" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-4 w-4"><path d="M18 8a6 6 0 00-12 0v5l-2 3v1h16v-1l-2-3V8ZM9 20h6"/><path d="M18.5 3v3m-1.5-1.5h3"/></svg></span><div className="min-w-0 flex-1"><strong className="text-sm text-white">Get chat alerts</strong><p className="mt-1 leading-relaxed">Get replies here. On iPhone or iPad, add this site to your Home Screen first.</p><div className="mt-3 flex flex-wrap items-center gap-2"><Link href={chatNotificationSetupUrl(rentalBookingId)} className="inline-flex min-h-11 items-center rounded-xl border border-[#e6be87]/30 bg-[#e6be87]/[.1] px-3 font-semibold text-[#f5d5a4] transition hover:bg-[#e6be87]/[.16] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Set up chat alerts</Link><button type="button" className="min-h-11 rounded-xl px-3 text-white/65 transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" onClick={() => { if(account.me?._id)dismissChatNotificationOffer(String(account.me._id)); setNotificationOfferDismissed(true); }}>Not now</button></div></div></div>}
+                {notificationOfferSupported && account.token && account.me?._id && !notificationOfferDismissed && m.id === notificationPromptReplyId && isChatNotificationOfferReady(notificationPromptReplyId, streamedNotificationReplyId, streamReply) && <PwaPushCard token={account.token} accountId={String(account.me._id)} rentalBookingId={rentalBookingId} alertsActive={activeNotificationAccount === String(account.me._id)} onDismiss={() => { dismissChatNotificationOffer(String(account.me!._id)); setNotificationOfferDismissed(true); }} className="ml-10" />}
                 {!account.loading && !account.token && !guestOfferDismissed && !busy && talkingIdx !== mi && mi === firstGuestReply && <div className="ml-10 min-w-0 rounded-[20px] border border-white/15 bg-[radial-gradient(ellipse_at_100%_100%,rgba(186,133,76,.16),transparent_52%),linear-gradient(145deg,rgba(43,44,48,.96),rgba(23,24,27,.97))] p-4 text-xs text-white/80 shadow-[inset_0_1px_rgba(255,255,255,.1),0_12px_32px_#0005] backdrop-blur-2xl" aria-label={notificationOfferSupported ? "Save chat and set up alerts" : "Save chat"}><strong className="text-sm text-white">{notificationOfferSupported ? "Stay in the loop" : "Save this chat"}</strong><p className="mt-1 leading-relaxed">{notificationOfferSupported ? "Save this conversation to an account, then choose whether to enable reply alerts." : "Save this conversation to read it again in your account."}</p><div className="mt-3 flex flex-wrap items-center gap-2"><button type="button" onClick={saveGuestChat} className="min-h-11 rounded-xl border border-[#e6be87]/30 bg-[#e6be87]/[.1] px-3 font-semibold text-[#f5d5a4] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Create account or sign in</button><button type="button" onClick={() => setGuestOfferDismissed(true)} className="min-h-11 rounded-xl px-3 text-white/65 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Not now</button></div>{guestHandoffError && <p role="alert" className="mt-2 text-amber-100">{guestHandoffError}</p>}</div>}
                 {account.token && m.sender === "bot" && m.meta?.extensionOffer && rentalBookingId && <div className="pl-10"><GafferExtensionOfferCard
                   offer={m.meta.extensionOffer} bookingId={rentalBookingId} interactive={false} requestStatus={extensionRequestStatus} currentItems={extensionContext?.items} bookingItems={extensionContext?.items}
@@ -1509,6 +1527,8 @@ export function BotBubble() {
               />
             )}
             {busy && <TypingIndicator />}
+            {chatCard === "details" && account.token && <DetailsUploadCard token={account.token} bookingId={rentalBookingId ?? undefined} defaultName={account.me?.name ?? ""} defaultEmail={account.me?.email ?? ""} onClose={() => setChatCard(null)} />}
+            {chatCard === "signup" && !account.token && <SignupChatCard guestMessages={msgs} onClose={() => setChatCard(null)} />}
             {account.token && msgs.some(m => m.sender === "bot" && Array.isArray(m.meta?.catalogueItems)) && <GafferSelectionSummary token={account.token} bookingId={rentalBookingId ?? undefined} />}
             {showCancellationRecovery && <aside data-testid="widget-cancellation-recovery" className="rounded-xl border border-amber-100/20 bg-charcoal-900 px-3 py-2.5 text-xs leading-relaxed text-amber-100">
               <p role="status">{cancellationFailed ? "Couldn’t load your cancellation status." : "Checking your cancellation status…"}</p>
@@ -1559,6 +1579,7 @@ export function BotBubble() {
               </div>
             )}
             {delayedReplyMessageId && !teamHandling && <p role="status" data-testid="gaffer-delayed-reply" className="mb-2 rounded-xl border border-amber-100/20 bg-amber-100/[.055] px-3 py-2 text-xs leading-relaxed text-amber-50/85">Your message is saved. Gaffer is taking longer to reply. You can keep chatting here.</p>}
+            {!account.loading && <ChatCardShortcuts signedIn={!!account.token} active={chatCard} onOpen={card => setChatCard(current => current === card ? null : card)} />}
             <div className="flex items-end gap-2">
               <textarea
                 ref={composerRef}
@@ -1760,7 +1781,7 @@ function CardView({
               {card.item.days > 0 && <>{card.item.days} rental {card.item.days === 1 ? "day" : "days"} · </>}
               {price.start && price.end && recommendationDate.formatRange(new Date(price.start), new Date(price.end))}
             </div>}
-            {!swap && !addonItem?.addonBookingId && price.total !== null && price.start === londonDay && <p className="mt-1 text-[10px] leading-relaxed text-amber-100/80">Same-day fee applies at checkout</p>}
+            {!swap && !addonItem?.addonBookingId && price.total !== null && price.start === londonDay && <p className="mt-1 text-[10px] leading-relaxed text-amber-100/80">Same-day charge (10%) applies at checkout</p>}
             {card.reason && <div className="mt-1.5 line-clamp-2 text-[10px] leading-relaxed text-white/50">{card.reason}</div>}
             {includedPreview.length > 0 && <div className="mt-1 line-clamp-1 text-[9px] leading-relaxed text-white/35">Includes {includedPreview.join(" · ")}</div>}
           </div>

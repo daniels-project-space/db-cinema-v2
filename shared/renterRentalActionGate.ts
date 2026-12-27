@@ -12,6 +12,14 @@ export function paidPendingVerificationTimestampInvalid(booking: any, now = Date
     !hasValidPaidCheckoutTimestamp(booking, now);
 }
 
+/** Paid booking still awaiting verification may ask for a date change.
+ * This does not unlock handover, pickup details, or confirmation. */
+export function paidPendingVerificationDateRequestAllowed(booking: any, now = Date.now()): boolean {
+  return isPaidPendingVerificationBooking(booking, now) &&
+    !booking.cancellationDecision && !booking.returnDecision &&
+    booking.noHandoverClosureFence == null;
+}
+
 export function isPaidPendingVerificationBooking(booking: any, now = Date.now()): boolean {
   return booking?.status === "pending_verification" &&
     !checkoutLocalStockNeedsReview(booking) &&
@@ -23,11 +31,17 @@ export function checkoutLocalStockNeedsReview(booking: any): boolean {
     (booking?.checkoutLocalStockStatus === "capacity_conflict" || booking?.checkoutLocalStockStatus === "unknown");
 }
 
+/** Stored sync errors may carry Rental Manager's own status after a colon
+ * (`paid_pending_stock_claim_unconfirmed:request_conflict`); this is the code. */
+export function rmv2SyncErrorCode(error: unknown): string {
+  return typeof error === "string" ? error.split(":", 1)[0] : "";
+}
+
 /** Financial reporting may proceed separately while a paid stock claim is unresolved. */
 export function managerFinancialStockReview(booking: any): boolean {
   return booking?.status === "pending_verification" && (checkoutLocalStockNeedsReview(booking) ||
     ["paid_pending_stock_claim_unconfirmed", "paid_pending_stock_capacity_conflict",
-      "paid_pending_stock_evidence_missing", "paid_pending_stock_window_invalid"].includes(booking.rmv2SyncError ?? ""));
+      "paid_pending_stock_evidence_missing", "paid_pending_stock_window_invalid"].includes(rmv2SyncErrorCode(booking.rmv2SyncError)));
 }
 
 export function paidCheckoutStockReviewPending(booking: any, now = Date.now()): boolean {

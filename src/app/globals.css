@@ -20,6 +20,10 @@
 
   --color-rec-500: #f43f5e; /* REC dot / live markers */
 
+  /* Elevation tokens: raised = floating cards/menus, overlay = sheets/dialogs */
+  --shadow-raised: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
+  --shadow-overlay: 0 25px 50px -12px rgb(0 0 0 / 0.25);
+
   --font-display: var(--font-grotesk);
   --font-sans: var(--font-inter);
   --font-poster: var(--font-anton);
@@ -404,6 +408,27 @@ body:has([data-mobile-booking-dock]) {
   .gear-card[data-gaffer-focus="true"]::after { display: none; }
   .gear-card[data-gaffer-suggested="true"] { transition: none; }
   .gear-card[data-gaffer-dimmed="true"] { transition: none; }
+}
+
+/* Uniform dark-studio framing: every catalogue card sits on the same smoked
+   obsidian/amber stage at 4:3, so light product shots never show white-box
+   edges and rows keep one height. */
+.gear-card--studio {
+  background: linear-gradient(180deg, #141113 0%, #0b0a0b 100%);
+  border: 1px solid rgb(255 255 255 / 0.07);
+}
+.gear-card--studio:hover {
+  border-color: color-mix(in srgb, var(--color-accent-400) 28%, transparent);
+}
+.gear-card-frame {
+  aspect-ratio: 4 / 3;
+  background:
+    radial-gradient(120% 85% at 50% 38%, rgb(251 191 36 / 0.09), transparent 62%),
+    linear-gradient(180deg, #17130f 0%, #0a0909 100%) !important;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), inset 0 -28px 36px -22px rgb(0 0 0 / 0.75);
+}
+.gear-card-frame img {
+  filter: drop-shadow(0 14px 18px rgb(0 0 0 / 0.45));
 }
 
 .gear-listing-grid {
@@ -869,7 +894,7 @@ html[data-gaffer-nav="1"] .tile-in {
   0%, 100% { height: 30%; }
   50% { height: 100%; }
 }
-.gaffer-dock .gd-bar { height: 35%; transition: height 0.2s ease; }
+.gaffer-dock .gd-bar { height: 35%; }
 .gaffer-dock[data-speaking="true"] .gd-bar { animation: gd-bar 0.7s ease-in-out infinite; }
 .gaffer-dock[data-speaking="true"] .gd-bar:nth-child(2) { animation-delay: 0.12s; }
 .gaffer-dock[data-speaking="true"] .gd-bar:nth-child(3) { animation-delay: 0.24s; }
@@ -956,7 +981,7 @@ html[data-gaffer-nav="1"] .tile-in {
 }
 /* equaliser: the dock rules are scoped to .gaffer-dock, so the launcher needs
    its own — otherwise the bars sit frozen through the whole call */
-.launcher[data-on-call="true"] .gd-bar { height: 32%; transition: height 0.2s ease; }
+.launcher[data-on-call="true"] .gd-bar { height: 32%; }
 .launcher[data-speaking="true"] .gd-bar { animation: gd-bar 0.7s ease-in-out infinite; }
 .launcher[data-speaking="true"] .gd-bar:nth-child(2) { animation-delay: 0.12s; }
 .launcher[data-speaking="true"] .gd-bar:nth-child(3) { animation-delay: 0.24s; }
@@ -3313,8 +3338,7 @@ body[data-aperture-transition="revealing"] #main-content { position: relative; z
   opacity: 0;
   transition:
     grid-template-columns 0.5s var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)),
-    opacity 0.28s ease,
-    margin 0.5s var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+    opacity 0.28s ease;
 }
 .f7-reveal > span { overflow: hidden; white-space: nowrap; }
 
@@ -3354,8 +3378,7 @@ body[data-aperture-transition="revealing"] #main-content { position: relative; z
      movement evenly across the whole duration so it genuinely drifts in. */
   transition:
     grid-template-columns 0.8s cubic-bezier(0.45, 0.05, 0.3, 1),
-    opacity 0.7s cubic-bezier(0.4, 0, 0.6, 1),
-    margin 0.8s cubic-bezier(0.45, 0.05, 0.3, 1);
+    opacity 0.7s cubic-bezier(0.4, 0, 0.6, 1);
 }
 .f7-lockup[data-intro="true"] .f7-reveal--tail { transition-delay: 0.18s; }
 

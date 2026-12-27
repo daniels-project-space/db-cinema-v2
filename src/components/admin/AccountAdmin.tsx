@@ -1,4 +1,6 @@
 "use client";
+import { CaseEvidencePackDownload } from "@/components/admin/CaseEvidencePackDownload";
+import { PayerLinkButton } from "@/components/account/PayerLinkButton";
 import { firstDialablePhone, isCheckoutPhone, phoneDialTarget } from "../../../shared/checkoutPhone";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery, usePaginatedQuery } from "convex/react";
@@ -113,7 +115,7 @@ function AccountPayments({token,rentals,preferredBookingId}:{token:string;rental
         {!selectedBookingId && <option value="" disabled>Choose a rental</option>}
         {rentals.map(r=>{const option=rentalPickerLabel(r);return <option key={r.id} value={r.id} title={option.fullLabel}>{option.label}</option>})}
       </select></label>
-      {selectedBookingId ? <SavedCardCharges key={selectedBookingId} token={token} bookingId={selectedBookingId} admin/> :
+      {selectedBookingId ? <><SavedCardCharges key={selectedBookingId} token={token} bookingId={selectedBookingId} admin/><CaseEvidencePackDownload token={token} bookingId={selectedBookingId}/></> :
         requestedBookingId ? <p className={styles.empty} role="status">That rental is outside this account’s loaded history. Choose a listed rental.</p> : null}
     </>}
   </section>;
@@ -1046,7 +1048,7 @@ export function AccountAdmin({
           </div>
           <nav className={styles.threadTabs} aria-label="Customer conversations" aria-description="Scroll horizontally to see every rental">
             <button type="button" data-testid="admin-support-conversation" data-conversation-id={supportConversation?.id ?? ""} aria-pressed={!activeConversation?.bookingId} onClick={() => { if (activeConversation?.bookingId) window.dispatchEvent(new Event("dbc:chat-scope-changing")); setCardClaimShortcut(null); setActiveConversationId(supportConversation?.id ?? null); }}>
-              <span>Account support</span>
+              <span>General conversation</span>
               {supportConversation?.unread ? <span>{supportConversation.unread}</span> : null}
             </button>
             {detail?.conversations.filter(thread => !!thread.bookingId).map(thread => {
@@ -1086,9 +1088,9 @@ export function AccountAdmin({
             onStar={() => void toggleStar()}
             accountId={selected.id}
             bookingId={activeConversation?.bookingId ?? undefined}
-            title={activeRental?.title ?? "Account support"}
+            title={activeRental?.title ?? "General conversation"}
             stage={activeRental?.status ?? "support"}
-            stageLabel={activeRental?.status.replaceAll("_", " ") ?? "Account support"}
+            stageLabel={activeRental?.status.replaceAll("_", " ") ?? "General"}
             bookingSummary={conversationRental ? {
               heading: activeConversation?.bookingId ? "Items in this rental" : "Selected rental",
               items: conversationRentalItems.map(item => ({
@@ -1260,6 +1262,7 @@ export function AccountAdmin({
                       {detail.rentals.map(rental => {const option=rentalPickerLabel(rental);return <option key={rental.id} value={rental.id} title={option.fullLabel}>{option.label}</option>})}
                     </select></label>}
                     <RentalExtensionPanel key={`extension-${managedRental.id}`} token={token} bookingId={managedRental.id} admin compact />
+                    {managedRental.status === "pending_payment" && <PayerLinkButton token={token} bookingId={managedRental.id} admin />}
                     <RentalOrderTools key={managedRental.id} token={token} bookingId={managedRental.id} showBookingContext={conversationRental?.id !== managedRental.id} showBookingImages showHandoverDetails showSavedCardTools={false} showPriceTools compactControls
                       equipmentEnquiry={equipmentEnquiry?.accountId === selected.id && equipmentEnquiry.bookingId === managedRental.id ? equipmentEnquiry : undefined} />
                   </section> : <p className={styles.empty}>No rentals linked to this account.</p>}
