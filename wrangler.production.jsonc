@@ -61,7 +61,7 @@
     }
   ],
   "vars": {
-    "NEXT_PUBLIC_GOOGLE_CLIENT_ID": "261985579323-ek0trvhlq06kabjtukqoar6ldbi6dggf.apps.googleusercontent.com",
+    "NEXT_PUBLIC_GOOGLE_CLIENT_ID": "657620244929-36a1uv7sjboo9l4rn73cdh2ljk2kgc00.apps.googleusercontent.com",
     "GOOGLE_OAUTH_CLIENT_ID": "657620244929-g9qhhvtv25hoai7t8bl811vibf509v5c.apps.googleusercontent.com",
     "GOOGLE_OAUTH_REDIRECT_URI": "https://dbcinemarentals.com/api/admin/gmail/callback",
     "DBC_CF_TRUSTED_INGRESS": "cloudflare-worker-v1",

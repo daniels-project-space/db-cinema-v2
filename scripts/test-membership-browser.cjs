@@ -496,7 +496,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     `(()=>{let d=document.querySelector('[role="dialog"][aria-label="Subscription benefits"]'),r=d.getBoundingClientRect();return {outsideCard:!d.closest('[data-testid="membership-upsell"]'),onScreen:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight}})()`,
   );
   assert(modal.outsideCard && modal.onScreen);
-  assert.equal(await c.evaluate(`document.querySelector('[role="dialog"] h2').innerText`),`Subscribe to save £${paid.membershipNetSaving.toFixed(2)}`,'The recommended-plan benefits also lead with actual rental savings');
+  assert.equal(await c.evaluate(`document.querySelector('[role="dialog"][aria-label="Subscription benefits"] h2').innerText`),`Subscribe to save £${paid.membershipNetSaving.toFixed(2)}`,'The recommended-plan benefits also lead with actual rental savings');
   assert.equal(await c.evaluate(`document.querySelectorAll('[role="dialog"] [data-testid^="membership-benefit-"]').length`),1,'Benefits overlay describes only the recommendation');
   assert.equal(await c.evaluate(`document.querySelector('[role="dialog"]').innerText.includes('Choose ')`),false,'No alternate plan choices in the booking flow');
   await shot("benefits-mobile");
@@ -677,7 +677,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // Observe the pending render before clicking: polling after a fast real
     // quote can miss it entirely. Retain both transient-state assertions.
     await c.evaluate(`window.__dbcTierPending=[];window.__dbcTierObserver=new MutationObserver(()=>{const tile=document.querySelector('[data-testid="membership-upsell"]');if(tile?.getAttribute('aria-busy')==='true')window.__dbcTierPending.push({stale:!!document.querySelector('[data-testid="potential-membership-savings"],main [data-testid="add-membership"]'),height:tile.getBoundingClientRect().height});});window.__dbcTierObserver.observe(document.body,{subtree:true,childList:true,attributes:true});true`);
-    await nativeClick(`[...document.querySelectorAll('main button')].find(button => button.getAttribute('aria-label') === ${JSON.stringify('Remove '+transitionItems[0].title)})`);
+    await until(`document.body.innerText.includes('Availability checked')`);
+    await until(`(()=>{const button=[...document.querySelectorAll('main button')].find(button => button.getAttribute('aria-label') === ${JSON.stringify('Remove '+transitionItems[0].title)});if(!button)return false;const r=button.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);const key=[Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)].join(',');const stable=window.__dbcRemoveRect===key;window.__dbcRemoveRect=key;return stable&&!!hit&&(button===hit||button.contains(hit));})()`);
+    await c.evaluate(`[...document.querySelectorAll('main button')].find(button => button.getAttribute('aria-label') === ${JSON.stringify('Remove '+transitionItems[0].title)})?.click()`);
     await until(`window.__dbcTierPending.length>0`);
     assert.equal(await c.evaluate(`window.__dbcTierPending.some(s=>s.stale)`),false,'Pending repricing never shows an old amount or lets an old plan be selected');
     assert(await c.evaluate(`window.__dbcTierPending.every(s=>s.height>=${previousHeight})`),'The tile keeps its space while recalculating');
@@ -819,7 +821,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await until(`document.querySelector('[data-testid="checkout-due"]')?.textContent===${JSON.stringify(bandDue)}`);
     assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="membership-chooser"]')`),false,'No checkout fallback chooser even when the recommendation is absent');
     if(!bandQuote.recommendations.some(r=>r.netSaving>0)) assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="membership-upsell"]')`),false,'No positive savings means no membership card on checkout');
-    assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="rental-consent"] input[type="checkbox"]').length`),1,'One combined rental consent checkbox');
+    assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="rental-agreement-checkbox"]')`),true,'Rental agreement consent checkbox is present');
+    assert.equal(await c.evaluate(`(()=>{const boxes=[...document.querySelectorAll('[data-testid="rental-consent"] input[type="checkbox"]')];const separate=document.querySelector('[data-testid="loss-theft-authorisation-checkbox"]');return boxes.length===1||(boxes.length===2&&!!separate&&boxes.includes(separate));})()`),true,'Checkout consent is the rental agreement, plus the separate v39 loss-and-theft authorisation when that policy shows it');
     const expectedSecurityLabel=assessmentPolicy?'Refundable deposit':cardHoldPolicy?'Temporary card hold':currentSecurityPolicy?'Later card limit':'Checkout unavailable';
     if (setupIntentPolicy) assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="refundable-security"]')`),false);
     else assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes(${JSON.stringify(expectedSecurityLabel)})`),true);

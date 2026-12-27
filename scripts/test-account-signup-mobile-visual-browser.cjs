@@ -96,7 +96,10 @@ export const useAccount=()=>({
 });
 export const legalVersionForPolicy=()=>window.__termsVersion;
 export const CURRENT_PRIVACY_NOTICE_VERSION="current-privacy-v1";
-export const SiteHeader=()=>null,PageHero=()=>null,IconCheck=()=>null,IconClock=()=>null,IconPin=()=>null,IconSend=()=>null,AskGaffer=()=>null,OpenGafferChat=()=>null;
+export const SiteHeader=()=>null,PageHero=()=>null,IconCheck=()=>null,IconClock=()=>null,IconPin=()=>null,IconSend=()=>null,IconArrowRight=()=>null,AskGaffer=()=>null,OpenGafferChat=()=>null;
+export const useQueries=()=>({});
+export const isAdminPath=()=>false;
+export const readConsent=()=>null;
 export const HOURS_WINDOWS=[],CONTACT_EMAIL="rental-support@example.invalid";
 export const ChatErrorBoundary=({children})=>children;
 export function trackGenerateLead(){window.__contactConfirmations++;}
@@ -116,7 +119,7 @@ async function build(entry, plugins, define = {}) {
 
 (async () => {
   const contactOnly = process.env.DBC_CONTACT_TIMEOUT_ONLY === "1";
-  const accountJs = contactOnly ? await build(`import React from 'react';import{createRoot}from'react-dom/client';import ContactPage from './src/app/contact/page';createRoot(document.getElementById('root')).render(<ContactPage/>);`, [pluginForContactPage()]) : await build(`import React from 'react';import{createRoot}from'react-dom/client';import AccountPage from './src/app/account/page';createRoot(document.getElementById('root')).render(<AccountPage/>);`, [pluginForAccountPage()], { "process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID": '"synthetic-client-id"' });
+  const accountJs = contactOnly ? await build(`import React from 'react';import{createRoot}from'react-dom/client';import ContactPage from './src/app/contact/page';createRoot(document.getElementById('root')).render(<ContactPage/>);`, [pluginForContactPage()], { "process.env": "{}" }) : await build(`import React from 'react';import{createRoot}from'react-dom/client';import AccountPage from './src/app/account/page';createRoot(document.getElementById('root')).render(<AccountPage/>);`, [pluginForAccountPage()], { "process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID": '"synthetic-client-id"' });
   const avatarJs = contactOnly ? "" : await build(`import React from 'react';import{createRoot}from'react-dom/client';import{AvatarUpload}from'./src/components/account/AvatarUpload';createRoot(document.getElementById('root')).render(<main><AvatarUpload/></main>);`, [pluginForAvatar()], { "process.env.NEXT_PUBLIC_CONVEX_SITE_URL":JSON.stringify(""),"process.env.NEXT_PUBLIC_CONVEX_URL": '"https://synthetic.convex.cloud"' });
   const globalCss = await require("postcss")([require("@tailwindcss/postcss")()]).process(fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"), { from: path.join(root, "src/app/globals.css") });
   let active = accountJs;
@@ -226,12 +229,12 @@ async function build(entry, plugins, define = {}) {
         await until(`document.querySelector('form input[type="checkbox"]')?.disabled===false`, "current account terms loaded");
         await browser.evaluate(`window.__setContactField('#contact-account-password','synthetic-pass-123');
           document.querySelector('form input[type="checkbox"]').click()`);
-        await until(`document.querySelector('form button[type="submit"]')?.disabled===false`, "accepted terms enable signup");
+        await until(`document.querySelector('form:has(#contact-account-password) button[type="submit"]')?.disabled===false`, "accepted terms enable signup");
         await browser.evaluate(`window.__termsVersion='updated-terms';window.dispatchEvent(new Event('synthetic-policy-change'))`);
-        await until(`document.querySelector('form button[type="submit"]')?.disabled===true && !document.querySelector('form input[type="checkbox"]').checked`, "new terms require a new acknowledgement");
+        await until(`document.querySelector('form:has(#contact-account-password) button[type="submit"]')?.disabled===true && !document.querySelector('form input[type="checkbox"]').checked`, "new terms require a new acknowledgement");
         await browser.evaluate(`document.querySelector('form input[type="checkbox"]').click()`);
-        await until(`document.querySelector('form button[type="submit"]')?.disabled===false`, "reviewed new terms enable signup");
-        await browser.evaluate(`const form=document.querySelector('form');form.requestSubmit();form.requestSubmit()`);
+        await until(`document.querySelector('form:has(#contact-account-password) button[type="submit"]')?.disabled===false`, "reviewed new terms enable signup");
+        await browser.evaluate(`const form=document.querySelector('form:has(#contact-account-password)');form.requestSubmit();form.requestSubmit()`);
         await until(`window.__supportSignupRequests.length===1`, "signup dispatch is synchronous and single");
         assert.deepEqual(await browser.evaluate(`window.__supportSignupRequests[0].args[5]`), { termsVersion: "updated-terms", privacyNoticeVersion: "current-privacy-v1" });
         const requestCount = width === 1440 ? 2 : 1;
@@ -242,8 +245,8 @@ async function build(entry, plugins, define = {}) {
           await browser.evaluate(`window.__termsVersion='newest-terms';window.dispatchEvent(new Event('synthetic-policy-change'))`);
           await until(`!!document.querySelector('form a[href*="newest-terms"]')`, "the new agreement is linked");
           await browser.evaluate(`document.querySelector('form input[type="checkbox"]').click()`);
-          await until(`document.querySelector('form button[type="submit"]')?.disabled===false`, "consent enables the corrected signup");
-          await browser.evaluate(`document.querySelector('form').requestSubmit()`);
+          await until(`document.querySelector('form:has(#contact-account-password) button[type="submit"]')?.disabled===false`, "consent enables the corrected signup");
+          await browser.evaluate(`document.querySelector('form:has(#contact-account-password)').requestSubmit()`);
           await until(`window.__supportSignupRequests.length===2`, "one corrected signup follows the server rejection");
           assert.equal(await browser.evaluate(`window.__supportSignupRequests[1].args[5].termsVersion`),"newest-terms");
         }

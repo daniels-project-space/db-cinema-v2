@@ -740,7 +740,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.evaluate(`(()=>{const pages=window.__pages,query=window.__query;window.__newAccountBookingReads=[];window.__pages=(ref,args)=>window.__fixtureToken==='synthetic-renter-b'&&ref==='rentalChat.minePage'?{results:[],status:'Exhausted',loadMore:()=>{}}:pages(ref,args);window.__query=(ref,args)=>{if(window.__fixtureToken==='synthetic-renter-b'&&ref==='rentalChat.getConversation'){window.__newAccountBookingReads.push(args.bookingId);return null}return query(ref,args)};window.__fixtureToken='synthetic-renter-b';window.__setFocus(undefined,2)})()`);
         await wait(200);
         const after = await client.evaluate(`({selected:document.querySelector('[aria-label="Your conversations"] button[aria-current="true"]')?.innerText,bookingReads:window.__newAccountBookingReads})`);
-        assert(after.selected?.includes('Account support') && after.bookingReads.length===0, `${width}px new account starts with its own support chat without querying the previous rental: ${JSON.stringify(after)}`);
+        assert(after.selected?.includes('General conversation') && after.bookingReads.length===0, `${width}px new account starts with its own support chat without querying the previous rental: ${JSON.stringify(after)}`);
         fs.writeFileSync(`/tmp/dbc-renter-account-switch-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
       }
       console.log('PASS renter account change resets conversation selection at phone and desktop widths.');return;
@@ -821,8 +821,8 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         for (let i=0;i<100&&!await client.evaluate(`(${selected})?.includes('Sony FX3')`);i++) await wait(35);
         assert.match(await client.evaluate(selected), /Sony FX3/);
         await client.evaluate(`document.querySelector('[aria-label="Your conversations"] button').click()`);
-        for (let i=0;i<100&&await client.evaluate(selected)!=='Account support';i++) await wait(35);
-        assert.equal(await client.evaluate(selected), 'Account support');
+        for (let i=0;i<100&&await client.evaluate(selected)!=='General conversation';i++) await wait(35);
+        assert.equal(await client.evaluate(selected), 'General conversation');
         // The account still has its original focus value when opening the same deep link again.
         await client.evaluate(`window.__setFocus('booking-camera', 1)`);
         for (let i=0;i<100&&!await client.evaluate(`(${selected})?.includes('Sony FX3')`);i++) await wait(35);
@@ -4451,7 +4451,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.evaluate(`window.__slowMoreState='Exhausted';window.__setFocus('general')`);await wait(100);
         assert.equal(await client.evaluate(`document.activeElement?.textContent?.trim()`),'All conversations loaded','The focused control confirms completion at the end of the directory');
         await client.evaluate(`document.querySelector('[aria-label="Your conversations"] button').focus()`);await wait(100);
-        assert.equal(await client.evaluate(`document.activeElement?.textContent?.includes('Account support')`),true,'The renter can move keyboard focus away from the completed control');
+        assert.equal(await client.evaluate(`document.activeElement?.textContent?.includes('General conversation')`),true,'The renter can move keyboard focus away from the completed control');
 
       }
       console.log('PASS renter directory loading preserves pagination focus.');return;
@@ -4480,10 +4480,10 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.evaluate(`(()=>{const retry=document.querySelector('[data-testid="renter-unread-retry"]');retry.focus();retry.click()})()`);
         for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[aria-label="Your conversations"] [aria-label="1 unread message"]')`);i++)await wait(30);
         assert.equal(await client.evaluate(`!!document.querySelector('[aria-label="Your conversations"] [aria-label="1 unread message"]')`),true);
-        assert.match(await client.evaluate(`document.activeElement?.closest('[aria-label="Your conversations"]') ? document.activeElement.textContent : ""`), /Account support/, 'Unread recovery focuses the support conversation carrying the recovered badge');
+        assert.match(await client.evaluate(`document.activeElement?.closest('[aria-label="Your conversations"]') ? document.activeElement.textContent : ""`), /General conversation/, 'Unread recovery focuses the support conversation carrying the recovered badge');
         assert.match(await client.evaluate(`document.querySelector('[aria-label="Your conversations"] [aria-current="true"]')?.innerText`),/Sony FX3/);
 
-        await client.evaluate(`[...document.querySelectorAll('[aria-label="Your conversations"] button')].find(button=>button.textContent.includes('Account support')).click()`);
+        await client.evaluate(`[...document.querySelectorAll('[aria-label="Your conversations"] button')].find(button=>button.textContent.includes('General conversation')).click()`);
         for(let i=0;i<100&&!await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')==='true'`);i++)await wait(30);
         assert.equal(await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')`),'true');
 
@@ -4525,7 +4525,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="renter-directory-read-retry"]')`),false);
         assert.match(await client.evaluate(`document.activeElement?.closest('[aria-label="Your conversations"]') ? document.activeElement.textContent : ""`), /Sony FX3/, 'Directory recovery focuses the selected rental instead of resetting keyboard position');
         assert.match(await client.evaluate(`document.querySelector('[aria-label="Your conversations"] [aria-current="true"]')?.innerText`),/Sony FX3/);
-        await client.evaluate(`[...document.querySelectorAll('[aria-label="Your conversations"] button')].find(button=>button.textContent.includes('Account support')).click()`);
+        await client.evaluate(`[...document.querySelectorAll('[aria-label="Your conversations"] button')].find(button=>button.textContent.includes('General conversation')).click()`);
         assert.equal(await client.evaluate(`document.querySelector('[data-renter-support]').getAttribute('data-renter-support')`),'true');
       }
       console.log('PASS renter directory read retry leaves selected chat and support available.');return;
@@ -4570,7 +4570,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
             return {index,visible:!!visible,title:title?.innerText,current:rail.querySelector('[aria-current=true]')?.querySelector('strong')?.innerText};
           })()`);
           if(step===4||!layout.visible)fs.writeFileSync(`/tmp/dbc-renter-keyboard-rail-${width}.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
-          assert(layout.index===step&&layout.visible&&layout.current==="Account support",`Keyboard focus stays visible without selecting a different thread at ${width}px: ${JSON.stringify(layout)}`);
+          assert(layout.index===step&&layout.visible&&layout.current==="General conversation",`Keyboard focus stays visible without selecting a different thread at ${width}px: ${JSON.stringify(layout)}`);
         }
       }
       console.log("PASS renter conversation navigation exposes each keyboard-focused title.");
@@ -4581,7 +4581,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:700,deviceScaleFactor:1,mobile:width<600});
         await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?direct-old=1&support-rail-width=${width}`});
         const rail='[aria-label="Your conversations"]';
-        const support=`[...document.querySelector(${JSON.stringify(rail)}).querySelectorAll('button')].find(button=>button.textContent.includes('Account support'))`;
+        const support=`[...document.querySelector(${JSON.stringify(rail)}).querySelectorAll('button')].find(button=>button.textContent.includes('General conversation'))`;
         for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector(${JSON.stringify(rail + ' button[aria-current="true"]')}) && !!document.querySelector('[data-testid="rental-stage"]')`);i++)await wait(25);
         await wait(450);
         fs.writeFileSync(`/tmp/dbc-renter-support-rail-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
@@ -4616,13 +4616,13 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         const first=await client.evaluate(`({rental:document.querySelector('[data-testid="rental-stage"]')?.textContent,selected:document.querySelector('[aria-label="Your conversations"] [aria-current="true"]')?.textContent})`);
         assert.match(first.rental??'',/verification approved/i,'An authorized direct rental opens even while the directory is loading');
         assert.match(first.selected??'',/sony fx3/i,'The current rental is shown in the directory while other entries load');
-        await client.evaluate(`[...document.querySelectorAll('[aria-label="Your conversations"] button')].find(button=>button.textContent.includes('Account support')).click()`);
+        await client.evaluate(`[...document.querySelectorAll('[aria-label="Your conversations"] button')].find(button=>button.textContent.includes('General conversation')).click()`);
         for(let i=0;i<80&&!await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')==='true'`);i++)await wait(30);
         assert.equal(await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')`),'true','Account support stays usable while the rental directory loads');
         await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?direct-old=1&slow-directory=1&slow-target=1`});
         for(let i=0;i<100&&!await client.evaluate(`document.body?.textContent.includes('Loading your conversation…')`);i++)await wait(30);
         assert.equal(await client.evaluate(`document.querySelector('[data-conversation-scope]')`),null,'No booking chat renders before the selected booking read succeeds');
-        await client.evaluate(`[...document.querySelectorAll('[aria-label="Your conversations"] button')].find(button=>button.textContent.includes('Account support')).click()`);
+        await client.evaluate(`[...document.querySelectorAll('[aria-label="Your conversations"] button')].find(button=>button.textContent.includes('General conversation')).click()`);
         for(let i=0;i<80&&!await client.evaluate(`!!document.querySelector('[data-conversation-scope]')`);i++)await wait(30);
         assert.equal(await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')`),'true');
         assert.equal(await client.evaluate(`!!document.querySelector('[data-conversation-scope]')`),true,'Renters can open account support while their direct rental is still being checked');
@@ -4644,7 +4644,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         for(let attempt=0;attempt<100&&!await client.evaluate(`!document.body.innerText.includes('isn’t available to this account')`);attempt++)await wait(50);
         assert.equal(await client.evaluate(`document.body.innerText.includes('isn’t available to this account')`),false,'Account support remains accessible');
         for(let attempt=0;attempt<20&&!await client.evaluate(`document.activeElement?.matches('[aria-label="Your conversations"] button[aria-current="true"]')`);attempt++)await wait(25);
-        assert.match(await client.evaluate(`document.activeElement?.matches('[aria-label="Your conversations"] button[aria-current="true"]') ? document.activeElement.textContent : document.activeElement?.tagName`),/Account support/,'Opening support transfers keyboard focus to the selected conversation');
+        assert.match(await client.evaluate(`document.activeElement?.matches('[aria-label="Your conversations"] button[aria-current="true"]') ? document.activeElement.textContent : document.activeElement?.tagName`),/General conversation/,'Opening support transfers keyboard focus to the selected conversation');
         fs.writeFileSync(`/tmp/dbc-renter-support-recovery-focus-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
 
         await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?direct-old=1&unavailable-link=1`});
@@ -5108,7 +5108,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       for(let i=0;i<100&&!await client.evaluate(`new URLSearchParams(location.search).has('direct-old')&&!!document.querySelector('[aria-label="Your conversations"] [aria-current="true"]')`);i++)await wait(50);
       const pinned=await client.evaluate(`(()=>({selected:[...document.querySelectorAll('[aria-label="Your conversations"] [aria-current="true"]')].map(button=>button.innerText),width:document.documentElement.scrollWidth}))()`);
       await client.evaluate(`document.querySelector('[aria-label="Your conversations"] button').click()`);await wait(100);
-      assert.match(await client.evaluate(`document.querySelector('[aria-label="Your conversations"] [aria-current="true"]')?.innerText`),/Account support/);
+      assert.match(await client.evaluate(`document.querySelector('[aria-label="Your conversations"] [aria-current="true"]')?.innerText`),/General conversation/);
       await client.evaluate(`window.dispatchEvent(new CustomEvent('dbc:open-rental-chat',{detail:{bookingId:'booking-camera'}}))`);await wait(100);
       assert.match(await client.evaluate(`document.querySelector('[aria-label="Your conversations"] [aria-current="true"]')?.innerText`),/Sony FX3 camera/,'A repeated focus on the same URL reselects the requested rental after the user switched chats');
       if(pinned.selected.length!==1)fs.writeFileSync(`/tmp/dbc-directory-selection-failure-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
@@ -5198,13 +5198,13 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.evaluate(`Array.from(document.querySelectorAll('[aria-label="Your conversations"] button')).find(button=>button.textContent.includes('Sony FX3 camera')).click()`);
         for(let attempt=0;attempt<100&&!await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')==='false'`);attempt++)await wait(50);
         assert.equal(await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')`),'false','The rental opens after the attachment is cancelled');
-        await client.evaluate(`Array.from(document.querySelectorAll('[aria-label="Your conversations"] button')).find(button=>button.textContent.includes('Account support')).click()`);
+        await client.evaluate(`Array.from(document.querySelectorAll('[aria-label="Your conversations"] button')).find(button=>button.textContent.includes('General conversation')).click()`);
         for(let attempt=0;attempt<100&&!await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')==='true'`);attempt++)await wait(50);
         await client.evaluate(`(()=>{const input=document.querySelector('[data-conversation-scope] textarea[aria-label="Message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Please keep this draft');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
         await wait(100);
         await client.evaluate(`Array.from(document.querySelectorAll('[aria-label="Your conversations"] button')).find(button=>button.textContent.includes('Sony FX3 camera')).click()`);
         for(let attempt=0;attempt<100&&await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')!=='false'`);attempt++)await wait(50);
-        await client.evaluate(`Array.from(document.querySelectorAll('[aria-label="Your conversations"] button')).find(button=>button.textContent.includes('Account support')).click()`);
+        await client.evaluate(`Array.from(document.querySelectorAll('[aria-label="Your conversations"] button')).find(button=>button.textContent.includes('General conversation')).click()`);
         for(let attempt=0;attempt<100&&await client.evaluate(`document.querySelector('[data-renter-support]')?.getAttribute('data-renter-support')!=='true'`);attempt++)await wait(50);
         for(let attempt=0;attempt<100&&await client.evaluate(`document.querySelector('[data-conversation-scope] textarea[aria-label="Message"]')?.value!=='Please keep this draft'`);attempt++)await wait(50);
         assert.equal(await client.evaluate(`document.querySelector('[data-conversation-scope] textarea[aria-label="Message"]')?.value`),'Please keep this draft','Text drafts remain available after switching conversations');
