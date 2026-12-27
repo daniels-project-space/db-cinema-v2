@@ -433,6 +433,8 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
       await until(`${agree}?.disabled===false`,'The confirmed quote still supports review and signature');
       await browser.evaluate(`(() => {
         ${agree}.click();
+        const lt=document.querySelector('[data-testid="loss-theft-authorisation-checkbox"]');
+        if(lt&&!lt.checked&&!lt.disabled)lt.click();
         const signature=document.getElementById('co-sig');
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(signature,'Checkout Renter');
         signature.dispatchEvent(new Event('input',{bubbles:true}));

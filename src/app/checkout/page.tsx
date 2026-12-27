@@ -1156,10 +1156,8 @@ export default function CheckoutPage() {
   async function chooseCheckoutPhoto(file: File | undefined, input: HTMLInputElement) {
     const selection = ++checkoutPhotoSelection.current;
     setCheckoutPhotoRevision(revision => revision + 1);
-    // A reload drops the in-memory photo. Attaching the first photo again is
-    // not a photo change, so restored current-quote consent stays checked.
-    // Replacing or removing a photo already chosen on this page still clears it.
-    if (setupPhoto) setAgreed(false);
+    // Photo selection changes the signature binding, not the general rental
+    // and photo-use agreement. Restored consent therefore stays checked.
     setSignature("");
     signatureLimit.current = null;
     signedContext.current = null;

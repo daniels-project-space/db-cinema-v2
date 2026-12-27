@@ -1737,7 +1737,7 @@ const mocks = {
           await client.evaluate(`document.querySelector(${JSON.stringify(toggle)}).focus()`);
           await press("Enter",13);
           for(let index=0;index<6;index++) await press("Tab",9);
-          assert.equal((await state()).active,"Insert ✨","Keyboard can reach the last emoji");
+          assert.equal((await state()).active,"Insert 📸","Keyboard can reach the last emoji");
           await press("Tab",9);
           const sendLabel = layout.role === "admin" ? "Send message in chat" : "Send message";
           assert.deepEqual(await state(),{open:false,active:sendLabel,draft},"Tab dismisses the picker onto the role-appropriate send action while preserving the draft");

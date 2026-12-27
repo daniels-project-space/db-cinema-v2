@@ -387,6 +387,7 @@ globalThis.fetch = async (input, init) => {
       await browser.evaluate(`${continueButton}.click()`);
       await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]')?.closest('section').hidden === false && ${terms}?.disabled === false`), `${label} did not receive signable terms`);
       await browser.evaluate(`${terms}.click()`);
+      await browser.evaluate(`(()=>{const lt=document.querySelector('[data-testid="loss-theft-authorisation-checkbox"]');if(lt&&!lt.checked&&!lt.disabled)lt.click()})()`);
       assert.equal(await browser.evaluate(`${pay}.disabled`), true, `${label} cannot pay with unsigned terms`);
       await fillFields({ "co-sig": signature });
       await until(() => browser.evaluate(`${pay}?.disabled === false`), `${label} did not qualify for payment submission`);
