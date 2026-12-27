@@ -91,6 +91,8 @@ const routeHtml = (route) => { const file = path.join(assets, route === "/" ? "i
     const html = fs.readFileSync(file, "utf8");
     const route = rel === "index.html" ? "/" : "/" + rel.replace(/\.html$/, "");
     if (/<meta name="robots" content="noindex/.test(html) && !/^\/(gear|hire|legal|guides)\b/.test(route)) continue;
+    // Redirect shells (e.g. /reviews -> /#reviews) carry no page metadata of their own.
+    if (route !== "/" && html.includes("NEXT_REDIRECT;")) continue;
     const title = pageTitle(html) || "";
     if (title.length > 60) problems.push("title>60 " + route + " (" + title.length + ") " + title);
     if (!meta(html, "property", "og:image")) problems.push("og:image missing " + route);

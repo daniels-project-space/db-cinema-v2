@@ -21,6 +21,12 @@ function commitSha() {
 }
 
 const nextConfig: NextConfig = {
+  // Public Meta Pixel ID (client-side, not a secret). The Cloudflare production build
+  // only exports a fixed set of NEXT_PUBLIC_* vars, so default it here; an explicit
+  // NEXT_PUBLIC_META_PIXEL_ID in the build env still wins.
+  env: {
+    NEXT_PUBLIC_META_PIXEL_ID: process.env.NEXT_PUBLIC_META_PIXEL_ID || "3425766754278835",
+  },
   poweredByHeader: false, // hide "X-Powered-By: Next.js"
   productionBrowserSourceMaps: false, // don't ship source maps to the browser
   generateBuildId: async () => commitSha(),

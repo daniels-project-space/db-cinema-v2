@@ -6,6 +6,8 @@ const PAGES: Record<string, string> = {
   "/about": "About",
   "/assemble": "Kit builder",
   "/contact": "Contact",
+  "/creators": "Creators Program",
+  "/creators/terms": "Creator Program Terms",
   "/faq": "FAQ",
   "/film-fund": "Film Fund",
   "/gear": "Gear",
@@ -19,6 +21,7 @@ const PAGES: Record<string, string> = {
 };
 
 const PARENTS: Record<string, Crumb> = {
+  "/creators/terms": { name: "Creators Program", path: "/creators" },
   "/hire/sony-fx3-hire-london": { name: "Camera hire", path: "/hire/camera-hire-london" },
 };
 
