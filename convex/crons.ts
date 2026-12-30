@@ -105,7 +105,7 @@ crons.interval(
   "sync-hygglo-reservations",
   { minutes: 2 },
   internal.backgroundJobCrons.syncSharedStock,
-  { force: true },
+  { force: false },
 );
 
 // Demand is historical analytics, not live availability. Recompute daily

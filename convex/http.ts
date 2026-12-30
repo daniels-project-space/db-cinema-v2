@@ -207,6 +207,26 @@ http.route({ path: "/return-evidence", method: "POST", handler: httpAction(async
   return returnEvidencePage("Damage evidence", `<p>These photos were recorded for <strong>${returnEvidenceHtmlEscape(evidence.itemTitle)}</strong> during your rental return. The links below are private and expire after 15 minutes.</p><ul>${links.join("")}</ul><p style="color:#aaa;font-size:13px">If a download link expires, reopen the original email link and confirm your rental email again.</p>`);
 }) });
 
+// Rental Manager pushes a shared-stock snapshot when occupancy changes.
+http.route({
+  path: "/rmv2/shared-stock",
+  method: "POST",
+  handler: httpAction(async (ctx, req) => {
+    const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+    const expected = process.env.RMV2_WEBHOOK_SECRET ?? "";
+    const supplied = req.headers.get("x-dbcinema-sync-token") ?? "";
+    if (!expected || supplied.length !== expected.length || supplied !== expected)
+      return new Response("Forbidden", { status: 403, headers });
+    let body: any;
+    try { body = JSON.parse(await req.text()); }
+    catch { return new Response("Invalid JSON", { status: 400, headers }); }
+    if (!body || body.protocolVersion !== 1 || !body.snapshot || typeof body.snapshot !== "object")
+      return new Response("Invalid snapshot", { status: 400, headers });
+    await ctx.runMutation(internal.sync.applySharedStock, { snapshot: body.snapshot });
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { ...headers, "Content-Type": "application/json" } });
+  }),
+});
+
 // Rental Manager → storefront marketing tags. The shared secret is the same
 // server-to-server credential used for the existing Rental Manager reads.
 http.route({
