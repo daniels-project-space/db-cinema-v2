@@ -42,7 +42,10 @@ export const enqueue = internalMutation({args:{accountId:v.id("accounts"),subscr
     }
     return existing._id;
   }
-  const now=Date.now();return await ctx.db.insert("membership_refund_jobs",{...args,state:"pending",attempts:0,retryAt:now+60000,createdAt:now,updatedAt:now});
+  const now=Date.now();
+  const id=await ctx.db.insert("membership_refund_jobs",{...args,state:"pending",attempts:0,retryAt:now+60000,createdAt:now,updatedAt:now});
+  await ctx.scheduler.runAfter(60000, refs.membershipRefundJobs.dispatchDue, {});
+  return id;
 }});
 
 export const flagUnallocated = internalMutation({args:{accountId:v.id("accounts"),subscriptionId:v.string(),invoiceId:v.string(),refundId:v.string()},handler:async(ctx,args)=>{

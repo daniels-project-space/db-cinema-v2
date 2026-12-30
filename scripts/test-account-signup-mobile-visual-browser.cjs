@@ -52,6 +52,7 @@ function pluginForAccountPage() {
     build.onResolve({ filter: /^@\/lib\/chatNotificationOffer$/ }, () => ({ path: path.join(root, "src/lib/chatNotificationOffer.ts") }));
     build.onResolve({ filter: /^@\/lib\/siteNavigation$/ }, () => ({ path: path.join(root, "src/lib/siteNavigation.ts") }));
     build.onResolve({ filter: /^@\/lib\/useChatReadTimeout$/ }, () => ({ path: path.join(root, "src/lib/useChatReadTimeout.ts") }));
+    build.onResolve({ filter: /^@\/lib\/usePageVisible$/ }, () => ({ path: path.join(root, "src/lib/usePageVisible.ts") }));
     build.onResolve({ filter: /^@\/components\/account\/AccountProfileReadRecovery$/ }, () => ({ path: path.join(root, "src/components/account/AccountProfileReadRecovery.tsx") }));
     build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/shared\/accountAccess$/ }, () => ({ path: path.join(root, "shared/accountAccess.ts") }));
     build.onResolve({ filter: /^\.\/AccountProvider$/ }, () => ({ path: "account-provider", namespace: "fixture" }));

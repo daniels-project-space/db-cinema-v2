@@ -7,6 +7,7 @@ import { LivePriceAmount } from "@/components/LivePriceAmount";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent as ReactTouchEvent } from "react";
 import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useCachedListing } from "@/lib/useCachedListing";
 import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
 import { api } from "@cvx/_generated/api";
 import Link from "next/link";
@@ -80,7 +81,7 @@ export default function GearDetailClient({ slug, initialListing, initialReadFail
 }) {
   const { focusedId } = useGafferFocus();
   const [readAttempt, setReadAttempt] = useState(0);
-  const { data: liveListing, failed: listingReadFailed } = useOptionalConvexQuery(api.catalog.getListingBySlug, { slug, readAttempt });
+  const { data: liveListing, failed: listingReadFailed } = useCachedListing(slug, readAttempt);
   const listing = liveListing === undefined ? initialListing : liveListing;
   const pricesReady = liveListing !== undefined && liveListing !== null;
   const listingReadTimedOut = useChatReadTimeout(liveListing === undefined && !listingReadFailed ? JSON.stringify([slug, readAttempt]) : null);

@@ -64,6 +64,7 @@ export const capture = internalMutation({
     const {chunks,...binding}=args;
     const inboxId=await ctx.db.insert("didit_webhook_inbox",{...binding,sourceBookingId,chunkCount:chunks.length,receivedAt:now,status:"pending",dueAt:now,attempts:0,generation:0});
     for(const [ordinal,ciphertext] of chunks.entries()) await ctx.db.insert("didit_webhook_inbox_chunks",{inboxId,ordinal,ciphertext});
+    await ctx.scheduler.runAfter(0, internal.diditWebhookInbox.dispatchDue, {});
     return "stored";
   },
 });

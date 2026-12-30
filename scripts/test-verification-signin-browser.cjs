@@ -16,6 +16,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  build.onResolve({filter:/^@\/lib\/chatNotificationOffer$/},()=>({path:path.resolve('src/lib/chatNotificationOffer.ts')}));
  build.onResolve({filter:/^@\/lib\/pricing$/},()=>({path:path.resolve('src/lib/pricing.ts')}));
  build.onResolve({filter:/^@\/lib\/useChatReadTimeout$/},()=>({path:path.resolve('src/lib/useChatReadTimeout.ts')}));
+ build.onResolve({filter:/^@\/lib\/usePageVisible$/},()=>({path:path.resolve('src/lib/usePageVisible.ts')}));
  build.onResolve({filter:/^@\/components\/account\/AccountProfileReadRecovery$/},()=>({path:path.resolve('src/components/account/AccountProfileReadRecovery.tsx')}));
  build.onLoad({filter:/^@\/lib\/useOptionalConvexQuery$/,namespace:'fixture'},()=>({loader:'js',contents:'export const useOptionalConvexQuery=()=>({data:undefined,failed:false});'}));
  build.onResolve({filter:/^(next\/link|convex\/react|convex-helpers\/react|@cvx\/|@\/)/},a=>({path:a.path,namespace:'fixture'}));build.onLoad({filter:/.*/,namespace:'fixture'},a=>({loader:'jsx',resolveDir:process.cwd(),contents:a.path==='next/link'?`import React from 'react';export default function Link({href,children,...p}){return <a href={href} {...p}>{children}</a>}`:fixtureWithSignInCopy}));}};

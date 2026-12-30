@@ -7,11 +7,13 @@
  */
 import { isIP } from "node:net";
 import { cloudflareIngressHeader, cloudflareIngressMode, cloudflarePublicHostHeader, makeCloudflareIngressProof } from "./src/lib/cloudflareIngressProof";
+import { serveCachedListing } from "./cloudflare-listing-cache";
 
 interface ProductionEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
   CONVEX_SITE_URL?: string;
   NEXT_PUBLIC_CONVEX_SITE_URL?: string;
+  NEXT_PUBLIC_CONVEX_URL?: string;
   DBC_CF_TRUSTED_INGRESS?: string;
   DBC_CF_INGRESS_SECRET?: string;
 }
@@ -49,6 +51,8 @@ export default {
     if (url.hostname === "www.dbcinemarentals.com") {
       return Response.redirect(`https://dbcinemarentals.com${url.pathname}${url.search}`, 301);
     }
+    const cachedListing = await serveCachedListing(request, env);
+    if (cachedListing) return tagged(cachedListing, "cloudflare-listing-cache");
     if (env.ASSETS && (request.method === "GET" || request.method === "HEAD")) {
       const asset = await env.ASSETS.fetch(request);
       if (asset.status !== 404) return tagged(asset, "cloudflare-static");

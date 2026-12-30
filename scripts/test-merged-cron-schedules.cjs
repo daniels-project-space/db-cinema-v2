@@ -10,13 +10,12 @@ const jobs = load('convex/crons.ts').default.crons;
 const names = Object.values(jobs).map(job => job.name);
 assert.equal(new Set(names).size, names.length, 'A handler must not be scheduled twice');
 assert.equal(jobs['sync-business-gmail'].name, 'gmailSync.sync');
-assert.deepEqual(jobs['sync-business-gmail'].schedule, { minutes: 1, type: 'interval' });
+assert.deepEqual(jobs['sync-business-gmail'].schedule, { minutes: 5, type: 'interval' });
+assert.equal(jobs['sweep-due-recovery-work'].name, 'sweeper.sweep');
+assert.deepEqual(jobs['sweep-due-recovery-work'].schedule, { minutes: 10, type: 'interval' });
 for (const [job, reference, interval] of [
   ['schedule-rental-chat-reminders', 'rentalChatReminders.backfill', { hours: 1, type: 'interval' }],
-  ['recover-rental-chat-reminders', 'rentalChatReminders.recover', { minutes: 2, type: 'interval' }],
   ['purge-rental-chat-reminder-metadata', 'rentalChatReminders.purgeMetadata', { hours: 24, type: 'interval' }],
-  ['admin-push-recovery', 'adminPushDelivery.retryDue', { minutes: 2, type: 'interval' }],
-  ['rental-email-provider-status', 'rentalEmailDelivery.checkProviderDue', { minutes: 5, type: 'interval' }],
 ]) {
   assert.equal(jobs[job]?.name, reference);
   assert.deepEqual(jobs[job].schedule, interval);

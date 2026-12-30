@@ -387,6 +387,7 @@ import type * as stockRecoveryEvidence from "../stockRecoveryEvidence.js";
 import type * as stockRecoveryPreflight from "../stockRecoveryPreflight.js";
 import type * as stripeDisputes from "../stripeDisputes.js";
 import type * as swapStockAudit from "../swapStockAudit.js";
+import type * as sweeper from "../sweeper.js";
 import type * as swapStockOperations from "../swapStockOperations.js";
 import type * as swml from "../swml.js";
 import type * as sync from "../sync.js";
@@ -785,6 +786,7 @@ declare const fullApi: ApiFromModules<{
   stockRecoveryPreflight: typeof stockRecoveryPreflight;
   stripeDisputes: typeof stripeDisputes;
   swapStockAudit: typeof swapStockAudit;
+  sweeper: typeof sweeper;
   swapStockOperations: typeof swapStockOperations;
   swml: typeof swml;
   sync: typeof sync;

@@ -139,7 +139,6 @@ call src/app/gear/GearCatalogueClient.tsx:catalog.byItemType
 call src/app/gear/GearCatalogueClient.tsx:catalog.categories
 call src/app/gear/GearCatalogueClient.tsx:catalog.listListings
 call src/app/gear/GearCatalogueClient.tsx:catalog.listingsByIds
-call src/app/gear/[slug]/GearDetailClient.tsx:catalog.getListingBySlug
 call src/app/gear/[slug]/GearDetailClient.tsx:reviews.stats
 call src/app/hire/[category]/page.tsx:catalog.cinemaSpotlight
 call src/app/join/page.tsx:collective.apply
@@ -177,7 +176,6 @@ call src/components/FilmFundInvite.tsx:filmFund.notify
 call src/components/FilmFundInvite.tsx:filmFund.schedule
 call src/components/Footer.tsx:settings.get
 call src/components/GearCard.tsx:analytics.track
-call src/components/GearCard.tsx:catalog.getListingBySlug
 call src/components/HireProfessionals.tsx:catalog.categories
 call src/components/HireProfessionals.tsx:operators.list
 call src/components/HireProfessionals.tsx:operators.requestQuote
@@ -679,6 +677,7 @@ call src/lib/gaffer.ts:liveRecommendations.options
 call src/lib/gaffer.ts:settings.get
 call src/lib/gaffer.ts:sync.refreshCartStock
 call src/lib/ratelimit.ts:rateLimit.hit
+call src/lib/useCachedListing.ts:catalog.getListingBySlug
 export convex/accountAccess.ts:exchange
 export convex/accountAccess.ts:requestGuestRecovery
 export convex/accountAccess.ts:requestSignIn
@@ -1929,6 +1928,7 @@ export convex/lib/bookingLineIdentity.ts:withNewBookingLineIdentity
 export convex/lib/bookingStockClaim.ts:bookingClaimItems
 export convex/lib/bookingStockClaim.ts:bookingReadyForStockClaim
 export convex/lib/bookingStockClaim.ts:hasStockCheckoutPaymentEvidence
+export convex/lib/bookingStockClaimKick.ts:kickBookingStockClaimRecovery
 export convex/lib/botModel.ts:BOT_MODEL_DEFAULT
 export convex/lib/botModel.ts:BOT_MODEL_FALLBACK
 export convex/lib/botModel.ts:BOT_PROVIDER_ROUTING
@@ -2163,6 +2163,7 @@ export convex/lib/inventoryCapacity.ts:inventoryCapacity
 export convex/lib/inventoryCapacity.ts:retiredWithKnownCapacity
 export convex/lib/itemPaymentLedger.ts:downgradedItemPaymentLedger
 export convex/lib/itemPaymentLedger.ts:upgradedItemPaymentLedger
+export convex/lib/kickRecovery.ts:kickRecovery
 export convex/lib/kitPlanning.ts:DAY
 export convex/lib/kitPlanning.ts:dates
 export convex/lib/kitPlanning.ts:kitDetails
@@ -2589,6 +2590,8 @@ export convex/lib/swapStockFence.ts:assertActiveItemSwapReady
 export convex/lib/swapStockFence.ts:assertSwapStockReconciled
 export convex/lib/swapStockFence.ts:expireUnacceptedItemSwap
 export convex/lib/swapStockFence.ts:swapTerminalStockReleased
+export convex/lib/sweeperDue.ts:SWEEPER_PROBES
+export convex/lib/sweeperDueMore.ts:SWEEPER_PROBES_MORE
 export convex/lib/taxonomy.ts:CATEGORY_OF
 export convex/lib/taxonomy.ts:COMPLEMENTS
 export convex/lib/taxonomy.ts:DELIVERY_BY_TYPE
@@ -3421,6 +3424,7 @@ export convex/swapStockOperations.ts:releaseClosedClaim
 export convex/swapStockOperations.ts:releaseLease
 export convex/swapStockOperations.ts:reviewDue
 export convex/swapStockOperations.ts:stagedConversionReceipt
+export convex/sweeper.ts:sweep
 export convex/swml.ts:recent
 export convex/sync.ts:acquireForegroundStockLease
 export convex/sync.ts:applyCatalog

@@ -52,6 +52,7 @@ export async function queueRestrictedIdentityCheck(ctx: any, bookingId: any, ses
   const data = { bookingId, sessionId, eventId, state: "pending" as const, generation: (existing?.generation ?? 0) + 1, attempts: 0, dueAt: now, updatedAt: now, expiresAt: now + retentionMs };
   if (existing) await ctx.db.patch(existing._id, data);
   else await ctx.db.insert("restricted_identity_alert_jobs", { ...data, createdAt: now });
+  await ctx.scheduler.runAfter(0, internal.restrictedIdentityAlerts.dispatchDue, {});
 }
 
 export async function queueRestrictedAccountRecheck(ctx:any, accountId:any, blockedAt:number) {
@@ -119,6 +120,7 @@ export const processOne = internalMutation({ args: { id: v.id("restricted_identi
   if (await restrictedIdentitySourcePending(ctx, booking)) {
     const now = Date.now();
     await ctx.db.patch(job._id, { dueAt: now + 60_000, updatedAt: now });
+    await ctx.scheduler.runAfter(60_000, internal.restrictedIdentityAlerts.dispatchDue, {});
     return;
   }
   if (booking?.idVerifyStatus === "verified" && booking.idVerificationSource === "didit" && booking.diditSessionId === job.sessionId &&
@@ -154,6 +156,7 @@ export const recordFailure = internalMutation({ args: { id: v.id("restricted_ide
 } });
 
 export const purge = internalMutation({ args: {}, handler: async ctx => {
+  if (!backgroundJobsEnabled()) return;
   const rows = await ctx.db.query("restricted_identity_alert_jobs").withIndex("by_state_expiry", q => q.eq("state", "complete").lte("expiresAt", Date.now())).take(50);
   for (const row of rows) await ctx.db.delete(row._id);
   const rechecks=await ctx.db.query("restricted_identity_recheck_jobs").withIndex("by_state_expiry",q=>q.eq("state","complete").lte("expiresAt",Date.now())).take(50);
@@ -175,7 +178,6 @@ export const dispatchDue = internalAction({ args: {}, handler: async ctx => {
       catch { console.error("Could not record a restricted identity alert retry."); }
     }
   }
-  await ctx.runMutation(internal.restrictedIdentityAlerts.purge, {});
 } });
 
 function liveScanRental(booking: Doc<"bookings"> | null, sessionId: string): booking is Doc<"bookings"> {
