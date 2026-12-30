@@ -113,11 +113,11 @@ async function main() {
         },
         withIndex(name, build) {
           if (name === "by_active_itemType") return { take: async () => [] };
-          assert(["by_category", "by_category_active_demand"].includes(name), `Unexpected catalogue index: ${name}`);
+          assert(["by_category", "by_category_active_demand", "by_active"].includes(name), `Unexpected catalogue index: ${name}`);
           const filters = {};
           const builder = { eq(field, value) { filters[field] = value; return builder; } };
           build(builder);
-          const matching = fixtureListings.filter(listing => listing.category === filters.category && (filters.active === undefined || listing.active === filters.active));
+          const matching = fixtureListings.filter(listing => (filters.category === undefined || listing.category === filters.category) && (filters.active === undefined || listing.active === filters.active));
           return {
             collect: async () => matching,
             order: () => ({ async *[Symbol.asyncIterator]() { for (const listing of matching) yield listing; } }),
