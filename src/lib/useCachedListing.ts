@@ -7,45 +7,39 @@ import type { FunctionReturnType } from "convex/server";
 
 type Listing = FunctionReturnType<typeof api.catalog.getListingBySlug>;
 
-/** Prefer the Worker listing cache; fall back to Convex if the cache route is absent. */
+function isListing(value: unknown): value is NonNullable<Listing> {
+  return !!value && typeof value === "object" && typeof (value as { slug?: unknown }).slug === "string";
+}
+
+/** Prefer the Worker listing cache; keep the Convex read until that cache hits. */
 export function useCachedListing(slug: string | undefined, readAttempt = 0) {
   const [cached, setCached] = useState<Listing | undefined>(undefined);
-  const [cacheMiss, setCacheMiss] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [cacheHit, setCacheHit] = useState(false);
   useEffect(() => {
+    setCached(undefined);
+    setCacheHit(false);
     if (!slug) return;
     let cancelled = false;
-    setFailed(false);
     fetch(`/api/public/listing?slug=${encodeURIComponent(slug)}`, { cache: readAttempt ? "reload" : "default" })
       .then(async (response) => {
+        if (cancelled || !response.ok) return;
+        const value = await response.json();
         if (cancelled) return;
-        if (response.status === 404) {
-          setCacheMiss(true);
-          return;
+        if (value === null || isListing(value)) {
+          setCached(value);
+          setCacheHit(true);
         }
-        if (!response.ok) {
-          setFailed(true);
-          setCacheMiss(true);
-          return;
-        }
-        setCached(await response.json());
-        setCacheMiss(false);
       })
-      .catch(() => {
-        if (!cancelled) {
-          setFailed(true);
-          setCacheMiss(true);
-        }
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [slug, readAttempt]);
   const live = useOptionalConvexQuery(
     api.catalog.getListingBySlug,
-    slug && cacheMiss ? { slug, ...(readAttempt ? { readAttempt } : {}) } : "skip",
+    slug && !cacheHit ? { slug, ...(readAttempt ? { readAttempt } : {}) } : "skip",
   );
   if (!slug) return { data: undefined, failed: false };
-  if (!cacheMiss) return { data: cached, failed };
+  if (cacheHit) return { data: cached, failed: false };
   return live;
 }
