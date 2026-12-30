@@ -6,6 +6,7 @@ import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { approvedRestrictedIdentitySource, notifyRestrictedIdentityMatch, restrictedIdentitySourcePending } from "./lib/restrictedIdentityMatch";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 async function identityAdminRead(ctx: QueryCtx, token: string): Promise<boolean> {
   if (process.env.ADMIN_SESSION_IDENTITY_ALERTS_V2 === "enabled") {
@@ -160,6 +161,7 @@ export const purge = internalMutation({ args: {}, handler: async ctx => {
 } });
 
 export const dispatchDue = internalAction({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   const rechecks=await ctx.runQuery(internal.restrictedIdentityAlerts.dueRechecks,{});
   for(const job of rechecks){
     try{await ctx.runMutation(internal.restrictedIdentityAlerts.processRecheckPage,{id:job._id,generation:job.generation,attempt:job.attempts});}

@@ -70,7 +70,7 @@ call src/app/admin/page.tsx:collective.setActive
 call src/app/admin/page.tsx:collective.setIdVerified
 call src/app/admin/page.tsx:contact.adminList
 call src/app/admin/page.tsx:contact.openCentralThread
-call src/app/admin/page.tsx:emailInbox.adminInbox
+call src/app/admin/page.tsx:emailInbox.adminInboxStatus
 call src/app/admin/page.tsx:promo.adminCreate
 call src/app/admin/page.tsx:promo.adminList
 call src/app/admin/page.tsx:promo.adminToggle
@@ -362,8 +362,8 @@ call src/components/admin/RentalFulfilmentDetails.tsx:settings.adminGet
 call src/components/admin/RentalInbox.tsx:adminNotifications.acknowledge
 call src/components/admin/RentalInbox.tsx:adminNotifications.priorityUnread
 call src/components/admin/RentalInbox.tsx:adminNotifications.unreadPage
-call src/components/admin/RentalInbox.tsx:emailInbox.adminInbox
 call src/components/admin/RentalInbox.tsx:emailInbox.adminInboxPage
+call src/components/admin/RentalInbox.tsx:emailInbox.adminInboxStatus
 call src/components/admin/RentalInbox.tsx:emailInbox.adminRentalEmailThread
 call src/components/admin/RentalInbox.tsx:emailInbox.adminThread
 call src/components/admin/RentalInbox.tsx:emailInbox.markRead
@@ -1031,6 +1031,15 @@ export convex/availability.ts:overlappingIntervals
 export convex/availability.ts:peak
 export convex/availability.ts:reservationNeedsInspection
 export convex/availability.ts:retainedStockWithoutImpossibleQuantities
+export convex/backgroundJobCrons.ts:processFilmFundOpening
+export convex/backgroundJobCrons.ts:reconcileBookingStockClaims
+export convex/backgroundJobCrons.ts:reconcileRentalAdditions
+export convex/backgroundJobCrons.ts:reconcileRentalDelivery
+export convex/backgroundJobCrons.ts:reconcileRentalExtensions
+export convex/backgroundJobCrons.ts:reconcileRentalSwaps
+export convex/backgroundJobCrons.ts:reconcileSwapStock
+export convex/backgroundJobCrons.ts:sendReferralCampaigns
+export convex/backgroundJobCrons.ts:syncSharedStock
 export convex/bookingStockClaims.ts:advance
 export convex/bookingStockClaims.ts:assertBookingClaimExecution
 export convex/bookingStockClaims.ts:assertCurrentBookingStockCheck
@@ -1561,6 +1570,7 @@ export convex/duplicateCheckoutRefunds.ts:prepare
 export convex/duplicateCheckoutRefunds.ts:saveReceipt
 export convex/emailInbox.ts:adminInbox
 export convex/emailInbox.ts:adminInboxPage
+export convex/emailInbox.ts:adminInboxStatus
 export convex/emailInbox.ts:adminRentalEmailThread
 export convex/emailInbox.ts:adminThread
 export convex/emailInbox.ts:alertResolvedSummaryFailure
@@ -1898,6 +1908,7 @@ export convex/lib/allocationLineIdentity.ts:sameAllocationLineIdentities
 export convex/lib/approvedRefund.ts:RefundReceipt
 export convex/lib/approvedRefund.ts:RefundReviewRequired
 export convex/lib/approvedRefund.ts:recoverApprovedRefund
+export convex/lib/backgroundJobs.ts:backgroundJobsEnabled
 export convex/lib/bookability.ts:hasUnknownBasketInventory
 export convex/lib/bookability.ts:isPubliclyBookable
 export convex/lib/bookingComponentAllocation.ts:assertDistinctComponentAllocations

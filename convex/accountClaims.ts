@@ -16,6 +16,7 @@ import { assertNormalizedAccountEmailAvailable, findAccountByNormalizedEmail } f
 import { queueRentalEmail } from "./lib/rentalEmailQueue";
 import { guestVerificationReuseEnabled } from "./lib/diditRollout";
 import { paidVerificationNoticeOpen } from "../shared/verificationProgress";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 async function queueConfirmedDiditEmailAfterEmailProof(ctx:any,booking:any,account:any) {
  if(!booking||!account||booking.accountAccessRequired!==true||booking.accountId!==account._id||
@@ -214,6 +215,7 @@ export const bootstrapPaid = internalMutation({args:{bookingId:v.id("bookings")}
  return !!account;
 }});
 export const recoverPaidBootstraps = internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
  const now=Date.now();
  const bookings=await ctx.db.query("bookings").withIndex("by_account_bootstrap_due",q=>q.gte("accountBootstrapDueAt",0).lte("accountBootstrapDueAt",now)).take(50);
  for(const booking of bookings){

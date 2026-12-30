@@ -4,12 +4,14 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DIDIT_INBOX_MAX_CHUNKS, DIDIT_INBOX_MAX_OUTSTANDING_GLOBAL, DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION, validDiditInboxChunks } from "./lib/diditInboxLimits";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 // The dispatcher remains disabled until provider and concurrent-delivery
 // qualification is complete. Claiming is performed by each replay action.
 export const dispatchDue = internalMutation({
   args: {},
   handler: async (ctx): Promise<number> => {
+    if (!backgroundJobsEnabled()) return 0;
     if (process.env.DIDIT_WEBHOOK_REPLAY_ENABLED !== "enabled") return 0;
     const now = Date.now();
     const due = [];

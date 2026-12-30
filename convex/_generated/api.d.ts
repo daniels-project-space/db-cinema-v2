@@ -55,6 +55,7 @@ import type * as adminSessionsV2 from "../adminSessionsV2.js";
 import type * as admin_republish from "../admin_republish.js";
 import type * as analytics from "../analytics.js";
 import type * as availability from "../availability.js";
+import type * as backgroundJobCrons from "../backgroundJobCrons.js";
 import type * as bookingStockClaims from "../bookingStockClaims.js";
 import type * as bookings from "../bookings.js";
 import type * as cancellationRecovery from "../cancellationRecovery.js";
@@ -452,6 +453,7 @@ declare const fullApi: ApiFromModules<{
   admin_republish: typeof admin_republish;
   analytics: typeof analytics;
   availability: typeof availability;
+  backgroundJobCrons: typeof backgroundJobCrons;
   bookingStockClaims: typeof bookingStockClaims;
   bookings: typeof bookings;
   cancellationRecovery: typeof cancellationRecovery;

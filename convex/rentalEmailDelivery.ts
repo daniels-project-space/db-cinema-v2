@@ -20,6 +20,7 @@ import { findReviewInvitationMessage, reconcileReviewInvitationEmail, reconcileR
 import { rentalReminderDates } from "../shared/rentalReminderDates";
 import { reminderLines, reminderSchedule } from "../shared/rentalEmailReminder";
 import { mergeEmailRecipientDeliveryStatuses, type ResendDeliveryStatus } from "../shared/emailDeliveryStatus";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 const LEASE_MS=10*60_000, MAX_ATTEMPTS=8;
 const failedRentalEmailStatuses = ["bounced", "suppressed", "failed", "complained"] as const;
 function isFailedRentalEmailStatus(status: string): status is typeof failedRentalEmailStatuses[number] {
@@ -474,6 +475,7 @@ export const deferFailedDispatch=internalMutation({
   },
 });
 export const dispatchDue=internalAction({args:{},handler:async(ctx):Promise<{dispatched:number}>=>{
+    if (!backgroundJobsEnabled()) return { dispatched: 0 };
   let dispatched=0;
   for(const observed of await ctx.runQuery(internal.rentalEmailDelivery.dueForDispatch,{})){
     try {
@@ -579,6 +581,7 @@ export const finish=internalMutation({args:{deliveryId:v.id("rental_email_delive
 
 /** Lease provider checks so a transient action failure is recovered by cron. */
 export const checkProviderDue=internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
  const now=Date.now();
  const rows=await ctx.db.query("rental_email_deliveries").withIndex("by_provider_check",q=>q.eq("state","sent").gte("providerCheckDueAt",0).lte("providerCheckDueAt",now)).take(20);
  for(const row of rows){

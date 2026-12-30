@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { canUseGmailTransactional } from "./gmailConnection";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const LEASE = 10 * 60_000;
 
@@ -31,6 +32,7 @@ async function dispatch(ctx: any, notice: any) {
 
 export const dispatchOne = internalMutation({ args: { noticeId: v.id("account_restriction_notices") }, handler: async (ctx, { noticeId }) => dispatch(ctx, await ctx.db.get(noticeId)) });
 export const dispatchDue = internalMutation({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   for (const state of ["pending", "sending", "delivering"] as const) {
     const notices = await ctx.db.query("account_restriction_notices").withIndex("by_state_due", q => q.eq("state", state).lte("dueAt", Date.now())).take(20);
     for (const notice of notices) await dispatch(ctx, notice);

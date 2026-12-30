@@ -18,6 +18,7 @@ import type { PriceAdjustmentInvoice } from "../shared/priceAdjustmentInvoice";
 import { hasBookingManualApproval } from "../shared/renterRentalActionGate";
 import { invoiceDeliveryLineItemLabel } from "../shared/rentalDeliveryQuote";
 import { readAgreementSnapshot } from "../shared/rentalAgreement";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const amount = (value: number) => `£${value.toFixed(2)}`;
 const esc = (value: string) => value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -424,6 +425,7 @@ export const activeExchangeDowngradeEmail=internalAction({args:{receiptId:v.id("
 export const retryReturnStatements = internalAction({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const ids: any[] = await ctx.runQuery(internal.bookings.dueReturnStatementEmails, {});
     for (const bookingId of ids) try {
       await ctx.runAction(internal.invoice.returnSettlementEmail, { bookingId });

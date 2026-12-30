@@ -9,6 +9,7 @@ import { ownerAlertUrl } from "../shared/ownerConversationRoute";
 import { adminPushPresentation, renterMessageAlertGroupKey } from "../shared/adminNotificationPresentation";
 import { permanentPushProviderFailure } from "../shared/pushDeliveryFailure";
 import { rmv2SyncIncidentGeneration, rmv2SyncIncidentStage } from "./lib/rmv2SyncQueue";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 export function rmv2SyncPushTag(notification: {eventKey:string;bookingId?:unknown;kind:string}) {
   if (!notification.bookingId || notification.kind !== "checkout_failure") return null;
@@ -62,5 +63,6 @@ export const deliver = internalAction({
   },
 });
 export const retryDue = internalAction({
-  args: {}, handler: async (ctx) => { const due = await ctx.runQuery(internal.adminNotifications.due, {}); for (const deliveryId of due) await ctx.scheduler.runAfter(0, internal.adminPushDelivery.deliver, { deliveryId }); },
+  args: {}, handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return; const due = await ctx.runQuery(internal.adminNotifications.due, {}); for (const deliveryId of due) await ctx.scheduler.runAfter(0, internal.adminPushDelivery.deliver, { deliveryId }); },
 });

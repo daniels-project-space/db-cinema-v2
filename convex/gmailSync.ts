@@ -9,6 +9,7 @@ import { decryptGmailRefreshToken } from "../shared/gmailOAuth";
 import { emailHtmlToText } from "../shared/emailHtmlToText";
 import { gmailReplyContentDigest } from "../shared/gmailReplyContent";
 import { BUSINESS_GMAIL_ADDRESS, isBusinessGmailAccountEmail } from "../shared/businessGmailAddress";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const parseMailAddresses: (value: string, options?: { flatten?: boolean }) => Array<{ address?: string }> = require("nodemailer/lib/addressparser");
 
@@ -300,6 +301,7 @@ async function processMessage(token: string, messageId: string, generation: numb
 export const sync = internalAction({
   args: {},
   handler: async (ctx): Promise<{ synced: number; busy?: boolean }> => {
+    if (!backgroundJobsEnabled()) return { synced: 0, busy: true };
     if (process.env.GMAIL_INBOUND_ENABLED !== "true") return { synced: 0, busy: true };
     const claim = await ctx.runMutation((internal as any).gmailConnection.claimSync, {});
     if (!claim) return { synced: 0, busy: true };

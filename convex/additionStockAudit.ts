@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { assertRentalAllocation } from "./lib/rentalAllocation";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 /** null means the bounded audit could not establish whether the condition cleared. */
 export async function checkMixedAdditionStock(ctx: QueryCtx, booking: Doc<"bookings">, limit = 100) {
@@ -31,6 +32,7 @@ export async function checkMixedAdditionStock(ctx: QueryCtx, booking: Doc<"booki
 export const audit = internalMutation({
   args: { cursor: v.optional(v.string()), status: v.optional(v.union(v.literal("confirmed"), v.literal("active"))) },
   handler: async (ctx, { cursor, status = "confirmed" }) => {
+    if (!backgroundJobsEnabled()) return;
     const page = await ctx.db.query("reservations").withIndex("by_source_status", q => q.eq("source", "site").eq("status", status))
       .paginate({ numItems: 50, cursor: cursor ?? null });
     let flagged = 0;

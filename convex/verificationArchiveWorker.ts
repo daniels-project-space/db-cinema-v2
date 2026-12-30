@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import { createHash } from "node:crypto";
 import { verificationReadSnapshot } from "./lib/verificationReadProof";
 import { matchesDiditProviderBinding } from "./lib/diditProviderBinding";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 export function documentMedia(report: any): { kind: string; url: string }[] {
   const media: { kind: string; url: string }[] = [];
@@ -126,6 +127,7 @@ export const capture = internalAction({ args: { archiveId: v.id("verification_ar
   await ctx.runMutation(supplemental ? internal.verificationArchive.finishSupplemental : internal.verificationArchive.finish, { archiveId,generation:archive.generation,complete,...(supplemental?{observedKinds,observedSaved,observedResponse}:{imagesPresent}) });
 } });
 export const retryDue = internalAction({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   let scheduled = 0;
   for (const supplemental of [false, true]) {
     let jobs;

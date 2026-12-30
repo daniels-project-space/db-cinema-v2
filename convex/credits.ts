@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import {internal} from "./_generated/api";
 
 import { CANCELLATION_CREDIT_DAYS } from "../src/lib/cancellationPolicy";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const DAY = 86400000;
 
@@ -37,6 +38,7 @@ export const _issue = internalMutation({
 export const expire = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const now = Date.now();
     const state=await ctx.db.query("credit_expiry_state").withIndex("by_key",q=>q.eq("key","active-expiry")).unique();
     // Native cursors belong to one exact index range. Hold its cutoff across

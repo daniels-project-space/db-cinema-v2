@@ -138,7 +138,7 @@ function wasReplacementProposalPresented(message: string, proposal: { choice: { 
 const BASKET_REQUEST_CHANGED = "Your request changed before the basket could be updated.";
 const BASKET_DETAILS_CHANGED = "Your basket changed while I checked it. Please review it and ask me to check again.";
 
-export function useGafferTools() {
+export function useGafferTools(options?: { catalogEnabled?: boolean }) {
   const checkoutSettings = useQuery(api.settings.get, {});
   const router = useRouter();
   const priceRequested = useRef(false);
@@ -238,7 +238,7 @@ export function useGafferTools() {
       : "I couldn't confirm a replacement for the affected items. Keep the original selection until the next stock check.";
   },[cart.items,convex]);
   const { focus, suggest, suggestedIds, focusedId } = useGafferFocus();
-  const catalog = useQuery(api.catalog.listListings, {});
+  const catalog = useQuery(api.catalog.listListings, options?.catalogEnabled === false ? "skip" : {});
   const spokenState = useRef<any>(null);
   spokenState.current = { catalog, preferred: [focusedId,...suggestedIds].filter(Boolean), focus, router, cart };
   const spokenTracker = useRef<ReturnType<typeof createSpokenListingTracker> | null>(null);

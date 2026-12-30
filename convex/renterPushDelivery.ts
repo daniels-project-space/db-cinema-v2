@@ -7,6 +7,7 @@ import { v } from "convex/values";
 import { validatePushSubscription } from "./lib/adminPush";
 import { renterPushKeys } from "./lib/renterPush";
 import { permanentPushProviderFailure } from "../shared/pushDeliveryFailure";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 export const deliver = internalAction({
   args: { deliveryId: v.id("renter_push_deliveries") },
@@ -60,6 +61,7 @@ export const deliver = internalAction({
 });
 
 export const retryDue = internalAction({ args: {}, handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
   for (const deliveryId of await ctx.runQuery(internal.renterNotifications.due, {}))
     await ctx.scheduler.runAfter(0, internal.renterPushDelivery.deliver, { deliveryId });
 }});

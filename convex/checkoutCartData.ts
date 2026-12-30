@@ -12,6 +12,7 @@ import { listingImages } from "./lib/catalogImages";
 import { assertAdmin } from "./adminAuth";
 import { isPubliclyBookable } from "./lib/bookability";
 import { validNewRentalDateRange } from "../shared/newRentalDates";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 export const cartLine = v.object({
   listingId: v.id("listings"),
@@ -185,6 +186,7 @@ export const createAdmin = internalMutation({
 export const purgeExpired = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const expired = await ctx.db.query("checkout_carts")
       .withIndex("by_expiry", q => q.lte("expiresAt", Date.now()))
       .take(100);

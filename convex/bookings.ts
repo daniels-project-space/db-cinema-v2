@@ -148,6 +148,7 @@ import { assertCancellationRequestCurrent, rentalCancellationStart, bookingCance
 import { LEGAL_VERSION, REFUNDABLE_DEPOSIT_LEGAL_VERSION, ASSESSMENT_DEPOSIT_LEGAL_VERSION, CANCELLATION_PROTECTION_LEGAL_VERSION, CARD_HOLD_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION, IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "../src/lib/legal";
 import { assertAgreementBeforeRelease, snapshotAgreement, readAgreementSnapshot, agreementRequestFingerprint as fingerprintAgreement } from "../shared/rentalAgreement";
 import { invoiceDeliveryLegs } from "../shared/rentalDeliveryQuote";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 
 async function checkoutHoldsReadyForClosure(ctx:any, bookingId:any) {
@@ -817,6 +818,7 @@ async function clearOrphanInventoryHoldAlert(ctx: any, hold: any) {
 export const auditOrphanHolds = internalMutation({
   args: { cursor: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ checked: number }> => {
+    if (!backgroundJobsEnabled()) return { checked: 0 };
     const holds = await ctx.db.query("reservations")
       .withIndex("by_status_expiry", q => q.eq("status", "hold").eq("holdExpiresAt", undefined))
       .paginate({ numItems: 50, cursor: args.cursor ?? null });
@@ -834,6 +836,7 @@ export const auditOrphanHolds = internalMutation({
 export const releaseExpiredHolds = fencedInternalMutation({
   args: { cursor: v.optional(v.string()), cutoff: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ released: number }> => {
+    if (!backgroundJobsEnabled()) return { released: 0 };
     const now = args.cutoff ?? Date.now();
     const holds = await ctx.db
       .query("reservations")
@@ -4382,7 +4385,7 @@ function unchangedDiditSweepResult(booking: any, sessionId: string, incoming: {
   if (booking.verificationReusedFrom && (["manual_review", "requires_input", "rejected"].includes(incoming.status) || concern)) return false;
   if (incoming.status !== "verified" && [booking.idVerifiedAt, booking.diditDecisionAt, booking.verificationExpiresAt, booking.diditSessionApprovedAt].some(value => value != null)) return false;
   const persistedDiscrepancies = incoming.providerStatus === "Approved" ? (incoming.discrepancies ?? []) : [];
-  if (booking.diditProviderCheckDiscrepancies === undefined && persistedDiscrepancies.length === 0) return false;
+  if (booking.diditProviderCheckDiscrepancies === undefined && persistedDiscrepancies.length !== 0) return false;
   const verified = incoming.status === "verified";
   const decisionAt = verified ? incoming.decisionAt : null;
   const recoveredPersonKey = incoming.personKey
@@ -5655,6 +5658,7 @@ export const adminSuspendVerificationReuse = fencedMutation({args:{token:v.strin
 }});
 export const expireRentalVerifications = fencedInternalMutation({
   args: { cursor: v.optional(v.string()) }, handler: async (ctx, { cursor }) => {
+    if (!backgroundJobsEnabled()) return;
     const now = Date.now();
     // A confirmed rental keeps the Didit pass recorded on that booking. The
     // account's separate 90-day reuse record expires for future rentals, but

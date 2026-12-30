@@ -6,7 +6,7 @@ const crons = cronJobs();
 crons.interval("reconcile-private-verification-portraits", { hours: 24 }, internal.privateVerificationPortrait.reconcile, {});
 // Finish the normalized-email index migration automatically in bounded
 // transactions; account creation remains fail-closed until it completes.
-crons.interval("backfill-normalized-account-emails", { minutes: 1 }, internal.normalizedAccountEmailMigration.backfill, {});
+crons.interval("backfill-normalized-account-emails", { minutes: 5 }, internal.normalizedAccountEmailMigration.backfill, {});
 crons.interval("purge-expired-basket-consents", { hours: 1 }, (internal as any).accountBasketSnapshot.purgeExpiredConsent, {});
 crons.interval("recover-checkout-profile-photo-cleanup", { minutes: 5 }, (internal as any).checkoutPhotos.recoverDue, {});
 crons.interval("recover-guest-rental-claims", { minutes: 5 }, (internal as any).guestRentalClaims.dispatchDue, {});
@@ -25,23 +25,23 @@ crons.interval("audit-orphan-inventory-holds", { hours: 24 }, internal.bookings.
 // Reconcile paid checkouts when webhooks are delayed; retire only Stripe-confirmed unpaid ones.
 crons.interval("reconcile-rental-checkouts", { minutes: 5 }, internal.checkout.reconcilePendingPayments, {});
 crons.interval("reconcile-requested-cancellations", { minutes: 5 }, internal.checkout.reconcileCancellations, {});
-crons.interval("reconcile-booking-stock-claims", { minutes: 1 }, (internal as any).bookingStockClaims.reconcile, {});
+crons.interval("reconcile-booking-stock-claims", { minutes: 1 }, internal.backgroundJobCrons.reconcileBookingStockClaims, {});
 
-crons.interval("reconcile-rental-extensions",{minutes:5},internal.rentalExtensionPayments.reconcile,{});
+crons.interval("reconcile-rental-extensions",{minutes:5},internal.backgroundJobCrons.reconcileRentalExtensions,{});
 crons.interval("reconcile-rental-prices",{minutes:5},internal.rentalPricePayments.reconcile,{});
 crons.interval("audit-unlocked-price-refunds",{hours:24},internal.rentalPriceState.auditUnlockedRefunds,{});
 
-crons.interval("reconcile-rental-additions",{minutes:5},internal.rentalAdditions.reconcile,{});
+crons.interval("reconcile-rental-additions",{minutes:5},internal.backgroundJobCrons.reconcileRentalAdditions,{});
 crons.interval("reconcile-legacy-addition-refunds",{minutes:5},internal.checkout.reconcileLegacyAddonRefunds,{});
 crons.interval("audit-addition-stock-markers",{hours:24},(internal as any).additionStockAudit.audit,{});
-crons.interval("reconcile-rental-delivery-quotes",{minutes:5},internal.rentalDelivery.reconcile,{});
-crons.interval("reconcile-rental-item-swaps",{minutes:5},internal.rentalSwapPayments.reconcile,{});
+crons.interval("reconcile-rental-delivery-quotes",{minutes:5},internal.backgroundJobCrons.reconcileRentalDelivery,{});
+crons.interval("reconcile-rental-item-swaps",{minutes:5},internal.backgroundJobCrons.reconcileRentalSwaps,{});
 crons.interval("recover-manager-marketing-receipts", { minutes: 5 }, (internal as any).marketingAdmin.recoverManagerReceipts, {});
-crons.interval("reconcile-swap-stock-operations",{minutes:5},internal.swapStockOperations.reconcile,{});
+crons.interval("reconcile-swap-stock-operations",{minutes:5},internal.backgroundJobCrons.reconcileSwapStock,{});
 crons.interval("recover-safe-legacy-swap-receipts",{minutes:5},internal.swapStockAudit.recoverSafeLegacyReceipts,{});
 crons.interval("audit-converted-swap-stock",{minutes:5},internal.swapStockAudit.runDue,{});
 crons.interval("backfill-converted-swap-audits",{minutes:5},internal.swapStockAudit.backfill,{});
-crons.interval("restricted-identity-alerts", { minutes: 1 }, internal.restrictedIdentityAlerts.dispatchDue, {});
+crons.interval("restricted-identity-alerts", { minutes: 5 }, internal.restrictedIdentityAlerts.dispatchDue, {});
 crons.interval("case-identity-alerts", { minutes: 2 }, (internal as any).caseIdentity.dispatchDue, {});
 crons.interval("case-identity-backfill", { minutes: 5 }, (internal as any).caseIdentity.runBackfill, {});
 crons.interval("retry-owner-telegram-alerts", { minutes: 2 }, internal.ownerTelegram.retryDue, {});
@@ -80,7 +80,7 @@ crons.interval("renew-rental-security-holds", { hours: 6 }, internal.holdRenewal
 crons.interval("reconcile-rental-verifications", { hours: 1 }, internal.diditSweep.start, {});
 crons.interval("retry-verification-reconcile-alerts", { minutes: 5 }, internal.diditSweep.retryFailureAlerts, {});
 crons.interval("archive-verification-documents", { minutes: 5 }, internal.verificationArchiveWorker.retryDue, {});
-crons.interval("retry-rental-manager-delivery", { minutes: 1 }, internal.rmv2_webhook.retryDue, {});
+crons.interval("retry-rental-manager-delivery", { minutes: 5 }, internal.rmv2_webhook.retryDue, {});
 crons.interval("purge-expired-verification-documents", { hours: 24 }, internal.verificationArchive.purgeExpired, {});
 crons.daily("auto-close-inactive-support-chats", { hourUTC: 3, minuteUTC: 20 }, internal.chatAttachments.closeInactiveSupportThreads, {});
 crons.interval("purge-expired-chat-attachments", { hours: 1 }, internal.chatAttachments.purgeExpired, {});
@@ -104,7 +104,7 @@ crons.interval("sync-rmv2-catalog", { minutes: 30 }, internal.sync.syncFromRmv2,
 crons.interval(
   "sync-hygglo-reservations",
   { minutes: 2 },
-  internal.sync.syncHyggloReservations,
+  internal.backgroundJobCrons.syncSharedStock,
   { force: true },
 );
 
@@ -118,22 +118,22 @@ crons.interval("sweep-rate-limits", { hours: 24 }, internal.rateLimit.sweep, {})
 // Notify "tell me when it's free" waiters whose item has opened up for their dates.
 crons.interval("waitlist-check", { minutes: 15 }, internal.waitlist.checkAndNotify, {});
 
-crons.interval("automatic-basket-followups", { minutes: 1 }, internal.checkoutRecoveryMail.processDue, {});
-crons.interval("recover-guest-basket-confirmations", { minutes: 1 }, internal.checkoutRecoveryMail.recoverGuestConfirmations, {});
+crons.interval("automatic-basket-followups", { minutes: 5 }, internal.checkoutRecoveryMail.processDue, {});
+crons.interval("recover-guest-basket-confirmations", { minutes: 5 }, internal.checkoutRecoveryMail.recoverGuestConfirmations, {});
 crons.interval("purge-guest-basket-followups", { hours: 24 }, (internal as any).checkoutRecovery._purgeExpiredGuests, {});
-crons.interval("consented-film-fund-opening", { minutes: 15 }, internal.filmFundNotifications.processOpeningAnnouncements, {});
+crons.interval("consented-film-fund-opening", { minutes: 15 }, internal.backgroundJobCrons.processFilmFundOpening, {});
 crons.interval("reconcile-film-fund-refunds", { minutes: 5 }, internal.filmFundEntries.dispatchPendingRefunds, {});
 crons.interval("backfill-film-fund-refund-recovery", { hours: 24 }, internal.filmFundEntries.backfillPendingRefunds, {});
 
 crons.interval("expire-referral-vouchers",{hours:1},internal.referrals.expire,{});
 crons.interval("reconcile-completed-referrals",{hours:1},internal.referrals.reconcile,{});
-crons.interval("referral-campaign-delivery",{minutes:5},internal.referralMail.sendCampaign,{});
+crons.interval("referral-campaign-delivery",{minutes:5},internal.backgroundJobCrons.sendReferralCampaigns,{});
 crons.interval("renter-push-recovery", { minutes: 2 }, internal.renterPushDelivery.retryDue, {});
 crons.interval("admin-push-recovery", { minutes: 2 }, internal.adminPushDelivery.retryDue, {});
 crons.interval("sweep-chat-attachment-uploads", { minutes: 5 }, internal.chatAttachments.sweep, {});
 crons.interval("rental-email-recovery", { minutes: 1 }, internal.rentalEmailDelivery.dispatchDue, {});
 crons.interval("rental-email-provider-status", { minutes: 5 }, internal.rentalEmailDelivery.checkProviderDue, {});
-crons.interval("account-restriction-notices", { minutes: 1 }, internal.accountRestrictionNotice.dispatchDue, {});
+crons.interval("account-restriction-notices", { minutes: 5 }, internal.accountRestrictionNotice.dispatchDue, {});
 // Pull Gmail history from one persistent cursor; Gaffer processing remains on
 // the site API so incoming email uses the same claims, retries and handoff path.
 crons.interval("sync-business-gmail", { minutes: 1 }, internal.gmailSync.sync, {});

@@ -7,6 +7,7 @@ import {recoverApprovedRefund} from "./lib/approvedRefund";
 import {recoverPaidCheckoutReadOnly} from "./lib/pendingSourceCheckoutRecovery";
 import {approvedStripeCheckoutUrl} from "../src/lib/chatLinks";
 import {requirePriceRefundRecovery} from "./lib/priceRefundRecovery";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 function stripe(){if(!process.env.STRIPE_SECRET_KEY)throw Error("Stripe is not configured.");return new Stripe(process.env.STRIPE_SECRET_KEY)}
 function assertPriceSession(session: Stripe.Checkout.Session, request: {_id: string; sessionId?: string; delta: number}) {
@@ -140,6 +141,7 @@ export const withdraw=action({args:{token:v.string(),id:v.id("rental_price_adjus
 export const reconcile = internalAction({
  args: {},
  handler: async (ctx): Promise<void> => {
+    if (!backgroundJobsEnabled()) return;
   const requests = await ctx.runQuery(internal.rentalPriceState.pending, {});
   for (const request of requests) {
    try {

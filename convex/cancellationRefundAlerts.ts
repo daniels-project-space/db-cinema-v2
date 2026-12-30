@@ -9,6 +9,7 @@ import { rentalPaymentSources } from "./lib/rentalPaymentSources";
 import { queueRevenueEvidenceSync } from "./lib/rentalRevenueSync";
 import { checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const relevantStatuses = ["pending", "requires_action", "succeeded"];
 const stripeRefundSuccess = v.object({ eventId: v.string(), succeededAt: v.number(), amountPence: v.number(), livemode: v.boolean() });
@@ -203,6 +204,7 @@ export const observe = internalMutation({
 export const dispatchUnmatched = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const now = Date.now();
     const rows = await ctx.db.query("cancellation_unmatched_refund_observations").withIndex("by_next_attempt", q => q.lte("nextAttemptAt", now)).take(50);
     for (const row of rows) {

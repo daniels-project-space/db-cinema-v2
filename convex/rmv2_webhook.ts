@@ -29,6 +29,7 @@ type PaidCheckoutEvidence =
   | { status: "succeeded"; paymentIntentId: string; paidAt: number }
   | { status: "no_payment_required"; checkoutSessionId: string; paidAt: number };
 import { v } from "convex/values";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 /** Deliver only money and the review marker; never acknowledge stock or confirm a rental. */
 export const pushStockReviewFinancial = internalAction({
@@ -209,6 +210,7 @@ export const push = internalAction({
 });
 
 export const retryDue = internalAction({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   if(process.env.RMV2_OUTBOUND_ENABLED==="false")return;
   try { await ctx.runAction((internal as any).bookingStockClaims.reconcile, {}); }
   catch { console.error("[rmv2_webhook] booking stock reconciliation requires attention"); }

@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { accountForToken } from "./lib/rentalChat";
 import { ensureReferralCode,referralEligibility,availableReferralReward,issueReferralReward } from "./lib/referrals";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 export const ensureMine=mutation({args:{token:v.string()},handler:async(ctx,{token})=>{
  const account=await accountForToken(ctx,token);if(!account)throw Error("Sign in to your account.");return ensureReferralCode(ctx,account._id);
@@ -22,6 +23,7 @@ export const backfill=internalMutation({args:{cursor:v.optional(v.union(v.string
  if(!page.isDone)await ctx.scheduler.runAfter(0,internal.referrals.backfill,{cursor:page.continueCursor});return {assigned,done:page.isDone};
 }});
 export const expire=internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
  const rows=await ctx.db.query("referral_rewards").withIndex("by_state_expiry",q=>q.eq("state","available").lte("expiresAt",Date.now())).collect();let expired=0;
  for(const r of rows){const b=r.reservedBookingId?await ctx.db.get(r.reservedBookingId):null;if(b?.status==="pending_payment"&&b._creationTime<r.expiresAt)continue;await ctx.db.patch(r._id,{state:"expired",reservedBookingId:undefined});expired++;}return {expired};
 }});
@@ -52,6 +54,7 @@ export const qualify=internalMutation({args:{bookingId:v.id("bookings")},handler
  const rewardId=await issueReferralReward(ctx,r);await ctx.db.patch(r._id,{state:"qualified",qualifiedAt:Date.now()});return {rewardId};
 }});
 export const reconcile=internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
  const rows=await ctx.db.query("referral_redemptions").withIndex("by_state",q=>q.eq("state","paid")).collect();
  for(const r of rows)await ctx.scheduler.runAfter(0,internal.referralPayments.attest,{bookingId:r.bookingId});return {checked:rows.length};
 }});

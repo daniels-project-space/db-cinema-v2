@@ -72,6 +72,7 @@ import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../shared/checkoutQuoteGate";
 
 import { DELIVERY_QUOTE_CHANGED, RENTAL_PAYMENT_UNAVAILABLE, RENTAL_CONFIRMATION_UNAVAILABLE } from "../shared/checkoutQuoteError";
 import { deliveryLineItemLabel } from "../shared/rentalDeliveryQuote";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const subActive = (status: string) => status === "active" || status === "trialing";
 const deliveryDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
@@ -1617,6 +1618,7 @@ export const recoverLegacyAddonRefund=action({args:{token:v.string(),id:v.id("re
  return {status:await recoverLegacyAddonRefundReceipt(ctx,id)};
 }});
 export const reconcileLegacyAddonRefunds=internalAction({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
  const rows=await ctx.runQuery(internal.bookings.dueLegacyAddonRefunds,{});
  for(const row of rows){if(!await ctx.runMutation(internal.bookings.claimLegacyAddonRefund,{id:row._id}))continue;try{await recoverLegacyAddonRefundReceipt(ctx,row._id);}catch{console.error("Legacy addition refund requires further review");}}
 }});
@@ -2959,6 +2961,7 @@ export const expireCheckoutAtPickup = internalAction({
 export const reconcilePendingPayments = internalAction({
   args: { cursor: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ checked: number; confirmed: number; expired: number; failures: number }> => {
+    if (!backgroundJobsEnabled()) return { checked: 0, confirmed: 0, expired: 0, failures: 0 };
     if (!process.env.STRIPE_SECRET_KEY) return { checked: 0, confirmed: 0, expired: 0, failures: 0 };
     const batch: { page: { bookingId: any; sessionId: string | null; createdAt: number; pickupAt?: number | null }[]; isDone: boolean; continueCursor: string } =
       await ctx.runQuery(internal.bookings.pendingCheckoutSessions, args.cursor ? { cursor: args.cursor } : {});
@@ -3355,6 +3358,7 @@ export const stripeWebhook = internalAction({
 export const reconcileMemberships = internalAction({
   args: {},
   handler: async (ctx): Promise<{ checked: number; changed: number }> => {
+    if (!backgroundJobsEnabled()) return { checked: 0, changed: 0 };
     if (!process.env.STRIPE_SECRET_KEY) return { checked: 0, changed: 0 };
     const subs: any[] = await ctx.runQuery(internal.accounts._listSubscribers, {});
     const sb = stripe();
@@ -3675,6 +3679,7 @@ export const settleOperatorCancellation=internalAction({args:{offerId:v.id("oper
  try{return await cancelRental(ctx,context.offer.bookingId,b,context.offer.accountId,context.offer.reason);}catch(error){if(error instanceof RefundReviewRequired)throw new ConvexError({code:"OPERATOR_CANCELLATION_REVIEW",message:error.message});throw error;}
 }});
 export const reconcileCancellations=internalAction({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
  let operatorRetryFailed=false;
  try {
   await ctx.runAction(internal.operatorCancellation.reconcile,{});

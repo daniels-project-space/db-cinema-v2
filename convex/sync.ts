@@ -16,6 +16,7 @@ import { readStockQuarantine, stockQuarantineEnabled } from "./lib/sharedStockQu
 import { readSharedStockState } from "./lib/shared_stock_sync";
 import type { ActionCtx } from "./_generated/server";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 /**
  * Canonical camera-MODEL identity for inventory reconciliation against the rental
@@ -150,6 +151,7 @@ export const storefrontFingerprint = internalQuery({
 export const syncFromRmv2 = internalAction({
   args: {},
   handler: async (ctx): Promise<{ listings: number; units: number }> => {
+    if (!backgroundJobsEnabled()) return { listings: 0, units: 0 };
     const storedFingerprint = await ctx.runQuery(internal.sync.storefrontFingerprint, {});
     const previousFingerprint = typeof storedFingerprint === "string" ? storedFingerprint : undefined;
     const receipt = await rmv2Query("hygglo_products:catalogueForStorefront", {
@@ -884,6 +886,7 @@ export const refreshCartDurationStock = action({
 export const refreshDemandFromRmv2 = internalAction({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const all: any[] = await rmv2Query("reservations:listForReconcile", {
       account_slug: ACCOUNT,
     });

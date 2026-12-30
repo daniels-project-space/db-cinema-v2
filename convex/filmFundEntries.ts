@@ -6,6 +6,7 @@ import { FILM_FUND_TERMS_VERSION,fundSubmissionErrors,fundEntryPence } from "../
 import { isProPlus,membershipActiveNow,membershipTierFor } from "../shared/membership";
 import { internal } from "./_generated/api";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 export const reserve=internalMutation({args:{token:v.string(),projectId:v.id("film_fund_projects"),roundSlug:v.string(),termsVersion:v.string()},handler:async(ctx,a)=>{
  const account=await accountForToken(ctx,a.token),p=await ctx.db.get(a.projectId);
  if(!account||!p||p.accountId!==account._id||p.state!=="draft")throw Error("Application is not available.");
@@ -47,6 +48,7 @@ export const paid=internalMutation({args:{id:v.id("film_fund_entries"),sessionId
 }});
 export const terminal=internalMutation({args:{id:v.id("film_fund_entries"),refunded:v.boolean(),sessionId:v.optional(v.string()),paymentIntentId:v.optional(v.string()),amountPence:v.optional(v.number())},handler:async(ctx,a)=>{const e=await ctx.db.get(a.id);if(!e||!a.refunded&&["paid","refund_pending","refunded"].includes(e.state))return;if(a.refunded&&(!a.sessionId||!a.paymentIntentId||e.sessionId!==a.sessionId||e.paymentIntentId&&e.paymentIntentId!==a.paymentIntentId||a.amountPence!==(e.amountPence??1500)))throw Error("Film Fund refund evidence changed before recording.");if(a.refunded&&e.state==="refunded")return;await ctx.db.patch(e._id,{state:a.refunded?"refunded":"expired",...(a.refunded?{paymentIntentId:a.paymentIntentId}:{})});if(a.refunded){const p=await ctx.db.get(e.projectId);if(p&&p.entrySessionId===e.sessionId&&p.entryPaymentIntentId===a.paymentIntentId)await ctx.db.patch(p._id,{entryPaid:false,entryRefundedAt:Date.now(),...(!p.entryIncluded&&p.state==="submitted"?{reviewStatus:"not_selected"}:{}),updatedAt:Date.now()});}}});
 export const dispatchPendingRefunds=internalMutation({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
  const now=Date.now();const rows=await ctx.db.query("film_fund_entries").withIndex("by_state_refund_check",q=>q.eq("state","refund_pending").gte("refundNextCheckAt",0).lte("refundNextCheckAt",now)).take(20);
  for(const entry of rows){
   const attempts=entry.refundCheckAttempts??0;
@@ -59,6 +61,7 @@ export const dispatchPendingRefunds=internalMutation({args:{},handler:async(ctx)
  }
 }});
 export const backfillPendingRefunds=internalMutation({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
  let migration=await ctx.db.query("film_fund_refund_migrations").withIndex("by_key",q=>q.eq("key","pending-v1")).unique();
  if(!migration){const id=await ctx.db.insert("film_fund_refund_migrations",{key:"pending-v1",cursor:null,complete:false});migration=await ctx.db.get(id);}
  if(!migration||migration.complete)return;

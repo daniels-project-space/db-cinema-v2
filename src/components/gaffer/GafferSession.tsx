@@ -176,7 +176,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
   const conv = useRef<any>(null);
   const starting = useRef(false);
   const cancelStart = useRef<(() => void) | null>(null);
-  const { clientTools, dynamicVariables, noteCustomerMessage, resetPriceRequest, noteAgentAlignment, noteAgentMessage, resetSpokenFocus } = useGafferTools();
+  const { clientTools, dynamicVariables, noteCustomerMessage, resetPriceRequest, noteAgentAlignment, noteAgentMessage, resetSpokenFocus } = useGafferTools({ catalogEnabled: state === "connecting" || state === "live" });
   const memory = useRef(createCallMemory());
   const responseTurn = useRef(createResponseTurnGate());
   const callGeneration = useRef(0);

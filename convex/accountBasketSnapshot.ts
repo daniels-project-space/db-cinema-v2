@@ -6,6 +6,7 @@ import { executeSnapshot, initializeSnapshot, readSnapshot, reserveCheckoutSnaps
 import { MEMBERSHIP_TERMS_VERSION } from "../shared/membership";
 import { bump } from "./rateLimit";
 import { verifyGuestBasketCapability } from "../shared/guestBasketCapability";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 async function proofHash(proof: string) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(proof));
@@ -103,6 +104,7 @@ export const reserveCheckout = internalMutation({
 export const purgeExpiredConsent = internalMutation({
   args: {},
   handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
     const rows = await ctx.db.query("account_basket_consents").withIndex("by_expiry", query => query.lte("expiresAt", Date.now())).take(100);
     for (const row of rows) await ctx.db.delete(row._id);
     if (rows.length === 100) await ctx.scheduler.runAfter(0, (internal as any).accountBasketSnapshot.purgeExpiredConsent, {});

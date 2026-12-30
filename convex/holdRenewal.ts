@@ -12,6 +12,7 @@ import { v } from "convex/values";
 import { sendRentalContextEmail } from "./lib/rentalContextEmail";
 import { checkoutSessionState } from "./lib/checkoutSessionRecovery";
 import { isCardOnlyRentalSession, rentalCardMethodExclusions } from "./lib/rentalStripePaymentMethods";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 function stripe() {
   const key = process.env.STRIPE_SECRET_KEY;
@@ -185,6 +186,7 @@ export const renewPickup = internalAction({
 export const renewDue = internalAction({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const ids: any[] = await ctx.runQuery(internal.bookings.renewalCandidates, {});
     for (const bookingId of ids) await ctx.runAction(internal.holdRenewal.renewOne, { bookingId });
   },
@@ -298,7 +300,8 @@ export const authorizePickup = internalAction({args:{bookingId:v.id("bookings"),
   if(["requires_action","failed"].includes(status))await notify(ctx,a.bookingId,`rental-hold:pickup:${a.bookingId}:${a.generation}`,b.guestEmail??null,"Your rental card hold needs attention",`<p>Your agreed £${b.depositHoldAmount} card authorisation at pickup ${status==="requires_action"?"needs bank authentication":"could not be authorised"}. No security hold has been charged. <a href="${process.env.APP_URL??"https://dbcinemarentals.com"}/account">Open your rental account</a> to authenticate or update your saved card. Equipment cannot be collected until the hold and required checks are complete.</p>`).catch(console.error);
  }catch(e:any){const transient=["StripeConnectionError","StripeAPIError","StripeRateLimitError"].includes(e?.type);const applied=await ctx.runMutation(internal.pickupSecurity.result,{...a,status:"failed",failureCode:transient?"provider_unavailable":"authorisation_failed",retry:transient});if(!applied)return;if(!transient||(b.securityHoldAttempts??0)>=3)await notify(ctx,a.bookingId,`rental-hold:pickup:${a.bookingId}:${a.generation}`,b.guestEmail??null,"Your rental card hold needs attention",`<p>The card authorisation for pickup could not be completed. <a href="${process.env.APP_URL??"https://dbcinemarentals.com"}/account">Open your rental account</a> to update your saved card. Equipment cannot be collected until security is complete.</p>`).catch(console.error);}
 }});
-export const pickupsDue = internalAction({args:{},handler:async(ctx)=>{const rows:any[]=await ctx.runQuery(internal.pickupSecurity.due,{});for(const row of rows){const b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:row.bookingId});if(b?.securityHoldPaymentMethodId)await ctx.runAction(internal.holdRenewal.authorizePickup,row);else await ctx.runAction(internal.checkout.preparePickupSecurity,{bookingId:row.bookingId});}}});
+export const pickupsDue = internalAction({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;const rows:any[]=await ctx.runQuery(internal.pickupSecurity.due,{});for(const row of rows){const b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:row.bookingId});if(b?.securityHoldPaymentMethodId)await ctx.runAction(internal.holdRenewal.authorizePickup,row);else await ctx.runAction(internal.checkout.preparePickupSecurity,{bookingId:row.bookingId});}}});
 
 async function ownPickup(ctx:any,token:string,bookingId:any){const ownsRental:boolean=await ctx.runQuery(internal.accounts._ownsRental,{token,bookingId}),b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId});if(!ownsRental||!b||!pickupHoldEligible(b))throw Error("Booking access denied");return b;}
 export const resumePickup = action({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,a)=>{const b=await ownPickup(ctx,a.token,a.bookingId);if(b.depositHoldStatus!=="requires_action"||!b.stripeDepositIntentId)return {status:b.depositHoldStatus,clientSecret:null};const sb=stripe(),intent=await sb.paymentIntents.retrieve(b.stripeDepositIntentId);if(!await pickupRecoveryIntentMatches(ctx,b,intent,sb))throw Error("Rental card authorisation does not match. Please contact us.");return {status:intent.status,clientSecret:intent.status==="requires_action"?intent.client_secret:null};}});

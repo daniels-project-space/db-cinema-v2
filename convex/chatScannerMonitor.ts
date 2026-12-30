@@ -3,6 +3,7 @@ import { internalAction, internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { chatAttachmentScannerHealth } from "./lib/chatAttachmentScanner";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const enabled = () => process.env.CHAT_ATTACHMENT_SCANNER_MONITOR_ENABLED === "enabled";
 const key = "scanner";
@@ -66,6 +67,7 @@ export const finish = internalMutation({ args: { generation: v.number(), healthy
 } });
 
 export const check = internalAction({ args: {}, handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
   if (!enabled()) return;
   const generation = await ctx.runMutation((internal as any).chatScannerMonitor.start, {});
   if (generation === null) return;

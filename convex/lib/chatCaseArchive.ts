@@ -4,6 +4,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { v } from "convex/values";
 import { accountForRental } from "./rentalAccount";
 import { linkCaseIdentity } from "./caseIdentity";
+import { backgroundJobsEnabled } from "./backgroundJobs";
 
 /** Preserve the booking conversation as case evidence and mark the live thread. */
 export async function archiveCaseConversation(ctx: any, caseRecord: any) {
@@ -106,6 +107,7 @@ export async function chatCaseArchiveStatus(ctx: QueryCtx | MutationCtx, booking
 }
 
 export const backfillLegacyCaseArchives = internalMutation({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   const key = "late-thread-links-v2";
   let state = await ctx.db.query("chat_case_archive_backfill").withIndex("by_key", (q: any) => q.eq("key", key)).first();
   if (!state) {

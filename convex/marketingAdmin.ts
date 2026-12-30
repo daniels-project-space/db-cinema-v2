@@ -8,6 +8,7 @@ import { automaticMarketingFields, isMarketingOnly, marketingRedirect } from "./
 import { listingImages } from "./lib/catalogImages";
 import { bumpCatalogRevision } from "./lib/catalogRevision";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const changeValidator = v.object({ listingId: v.id("listings"), marketingOnly: v.union(v.boolean(), v.null()), expectedUpdatedAt: v.optional(v.number()) });
 const managerResultValidator = v.object({ productId: v.number(), marketingOnly: v.boolean(), mode: v.union(v.literal("automatic"), v.literal("manual")), updatedAt: v.number() });
@@ -244,6 +245,7 @@ export const finishReceiptRecovery = internalMutation({
 export const recoverManagerReceipts = internalAction({
   args: {},
   handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
     const due = await ctx.runQuery(internal.marketingAdmin.dueReceiptRecovery, {});
     for (const operation of due) {
       let claim;
