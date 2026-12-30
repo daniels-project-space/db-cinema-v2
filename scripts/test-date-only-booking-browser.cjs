@@ -69,7 +69,10 @@ let server, chrome, browser;
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     }
   }
-  const requestedDate = new Date(Date.now() + 60 * 86400000), requestedIso = requestedDate.toISOString().slice(0, 10), targetMonth = requestedDate.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+  const requestedDate = new Date(Date.now() + 60 * 86400000);
+  const monthLastDay = new Date(Date.UTC(requestedDate.getUTCFullYear(), requestedDate.getUTCMonth() + 1, 0)).getUTCDate();
+  if (requestedDate.getUTCDate() + 2 > monthLastDay) requestedDate.setUTCDate(monthLastDay - 2);
+  const requestedIso = requestedDate.toISOString().slice(0, 10), targetMonth = requestedDate.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
   let visibleMonth = await browser.evaluate("document.querySelector('[data-testid=calendar-next-month]').parentElement.querySelector('.font-display').innerText.trim()");
   for (let attempt = 0; visibleMonth !== targetMonth && attempt < 15; attempt++) {
     await click("document.querySelector('[data-testid=calendar-next-month]')", "Next month");
