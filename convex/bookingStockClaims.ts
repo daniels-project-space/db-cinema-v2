@@ -9,6 +9,7 @@ import { bookingClaimItems, bookingReadyForStockClaim } from "./lib/bookingStock
 import { queueOwnerNotification } from "./lib/adminPush";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { paidBookingExposureIssue } from "./lib/rentalExposure";
+import { kickBookingStockClaimRecovery } from "./lib/bookingStockClaimKick";
 
 export const bookingClaimEnabled=()=>checkoutStockAuthorityAvailable();
 export const bookingStockExecutionCheck = v.object({
@@ -64,6 +65,7 @@ async function reopenUnsentReviewClaim(ctx:any,claim:any,booking:any,expectedUpd
   const expected=await currentBookingClaimItems(ctx,claim,booking);
   if(!expected||!reviewRecoveryWindowOpen(expected,now))return false;
   await ctx.db.patch(claim._id,{state:"acquiring",retryAt:now,reviewPendingPhase:undefined,reviewRemoteState:undefined,leaseToken:undefined,leaseUntil:undefined,updatedAt:now});
+  await kickBookingStockClaimRecovery(ctx, now);
   return true;
 }
 async function notifyReview(ctx:any,claim:any){
@@ -130,6 +132,7 @@ export const prepare=fencedInternalMutation({args:{bookingId:v.id("bookings"),se
     return {ready:true,id:old._id};
   }
   const now=Date.now(),id=await ctx.db.insert("booking_stock_claims",{bookingId:args.bookingId,sessionId:args.sessionId,...(args.paymentIntentId?{paymentIntentId:args.paymentIntentId}:{}),items,state:"acquiring",attempts:0,retryAt:now+60000,createdAt:now,updatedAt:now});
+  await kickBookingStockClaimRecovery(ctx, now);
   return {ready:true,id};
 }});
 
@@ -180,7 +183,9 @@ export const record=fencedInternalMutation({args:{id:v.id("booking_stock_claims"
     await notifyReview(ctx,claim);
     return {status:"review"};
   }
-  await ctx.db.patch(claim._id,{state:acquire?"prepared":"executed",...(acquire?{managerRequestId:receipt.requestId,fingerprint:receipt.fingerprint}:{}),leaseToken:undefined,leaseUntil:undefined,attempts:0,retryAt:Date.now()+60000,updatedAt:Date.now()});
+  const retryAt=Date.now()+60000;
+  await ctx.db.patch(claim._id,{state:acquire?"prepared":"executed",...(acquire?{managerRequestId:receipt.requestId,fingerprint:receipt.fingerprint}:{}),leaseToken:undefined,leaseUntil:undefined,attempts:0,retryAt,updatedAt:Date.now()});
+  await kickBookingStockClaimRecovery(ctx, retryAt);
   return {status:acquire?"prepared":"executed"};
 }});
 
@@ -191,8 +196,10 @@ export const releaseLease=fencedInternalMutation({args:{id:v.id("booking_stock_c
     return;
   }
   const attempts=claim.attempts+1;
-  await ctx.db.patch(claim._id,{state:attempts>=8?"review":claim.state,attempts,leaseToken:undefined,leaseUntil:undefined,retryAt:attempts>=8?undefined:Date.now()+Math.min(60,2**attempts)*60000,updatedAt:Date.now()});
+  const retryAt=attempts>=8?undefined:Date.now()+Math.min(60,2**attempts)*60000;
+  await ctx.db.patch(claim._id,{state:attempts>=8?"review":claim.state,attempts,leaseToken:undefined,leaseUntil:undefined,retryAt,updatedAt:Date.now()});
   if(attempts>=8)await notifyReview(ctx,claim);
+  else await kickBookingStockClaimRecovery(ctx, retryAt);
 }});
 
 export const due=internalQuery({args:{},handler:async(ctx)=>{
@@ -216,14 +223,18 @@ export const finishRecoveryAttempt=fencedInternalMutation({args:{id:v.id("bookin
     await reviewOutstandingBookingClaim(ctx,claim.bookingId);return;
   }
   const attempts=claim.attempts+1,review=attempts>=8;
-  await ctx.db.patch(claim._id,{state:review?"review":claim.state,attempts,retryAt:review?undefined:Date.now()+Math.min(60,2**attempts)*60000,updatedAt:Date.now()});
+  const retryAt=review?undefined:Date.now()+Math.min(60,2**attempts)*60000;
+  await ctx.db.patch(claim._id,{state:review?"review":claim.state,attempts,retryAt,updatedAt:Date.now()});
   if(review)await notifyReview(ctx,claim);
+  else await kickBookingStockClaimRecovery(ctx, retryAt);
 }});
 
 export const deferFailedRecovery=fencedInternalMutation({args:{id:v.id("booking_stock_claims"),expectedState:v.union(v.literal("acquiring"),v.literal("prepared"),v.literal("executing"),v.literal("executed")),expectedRetryAt:v.number(),expectedAttempts:v.number()},handler:async(ctx,args)=>{
   const claim=await ctx.db.get(args.id),now=Date.now();
   if(!claim||claim.state!==args.expectedState||claim.retryAt!==args.expectedRetryAt||claim.attempts!==args.expectedAttempts||(claim.leaseUntil??0)>now)return;
-  await ctx.db.patch(claim._id,{retryAt:Math.max(args.expectedRetryAt,now+300000),updatedAt:now});
+  const retryAt=Math.max(args.expectedRetryAt,now+300000);
+  await ctx.db.patch(claim._id,{retryAt,updatedAt:now});
+  await kickBookingStockClaimRecovery(ctx, retryAt);
 }});
 
 export const reconcile=internalAction({args:{},handler:async(ctx):Promise<void>=>{

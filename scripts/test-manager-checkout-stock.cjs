@@ -11,7 +11,9 @@ const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runMutation:(ref,args)=>stoc
 (async()=>{
  const first=await stock.snapshot.handler(ctx,{leaseToken:'first'});assert.deepEqual(first.rows,[],'Pending checkouts are never exported as inventory reservations');assert(first.revision>priorRevision,'The empty snapshot clears legacy basket reservations from Rental Manager');assert.equal(h.tables.get('manager_checkout_stock')[0].payload,'[]');
  await stock.record.handler(ctx,{revision:first.revision,leaseToken:'first',ok:true});assert.equal(await stock.snapshot.handler(ctx,{leaseToken:'second'}),null);
- const old=Date.now;Date.now=()=>now+61000;const heartbeat=await stock.snapshot.handler(ctx,{leaseToken:'heartbeat'});Date.now=old;assert(heartbeat.revision>first.revision);await stock.record.handler(ctx,{revision:first.revision,leaseToken:'first',ok:true});assert.notEqual(h.tables.get('manager_checkout_stock')[0].deliveredRevision,heartbeat.revision);
+ const old=Date.now;Date.now=()=>now+61000;assert.equal(await stock.snapshot.handler(ctx,{leaseToken:'heartbeat'}),null,'Unchanged empty checkout stock no longer heartbeats every minute');Date.now=old;
+ await h.db.patch(prior._id,{revision:first.revision+1,deliveredRevision:first.revision,generatedAt:now,dueAt:now,leaseToken:undefined,leaseUntil:undefined});
+ const heartbeat=await stock.snapshot.handler(ctx,{leaseToken:'retry-open'});assert.equal(heartbeat.revision,first.revision+1);
  await h.db.patch(b._id,{status:'confirmed'});assert.deepEqual((await stock.snapshot.handler(ctx,{}))?.rows??[],[],'Confirmed rentals use the authoritative booking-sync feed, never checkout basket occupancy');
  await h.db.patch(b._id,{status:'pending_payment'});await h.db.patch(hold._id,{holdExpiresAt:now-1});assert.deepEqual((await stock.snapshot.handler(ctx,{})??{rows:[]}).rows,[],'Expired checkout holds do not return to the Rental Manager feed');
  await h.db.patch(hold._id,{holdExpiresAt:now+600000});await h.db.patch(u._id,{rmv2ItemId:undefined});assert.deepEqual((await stock.snapshot.handler(ctx,{})??{rows:[]}).rows,[],'Pending checkout inventory identity is irrelevant because it is not exported');

@@ -43,4 +43,5 @@ for(let index=0;index<110;index++) put("accounts",{email:`migration-${index}@exa
 })().catch(error=>{console.error(error);process.exitCode=1});
 
 const cronSource = require("node:fs").readFileSync(require("node:path").resolve(__dirname,"../convex/crons.ts"),"utf8");
-assert.match(cronSource,/crons\.interval\("backfill-normalized-account-emails",\s*\{\s*minutes:\s*5\s*\},\s*internal\.normalizedAccountEmailMigration\.backfill,\s*\{\}\)/,"The migration has a recurring bounded entry point if a scheduled page is lost");
+assert.match(cronSource,/sweep-due-recovery-work/,"The sweeper remains the recurring entry point if a scheduled migration page is lost");
+assert.doesNotMatch(cronSource,/backfill-normalized-account-emails/);

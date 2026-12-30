@@ -18,6 +18,7 @@ import { useAction, useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { LoyaltyCelebration } from "./LoyaltyCelebration";
 import { useFreshVerification } from "./useFreshVerification";
+import { usePageVisible } from "@/lib/usePageVisible";
 import { PrivatePortraitOnboarding } from "./PrivatePortraitOnboarding";
 import { PendingCheckoutPhoto } from "./PendingCheckoutPhoto";
 import { withActionDeadline } from "@/lib/withActionDeadline";
@@ -122,9 +123,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   const [profileRetry, setProfileRetry] = useState<{ generation: number; count: number } | null>(null);
   const readAttempt = profileRetry?.generation === sessionGeneration ? profileRetry.count : 0;
-  const { data: meRes, failed: profileQueryFailed } = useOptionalConvexQuery(
-    api.accounts.me, token ? { token, ...(readAttempt ? { readAttempt } : {}) } : "skip",
+  const pageVisible = usePageVisible();
+  const { data: meQuery, failed: profileQueryFailed } = useOptionalConvexQuery(
+    api.accounts.me, token && pageVisible ? { token, ...(readAttempt ? { readAttempt } : {}) } : "skip",
   );
+  const [meSticky, setMeSticky] = useState<typeof meQuery>(undefined);
+  useEffect(() => { setMeSticky(undefined); }, [token, sessionGeneration]);
+  useEffect(() => { if (meQuery !== undefined) setMeSticky(meQuery); }, [meQuery]);
+  const meRes = meQuery !== undefined ? meQuery : meSticky;
   const profileReadTimedOut = useChatReadTimeout(token && meRes === undefined && !profileQueryFailed
     ? `${sessionGeneration}:${readAttempt}` : null);
   const profileReadFailed = !!token && (profileQueryFailed || profileReadTimedOut);

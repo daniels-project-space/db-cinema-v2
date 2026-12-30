@@ -203,6 +203,7 @@ const mocks = {
   setup(build) {
     build.onResolve({ filter: /^@\/lib\/withActionDeadline$/ }, () => ({ path: path.join(root, "src/lib/withActionDeadline.ts") }));
     build.onResolve({ filter: /^@\/lib\/useChatReadTimeout$/ }, () => ({ path: path.join(root, "src/lib/useChatReadTimeout.ts") }));
+    build.onResolve({ filter: /^@\/lib\/usePageVisible$/ }, () => ({ path: path.join(root, "src/lib/usePageVisible.ts") }));
     build.onResolve({ filter: /^@\/lib\/useChatVisualViewport$/ }, () => ({ path: path.join(root, "src/lib/useChatVisualViewport.ts") }));
     build.onResolve({ filter: /^\.\/src\/components\/admin\/accountControlSearch$/ }, () => ({ path: path.join(root, "src/components/admin/accountControlSearch.ts") }));
     build.onResolve({ filter: /^\.\/accountControlSearch$/ }, () => ({ path: path.join(root, "src/components/admin/accountControlSearch.ts") }));

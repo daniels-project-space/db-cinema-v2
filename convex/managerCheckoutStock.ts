@@ -5,7 +5,7 @@ export const snapshot=internalMutation({args:{leaseToken:v.string()},handler:asy
  const prior=await ctx.db.query("manager_checkout_stock").withIndex("by_key",q=>q.eq("key","website")).unique();
  const rows:any[]=[];
  rows.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
- const payload=JSON.stringify(rows),changed=prior?.payload!==payload || prior?.deliveredRevision===prior?.revision && Date.now()-(prior?.generatedAt??0)>=60000;
+ const payload=JSON.stringify(rows),changed=prior?.payload!==payload;
  const revision=changed?Math.max(Date.now(),(prior?.revision??0)+1):prior!.revision;
  if(!changed&&(prior!.deliveredRevision===revision||prior!.dueAt>Date.now()||(prior!.leaseUntil??0)>Date.now()))return null;
  const lease={leaseToken,leaseUntil:Date.now()+30000};

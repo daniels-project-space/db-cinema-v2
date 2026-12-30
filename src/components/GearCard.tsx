@@ -10,7 +10,7 @@ import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { SmartImage } from "@/components/SmartImage";
 import { IconHeart, IconCheck } from "@/components/icons";
 import { LivePriceAmount } from "@/components/LivePriceAmount";
-import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useCachedListing } from "@/lib/useCachedListing";
 import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { trackGenerateLead } from "@/lib/analytics";
 import { displayListingTitle } from "../../shared/verifiedRentalCopy";
@@ -33,7 +33,7 @@ export type GearListing = {
 };
 
 export function GearCard({ listing: supplied, mobileCompact = false, priorityImage = false, displayTitle }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean; displayTitle?: string }) {
-  const liveRead = useOptionalConvexQuery(api.catalog.getListingBySlug, supplied.slug ? { slug: supplied.slug } : "skip");
+  const liveRead = useCachedListing(supplied.slug);
   const liveReady = !liveRead.failed && liveRead.data !== undefined;
   const listing = liveReady && liveRead.data ? { ...supplied, ...liveRead.data } : supplied;
   const { slug, title, category, heroImage, pricing } = listing;

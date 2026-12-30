@@ -160,6 +160,7 @@ const fixtures = {
     build.onResolve({ filter: /^@cvx\/_generated\/api$/ }, () => ({ path: "generated-api", namespace: "email-fixture" }));
     build.onResolve({ filter: /\.module\.css$/ }, () => ({ path: "styles", namespace: "email-fixture" }));
     build.onResolve({ filter: /^@\/lib\/useChatReadTimeout$/ }, () => ({ path: path.join(root, "src/lib/useChatReadTimeout.ts") }));
+    build.onResolve({ filter: /^@\/lib\/usePageVisible$/ }, () => ({ path: path.join(root, "src/lib/usePageVisible.ts") }));
     build.onResolve({ filter: /^@\/lib\/useChatVisualViewport$/ }, () => ({ path: path.join(root, "src/lib/useChatVisualViewport.ts") }));
     build.onResolve({ filter: /^@\/lib\/withActionDeadline$/ }, () => ({ path: path.join(root, "src/lib/withActionDeadline.ts") }));
     build.onResolve({ filter: /^@\/lib\/clientRequestId$/ }, () => ({ path: path.join(root, "src/lib/clientRequestId.ts") }));

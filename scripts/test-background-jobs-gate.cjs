@@ -15,10 +15,11 @@ assert.equal(backgroundJobsEnabled({ CONVEX_CLOUD_URL: "https://honorable-pika-9
 assert.equal(backgroundJobsEnabled({ CONVEX_CLOUD_URL: "https://zany-wolf-18.convex.cloud", DBC_BACKGROUND_JOBS_ENABLED: "disabled" }), false);
 
 const cronSource = fs.readFileSync(path.join(__dirname, "../convex/crons.ts"), "utf8");
-assert.match(cronSource, /retry-rental-manager-delivery", \{ minutes: 5 \}/);
-assert.match(cronSource, /sync-business-gmail", \{ minutes: 1 \}/);
-assert.match(cronSource, /rental-email-recovery", \{ minutes: 1 \}/);
-assert.match(cronSource, /reconcile-booking-stock-claims", \{ minutes: 1 \}/);
+assert.match(cronSource, /sweep-due-recovery-work", \{ minutes: 10 \}/);
+assert.match(cronSource, /sync-business-gmail", \{ minutes: 5 \}/);
+assert.doesNotMatch(cronSource, /rental-email-recovery/);
+assert.doesNotMatch(cronSource, /reconcile-booking-stock-claims/);
+assert.match(cronSource, /reconcile-rental-checkouts", \{ minutes: 5 \}/);
 assert.doesNotMatch(cronSource, /internal\.sync\.syncHyggloReservations/);
 assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../.github/workflows/deploy-convex-production.yml"), "utf8"), /DBC_BACKGROUND_JOBS_ENABLED/);
 assert.match(fs.readFileSync(path.join(__dirname, "../convex/sync.ts"), "utf8"), /export const syncHyggloReservations[\s\S]*if \(force === false\)/);

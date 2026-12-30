@@ -785,6 +785,7 @@ export const placeHolds = fencedInternalMutation({
       ...row, bookingId, source: "site", status: "hold", holdExpiresAt: expires,
     });
     await ctx.scheduler.runAfter(0,internal.managerCheckoutStockPush.push,{});
+    await ctx.scheduler.runAfter(Math.max(0, expires - Date.now()), internal.bookings.releaseExpiredHolds, {});
     return { created: requested.length, alreadyReserved: false };
   },
 });

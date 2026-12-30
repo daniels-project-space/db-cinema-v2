@@ -22,7 +22,8 @@ global.fetch = async (_url, options) => {
   const firstRevision = row.revision;
   now += 61000;
   await sender.push.handler(context, {});
-  assert(row.revision > firstRevision, 'successful heartbeat advances the receiver revision');
+  assert.equal(row.revision, firstRevision, 'unchanged checkout stock does not heartbeat a new revision');
+  await harness.db.patch(row._id, { revision: firstRevision + 1, deliveredRevision: firstRevision, generatedAt: now, dueAt: now, leaseToken: undefined, leaseUntil: undefined });
   shouldReject = true;
   now += 61000;
   await sender.push.handler(context, {});
@@ -33,6 +34,7 @@ global.fetch = async (_url, options) => {
   now = row.dueAt;
   await sender.push.handler(context, {});
   assert.equal(row.deliveredRevision, pending, 'the same revision is retried after the fence opens');
+  await harness.db.patch(row._id, { revision: pending + 1, deliveredRevision: pending, generatedAt: now, dueAt: now, leaseToken: undefined, leaseUntil: undefined });
   now += 61000;
   responseRevision = now + 1;
   await sender.push.handler(context, {});
@@ -41,11 +43,13 @@ global.fetch = async (_url, options) => {
   responseRevision = undefined;
   await sender.push.handler(context, {});
   assert.equal(row.deliveredRevision, row.revision, 'the rebased snapshot requires its own exact acknowledgement');
+  await harness.db.patch(row._id, { revision: row.revision + 1, deliveredRevision: row.revision, generatedAt: now, dueAt: now, leaseToken: undefined, leaseUntil: undefined });
   now += 61000; responseRevision = Number.MAX_SAFE_INTEGER;
   await sender.push.handler(context, {});
   assert.notEqual(row.deliveredRevision, row.revision, 'an unbounded remote revision is not acknowledged');
   assert(row.revision <= now + 60000, 'an unbounded remote revision cannot move the local revision');
   responseRevision = undefined; now = row.dueAt; await sender.push.handler(context, {});
+  await harness.db.patch(row._id, { revision: row.revision + 1, deliveredRevision: row.revision, generatedAt: now, dueAt: now, leaseToken: undefined, leaseUntil: undefined, attempts: 0, error: undefined });
   shouldReject = true;
   now += 61000;
   for (let attempt = 0; attempt < 12; attempt++) { await sender.push.handler(context, {}); now = row.dueAt; }
@@ -55,6 +59,7 @@ global.fetch = async (_url, options) => {
   assert.equal(sends, sendsAtLimit + 1, 'transient errors continue retrying with bounded hourly backoff');
   assert.equal((harness.tables.get('admin_notifications') ?? []).length, 1, `the team is notified once after repeated failures: ${JSON.stringify({attempts:row.attempts,error:row.error,sends})}`);
   shouldReject = false; now = row.dueAt; await sender.push.handler(context, {});
+  await harness.db.patch(row._id, { revision: row.revision + 1, deliveredRevision: row.revision, generatedAt: now, dueAt: now, leaseToken: undefined, leaseUntil: undefined, attempts: 0, error: undefined });
   now += 61000; shouldReject = true; status = 422;
   for (let attempt = 0; attempt < 12; attempt++) { await sender.push.handler(context, {}); now = row.dueAt; }
   const rejectedRevision = row.revision;
@@ -78,7 +83,7 @@ global.fetch = async (_url, options) => {
   assert.equal(row.attempts, 0, 'a delayed response from an expired attempt cannot trip the circuit breaker');
   await state.record.handler(context, { revision: claimed.revision, leaseToken: 'recovered-attempt', ok: true });
   assert.equal(row.deliveredRevision, claimed.revision);
-  console.log('PASS sender recovery: heartbeat, locked-fence retry, exact receipt, revision rebase and bounded transient retry.');
+  console.log('PASS sender recovery: change-only push, locked-fence retry, exact receipt, revision rebase and bounded transient retry.');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
   Date.now = priorNow; global.fetch = priorFetch;
   for (const [key, value] of Object.entries(previous)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
