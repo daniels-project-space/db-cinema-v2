@@ -158,12 +158,6 @@ jobs:
           CONVEX_DEPLOY_KEY: ${{ secrets.DBCINEMA_CONVEX_DEPLOY_KEY }}
         run: npx convex env set --prod SETUP_INTENT_SECURITY_POLICY_ENABLED true
 
-      - name: Keep production background jobs enabled
-        if: steps.changes.outputs.deploy == 'true'
-        env:
-          CONVEX_DEPLOY_KEY: ${{ secrets.DBCINEMA_CONVEX_DEPLOY_KEY }}
-        run: npx convex env set --prod DBC_BACKGROUND_JOBS_ENABLED enabled
-
       - name: Typecheck and deploy the production Convex backend
         if: steps.changes.outputs.deploy == 'true'
         env:
