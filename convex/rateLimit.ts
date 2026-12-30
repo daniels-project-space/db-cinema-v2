@@ -1,5 +1,6 @@
 import { mutation, internalMutation, type MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 /** Shared fixed-window limiter, usable inline from any mutation (e.g. contact spam guard).
  *  One row per key; resets when the window elapses. Atomic via Convex's serializable mutations. */
@@ -35,6 +36,7 @@ export const hit = mutation({
 export const sweep = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
     const rows = await ctx.db.query("rate_limits").collect();
     let n = 0;

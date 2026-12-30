@@ -6,6 +6,7 @@ import { queueOwnerNotification } from "./lib/adminPush";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
 import { hasUniqueVerifiedRentalEmail } from "./lib/rentalAccount";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 export const reviewStatus = query({
   args:{token:v.string(),accountId:v.id("accounts")},
@@ -39,6 +40,7 @@ export const retryReview = mutation({
 export const dispatchDue = internalMutation({
   args: {},
   handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
     const now = Date.now();
     const jobs = await ctx.db.query("guest_rental_claim_jobs").withIndex("by_state_due", q => q.eq("state","pending").lte("nextAttemptAt",now)).take(20);
     for (const job of jobs) {

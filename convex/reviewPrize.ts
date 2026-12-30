@@ -17,6 +17,7 @@ import {
   reviewSettlementFingerprint,
 } from "./lib/reviewEligibility";
 import { reviewContext } from "./lib/reviewContext";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 import {
   reviewPrizeRound,
   reviewPostUrl,
@@ -492,6 +493,7 @@ export const recordPaid = mutation({
 export const maintenance = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const current = reviewPrizeRound();
     if (
       !(await ctx.db

@@ -51,6 +51,7 @@ import { redactAccountBearerLinks } from "../shared/redactAccountBearerLinks";
 import { canUseGmailTransactional } from "./gmailConnection";
 import { accountAccessDestination } from "../shared/accountAccess";
 import { contactFormEmail } from "./lib/contactFormEmail";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const OWNER_EMAIL = BUSINESS_CONTACT_EMAIL;
 const LEASE_MS = 2 * 60_000;
@@ -1417,6 +1418,7 @@ async function providerDeliveryFields(ctx: any, message: ProviderDeliveryFields 
 /** Lease generic outbound inbox emails for bounded provider status recovery. */
 export const checkResendDeliveryDue = internalMutation({ args: {}, handler: async (ctx) => {
   const now = Date.now();
+  if (!backgroundJobsEnabled()) return;
   const rows = await ctx.db.query("email_messages")
     .withIndex("by_provider_delivery_check", q =>
       q.eq("direction", "out").eq("state", "sent")
@@ -3211,17 +3213,40 @@ async function projectEmailThreads(ctx: any, threads: any[]) {
   }));
 }
 
+async function adminEmailSetup(ctx: any) {
+  const mailbox = process.env.GMAIL_CHAT_REPLY_ENABLED === "true" ? await ctx.db.query("gmail_connections").first() : null;
+  const replySetupStatus = businessEmailReadiness(mailbox);
+  const outbound = configuredOutboundRoute(mailbox);
+  const inboundForwardingAddress = configuredForwardingAddress();
+  return { replyConfigured: replySetupStatus === "ready", replySetupStatus, outboundSenderAddress: outbound?.address ?? null, outboundTransport: outbound?.transport ?? null, replyToAddress: inboundForwardingAddress ?? OWNER_EMAIL, inboundForwardingAddress };
+}
+
+async function standaloneEmailUnread(ctx: any, threads: any[]) {
+  let unread = 0;
+  for (const thread of threads) {
+    if (!(thread.unreadOwner > 0)) continue;
+    if (await rentalConversationForEmailThread(ctx, thread)) continue;
+    unread += thread.unreadOwner;
+  }
+  return unread;
+}
+
 export const adminInbox = query({
   args: { token: v.string(), limit: v.optional(v.number()), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, limit }) => {
     if (!checkAdminToken(token)) return { authorized: false as const, items: [] };
     const count = Math.min(100, Math.max(1, Math.floor(limit ?? 100)));
     const rows = await ctx.db.query("email_threads").withIndex("by_updated").order("desc").take(count);
-    const mailbox = process.env.GMAIL_CHAT_REPLY_ENABLED === "true" ? await ctx.db.query("gmail_connections").first() : null;
-    const replySetupStatus = businessEmailReadiness(mailbox);
-    const outbound = configuredOutboundRoute(mailbox);
-    const inboundForwardingAddress = configuredForwardingAddress();
-    return { authorized: true as const, items: await projectEmailThreads(ctx, rows), replyConfigured: replySetupStatus === "ready", replySetupStatus, outboundSenderAddress: outbound?.address ?? null, outboundTransport: outbound?.transport ?? null, replyToAddress: inboundForwardingAddress ?? OWNER_EMAIL, inboundForwardingAddress };
+    return { authorized: true as const, items: await projectEmailThreads(ctx, rows), ...await adminEmailSetup(ctx) };
+  },
+});
+
+export const adminInboxStatus = query({
+  args: { token: v.string(), readAttempt: v.optional(v.number()) },
+  handler: async (ctx, { token }) => {
+    if (!checkAdminToken(token)) return { authorized: false as const, unread: 0, replyConfigured: false, replySetupStatus: "missing_reply_route" as const, outboundSenderAddress: null, outboundTransport: null, replyToAddress: OWNER_EMAIL, inboundForwardingAddress: null };
+    const rows = await ctx.db.query("email_threads").withIndex("by_updated").order("desc").take(100);
+    return { authorized: true as const, unread: await standaloneEmailUnread(ctx, rows), ...await adminEmailSetup(ctx) };
   },
 });
 
@@ -4387,3 +4412,4 @@ export const prepareQuotedCart = mutation({
   },
 });
 import { currentDowngradeEmail } from "./activeExchangeDowngradeInvoice";
+

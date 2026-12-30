@@ -9,6 +9,7 @@ import { accountVerificationReady } from "./lib/accountVerificationReady";
 import { canUseGmailTransactional } from "./gmailConnection";
 import { hasBookingDiditApproval } from "../shared/renterRentalActionGate";
 import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 function profileMatches(account:any,booking:any) {
   if(SOURCE_LEVEL_FENCE_READY)return true;
@@ -64,6 +65,7 @@ export const redeem=internalMutation({args:{token:v.string(),secretHash:v.string
 }});
 
 export const purgeExpired=internalMutation({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
   const rows=await ctx.db.query("verification_reuse_claims").withIndex("by_expiry",q=>q.lte("expiresAt",Date.now())).take(50);
   for(const row of rows)await ctx.db.delete(row._id);
   if(rows.length===50)await ctx.scheduler.runAfter(0,internal.verificationReuseClaimState.purgeExpired,{});

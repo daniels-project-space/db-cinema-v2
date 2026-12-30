@@ -916,7 +916,7 @@ function ScopedRentalInbox({
   }, []);
   const [emailStatusAttempt, setEmailStatusAttempt] = useState(0);
   const emailStatusArgs = { token, ...(emailStatusAttempt ? { readAttempt: emailStatusAttempt } : {}) };
-  const { data: emailInbox, failed: emailInboxFailed } = useOptionalConvexQuery(api.emailInbox.adminInbox, emailStatusArgs);
+  const { data: emailInbox, failed: emailInboxFailed } = useOptionalConvexQuery(api.emailInbox.adminInboxStatus, emailStatusArgs);
   const { data: gmailConnection, failed: gmailStatusFailed } = useOptionalConvexQuery(api.gmailConnection.status, isEmailStage ? emailStatusArgs : "skip");
   const emailStatusPending = isEmailStage && (emailInbox === undefined || gmailConnection === undefined) &&
     !emailInboxFailed && !gmailStatusFailed;
@@ -1113,9 +1113,7 @@ function ScopedRentalInbox({
       window.history.replaceState(null, "", ownerConversationUrl({ emailThreadId }));
     }
   }, [matchedRentalEmail, waitingForRentalEmail, rentalEmailLookupFailed]);
-  const emailUnread = emailInbox?.authorized
-    ? emailInbox.items.reduce((count, thread) => count + standaloneEmailUnread(thread), 0)
-    : 0;
+  const emailUnread = emailInbox?.authorized ? emailInbox.unread : 0;
   const historyTerm = !isEmailStage && search.trim().length >= 2 ? search.trim() : null;
   const [rentalDirectoryAttempt, setRentalDirectoryAttempt] = useState(0);
   const [supportDirectoryAttempt, setSupportDirectoryAttempt] = useState(0);

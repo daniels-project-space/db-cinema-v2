@@ -5,6 +5,7 @@ import { queueOwnerNotification } from "./lib/adminPush";
 import { accountForRental } from "./lib/rentalAccount";
 import { DIDIT_CLOSED_RECONCILIATION_WINDOW_MS, diditSessionRefreshAllowed } from "../shared/verificationProgress";
 import { diditBookingFailureSnapshot, diditFailureIncident, diditFailureState, matchesDiditFailureSnapshot } from "./lib/diditReconciliationFence";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const KEY = "open-sessions";
 const LEASE_MS = 10 * 60000;
@@ -51,6 +52,7 @@ function selectCandidates(candidates: any[]) {
 export const start = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const state = await ctx.db.query("didit_reconcile_sweeps").withIndex("by_key", q => q.eq("key", KEY)).unique();
     if (state && state.phase !== "idle" && state.updatedAt > Date.now() - LEASE_MS) return;
     const generation = (state?.generation ?? 0) + 1;
@@ -145,6 +147,7 @@ export const configurationFailure = internalMutation({
 export const retryFailureAlerts = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const now = Date.now();
     const alerts = await ctx.db.query("didit_reconcile_alerts").withIndex("by_due", q => q.lte("dueAt", now)).take(50);
     for (const alert of alerts) {

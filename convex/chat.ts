@@ -56,6 +56,7 @@ import { gafferBookingLineItemHasOrderedDates, gafferBookingLineItemsHaveOrdered
 import { cashDepositSettlementConfirmed } from "../shared/depositRefundStatus";
 import { hasCashDepositPolicy } from "../shared/rentalSecurity";
 import type { Doc, Id } from "./_generated/dataModel";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const ADDON_CUTOFF_MS = 60 * 60 * 1000; // no add-ons within 1h of rental start
 
@@ -1012,6 +1013,7 @@ export const delayedGafferInquiry = internalMutation({
 });
 
 export const recoverGafferAlerts = internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   const now = Date.now();
   const jobs = await ctx.db.query("gaffer_alert_jobs").withIndex("by_state_check", q =>
     q.eq("state", "pending").gte("checkAt", 0).lte("checkAt", now)).take(20);
@@ -1056,6 +1058,7 @@ export const recoverGafferAlertJob = internalMutation({
 });
 
 export const purgeGafferAlerts = internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   const cutoff=Date.now()-30*86400000;
   for(const state of ["notified","skipped"] as const){
     const jobs=await ctx.db.query("gaffer_alert_jobs").withIndex("by_state_completed",q=>q.eq("state",state).gte("completedAt",0).lte("completedAt",cutoff)).take(100);
@@ -1166,6 +1169,7 @@ export const autoResumeGaffer = internalMutation({
 });
 
 export const recoverGafferAutoResume = internalMutation({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   const now = Date.now();
   const legacy = await ctx.db.query("chat_threads").withIndex("by_escalated_resume_recovery", q =>
     q.eq("escalated", true).eq("gafferResumeRecoveryAt", undefined)).take(20);

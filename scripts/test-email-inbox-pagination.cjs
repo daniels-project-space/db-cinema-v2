@@ -203,9 +203,11 @@ ctx.db.query = table => {
   const adminPage = fs.readFileSync(path.join(__dirname, "../src/app/admin/page.tsx"), "utf8");
   const rentalConversation = fs.readFileSync(path.join(__dirname, "../src/components/rentals/RentalConversation.tsx"), "utf8");
   assert.match(component, /usePaginatedQuery_experimental\(\{\s*query: api\.emailInbox\.adminInboxPage/);
-  assert.match(component, /const emailUnread = emailInbox\?\.authorized\s*\? emailInbox\.items\.reduce/);
+  assert.match(component, /const emailUnread = emailInbox\?\.authorized \? emailInbox\.unread : 0/);
+  assert.match(component, /api\.emailInbox\.adminInboxStatus/);
   assert.match(component, /thread\.rentalConversation \? 0 : thread\.unreadOwner/);
-  assert.match(adminPage, /adminEmailThreads\.items\.reduce\(\(total, thread\) => total \+ \(thread\.rentalConversation \? 0 : thread\.unreadOwner/);
+  assert.match(adminPage, /adminEmailThreads\?\.authorized \? adminEmailThreads\.unread : 0/);
+  assert.match(adminPage, /api\.emailInbox\.adminInboxStatus/);
   assert.match(adminPage, /const adminDataArgs = token && authed === true \? \{ token \} : "skip";/,
     "admin queries remain skipped until the token is authorized");
   assert.match(adminPage, /api\.rentalChat\.unreadBreakdown,\s*adminDataArgs === "skip" \? "skip" : \{ \.\.\.adminDataArgs, admin: true \}/,

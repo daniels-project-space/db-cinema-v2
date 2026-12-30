@@ -25,6 +25,7 @@ import { hasValidPaidCheckoutTimestamp, hasValidPaidConfirmationTimestamp } from
 import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
 import { ownerConversationUrl } from "../shared/ownerConversationRoute";
 import { fetchInvoicePdf } from "./lib/fetchInvoicePdf";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 async function sourceAllowed(ctx:any,bookingId:any){
   return !SOURCE_LEVEL_FENCE_READY||await ctx.runQuery((internal as any).diditShadow.bookingSourceAllowed,{bookingId});
@@ -705,6 +706,7 @@ export const ownerLead = internalAction({
 export const sendReminders = internalAction({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const feed: any[] = await ctx.runQuery(internal.bookings.remindersFeed, {});
     const { today, tomorrow } = rentalReminderDates(Date.now());
     let queued = 0;

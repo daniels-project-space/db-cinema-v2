@@ -14,6 +14,7 @@ import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAcco
 import { assertStockExecution } from "./swapStockOperations";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { swapConfirmationDetail } from "./lib/swapConfirmationDetail";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 const evidenceFor=(receipt:any)=>({swapId:String(receipt.swapId),bookingId:String(receipt.bookingId),bookingRevision:receipt.bookingRevision,managerRequestId:receipt.managerRequestId,fingerprint:receipt.fingerprint,executionKey:receipt.executionKey,appliedAt:receipt.appliedAt,windows:receipt.windows.map((window:any)=>({...window,reservationId:String(window.reservationId),inventoryUnitId:String(window.inventoryUnitId)}))});
@@ -87,6 +88,7 @@ async function queueLegacyDeliveryRetry(ctx:any,candidate:any){
 
 /** Recover only provably exact legacy receipts; Rental Manager still provides the acknowledgement. */
 export const recoverSafeLegacyReceipts=internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   if(!swapAuthorityAvailable()||process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL!=="true")return {scanned:0,queued:0,disabled:true};
   // Bounded indexed pages prevent a long-lived ambiguous receipt from starving
   // later rows. Unsafe rows stay visible in the admin stock review.
@@ -142,6 +144,7 @@ export const recheck = action({args:{token:v.string(),bookingId:v.id("bookings")
 }});
 
 export const backfill = internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   if(!swapAuthorityAvailable()||process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL!=="true")return;
   const state=await ctx.db.query("swap_stock_audit_backfill").withIndex("by_key",q=>q.eq("key","acknowledged-v1")).unique();
   if(state?.complete)return;
@@ -206,6 +209,7 @@ export const record = internalMutation({args:{id:v.id("swap_stock_applied_receip
 }});
 
 export const runDue = internalAction({args:{},handler:async(ctx):Promise<void>=>{
+    if (!backgroundJobsEnabled()) return;
   if(!swapAuthorityAvailable()||process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL!=="true")return;
   const receipts=await ctx.runQuery(internal.swapStockAudit.due,{});
   for(const receipt of receipts){

@@ -8,6 +8,7 @@ import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession, assertCustomerReadSession } from "./adminAccountSessionV2";
 import { paginationOptsValidator } from "convex/server";
 import { verificationNoticeBlocked } from "../shared/verificationProgress";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const stages = ["pending_verification", "confirmed", "active"] as const;
 const currentPaid = (booking: any) => ["pending_verification", "confirmed", "active"].includes(booking?.status) && !verificationNoticeBlocked(booking) &&
@@ -72,6 +73,7 @@ export const backfillGeneration = internalQuery({ args: {}, handler: async ctx =
   return { generation: state?.generation ?? 0, attempt: state?.attempts ?? 0, ...(state?.cursor ? { cursor: state.cursor } : {}) };
 } });
 export const runBackfill = internalAction({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   const checkpoint = await ctx.runQuery((internal as any).caseIdentity.backfillGeneration, {});
   try { await ctx.runMutation((internal as any).caseIdentity.backfill, checkpoint); }
   catch { await ctx.runMutation((internal as any).caseIdentity.backfillFailure, checkpoint); }
@@ -200,6 +202,7 @@ export const failure = internalMutation({ args: { id: v.union(v.id("rental_case_
 } });
 
 export const dispatchDue = internalAction({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   const jobs = await ctx.runQuery((internal as any).caseIdentity.due, {});
   for (const [rows, handler] of [[jobs.bookings, (internal as any).caseIdentity.processBooking], [jobs.rechecks, (internal as any).caseIdentity.processRecheck], [jobs.cleanups, (internal as any).caseIdentity.processCleanup], [jobs.scans, (internal as any).caseIdentity.processScan]] as const) {
     for (const job of rows) {

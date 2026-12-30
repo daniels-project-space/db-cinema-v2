@@ -16,6 +16,7 @@ import { assertRentalInventory } from "./lib/rentalInventory";
 import { hasFreshSharedStock } from "./lib/shared_stock_sync";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { preferredBusinessMailTransport } from "./lib/mailer";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 const SAFE_SEND_RETRY_MS = 23 * 3600000;
 export const add = mutation({
   args: {
@@ -170,6 +171,7 @@ export const _dispatchCurrent = internalQuery({
 export const checkAndNotify = internalAction({
   args: { cursor: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ checked: number; sent: number }> => {
+    if (!backgroundJobsEnabled()) return { checked: 0, sent: 0 };
     const page: any = await ctx.runQuery(internal.waitlist._pending, {
       paginationOpts: { numItems: 50, cursor: a.cursor ?? null },
     });

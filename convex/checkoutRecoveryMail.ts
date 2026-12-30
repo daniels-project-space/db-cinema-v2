@@ -5,9 +5,11 @@ import { preferredBusinessMailTransport, sendBusinessMailOnTransport } from "./l
 import { v } from "convex/values";
 import {rentalEmail} from "../shared/rentalEmail";
 import { CHECKOUT_RECOVERY_CODE } from "../shared/checkoutRecovery";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 export const processDue = internalAction({
   args: {},
   handler: async (ctx): Promise<{ sent: number }> => {
+    if (!backgroundJobsEnabled()) return { sent: 0 };
     const due: any[] = await ctx.runQuery(internal.checkoutRecovery._due, {});
     let sent = 0;
     for (const row of due) {
@@ -127,6 +129,7 @@ export const sendGuestConfirmation = internalAction({
 export const recoverGuestConfirmations = internalAction({
   args:{},
   handler:async(ctx):Promise<void>=>{
+    if (!backgroundJobsEnabled()) return;
     for (const observed of await ctx.runQuery(internal.checkoutRecovery._guestConfirmationsDue,{})) {
       try {
         await ctx.runAction(internal.checkoutRecoveryMail.sendGuestConfirmation,{id:observed.id});

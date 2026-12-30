@@ -24,7 +24,7 @@ import React from "react";
 const now = Date.UTC(2026, 11, 13, 12);
 const email = {_id:"fixture-email-1",name:"Riley Chen",email:"riley@example.invalid",subject:"Pickup time question",lastText:"Can I collect the kit at 10?",lastAt:now-60000,updatedAt:now-60000,unreadOwner:1,status:"open",accountId:"fixture-account-1"};
 const directRentalEmail = {_id:"fixture-email-rental-1",name:"Jordan Blake",email:"jordan@example.invalid",subject:"DB Cinema Rentals · DBC-BOOKING-1",lastText:"Your pickup details. Copy to riley@example.invalid.",lastAt:now,updatedAt:now,unreadOwner:2,status:"open",accountId:"fixture-account-2",bookingId:"fixture-booking-1",rentalConversation:{accountId:"fixture-account-2",bookingId:"fixture-booking-1"}};
-const emailData = {authorized:true,replyConfigured:true,items:[email]};
+const emailData = {authorized:true,unread:1,replyConfigured:true,replySetupStatus:"ready",outboundSenderAddress:null,outboundTransport:null,replyToAddress:"info@dbcinemarentals.com",inboundForwardingAddress:null};
 const rental = {_id:"fixture-booking-1",name:"Jordan Blake",guestEmail:"old-checkout@example.invalid",verifiedRenterEmail:"jordan@example.invalid",accountId:"fixture-account-2",items:[{title:"Sony FX3 camera",qty:1}],lastMessage:"Can you confirm the pickup time?",unreadOwner:2,updatedAt:now,status:"confirmed",start:now,end:now+86400000,total:20000};
 const support = {_id:"fixture-account-support",name:"Riley Chen",guestEmail:"riley@example.invalid",accountId:"fixture-account-support",items:[],lastMessage:"Can I collect the kit at 10?",unreadOwner:1,updatedAt:now-30000,status:"support",start:0,end:0,total:0};
 const message = {_id:"fixture-message-1",direction:"in",text:"Can I collect the kit at 10?\u005cn"+ "LongKitReference".repeat(18),at:now-60000,state:"received",subject:"Pickup time question"};
@@ -112,7 +112,7 @@ export function useOptionalConvexQuery(query, args) {
     return window.__threadReadError === args.threadId ? {data:undefined,failed:true} : {data:emailThreadData(args),failed:false};
   }
   if (query === "emailInbox.adminRentalEmailThread" && args !== "skip") return window.__rentalEmailLookupError ? {data:undefined,failed:true} : {data:!window.__missingRentalEmail && args.bookingId === directRentalEmail.bookingId && args.email === directRentalEmail.email ? directRentalEmail : null,failed:false};
-  if (query === "emailInbox.adminInbox") return window.__failEmailSummary ? {data:undefined,failed:true} : {data:emailData,failed:false};
+  if (query === "emailInbox.adminInboxStatus") return window.__failEmailSummary ? {data:undefined,failed:true} : {data:emailData,failed:false};
   if (query === "gmailConnection.status" && args !== "skip") {
     if (window.__stallGmailStatus) {
       window.__gmailStatusAttempt = args.readAttempt ?? 0;

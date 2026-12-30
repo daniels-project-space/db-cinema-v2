@@ -18,6 +18,7 @@ import { requiresDroneLicence } from "./lib/droneVerification";
 import { CHECKOUT_ATTEMPT_PREFIX, COMPLETE_SEARCH_FILTERED, COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS, isAnalyticsTextSearch, isCheckoutAttemptId, isCheckoutStage, isExcludedAnalyticsEvent, isSensitiveAnalyticsSearchTerm } from "../shared/analyticsTraffic";
 import { isPaidPendingVerificationBooking, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { bump } from "./rateLimit";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 /** Record a first-party event (views, funnel steps, zero-result searches). */
 export const track = mutation({
@@ -221,6 +222,7 @@ export const gafferCallTelemetryForAdmin = query({
 export const purgeGafferCallTelemetry = internalMutation({
   args: {},
   handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
     const now = Date.now();
     const expired = await ctx.db.query("gaffer_call_telemetry")
       .withIndex("by_expiry", q => q.lte("expiresAt", now))

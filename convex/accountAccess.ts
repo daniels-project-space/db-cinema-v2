@@ -6,6 +6,7 @@ import { internal } from "./_generated/api";
 import { v,ConvexError } from "convex/values";
 import { businessResendConfigured, sendMail, sendBusinessMailTracked, sendMailWithOutcome, type MailSendOutcome } from "./lib/mailer";
 import { sendGmail } from "./gmailTransport";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 const hash=(secret:string)=>createHash("sha256").update(secret).digest("hex");
 const outboxSecret=(nonce:string)=>{
  const encoded=process.env.ACCOUNT_ACCESS_OUTBOX_KEY_V1??"",key=Buffer.from(encoded,"base64");
@@ -40,6 +41,7 @@ export const sendForRental=internalAction({args:{bookingId:v.id("bookings")},han
  await ctx.runMutation(internal.accountClaims.sent,{bookingId:a.bookingId,claimId:claim.claimId});
 }});
 export const retryRentalAccess=internalAction({args:{},handler:async(ctx):Promise<void>=>{
+    if (!backgroundJobsEnabled()) return;
  const due=await ctx.runQuery(internal.accountClaims.dueRentalAccess,{});
  for(const bookingId of due)await ctx.scheduler.runAfter(0,internal.accountAccess.sendForRental,{bookingId});
 }});

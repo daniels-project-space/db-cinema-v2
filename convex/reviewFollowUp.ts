@@ -8,6 +8,7 @@ import { v } from "convex/values";
 import { unsubscribeToken } from "./referralMail";
 import { reviewPrizeRound,prizeDate,REVIEW_SOCIAL } from "../shared/reviewPrize";
 import { reviewFingerprint, reviewGate, reviewSettlementFingerprint } from "./lib/reviewEligibility";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 async function verifiedRefundTotal(stripe:Stripe,paymentIntentId:string,excluded:ReadonlySet<string>=new Set()):Promise<number|null>{
   const seen=new Set<string>();
@@ -58,6 +59,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;","
 export const processDue = internalAction({
   args: { dryRun: v.optional(v.boolean()) },
   handler: async (ctx, { dryRun }): Promise<{checked: number; sent: number; queued:number; reasons: Record<string, number>}> => {
+    if (!backgroundJobsEnabled()) return { checked: 0, sent: 0, queued: 0, reasons: {} };
     const rows: any[] = await ctx.runQuery(internal.reviewFollowUpState.candidates, {});
     const result = {checked: rows.length, sent: 0,queued:0, reasons: {} as Record<string, number>};
     for (const b of rows) {

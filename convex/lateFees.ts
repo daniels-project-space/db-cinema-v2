@@ -6,6 +6,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { sendRentalContextEmail } from "./lib/rentalContextEmail";
 import { isSavedCardRental } from "../shared/savedCardSecurity";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const gbp = (value: number) => `£${value.toFixed(2)}`;
@@ -252,6 +253,7 @@ export const sendCollectionResult = internalAction({
 export const processDue = internalAction({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const due: any[] = await ctx.runQuery(internal.bookings.dueLateFees, {});
     for (const item of due) {
       if (item.status === "notice_sent" || item.status === "charging") await ctx.runAction(internal.lateFees.collectOne, { bookingId: item.bookingId });

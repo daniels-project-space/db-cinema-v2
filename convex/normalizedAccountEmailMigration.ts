@@ -1,9 +1,11 @@
 import { internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 export const backfill = internalMutation({
   args: {},
   handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
     const existing = await ctx.db.query("normalized_account_email_migrations").withIndex("by_key", query => query.eq("key", "accounts-v1")).take(2);
     if (existing.length > 1) throw Error("Normalized account email migration state is ambiguous.");
     const state = existing[0];

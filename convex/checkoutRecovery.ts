@@ -28,6 +28,7 @@ import { recoveryConsentVersion } from "../shared/recoveryConsentVersion";
 import { recoveryBasketFingerprint, recoveryBasketSnapshot, recoveryBasketVersion } from "../shared/recoveryBasketVersion";
 import { checkoutRecoveryGuestToken, checkoutRecoveryLinkSecret, equalRecoveryTokens } from "../shared/checkoutRecoveryGuestToken";
 import { CHECKOUT_RECOVERY_MAX_LINES, verifyCheckoutRecoveryIngress, type CheckoutRecoveryIngressProof } from "../shared/checkoutRecoveryIngress";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 function checkoutRecoveryIngressTrusted() {
   const mode = process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS;
   return mode === "cloudflare-worker-v1" || mode === "vercel-direct";
@@ -483,6 +484,7 @@ export const disableGuestFollowups = mutation({
 export const _purgeExpiredGuests = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const rows = await ctx.db.query("checkout_recoveries").withIndex("by_purge", (q) => q.lte("purgeAt", Date.now())).take(100);
     let purged = 0;
     for (const row of rows) if (!row.accountId && row.purgeAt !== undefined && row.purgeAt <= Date.now()) { await ctx.db.delete(row._id); purged++; }

@@ -7,6 +7,7 @@ import { deletePrivateFile } from "./lib/privateStorage";
 import { hasVerifiedRentalEmail } from "./lib/rentalAccount";
 import { adoptCheckoutPhotoAfterOwnership } from "./checkoutPhotoAdoption";
 import { checkoutPhotoRetentionDeadline } from "./lib/checkoutPhotoRetention";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const STAGE_LIFETIME = 24 * 60 * 60_000;
@@ -65,6 +66,7 @@ export const expire = internalMutation({ args: { id: v.id("checkout_profile_phot
 } });
 
 export const recoverDue = internalMutation({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   const now = Date.now();
   const rows = await ctx.db.query("checkout_profile_photos").withIndex("by_cleanup_due", q => q.gte("cleanupDueAt", 0).lte("cleanupDueAt", now)).take(100);
   for (const row of rows) {

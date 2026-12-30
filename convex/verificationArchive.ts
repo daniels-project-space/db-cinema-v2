@@ -24,6 +24,7 @@ import { diditProposedDateBinding } from "./lib/diditProposedDateBinding";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { noHandoverClosureBlocksRentalTransition } from "./lib/noHandoverClosureFence";
 import { DIDIT_INBOX_MAX_CHUNKS, DIDIT_INBOX_MAX_OUTSTANDING_PER_SESSION, validDiditInboxChunks } from "./lib/diditInboxLimits";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 async function verificationAdminRead(ctx: QueryCtx, token: string): Promise<boolean> {
   if (process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled") {
@@ -407,6 +408,7 @@ export const context = internalQuery({ args: { archiveId: v.id("verification_arc
   return { ...archive, documents: await ctx.db.query("verification_documents").withIndex("by_archive", q => q.eq("archiveId", archiveId)).collect() };
 } });
 export const scheduleReadProofs=internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   const now=Date.now();
   const legacyQuery=()=>ctx.db.query("verification_archives").withIndex("by_status_read_version",query=>query.eq("status","complete").eq("readProofVersion",undefined));
   const dueQuery=()=>ctx.db.query("verification_archives").withIndex("by_status_read_proof",query=>query.eq("status","complete").gte("readProofDueAt",0).lte("readProofDueAt",now));
@@ -825,6 +827,7 @@ export const purgeExpiredInboxPayload = internalMutation({
 });
 
 export const purgeExpired = internalMutation({ args: { generation:v.optional(v.number()) }, handler: async (ctx,args) => {
+    if (!backgroundJobsEnabled()) return;
   let state = await ctx.db.query("verification_archive_sweeps").withIndex("by_key",q=>q.eq("key","retention")).unique();
   if (args.generation !== undefined && (!state || !state.active || state.generation !== args.generation)) return 0;
   if (args.generation === undefined && state?.active && state.updatedAt > Date.now() - 3600000) return 0;

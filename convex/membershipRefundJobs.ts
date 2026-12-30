@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const enabled = () => process.env.MEMBERSHIP_HISTORICAL_INVOICE_CREDIT_V1 === "enabled";
 const refs = internal as any;
@@ -77,6 +78,7 @@ export const finish=internalMutation({args:{id:v.id("membership_refund_jobs"),to
 }});
 
 export const dispatchDue=internalAction({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
   if(!enabled())return;
   const jobs=await ctx.runQuery(refs.membershipRefundJobs.due,{});
   for(const job of jobs){try{await ctx.runAction(refs.checkout.retryMembershipRefund,{jobId:job._id});}catch(error){console.error("Membership refund dispatch failed",job._id,error);}}

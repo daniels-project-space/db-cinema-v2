@@ -20,6 +20,7 @@ import { isSameLondonRentalDay } from "../shared/sameDayRentalFee";
 import { tierByKey } from "../shared/membership";
 import { deliveryAddressMatchesPostcode } from "../shared/deliveryPostcode";
 import { isCheckoutPhone, isPhoneLike } from "../shared/checkoutPhone";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const QUOTE_LIFETIME_MS = 15 * 60 * 1000;
 
@@ -356,6 +357,7 @@ export const issue = internalMutation({
 export const purgeExpired = internalMutation({
   args: {},
   handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
     const expired = await ctx.db.query("component_replacement_quotes").withIndex("by_expiry", q => q.lte("expiresAt", Date.now() - 24 * 60 * 60 * 1000)).take(100);
     for (const quote of expired) await ctx.db.delete(quote._id);
     return { deleted: expired.length };

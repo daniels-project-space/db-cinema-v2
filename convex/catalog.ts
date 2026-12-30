@@ -214,10 +214,10 @@ export const listListings = query({
     if (category && category !== "All") {
       rows = await ctx.db
         .query("listings")
-        .withIndex("by_category", (q) => q.eq("category", category))
+        .withIndex("by_category_active_demand", (q) => q.eq("category", category).eq("active", true))
         .collect();
     } else {
-      rows = await ctx.db.query("listings").collect();
+      rows = await ctx.db.query("listings").withIndex("by_active", (q) => q.eq("active", true)).collect();
     }
     rows = rows.filter(publicVisible);
     if (terms.length) rows = rows.filter((r) => matchesSearch(catalogueSearchText(r)));

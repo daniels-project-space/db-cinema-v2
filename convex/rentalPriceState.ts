@@ -28,6 +28,7 @@ import { initialInvoiceSnapshot } from "./lib/initialInvoiceSnapshot";
 import { legacyInvoiceCanUseCurrentBooking } from "./lib/legacyInvoiceEvidence";
 import { expectedCheckoutPaymentPence, hasCheckoutPaymentProof } from "./lib/cleanCompletedRental";
 import { assertAdminGafferRentalScope } from "./adminGafferScope";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const originalInvoiceReview = "Original invoice evidence unavailable.";
 const adjustmentInvoiceReview = "Original invoice is on file. The supplementary invoice needs checking.";
@@ -299,6 +300,7 @@ export const close=internalMutation({args:{id:v.id("rental_price_adjustments"),s
 export const pending=internalQuery({args:{},handler:async(ctx)=>{const rows=[];for(const status of ["awaiting_acceptance","accepted","awaiting_payment","refund_pending"]as const)rows.push(...await ctx.db.query("rental_price_adjustments").withIndex("by_status_due",q=>q.eq("status",status).lte("reconcileAfter",Date.now())).take(20));return rows}});
 
 export const auditUnlockedRefunds=internalMutation({args:{status:v.optional(v.union(v.literal("refund_pending"),v.literal("refund_review"))),cursor:v.optional(v.string())},handler:async(ctx,args)=>{
+    if (!backgroundJobsEnabled()) return;
  const status=args.status??"refund_pending";
  const page=await ctx.db.query("rental_price_adjustments").withIndex("by_status_due",q=>q.eq("status",status)).paginate({numItems:50,cursor:args.cursor??null});
  let flagged=0;

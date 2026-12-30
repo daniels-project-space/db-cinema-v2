@@ -14,6 +14,7 @@ import { bookingStockLines, STOCK_DAY } from "../shared/rentalWindow";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import { verificationCoversPickups, verificationValidUntil } from "../shared/verificationPickupValidity";
 import { verificationPickupInstants } from "../shared/rentalWindow";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 function pickupReminderBooking(booking:any,event:any){
   if(!event || !Array.isArray(booking?.lineItems))return null;
@@ -306,6 +307,7 @@ export const expireOverdue = internalMutation({args:{reminderId:v.id("rental_cha
 }});
 
 export const backfill = internalMutation({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
   let migration=await ctx.db.query("rental_chat_reminder_migrations").withIndex("by_key",query=>query.eq("key","pickup-alert-v1")).first();
   if(!migration){const id=await ctx.db.insert("rental_chat_reminder_migrations",{key:"pickup-alert-v1",status:"confirmed",cursor:null});migration=await ctx.db.get(id);}
   if(!migration||migration.status==="complete")return;
@@ -319,6 +321,7 @@ export const backfill = internalMutation({args:{},handler:async(ctx)=>{
 }});
 
 export const recover = internalMutation({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
   const now=Date.now(),rows=await ctx.db.query("rental_chat_reminders").withIndex("by_state_recover",query=>query.eq("state","scheduled").lte("recoverAt",now)).take(50);
   const pickups=await ctx.db.query("rental_chat_reminders").withIndex("by_pickup_alert_recover",query=>query.gt("pickupAlertRecoverAt",0).lte("pickupAlertRecoverAt",now)).take(50);
   for(const row of pickups){
@@ -341,6 +344,7 @@ export const recover = internalMutation({args:{},handler:async(ctx)=>{
 }});
 
 export const purgeMetadata = internalMutation({args:{},handler:async(ctx)=>{
+    if (!backgroundJobsEnabled()) return;
   const now=Date.now(),cutoff=now-90*86400000;
   for(const state of ["sent","suppressed","failed"] as const){
     const rows=await ctx.db.query("rental_chat_reminders").withIndex("by_state_finished",query=>query.eq("state",state).lte("finishedAt",cutoff)).take(100);

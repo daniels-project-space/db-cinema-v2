@@ -8,6 +8,7 @@ import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import { gafferHandledStillCurrent, isOwnerChatNotification, managerPrimaryAlert, queueOwnerDeviceDeliveries } from "./lib/adminPush";
 import { isCanonicalRmv2SyncIncidentNotification, isRmv2SyncProgressNotice } from "./lib/rmv2SyncQueue";
 import { isReviewQueueAlert } from "../shared/adminNotificationPresentation";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const MAX_ATTEMPTS = 8;
 const LEASE_MS = 60_000;
@@ -196,6 +197,7 @@ export const due = internalQuery({args:{},handler:async ctx=>{
   return batches.flat().map(notification=>notification._id);
 }});
 export const retryDue = internalAction({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   const ids=await ctx.runQuery(internal.ownerTelegram.due,{});
   for(const notificationId of ids) await ctx.runAction(internal.ownerTelegram.deliver,{notificationId});
 }});

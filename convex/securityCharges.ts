@@ -10,6 +10,7 @@ import { recoverApprovedRefund, RefundReviewRequired, type RefundReceipt } from 
 import { returnedRefundBalance } from './lib/failedRefundBalance';
 import { isImmediateClaimSecurityPolicy } from '../shared/rentalSecurity';
 import { assertOwnerReturnClaimToken } from './lib/ownerReturnClaim';
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 const client=()=>{if(!process.env.STRIPE_SECRET_KEY)throw Error('Card payments are not configured.');return new Stripe(process.env.STRIPE_SECRET_KEY);};
 const esc=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const money=(p:number)=>`£${(p/100).toFixed(2)}`;
@@ -463,6 +464,7 @@ export const capturePaymentSuccessEvidence=internalAction({args:{
  await ctx.runMutation(internal.securityChargeState.capturePaymentEvidence,{...a,id:r._id,bookingId:r.bookingId});
 }});
 export const processPending=internalAction({args:{},handler:async(ctx):Promise<void>=>{
+    if (!backgroundJobsEnabled()) return;
  const balanceIds:any[]=await ctx.runQuery(internal.securityChargeState.missingAssessmentBalanceEvidence,{});
  for(const id of balanceIds){
   try{

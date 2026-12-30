@@ -205,12 +205,16 @@ const mocks = {
           if(ref==='rentalChat.unreadBreakdown'&&window.__inboxChannelsFixture){window.__queryCalls.push({ref,args});return {rentals:2,general:1};}
           if(ref==='rentalChat.unreadTotals'&&window.__inboxChannelsFixture){window.__queryCalls.push({ref,args});return 3;}
           if((location.search.includes('inbox-aux-failure=1')||window.__inboxAuxFailure)&&!window.__auxiliaryRecovered&&[
-            'emailInbox.adminInbox','gmailConnection.status','rentalChat.unreadBreakdown',
+            'emailInbox.adminInboxStatus','gmailConnection.status','rentalChat.unreadBreakdown',
             'adminNotifications.priorityUnread','restrictedIdentityAlerts.attention','restrictedIdentityAlerts.recheckAttention',
           ].includes(ref))throw new Error('Synthetic optional inbox query failed');
           if(window.__inboxAuxFailure && ['adminNotifications.priorityUnread','restrictedIdentityAlerts.attention','restrictedIdentityAlerts.recheckAttention'].includes(ref))return [];
-          if(ref==='emailInbox.adminInbox'&&window.__failInboxEmailStatus)throw Error('Synthetic email status service outage');
-          if(ref==='emailInbox.adminInbox'&&window.__inboxEmailThread)return {authorized:true,items:[window.__inboxEmailThread]};
+          if(ref==='emailInbox.adminInboxStatus'&&window.__failInboxEmailStatus)throw Error('Synthetic email status service outage');
+          if(ref==='emailInbox.adminInboxStatus'){
+            const threads=[window.__inboxEmailThread,window.__secondInboxEmailThread].filter(Boolean);
+            const unread=threads.reduce((sum,thread)=>sum+(thread.rentalConversation?0:(thread.unreadOwner||0)),0);
+            return {authorized:true,unread,replyConfigured:true,replySetupStatus:"ready",outboundSenderAddress:"info@dbcinemarentals.com",outboundTransport:"resend",replyToAddress:"info@dbcinemarentals.com",inboundForwardingAddress:null};
+          }
           if(ref==='emailInbox.adminThread'&&window.__inboxEmailThread)return emailThreadResponse(args);
           if(ref==='emailInbox.adminRentalEmailThread'){
             window.__queryCalls.push({ref,args});

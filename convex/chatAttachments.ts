@@ -13,6 +13,7 @@ import { chatAttachmentName } from "./lib/chatAttachmentName";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { CHAT_PDF_POLICY, CHAT_PDF_TYPE, chatAttachmentSizeLimit, isChatAttachmentType } from "../shared/chatAttachmentPolicy";
 import { CHAT_FILE_RETENTION_MS } from "./lib/supportAttachmentRetention";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const SUPPORT_IDLE_CLOSE_MS = 90 * 24 * 60 * 60_000;
 const CHAT_AUDIT_RETENTION_MS = 90 * 24 * 60 * 60_000;
@@ -272,6 +273,7 @@ export const removePublished=mutation({args:{token:v.string(),id:v.id("chat_atta
 }});
 
 export const sweep = internalMutation({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   const state = await ctx.db.query("chat_attachment_sweep").withIndex("by_key", q => q.eq("key", "uploads")).first();
   if (!state) return;
   const cutoff = state.cutoff ?? Date.now() - 30 * 60_000;
@@ -294,6 +296,7 @@ export const sweep = internalMutation({ args: {}, handler: async ctx => {
 } });
 
 export const closeInactiveSupportThreads=internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   const now=Date.now(),inactiveBefore=now-SUPPORT_IDLE_CLOSE_MS;
   const rows=await ctx.db.query("chat_threads").withIndex("by_support_open_updated",(q:any)=>q.eq("bookingId",undefined).eq("closedAt",undefined).lte("updatedAt",inactiveBefore)).take(50);
   let closed=0;
@@ -311,6 +314,7 @@ export const closeInactiveSupportThreads=internalMutation({args:{},handler:async
 }});
 
 export const purgeExpired=internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   let state=await ctx.db.query("chat_attachment_retention_sweep").withIndex("by_key",(q:any)=>q.eq("key","published")).first();
   if(!state){const id=await ctx.db.insert("chat_attachment_retention_sweep",{key:"published",updatedAt:Date.now()});state=await ctx.db.get(id);}
   if(!state)return {scanned:0,queued:0,continued:false};
@@ -359,6 +363,7 @@ export const purgePublishedAttachment = internalMutation({
 });
 
 export const purgeExpiredActionAudits=internalMutation({args:{},handler:async ctx=>{
+    if (!backgroundJobsEnabled()) return;
   const now=Date.now();
   let migration=await ctx.db.query("chat_attachment_retention_sweep").withIndex("by_key",(q:any)=>q.eq("key","action-audit-backfill")).first();
   if(!migration){const id=await ctx.db.insert("chat_attachment_retention_sweep",{key:"action-audit-backfill",updatedAt:now});migration=await ctx.db.get(id);}

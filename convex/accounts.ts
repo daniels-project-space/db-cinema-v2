@@ -47,6 +47,7 @@ import { accountAuthError, validAccountEmail } from "../shared/accountAuth";
 import { CURRENT_PRIVACY_NOTICE_VERSION, legalVersionForPolicy } from "../shared/legalVersioning";
 import { gafferBookingLineItemIsValid, gafferBookingLineItemsHaveOrderedDates } from "../shared/gafferBookingContext";
 import { assertNormalizedAccountEmailAvailable, findAccountByNormalizedEmail } from "./lib/normalizedAccountEmail";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 // ── crypto helpers (Web Crypto, available in Convex actions) ──────
 const toHex = (b: Uint8Array) =>
@@ -225,6 +226,7 @@ export const _reservePasswordSignInAttempt = internalMutation({
 export const sweepExpiredSessions = internalMutation({
   args: {},
   handler: async (ctx) => {
+    if (!backgroundJobsEnabled()) return;
     const now = Date.now();
     const rows = await ctx.db
       .query("sessions")
@@ -246,6 +248,7 @@ export const sweepExpiredSessions = internalMutation({
 export const purgeExpiredRentalVerification = internalMutation({
   args: { cursor: v.optional(v.string()), phase: v.optional(v.literal("approved")) },
   handler: async (ctx, { cursor, phase }) => {
+    if (!backgroundJobsEnabled()) return;
     const now = Date.now();
     // Older rows can have an expiry later than the canonical 90-day boundary.
     // Scan the approval-time index as a second bounded pass to find those too.
@@ -665,6 +668,7 @@ export const bindAvatarUpload = internalMutation({
 });
 
 export const sweepAvatarUploads = internalMutation({ args: {}, handler: async ctx => {
+    if (!backgroundJobsEnabled()) return;
   const now = Date.now();
   const due = await ctx.db.query("avatar_upload_ledger").withIndex("by_due", q => q.lte("dueAt", now)).take(10);
   for (const upload of due) {

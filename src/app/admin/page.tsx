@@ -119,10 +119,8 @@ export default function AdminPage() {
   );
   const rentalUnread = (chatUnread?.rentals ?? 0) + (chatUnread?.general ?? 0);
   const { data: contacts } = useOptionalConvexQuery(api.contact.adminList, adminDataArgs);
-  const { data: adminEmailThreads } = useOptionalConvexQuery(api.emailInbox.adminInbox, adminDataArgs);
-  const emailUnread = adminEmailThreads?.authorized
-    ? adminEmailThreads.items.reduce((total, thread) => total + (thread.rentalConversation ? 0 : thread.unreadOwner ?? 0), 0)
-    : 0;
+  const { data: adminEmailThreads } = useOptionalConvexQuery(api.emailInbox.adminInboxStatus, adminDataArgs);
+  const emailUnread = adminEmailThreads?.authorized ? adminEmailThreads.unread : 0;
   const { data: attention = [] } = useOptionalConvexQuery(api.adminNotifications.latest,
     adminDataArgs === "skip" || tab !== "overview" ? "skip" : { ...adminDataArgs, operational: true });
   const operationalAlertCount = attention.length;

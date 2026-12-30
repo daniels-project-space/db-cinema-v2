@@ -6,6 +6,7 @@ import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAcco
 import { accountVerificationReady } from "./lib/accountVerificationReady";
 import { archiveRetention, documentCopyAvailable } from "./verificationArchive";
 import { CURRENT_PRIVACY_NOTICE_VERSION } from "../shared/legalVersioning";
+import { backgroundJobsEnabled } from "./lib/backgroundJobs";
 
 const NOTICE_VERSION = CURRENT_PRIVACY_NOTICE_VERSION;
 const PORTRAIT_DELAY = 86400000;
@@ -55,6 +56,7 @@ export const activate = internalMutation({
 export const reconcile = internalMutation({
   args: { cursor: v.optional(v.string()) },
   handler: async (ctx, { cursor }) => {
+    if (!backgroundJobsEnabled()) return;
     if (process.env.PRIVATE_VERIFICATION_PHOTO_NOTICE_ENABLED !== "true") return;
     const page = await ctx.db.query("accounts").withIndex("by_private_portrait_consent", q =>
       q.eq("privateVerificationPortraitConsentVersion", NOTICE_VERSION)).paginate({ cursor: cursor ?? null, numItems: 50 });
