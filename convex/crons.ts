@@ -107,7 +107,7 @@ crons.interval("expire-referral-vouchers",{hours:1},internal.referrals.expire,{}
 crons.interval("reconcile-completed-referrals",{hours:1},internal.referrals.reconcile,{});
 crons.interval("referral-campaign-delivery",{minutes:15},internal.backgroundJobCrons.sendReferralCampaigns,{});
 crons.interval("sweep-chat-attachment-uploads", { minutes: 15 }, internal.chatAttachments.sweep, {});
-crons.interval("reconcile-manager-checkout-stock", { hours: 1 }, internal.managerCheckoutStockPush.push, {});
+crons.interval("reconcile-manager-checkout-stock", { minutes: 10 }, internal.managerCheckoutStockPush.push, {});
 // Pull Gmail history from one persistent cursor; Gaffer processing remains on
 // the site API so incoming email uses the same claims, retries and handoff path.
 // Pub/Sub push is not configured on this deployment, so poll every few minutes.
