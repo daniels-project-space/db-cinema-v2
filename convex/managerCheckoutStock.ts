@@ -9,7 +9,7 @@ export const snapshot=internalMutation({args:{leaseToken:v.string()},handler:asy
  const rows:any[]=[];
  rows.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
  const now=Date.now(),payload=JSON.stringify(rows),changed=prior?.payload!==payload;
- const heartbeat=!!prior&&!changed&&prior.deliveredRevision===prior.revision&&now-prior.generatedAt>=HEARTBEAT_MIN_AGE_MS;
+ const heartbeat=!!prior&&!changed&&prior.deliveredRevision===prior.revision&&now-(prior.generatedAt??0)>=HEARTBEAT_MIN_AGE_MS;
  if(!changed&&(prior!.leaseUntil??0)>now)return null;
  const revision=changed||heartbeat?Math.max(now,(prior?.revision??0)+1):prior!.revision;
  if(!changed&&!heartbeat&&(prior!.deliveredRevision===revision||prior!.dueAt>now))return null;
